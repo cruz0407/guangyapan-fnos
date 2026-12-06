@@ -46,6 +46,7 @@
 - 配置键：`download_limit_kbps`、`upload_limit_kbps`（int，0–1048576）。
 - `GET /api/settings` 返回两项；`POST /api/settings` 接收并即时应用。
 - 设置页新增「🚦 传输限速」卡片，两个数字输入 + 保存按钮 + 当前生效状态。
+- 传输页顶部显示当前限速并提供「调整」对话框（v1.2.10），与设置页双向同步。
 
 ### 附带修复
 

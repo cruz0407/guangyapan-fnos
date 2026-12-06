@@ -19,7 +19,7 @@ from .client import GuangyapanClient
 from .downloader import FileDownloader, fix_permissions, format_size, format_speed
 from .ratelimit import TokenBucket
 
-APP_VERSION = "1.2.9"
+APP_VERSION = "1.2.10"
 GITHUB_REPO_URL = "https://github.com/lawzhougc/guangyapan-fnos"
 _VERSION_CACHE = {"last_check": 0, "data": None}
 _VERSION_CACHE_LOCK = threading.Lock()
@@ -3976,23 +3976,32 @@ HTML_PAGE = """<!DOCTYPE html>
               </button>
             </div>
             
-            <!-- Download Section Controls -->
-            <div id="transferDlControls" style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
-              <div style="display: flex; align-items: center; gap: 6px; background: var(--bg-input); padding: 4px 10px; border-radius: var(--radius-sm); border: 1px solid var(--border-subtle); font-size: 12.5px;">
-                <span style="color: var(--text-secondary); font-weight: 500;">⚡ 同时下载:</span>
-                <input type="number" id="transferMaxConcurrentInput" min="1" max="16" value="3"
-                  style="width: 50px; height: 26px; text-align: center; font-weight: 700; font-size: 13px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-card); color: var(--brand); outline: none;"
-                  onchange="updateMaxConcurrentSetting(this.value)">
-                <span style="color: var(--text-muted); font-size: 11.5px;">个</span>
+            <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+              <!-- Download Section Controls -->
+              <div id="transferDlControls" style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                <div style="display: flex; align-items: center; gap: 6px; background: var(--bg-input); padding: 4px 10px; border-radius: var(--radius-sm); border: 1px solid var(--border-subtle); font-size: 12.5px;">
+                  <span style="color: var(--text-secondary); font-weight: 500;">⚡ 同时下载:</span>
+                  <input type="number" id="transferMaxConcurrentInput" min="1" max="16" value="3"
+                    style="width: 50px; height: 26px; text-align: center; font-weight: 700; font-size: 13px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-card); color: var(--brand); outline: none;"
+                    onchange="updateMaxConcurrentSetting(this.value)">
+                  <span style="color: var(--text-muted); font-size: 11.5px;">个</span>
+                </div>
+                <button class="btn-danger btn-sm" id="cancelAllDlBtn" onclick="cancelAllTransfers()" style="display: none;">⏹️ 全部取消</button>
+                <button class="btn-outline btn-sm" onclick="clearCompletedDownloads()">清空已完成记录</button>
               </div>
-              <button class="btn-danger btn-sm" id="cancelAllDlBtn" onclick="cancelAllTransfers()" style="display: none;">⏹️ 全部取消</button>
-              <button class="btn-outline btn-sm" onclick="clearCompletedDownloads()">清空已完成记录</button>
-            </div>
 
-            <!-- Upload Section Controls -->
-            <div id="transferUpControls" style="display: none; align-items: center; gap: 10px; flex-wrap: wrap;">
-              <button class="btn-danger btn-sm" id="cancelAllUpBtn" onclick="cancelAllUploads()" style="display: none;">⏹️ 全部取消</button>
-              <button class="btn-outline btn-sm" onclick="clearCompletedUploads()">清空已完成记录</button>
+              <!-- Upload Section Controls -->
+              <div id="transferUpControls" style="display: none; align-items: center; gap: 10px; flex-wrap: wrap;">
+                <button class="btn-danger btn-sm" id="cancelAllUpBtn" onclick="cancelAllUploads()" style="display: none;">⏹️ 全部取消</button>
+                <button class="btn-outline btn-sm" onclick="clearCompletedUploads()">清空已完成记录</button>
+              </div>
+
+              <!-- Speed limit shortcut: shared by the download and upload tabs -->
+              <div id="transferLimitChip" style="display: flex; align-items: center; gap: 8px; background: var(--bg-input); padding: 4px 10px; border-radius: var(--radius-sm); border: 1px solid var(--border-subtle); font-size: 12.5px;">
+                <span style="color: var(--text-secondary); font-weight: 500;">🚦 限速:</span>
+                <span id="transferLimitSummary" style="color: var(--text-muted); font-size: 12px;">下载不限速 · 上传不限速</span>
+                <button class="btn-outline btn-sm" style="padding: 2px 8px; font-size: 11.5px;" onclick="openTransferLimitModal()">调整</button>
+              </div>
             </div>
           </div>
 
@@ -4554,6 +4563,42 @@ HTML_PAGE = """<!DOCTYPE html>
       <div class="modal-footer" style="padding: 14px 24px;">
         <button class="btn-secondary" onclick="closeModal('downloadConfirmModal')">取消</button>
         <button class="btn-primary" id="dlConfirmSubmitBtn" onclick="confirmStartDownload()">立即下载到 NAS</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Transfer Speed Limit (transfers view shortcut) -->
+  <div class="modal-backdrop" id="transferLimitModal">
+    <div class="modal" style="width: 480px; max-width: 95vw;">
+      <div class="modal-header">
+        <div class="modal-title">
+          <span style="font-size: 18px;">🚦</span>
+          <span>传输限速</span>
+        </div>
+        <button class="close-btn" onclick="closeModal('transferLimitModal')">&times;</button>
+      </div>
+      <div class="modal-body" style="padding: 20px 24px; gap: 14px;">
+        <div style="font-size: 12.5px; color: var(--text-muted); line-height: 1.6;">
+          所有下载 / 上传任务合计不超过设定值；填 <b>0</b> 表示不限速。保存后对新开始的任务立即生效。
+        </div>
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; background: var(--bg-input); border-radius: 8px; border: 1px solid var(--border-subtle);">
+          <div style="font-size: 13px; font-weight: 600; color: var(--text-main);">⬇️ 下载限速</div>
+          <div style="display: flex; align-items: center; gap: 6px;">
+            <input type="number" class="form-input" id="transferModalDownloadLimit" min="0" max="1048576" value="0" style="width: 96px; height: 34px; text-align: center; font-weight: 700; color: var(--brand); padding: 0 6px;">
+            <span style="font-size: 12px; color: var(--text-secondary);">KB/s</span>
+          </div>
+        </div>
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; background: var(--bg-input); border-radius: 8px; border: 1px solid var(--border-subtle);">
+          <div style="font-size: 13px; font-weight: 600; color: var(--text-main);">⬆️ 上传限速</div>
+          <div style="display: flex; align-items: center; gap: 6px;">
+            <input type="number" class="form-input" id="transferModalUploadLimit" min="0" max="1048576" value="0" style="width: 96px; height: 34px; text-align: center; font-weight: 700; color: var(--brand); padding: 0 6px;">
+            <span style="font-size: 12px; color: var(--text-secondary);">KB/s</span>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer" style="padding: 14px 24px;">
+        <button class="btn-secondary" onclick="closeModal('transferLimitModal')">取消</button>
+        <button class="btn-primary" onclick="saveTransferLimitFromModal()">保存限速</button>
       </div>
     </div>
   </div>
@@ -8072,6 +8117,54 @@ HTML_PAGE = """<!DOCTYPE html>
       if (el) {
         el.innerText = `当前：下载 ${formatTransferLimit(downloadLimitKbps)} · 上传 ${formatTransferLimit(uploadLimitKbps)}`;
       }
+      const summary = document.getElementById("transferLimitSummary");
+      if (summary) {
+        summary.innerText = `下载${formatTransferLimit(downloadLimitKbps)} · 上传${formatTransferLimit(uploadLimitKbps)}`;
+      }
+      const modalDl = document.getElementById("transferModalDownloadLimit");
+      if (modalDl) modalDl.value = downloadLimitKbps;
+      const modalUl = document.getElementById("transferModalUploadLimit");
+      if (modalUl) modalUl.value = uploadLimitKbps;
+    }
+
+    function openTransferLimitModal() {
+      const modalDl = document.getElementById("transferModalDownloadLimit");
+      const modalUl = document.getElementById("transferModalUploadLimit");
+      if (modalDl) modalDl.value = downloadLimitKbps;
+      if (modalUl) modalUl.value = uploadLimitKbps;
+      openModal("transferLimitModal");
+    }
+
+    async function applyTransferLimits(dl, ul) {
+      const res = await fetch("/api/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ download_limit_kbps: dl, upload_limit_kbps: ul })
+      });
+      const d = await res.json();
+      syncTransferLimitInputs(
+        d.download_limit_kbps !== undefined ? d.download_limit_kbps : dl,
+        d.upload_limit_kbps !== undefined ? d.upload_limit_kbps : ul
+      );
+      return d;
+    }
+
+    async function saveTransferLimitFromModal() {
+      const dlEl = document.getElementById("transferModalDownloadLimit");
+      const ulEl = document.getElementById("transferModalUploadLimit");
+      let dl = parseInt(dlEl ? dlEl.value : 0, 10);
+      let ul = parseInt(ulEl ? ulEl.value : 0, 10);
+      if (isNaN(dl) || dl < 0) dl = 0;
+      if (isNaN(ul) || ul < 0) ul = 0;
+      if (dl > 1048576) dl = 1048576;
+      if (ul > 1048576) ul = 1048576;
+      try {
+        await applyTransferLimits(dl, ul);
+        closeModal("transferLimitModal");
+        showToast(`限速已保存：下载 ${formatTransferLimit(dl)} / 上传 ${formatTransferLimit(ul)}`);
+      } catch (e) {
+        alert("保存限速失败: " + e.message);
+      }
     }
 
     async function saveTransferLimitSetting() {
@@ -8084,16 +8177,7 @@ HTML_PAGE = """<!DOCTYPE html>
       if (dl > 1048576) dl = 1048576;
       if (ul > 1048576) ul = 1048576;
       try {
-        const res = await fetch("/api/settings", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ download_limit_kbps: dl, upload_limit_kbps: ul })
-        });
-        const d = await res.json();
-        syncTransferLimitInputs(
-          d.download_limit_kbps !== undefined ? d.download_limit_kbps : dl,
-          d.upload_limit_kbps !== undefined ? d.upload_limit_kbps : ul
-        );
+        await applyTransferLimits(dl, ul);
         showToast(`限速已保存：下载 ${formatTransferLimit(dl)} / 上传 ${formatTransferLimit(ul)}`);
       } catch (e) {
         alert("保存限速失败: " + e.message);
