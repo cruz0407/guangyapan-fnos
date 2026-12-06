@@ -8,6 +8,8 @@
   "use_aria2": true,
   "max_concurrent_downloads": 3,
   "max_concurrent_uploads": 2,
+  "download_limit_kbps": 0,
+  "upload_limit_kbps": 0,
   "file_page_size": 20,
   "web_password_hash": "",
   "web_session_secret": "",

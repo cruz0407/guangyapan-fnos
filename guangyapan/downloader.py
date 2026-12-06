@@ -79,11 +79,15 @@ def clean_aria2_unit(val: str) -> str:
 
 
 class FileDownloader:
-    def __init__(self, use_aria2: bool = True):
+    def __init__(self, use_aria2: bool = True, rate_limiter=None):
         self.use_aria2 = use_aria2 and (shutil.which("aria2c") is not None)
         self.active_processes: Dict[str, subprocess.Popen] = {}
         self.cancelled_tasks = set()
         self.lock = threading.Lock()
+        # Shared byte-per-second token bucket (see guangyapan.ratelimit).
+        # When it is active we use the single-stream Python downloader so the
+        # configured limit applies to the sum of all running downloads.
+        self.rate_limiter = rate_limiter
 
     def is_cancelled(self, task_id: str) -> bool:
         if not task_id:
@@ -122,7 +126,9 @@ class FileDownloader:
             fix_permissions(dest_dir)
 
         try:
-            if self.use_aria2:
+            if self.rate_limiter is not None and self.rate_limiter.active:
+                ok = self._download_python(url, output_path, progress_callback, task_id)
+            elif self.use_aria2:
                 ok = self._download_aria2(url, output_path, progress_callback, task_id)
             else:
                 ok = self._download_python(url, output_path, progress_callback, task_id)
@@ -237,6 +243,10 @@ class FileDownloader:
                 total = int(resp.headers.get("Content-Length", 0))
                 downloaded = 0
                 chunk_size = 512 * 1024  # 512KB chunks
+                limiter = self.rate_limiter
+                if limiter is not None and limiter.active:
+                    # ~0.25s worth of data per read keeps throttling smooth.
+                    chunk_size = max(16 * 1024, min(512 * 1024, int(limiter.rate_bps / 4) or 16 * 1024))
                 last_time = time.time()
                 last_downloaded = 0
 
@@ -246,6 +256,9 @@ class FileDownloader:
                     chunk = resp.read(chunk_size)
                     if not chunk:
                         break
+                    if limiter is not None and limiter.active:
+                        if not limiter.consume(len(chunk), lambda: self.is_cancelled(task_id)):
+                            raise InterruptedError("下载已取消")
                     f.write(chunk)
                     downloaded += len(chunk)
 

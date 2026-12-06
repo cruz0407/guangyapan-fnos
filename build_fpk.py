@@ -17,7 +17,7 @@ if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
         pass
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-VERSION = "1.2.8"
+VERSION = "1.2.9"
 
 
 def _write_lf_text(dst_path: str, text: str):
@@ -70,7 +70,7 @@ def build_package(target_arch="x86_64"):
     os.makedirs(os.path.join(app_payload_dir, "guangyapan"), exist_ok=True)
 
     # Copy python sources (normalized to LF for Linux execution)
-    for py_file in ["client.py", "downloader.py", "hash_utils.py", "web_server.py", "__init__.py"]:
+    for py_file in ["client.py", "downloader.py", "hash_utils.py", "web_server.py", "ratelimit.py", "__init__.py"]:
         src = os.path.join(BASE_DIR, "guangyapan", py_file)
         dst = os.path.join(app_payload_dir, "guangyapan", py_file)
         _copy_lf_text_file(src, dst)

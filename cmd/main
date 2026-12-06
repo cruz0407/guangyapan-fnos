@@ -75,7 +75,7 @@ start_process() {
     # 自动异步确保 oss2 依赖就绪 (带进程防重锁，避免并发 pip 竞争)
     if ! python3 -c "import oss2" 2>/dev/null; then
         if ! pgrep -f "pip install oss2" >/dev/null 2>&1; then
-            nohup /usr/bin/python3 -m pip install oss2 -i https://pypi.tuna.tsinghua.edu.cn/simple --break-system-packages >/dev/null 2>&1 &
+            nohup bash -c 'for idx in https://pypi.org/simple https://mirrors.aliyun.com/pypi/simple; do /usr/bin/python3 -m pip install oss2 -i "$idx" --break-system-packages && break; done' >/dev/null 2>&1 &
         fi
     fi
 

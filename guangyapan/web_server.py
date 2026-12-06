@@ -17,8 +17,9 @@ from http.cookies import SimpleCookie
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from .client import GuangyapanClient
 from .downloader import FileDownloader, fix_permissions, format_size, format_speed
+from .ratelimit import TokenBucket
 
-APP_VERSION = "1.2.8"
+APP_VERSION = "1.2.9"
 GITHUB_REPO_URL = "https://github.com/lawzhougc/guangyapan-fnos"
 _VERSION_CACHE = {"last_check": 0, "data": None}
 _VERSION_CACHE_LOCK = threading.Lock()
@@ -299,12 +300,21 @@ class GuangyapanApp:
     def __init__(self, config_path="config.json"):
         self.config_path = config_path
         self.client = GuangyapanClient(config_path)
-        self.downloader = FileDownloader(use_aria2=True)
+        self.download_limit_kbps = self._parse_limit_kbps(self.client.config.get("download_limit_kbps", 0))
+        self.upload_limit_kbps = self._parse_limit_kbps(self.client.config.get("upload_limit_kbps", 0))
+        # One shared bucket per direction: the limit covers all tasks combined.
+        self.download_limiter = TokenBucket(self.download_limit_kbps * 1024)
+        self.upload_limiter = TokenBucket(self.upload_limit_kbps * 1024)
+        self.downloader = FileDownloader(use_aria2=True, rate_limiter=self.download_limiter)
         # Initialize structured logger in persistent config directory
         cfg_dir = os.path.dirname(os.path.abspath(self.client.config_path))
         self.logger = AppLogger(log_dir=cfg_dir)
         self.logger.log("INFO", "system", f"🚀 光鸭网盘客户端核心引擎初始化 (版本: {APP_VERSION})")
         self.logger.log("INFO", "system", f"⚙️ 配置文件持久化保护生效: {self.client.config_path}")
+        if self.download_limit_kbps or self.upload_limit_kbps:
+            self.logger.log("INFO", "system",
+                            f"🚦 传输限速已启用: 下载 {self._format_limit_text(self.download_limit_kbps)} / "
+                            f"上传 {self._format_limit_text(self.upload_limit_kbps)}")
         # task_id -> task dict
         self.downloads = {}
         self.download_queue_lock = threading.Lock()
@@ -659,7 +669,8 @@ class GuangyapanApp:
                     parent_id=parent_id,
                     custom_name=file_name,
                     progress_callback=_progress,
-                    cancel_event=cancel_event
+                    cancel_event=cancel_event,
+                    rate_limiter=self.upload_limiter
                 )
                 with self.upload_lock:
                     if task.get("status") == "cancelled" or cancel_event.is_set():
@@ -907,7 +918,8 @@ class GuangyapanApp:
                                     parent_id=target_cid,
                                     custom_name=fname,
                                     progress_callback=_single_prog,
-                                    cancel_event=cancel_event
+                                    cancel_event=cancel_event,
+                                    rate_limiter=self.upload_limiter
                                 )
                                 success = True
                                 break
@@ -1507,6 +1519,43 @@ class GuangyapanApp:
                         self.start_strm_sync_task(reason=f"定时自动同步 (每 {interval_min} 分钟)")
             except Exception:
                 pass
+
+    @staticmethod
+    def _parse_limit_kbps(value) -> int:
+        try:
+            val = int(float(value or 0))
+        except (TypeError, ValueError):
+            val = 0
+        return max(0, min(1024 * 1024, val))
+
+    @staticmethod
+    def _format_limit_text(kbps: int) -> str:
+        kbps = int(kbps or 0)
+        if kbps <= 0:
+            return "不限速"
+        if kbps >= 1024:
+            mb = kbps / 1024.0
+            return ("%d MB/s" % mb) if float(mb).is_integer() else ("%.1f MB/s" % mb)
+        return "%d KB/s" % kbps
+
+    def set_transfer_limits(self, download_kbps=None, upload_kbps=None) -> dict:
+        if download_kbps is not None:
+            self.download_limit_kbps = self._parse_limit_kbps(download_kbps)
+        if upload_kbps is not None:
+            self.upload_limit_kbps = self._parse_limit_kbps(upload_kbps)
+        self.client.update_config({
+            "download_limit_kbps": self.download_limit_kbps,
+            "upload_limit_kbps": self.upload_limit_kbps,
+        })
+        self.download_limiter.set_rate_bps(self.download_limit_kbps * 1024)
+        self.upload_limiter.set_rate_bps(self.upload_limit_kbps * 1024)
+        self.log("INFO", "system",
+                 f"🚦 传输限速更新: 下载 {self._format_limit_text(self.download_limit_kbps)} / "
+                 f"上传 {self._format_limit_text(self.upload_limit_kbps)}")
+        return {
+            "download_limit_kbps": self.download_limit_kbps,
+            "upload_limit_kbps": self.upload_limit_kbps,
+        }
 
     def set_max_concurrent_downloads(self, limit: int) -> int:
         try:
@@ -4333,6 +4382,36 @@ HTML_PAGE = """<!DOCTYPE html>
               </div>
             </div>
 
+            <!-- Setting 1.5: Transfer Rate Limit -->
+            <div class="setting-card">
+              <div class="setting-card-title">🚦 传输限速</div>
+              <div class="setting-card-desc">限制光鸭网盘下载 / 上传占用的带宽，所有任务合计生效；0 表示不限速。</div>
+              <div style="margin-top: 8px; padding: 10px 12px; background: var(--bg-input); border-radius: var(--radius-sm); border: 1px solid var(--border-subtle); display: flex; align-items: center; justify-content: space-between; gap: 10px;">
+                <div>
+                  <div style="font-size: 13px; font-weight: 600; color: var(--text-main);">⬇️ 下载限速</div>
+                  <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 2px;">启用了限速后自动改用单流下载，所有下载任务合计不超过该值</div>
+                </div>
+                <div style="display: flex; align-items: center; gap: 6px; flex-shrink: 0;">
+                  <input type="number" class="form-input" id="settingDownloadLimitInput" min="0" max="1048576" value="0" style="width: 92px; height: 34px; text-align: center; font-weight: 700; color: var(--brand); padding: 0 6px;">
+                  <span style="font-size: 12.5px; color: var(--text-secondary);">KB/s</span>
+                </div>
+              </div>
+              <div style="margin-top: 8px; padding: 10px 12px; background: var(--bg-input); border-radius: var(--radius-sm); border: 1px solid var(--border-subtle); display: flex; align-items: center; justify-content: space-between; gap: 10px;">
+                <div>
+                  <div style="font-size: 13px; font-weight: 600; color: var(--text-main);">⬆️ 上传限速</div>
+                  <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 2px;">所有上传任务合计不超过该值；0 表示不限速</div>
+                </div>
+                <div style="display: flex; align-items: center; gap: 6px; flex-shrink: 0;">
+                  <input type="number" class="form-input" id="settingUploadLimitInput" min="0" max="1048576" value="0" style="width: 92px; height: 34px; text-align: center; font-weight: 700; color: var(--brand); padding: 0 6px;">
+                  <span style="font-size: 12.5px; color: var(--text-secondary);">KB/s</span>
+                </div>
+              </div>
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 8px; gap: 8px; flex-wrap: wrap;">
+                <span id="settingTransferLimitStatus" style="font-size: 11.5px; color: var(--text-muted);">当前：下载不限速 · 上传不限速</span>
+                <button class="btn-primary btn-sm" onclick="saveTransferLimitSetting()">保存限速</button>
+              </div>
+            </div>
+
             <!-- Setting 2: Account Status -->
             <div class="setting-card">
               <div class="setting-card-title">🦆 光鸭网盘账号状态</div>
@@ -5664,6 +5743,8 @@ HTML_PAGE = """<!DOCTYPE html>
     let filePageSize = 20;
     let currentFilePage = 1;
     let maxConcurrentDownloads = 3;
+    let downloadLimitKbps = 0;
+    let uploadLimitKbps = 0;
 
     function getTotalFilePages() {
       if (!filePageSize || filePageSize <= 0) return 1;
@@ -7851,6 +7932,9 @@ HTML_PAGE = """<!DOCTYPE html>
           syncFilePageSizeInputs(d.file_page_size);
           if (currentRawFiles.length > 0) renderFileList();
         }
+        if (d.download_limit_kbps !== undefined || d.upload_limit_kbps !== undefined) {
+          syncTransferLimitInputs(d.download_limit_kbps, d.upload_limit_kbps);
+        }
         if (d.version) {
           const vEl = document.getElementById("aboutCurrentVersion");
           if (vEl) vEl.innerText = "v" + d.version;
@@ -7957,6 +8041,63 @@ HTML_PAGE = """<!DOCTYPE html>
 
     function onSettingFolderPicked(selectedPath) {
       document.getElementById("settingDownloadDirInput").value = selectedPath;
+    }
+
+    function formatTransferLimit(kbps) {
+      kbps = parseInt(kbps, 10) || 0;
+      if (kbps <= 0) return "不限速";
+      if (kbps >= 1024) {
+        const mb = kbps / 1024;
+        return (Number.isInteger(mb) ? mb : mb.toFixed(1)) + " MB/s";
+      }
+      return kbps + " KB/s";
+    }
+
+    function syncTransferLimitInputs(dl, ul) {
+      if (dl !== undefined && dl !== null) {
+        downloadLimitKbps = Math.max(0, parseInt(dl, 10) || 0);
+        const el = document.getElementById("settingDownloadLimitInput");
+        if (el) el.value = downloadLimitKbps;
+      }
+      if (ul !== undefined && ul !== null) {
+        uploadLimitKbps = Math.max(0, parseInt(ul, 10) || 0);
+        const el = document.getElementById("settingUploadLimitInput");
+        if (el) el.value = uploadLimitKbps;
+      }
+      updateTransferLimitStatus();
+    }
+
+    function updateTransferLimitStatus() {
+      const el = document.getElementById("settingTransferLimitStatus");
+      if (el) {
+        el.innerText = `当前：下载 ${formatTransferLimit(downloadLimitKbps)} · 上传 ${formatTransferLimit(uploadLimitKbps)}`;
+      }
+    }
+
+    async function saveTransferLimitSetting() {
+      const dlEl = document.getElementById("settingDownloadLimitInput");
+      const ulEl = document.getElementById("settingUploadLimitInput");
+      let dl = parseInt(dlEl ? dlEl.value : 0, 10);
+      let ul = parseInt(ulEl ? ulEl.value : 0, 10);
+      if (isNaN(dl) || dl < 0) dl = 0;
+      if (isNaN(ul) || ul < 0) ul = 0;
+      if (dl > 1048576) dl = 1048576;
+      if (ul > 1048576) ul = 1048576;
+      try {
+        const res = await fetch("/api/settings", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ download_limit_kbps: dl, upload_limit_kbps: ul })
+        });
+        const d = await res.json();
+        syncTransferLimitInputs(
+          d.download_limit_kbps !== undefined ? d.download_limit_kbps : dl,
+          d.upload_limit_kbps !== undefined ? d.upload_limit_kbps : ul
+        );
+        showToast(`限速已保存：下载 ${formatTransferLimit(dl)} / 上传 ${formatTransferLimit(ul)}`);
+      } catch (e) {
+        alert("保存限速失败: " + e.message);
+      }
     }
 
     async function saveDownloadDirSetting() {
@@ -11367,6 +11508,8 @@ class RequestHandler(BaseHTTPRequestHandler):
                 "max_concurrent_downloads": self.app.max_concurrent_downloads,
                 "max_concurrent_uploads": self.app.max_concurrent_uploads,
                 "file_page_size": self.app.file_page_size,
+                "download_limit_kbps": self.app.download_limit_kbps,
+                "upload_limit_kbps": self.app.upload_limit_kbps,
                 "use_aria2": self.app.downloader.use_aria2,
                 "web_password_enabled": self.app.is_web_password_enabled(),
                 "config_path": getattr(self.app.client, "config_path", ""),
@@ -11735,11 +11878,18 @@ class RequestHandler(BaseHTTPRequestHandler):
                     self.app.set_max_concurrent_downloads(body["max_concurrent_downloads"])
                 if "file_page_size" in body:
                     self.app.set_file_page_size(body["file_page_size"])
+                if "download_limit_kbps" in body or "upload_limit_kbps" in body:
+                    self.app.set_transfer_limits(
+                        body.get("download_limit_kbps"),
+                        body.get("upload_limit_kbps"),
+                    )
                 self._send_json({
                     "success": True,
                     "download_dir": self.app.download_dir,
                     "max_concurrent_downloads": self.app.max_concurrent_downloads,
-                    "file_page_size": self.app.file_page_size
+                    "file_page_size": self.app.file_page_size,
+                    "download_limit_kbps": self.app.download_limit_kbps,
+                    "upload_limit_kbps": self.app.upload_limit_kbps
                 })
                 return
 
@@ -12285,7 +12435,8 @@ class RequestHandler(BaseHTTPRequestHandler):
                         parent_id=parent_id,
                         custom_name=filename,
                         progress_callback=_file_prog,
-                        cancel_event=cancel_ev
+                        cancel_event=cancel_ev,
+                        rate_limiter=self.app.upload_limiter
                     )
 
                     if os.path.exists(temp_path):

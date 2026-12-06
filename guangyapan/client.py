@@ -1096,7 +1096,8 @@ class GuangyapanClient:
         parent_id: str = "",
         custom_name: Optional[str] = None,
         progress_callback=None,
-        cancel_event=None
+        cancel_event=None,
+        rate_limiter=None
     ) -> Dict[str, Any]:
         """
         Upload file to Guangyapan with single-pass hashing and instant cancellation:
@@ -1187,7 +1188,19 @@ class GuangyapanClient:
                         pct = int((consumed_bytes / total_bytes) * 100)
                         progress_callback({"stage": "uploading", "percent": pct, "file": file_name, "uploaded": consumed_bytes, "total": total_bytes})
 
-                if file_size > 50 * 1024 * 1024:
+                limited = rate_limiter is not None and rate_limiter.active
+                if limited and file_size >= 100 * 1024:
+                    # Throttled path: sequential multipart upload, every part
+                    # pays the shared token bucket before it is sent.
+                    self._oss_upload_limited(
+                        bucket,
+                        token_data["objectPath"],
+                        file_path,
+                        rate_limiter,
+                        oss_progress,
+                        cancel_event,
+                    )
+                elif file_size > 50 * 1024 * 1024:
                     try:
                         oss2.resumable_upload(bucket, token_data["objectPath"], file_path, progress_callback=oss_progress, num_threads=2)
                     except InterruptedError:
@@ -1211,6 +1224,59 @@ class GuangyapanClient:
             progress_callback({"stage": "verifying", "percent": 99, "file": file_name})
 
         return self._poll_uploaded_file(task_id, file_size, cancel_event=cancel_event)
+
+    def _oss_upload_limited(self, bucket, object_path: str, file_path: str,
+                            rate_limiter, progress_callback, cancel_event=None) -> None:
+        """Multipart upload that throttles every part through ``rate_limiter``.
+
+        Used only when an upload speed limit is active; the unlimited path keeps
+        using ``oss2.resumable_upload`` (resume + parallel parts).
+        """
+        import oss2
+
+        file_size = os.path.getsize(file_path)
+        if file_size <= 0:
+            with open(file_path, "rb") as f:
+                bucket.put_object(object_path, f, progress_callback=progress_callback)
+            return
+
+        # Keep the number of parts comfortably below OSS' 10000 limit while
+        # avoiding very small parts for big files.
+        part_size = max(1024 * 1024, min(8 * 1024 * 1024, (file_size + 999) // 1000))
+
+        is_cancelled = cancel_event.is_set if cancel_event is not None else None
+        upload_id = None
+        try:
+            init_res = bucket.init_multipart_upload(object_path)
+            upload_id = init_res.upload_id
+            parts = []
+            uploaded = 0
+            part_number = 1
+            with open(file_path, "rb") as f:
+                while True:
+                    if is_cancelled is not None and is_cancelled():
+                        raise InterruptedError("上传任务已取消")
+                    data = f.read(part_size)
+                    if not data:
+                        break
+                    if not rate_limiter.consume(len(data), is_cancelled):
+                        raise InterruptedError("上传任务已取消")
+                    if is_cancelled is not None and is_cancelled():
+                        raise InterruptedError("上传任务已取消")
+                    part_res = bucket.upload_part(object_path, upload_id, part_number, data)
+                    parts.append(oss2.models.PartInfo(part_number, part_res.etag, size=len(data)))
+                    uploaded += len(data)
+                    if progress_callback:
+                        progress_callback(uploaded, file_size)
+                    part_number += 1
+            bucket.complete_multipart_upload(object_path, upload_id, parts)
+            upload_id = None
+        finally:
+            if upload_id:
+                try:
+                    bucket.abort_multipart_upload(object_path, upload_id)
+                except Exception:
+                    pass
 
     def _poll_uploaded_file(self, task_id: str, uploaded_size: int, max_attempts: int = 30, cancel_event=None) -> Dict[str, Any]:
         for _ in range(max_attempts):
