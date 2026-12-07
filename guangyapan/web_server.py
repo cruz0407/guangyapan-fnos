@@ -19,7 +19,7 @@ from .client import GuangyapanClient
 from .downloader import FileDownloader, fix_permissions, format_size, format_speed
 from .ratelimit import TokenBucket
 
-APP_VERSION = "1.2.12"
+APP_VERSION = "1.2.13"
 GITHUB_REPO_URL = "https://github.com/lawzhougc/guangyapan-fnos"
 _VERSION_CACHE = {"last_check": 0, "data": None}
 _VERSION_CACHE_LOCK = threading.Lock()
@@ -639,10 +639,22 @@ class GuangyapanApp:
                     elif stage == "uploading":
                         task["stage"] = "uploading"
                         pct = info.get("percent", 0)
+                        uploaded_now = info.get("uploaded", 0) or 0
                         task["percent"] = max(15, min(95, 15 + int(pct * 0.8)))
-                        task["uploadedBytes"] = info.get("uploaded", 0)
+                        task["uploadedBytes"] = uploaded_now
                         task["totalBytes"] = info.get("total", file_size)
                         task["stageText"] = f"正在上传至阿里云 OSS: {pct}%"
+                        now_ts = time.time()
+                        prev_check = task.get("_speed_check")
+                        if prev_check is None:
+                            task["_speed_check"] = [now_ts, uploaded_now]
+                        else:
+                            dt = now_ts - prev_check[0]
+                            if dt >= 0.8:
+                                spd = max(0.0, (uploaded_now - prev_check[1]) / dt)
+                                task["speedBytes"] = spd
+                                task["speed"] = format_speed(spd)
+                                task["_speed_check"] = [now_ts, uploaded_now]
                     elif stage == "verifying":
                         task["stage"] = "verifying"
                         task["stageText"] = "数据推送完成，云端校验建档中..."
@@ -679,6 +691,8 @@ class GuangyapanApp:
                     task["status"] = "completed"
                     task["percent"] = 100
                     task["uploadedBytes"] = file_size
+                    task["speedBytes"] = 0.0
+                    task["speed"] = "完成"
                     task["finishTime"] = time.time()
                     task["result"] = res
                     if not task.get("isInstant"):
@@ -1589,6 +1603,33 @@ class GuangyapanApp:
             return ("%d MB/s" % mb) if float(mb).is_integer() else ("%.1f MB/s" % mb)
         return "%d KB/s" % kbps
 
+    def get_global_speeds(self):
+        """Return (download_bps, upload_bps) summed over all active tasks."""
+        down = 0.0
+        with self.download_queue_lock:
+            for t in self.downloads.values():
+                if t.get("status") == "downloading":
+                    try:
+                        down += float(t.get("speedBytes") or 0)
+                    except (TypeError, ValueError):
+                        pass
+        up = 0.0
+        with self.upload_lock:
+            for t in self.upload_tasks.values():
+                if t.get("status") in ("running", "pending") and t.get("stage") in ("uploading", "running"):
+                    try:
+                        up += float(t.get("speedBytes") or 0)
+                    except (TypeError, ValueError):
+                        pass
+        with self.folder_upload_lock:
+            for t in self.folder_upload_tasks.values():
+                if t.get("status") == "running":
+                    try:
+                        up += float(t.get("speedBytes") or 0)
+                    except (TypeError, ValueError):
+                        pass
+        return max(0.0, down), max(0.0, up)
+
     def set_transfer_limits(self, download_kbps=None, upload_kbps=None) -> dict:
         if download_kbps is not None:
             self.download_limit_kbps = self._parse_limit_kbps(download_kbps)
@@ -1684,6 +1725,11 @@ class GuangyapanApp:
                         t_item["percent"] = p["percent"]
                     if "speed" in p:
                         t_item["speed"] = p["speed"]
+                    if "speedBytes" in p:
+                        try:
+                            t_item["speedBytes"] = float(p.get("speedBytes") or 0)
+                        except (TypeError, ValueError):
+                            t_item["speedBytes"] = 0.0
                     if "downloaded" in p:
                         t_item["downloaded"] = p["downloaded"]
                     if "total" in p:
@@ -1710,12 +1756,14 @@ class GuangyapanApp:
                     t_item["status"] = "completed"
                     t_item["percent"] = 100
                     t_item["speed"] = "完成"
+                    t_item["speedBytes"] = 0.0
                     t_item["eta"] = "0s"
                     t_item["finishTime"] = time.time()
                     t_item["error"] = None
                 else:
                     t_item["status"] = "failed"
                     t_item["error"] = "下载未正常完成"
+                    t_item["speedBytes"] = 0.0
 
             if ok:
                 fix_permissions(out_path)
@@ -3622,6 +3670,27 @@ HTML_PAGE = """<!DOCTYPE html>
     .switch input:checked + .slider { background: var(--brand); }
     .switch input:checked + .slider:before { transform: translateX(18px); }
     .switch input:disabled + .slider { opacity: .5; cursor: not-allowed; }
+
+    /* Global download/upload speed meter in the top header */
+    .global-speed-meter {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--bg-input);
+      border: 1px solid var(--border-subtle);
+      font-size: 12px;
+      color: var(--text-muted);
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+      flex-shrink: 0;
+    }
+    .global-speed-meter b { font-weight: 700; color: var(--text-main); }
+    .global-speed-meter .gsm-down b { color: var(--brand); }
+    .global-speed-meter .gsm-up b { color: #10b981; }
+    .global-speed-meter .gsm-sep { color: var(--border); }
+    @media (max-width: 1100px) { .global-speed-meter { display: none; } }
   </style>
 </head>
 <body data-theme="light">
@@ -3786,6 +3855,11 @@ HTML_PAGE = """<!DOCTYPE html>
             </defs>
           </svg>
           <span class="fnos-badge">fnOS</span>
+        </div>
+        <div class="global-speed-meter" id="globalSpeedMeter" title="当前所有下载 / 上传任务的合计速度">
+          <span class="gsm-down">↓ <b id="globalDownSpeed">0 KB/s</b></span>
+          <span class="gsm-sep">·</span>
+          <span class="gsm-up">↑ <b id="globalUpSpeed">0 KB/s</b></span>
         </div>
       </div>
 
@@ -11212,6 +11286,21 @@ HTML_PAGE = """<!DOCTYPE html>
       }
     }, 5000);
 
+    async function updateGlobalSpeed() {
+      if (isWebAuthLocked || !hasBootstrappedData || document.hidden) return;
+      try {
+        const res = await fetch("/api/transfers/summary", { cache: "no-store" });
+        if (!res.ok) return;
+        const d = await res.json();
+        const downEl = document.getElementById("globalDownSpeed");
+        const upEl = document.getElementById("globalUpSpeed");
+        if (downEl) downEl.innerText = d.downloadSpeed || "0 KB/s";
+        if (upEl) upEl.innerText = d.uploadSpeed || "0 KB/s";
+      } catch (_e) {
+      }
+    }
+    setInterval(updateGlobalSpeed, 1200);
+
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden && !isWebAuthLocked && hasBootstrappedData) {
         if (currentView === 'transfers') {
@@ -11793,6 +11882,15 @@ class RequestHandler(BaseHTTPRequestHandler):
 
         elif path == "/api/transfers":
             self._send_json(self.app.get_downloads_snapshot())
+
+        elif path == "/api/transfers/summary":
+            down_bps, up_bps = self.app.get_global_speeds()
+            self._send_json({
+                "downloadBytes": int(down_bps),
+                "uploadBytes": int(up_bps),
+                "downloadSpeed": format_speed(down_bps),
+                "uploadSpeed": format_speed(up_bps)
+            })
 
         elif path == "/api/settings":
             self._send_json({

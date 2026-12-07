@@ -71,6 +71,22 @@ def format_size(bytes_val: int) -> str:
     return f"{bytes_val} B"
 
 
+def parse_speed_text_bps(text: str) -> float:
+    """Parse a human readable speed such as ``27.2MiB`` into bytes/second."""
+    if not text:
+        return 0.0
+    m = re.match(r"([0-9.]+)\s*([KMGT]?i?B)", str(text), re.I)
+    if not m:
+        return 0.0
+    try:
+        val = float(m.group(1))
+    except ValueError:
+        return 0.0
+    unit = m.group(2).upper().replace("I", "")
+    mult = {"B": 1, "KB": 1024, "MB": 1024 ** 2, "GB": 1024 ** 3, "TB": 1024 ** 4}.get(unit, 1)
+    return val * mult
+
+
 def clean_aria2_unit(val: str) -> str:
     """Convert aria2 unit like 72MiB to 72 MB"""
     if not val:
@@ -203,6 +219,7 @@ class FileDownloader:
                             "total": tot_str,
                             "percent": pct,
                             "speed": spd,
+                            "speedBytes": parse_speed_text_bps(match.group(4)),
                             "eta": eta
                         })
                     elif progress_callback and "%" in line_str:
@@ -281,6 +298,7 @@ class FileDownloader:
                             "total": format_size(total),
                             "percent": pct,
                             "speed": format_speed(speed_bps),
+                            "speedBytes": speed_bps,
                             "eta": eta_str
                         })
                         last_time = now
