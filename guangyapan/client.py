@@ -885,6 +885,48 @@ class GuangyapanClient:
     def rename_file(self, file_id: str, new_name: str) -> Dict[str, Any]:
         return self._post("/userres/v1/file/rename", {"fileId": file_id, "name": new_name})
 
+    def move_files(self, file_ids, parent_id: str = "") -> Dict[str, Any]:
+        """Move file(s)/folder(s) into another cloud folder (async task)."""
+        ids = [file_ids] if isinstance(file_ids, str) else list(file_ids)
+        ids = [str(fid) for fid in ids if str(fid).strip()]
+        if not ids:
+            return {"code": 400, "msg": "请选择要移动的文件"}
+        body = {"fileIds": ids, "parentId": parent_id or ""}
+
+        res = None
+        try:
+            res = self._post("/userres/v1/file/move_file", body)
+        except Exception:
+            res = None
+        # Older web API prefix used by the official client; used as a fallback
+        # when the short /userres alias does not expose the move route.
+        if not isinstance(res, dict) or res.get("code") not in (0, None):
+            try:
+                alt = self._post("/nd.bizuserres.s/v1/file/move_file", body)
+                if alt.get("code") in (0, None):
+                    res = alt
+            except Exception:
+                if res is None:
+                    raise
+        self._ensure_api_ok(res, "移动文件")
+
+        task_id = (res.get("data") or {}).get("taskId")
+        if task_id:
+            for _ in range(30):
+                time.sleep(0.4)
+                try:
+                    st_res = self._post("/userres/v1/get_task_status", {"taskId": task_id})
+                except Exception:
+                    break
+                st_data = st_res.get("data") or {}
+                status = st_data.get("status")
+                if status == 2:
+                    break
+                if status == 3:
+                    detail = st_data.get("detail") or {}
+                    raise RuntimeError(detail.get("msg") or "移动任务执行失败")
+        return res
+
     # ================= Recycle Bin (Trash) =================
     def get_trash_list(self, page: int = 0, page_size: int = 100, order_by: int = 12, sort_type: int = 1) -> Dict[str, Any]:
         payload = {

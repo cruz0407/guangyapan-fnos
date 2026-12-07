@@ -19,7 +19,7 @@ from .client import GuangyapanClient
 from .downloader import FileDownloader, fix_permissions, format_size, format_speed
 from .ratelimit import TokenBucket
 
-APP_VERSION = "1.2.11"
+APP_VERSION = "1.2.12"
 GITHUB_REPO_URL = "https://github.com/lawzhougc/guangyapan-fnos"
 _VERSION_CACHE = {"last_check": 0, "data": None}
 _VERSION_CACHE_LOCK = threading.Lock()
@@ -3903,6 +3903,9 @@ HTML_PAGE = """<!DOCTYPE html>
                 </svg>
                 <span id="batchDownloadBtnText">批量下载</span>
               </button>
+              <button class="btn-secondary" id="batchMoveBtn" onclick="promptBatchMove()" style="display: none;" title="批量移动所选文件或文件夹">
+                <span>📦 批量移动 (<span id="batchMoveCountText">0</span>)</span>
+              </button>
               <button class="btn-danger" id="batchDeleteBtn" onclick="promptBatchDelete()" style="display: none;" title="批量删除所选文件或文件夹">
                 <span>🗑️ 批量删除 (<span id="batchDeleteCountText">0</span>)</span>
               </button>
@@ -6042,6 +6045,8 @@ HTML_PAGE = """<!DOCTYPE html>
       const batchDlIcon = document.getElementById("batchDownloadBtnIcon");
       const batchDelBtn = document.getElementById("batchDeleteBtn");
       const batchDelCount = document.getElementById("batchDeleteCountText");
+      const batchMoveBtn = document.getElementById("batchMoveBtn");
+      const batchMoveCount = document.getElementById("batchMoveCountText");
 
       if (batchDlBtn && batchDlText) {
         if (selectedCount > 0) {
@@ -6052,6 +6057,15 @@ HTML_PAGE = """<!DOCTYPE html>
           batchDlBtn.className = "btn-secondary";
           batchDlText.innerText = "批量下载";
           if (batchDlIcon) batchDlIcon.style.color = "var(--brand)";
+        }
+      }
+
+      if (batchMoveBtn && batchMoveCount) {
+        if (selectedCount > 0) {
+          batchMoveBtn.style.display = "inline-flex";
+          batchMoveCount.innerText = selectedCount;
+        } else {
+          batchMoveBtn.style.display = "none";
         }
       }
 
@@ -6584,6 +6598,7 @@ HTML_PAGE = """<!DOCTYPE html>
             <div class="actions-cell">
               ${isDir ? `<button class="btn-secondary btn-sm" onclick="openQuickStrmModal('${item.fileId}', '${escapeJsAttr(item.fileName)}', true)" title="将该文件夹递归生成为本地 STRM 影视库">🎬 STRM</button>` : ''}
               ${!isDir && isVideoFile(item.fileName) ? `<button class="btn-secondary btn-sm desktop-only-btn" onclick="openQuickStrmModal('${item.fileId}', '${escapeJsAttr(item.fileName)}', false)" title="生成该视频的 .strm 流媒体文件">🎬 STRM</button>` : ''}
+              <button class="btn-secondary btn-sm" onclick="promptMoveItem('${item.fileId}', '${escapeJsAttr(item.fileName)}')" title="移动到网盘其它目录">📦</button>
               <button class="btn-primary btn-sm" onclick="promptStartDownload('${item.fileId}', '${escapeJsAttr(item.fileName)}', ${isDir ? 2 : 1}, ${item.fileSize || 0})">⬇️<span class="desktop-text"> 下载到NAS</span><span class="mobile-text"> 下载</span></button>
               ${!isDir ? `<button class="btn-secondary btn-sm desktop-only-btn" onclick="copyLink('${item.fileId}')">🔗 直链</button>` : ''}
               <button class="btn-danger btn-sm" onclick="deleteFile('${item.fileId}', '${escapeJsAttr(item.fileName)}')">🗑️</button>
@@ -6808,6 +6823,51 @@ HTML_PAGE = """<!DOCTYPE html>
       } catch (e) {
         alert("删除失败: " + e.message);
       }
+    }
+
+    function promptMoveItem(fileId, fileName) {
+      openMovePicker([fileId], [fileName]);
+    }
+
+    function promptBatchMove() {
+      const ids = Array.from(selectedFileIds);
+      if (!ids.length) return;
+      const names = currentRawFiles
+        .filter(f => selectedFileIds.has(f.fileId))
+        .map(f => f.fileName);
+      openMovePicker(ids, names);
+    }
+
+    function openMovePicker(ids, names) {
+      openCloudFolderPickerModal(async (folderId, folderPath) => {
+        const targetId = folderId || "";
+        if (targetId === (currentParentId || "")) {
+          alert("目标目录就是当前所在目录，无需移动");
+          return;
+        }
+        if (ids.length === 1 && targetId && targetId === ids[0]) {
+          alert("不能把文件夹移动到它自己里面");
+          return;
+        }
+        const label = names.length === 1 ? `「${names[0]}」` : `选中的 ${names.length} 个项目`;
+        if (!confirm(`确定将 ${label} 移动到「${folderPath}」吗？`)) return;
+        try {
+          const res = await fetch("/api/files/move", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ fileIds: ids, targetParentId: targetId })
+          });
+          const d = await res.json();
+          if (!res.ok || d.error) {
+            alert("移动失败: " + (d.error || JSON.stringify(d)));
+            return;
+          }
+          showToast(`📦 已移动 ${ids.length} 个项目到「${folderPath}」`);
+          loadFiles(currentParentId);
+        } catch (e) {
+          alert("移动失败: " + e.message);
+        }
+      }, currentParentId, "当前目录");
     }
 
     async function promptBatchDelete() {
@@ -12520,6 +12580,26 @@ class RequestHandler(BaseHTTPRequestHandler):
                 except Exception as e:
                     self.app.log("ERROR", "system", f"❌ 创建网盘新文件夹异常: {name}", f"错误: {e}")
                     self._send_json({"code": 500, "error": str(e), "msg": str(e)}, 500)
+                return
+
+            elif path == "/api/files/move":
+                body = self._read_json_body()
+                raw_ids = body.get("fileIds")
+                if raw_ids is None and body.get("fileId"):
+                    raw_ids = [body.get("fileId")]
+                file_ids = [str(i) for i in (raw_ids or []) if str(i).strip()]
+                target_parent_id = str(body.get("targetParentId") or "").strip()
+                if not file_ids:
+                    self._send_json({"error": "请选择要移动的文件"}, 400)
+                    return
+                try:
+                    res = self.app.client.move_files(file_ids, target_parent_id)
+                    self.app.log("INFO", "system",
+                                 f"📦 移动网盘文件 {len(file_ids)} 项至目录 ID '{target_parent_id or '根目录'}'")
+                    self._send_json({"success": True, "moved": len(file_ids), **(res or {})})
+                except Exception as e:
+                    self.app.log("ERROR", "system", "❌ 移动网盘文件失败", f"错误: {e}")
+                    self._send_json({"error": str(e)}, 500)
                 return
 
             elif path == "/api/delete-file":
