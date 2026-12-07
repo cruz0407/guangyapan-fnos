@@ -19,7 +19,7 @@ from .client import GuangyapanClient
 from .downloader import FileDownloader, fix_permissions, format_size, format_speed
 from .ratelimit import TokenBucket
 
-APP_VERSION = "1.2.10"
+APP_VERSION = "1.2.11"
 GITHUB_REPO_URL = "https://github.com/lawzhougc/guangyapan-fnos"
 _VERSION_CACHE = {"last_check": 0, "data": None}
 _VERSION_CACHE_LOCK = threading.Lock()
@@ -371,6 +371,7 @@ class GuangyapanApp:
         default_strm_dir = os.path.join(self.download_dir, "STRM影视库").replace("\\", "/")
         default_base_url = f"http://{detect_local_ip()}:8998"
         self.strm_config = {
+            "enabled": bool(saved_strm.get("enabled", True)),
             "base_url": (saved_strm.get("base_url") or default_base_url).rstrip("/"),
             "output_dir": (saved_strm.get("output_dir") or default_strm_dir).replace("\\", "/"),
             "cloud_parent_id": saved_strm.get("cloud_parent_id", ""),
@@ -1138,6 +1139,13 @@ class GuangyapanApp:
 
     # ================= STRM Gateway & Sync Engine Methods =================
     def save_strm_config(self, new_cfg: dict) -> dict:
+        if "enabled" in new_cfg:
+            self.strm_config["enabled"] = bool(new_cfg["enabled"])
+            if not self.strm_config["enabled"]:
+                try:
+                    self.cancel_strm_sync()
+                except Exception:
+                    pass
         if "base_url" in new_cfg and new_cfg["base_url"]:
             self.strm_config["base_url"] = str(new_cfg["base_url"]).strip().rstrip("/")
         if "output_dir" in new_cfg and new_cfg["output_dir"]:
@@ -1199,6 +1207,43 @@ class GuangyapanApp:
             self.strm_url_cache.clear()
             return count
 
+    def clear_generated_strm_files(self) -> dict:
+        """Delete generated .strm files under the configured output directory.
+
+        Only ``*.strm`` files are removed; videos, subtitles and metadata are
+        left untouched so this can be used to rebuild the media library.
+        """
+        out_dir = (self.strm_config.get("output_dir") or "").strip()
+        if not out_dir:
+            return {"ok": False, "error": "尚未配置 STRM 输出目录"}
+        abs_dir = os.path.abspath(out_dir).replace("\\", "/")
+        parts = [p for p in abs_dir.split("/") if p]
+        if len(parts) < 3 or not parts[0].startswith("vol") or not parts[0][3:].isdigit():
+            return {"ok": False, "error": "输出目录不在 NAS 存储卷内，已拒绝批量删除: %s" % abs_dir}
+        if not os.path.isdir(abs_dir):
+            return {"ok": False, "error": "输出目录不存在: %s" % abs_dir}
+        deleted = 0
+        errors = []
+        for root, _dirs, files in os.walk(abs_dir):
+            for fname in files:
+                if not fname.lower().endswith(".strm"):
+                    continue
+                fpath = os.path.join(root, fname)
+                try:
+                    os.remove(fpath)
+                    deleted += 1
+                except Exception as exc:
+                    errors.append("%s: %s" % (fpath, exc))
+        self.strm_status["recentFiles"] = []
+        self.log("INFO", "strm", f"🧹 已清除生成的 STRM 文件: {deleted} 个",
+                 f"目录: {abs_dir}" + (f" | 失败: {len(errors)}" if errors else ""))
+        return {
+            "ok": True,
+            "deleted": deleted,
+            "errors": errors[:20],
+            "output_dir": abs_dir,
+        }
+
     def get_strm_status_payload(self) -> dict:
         now = time.time()
         with self.strm_cache_lock:
@@ -1242,6 +1287,8 @@ class GuangyapanApp:
         download_subtitles: bool = None,
         reason: str = "手动触发"
     ) -> dict:
+        if not self.strm_config.get("enabled", True):
+            return {"started": False, "error": "STRM 影视库与 302 网关已关闭，请先在 STRM 页面打开开关", "status": self.strm_status}
         with self.strm_sync_lock:
             if self.strm_status.get("running"):
                 return {"started": False, "error": "当前已有 STRM 同步任务正在运行中", "status": self.strm_status}
@@ -1471,6 +1518,8 @@ class GuangyapanApp:
         return {"started": True, "taskId": task_id, "status": self.strm_status}
 
     def check_offline_tasks_for_strm(self, task_list: list):
+        if not self.strm_config.get("enabled", True):
+            return
         """Detect newly finished cloud offline tasks and auto-trigger incremental STRM sync."""
         if not isinstance(task_list, list):
             return
@@ -1499,6 +1548,8 @@ class GuangyapanApp:
         """Background daemon checking scheduled STRM sync intervals and unattended offline task completion."""
         while True:
             time.sleep(30)
+            if not self.strm_config.get("enabled", True):
+                continue
             now = time.time()
             try:
                 if self.client.access_token and self.strm_config.get("auto_sync_offline", True):
@@ -3563,6 +3614,14 @@ HTML_PAGE = """<!DOCTYPE html>
       background: var(--brand);
       color: #fff;
     }
+    /* STRM master switch */
+    .switch { position: relative; display: inline-block; width: 42px; height: 24px; flex-shrink: 0; vertical-align: middle; }
+    .switch input { opacity: 0; width: 0; height: 0; }
+    .switch .slider { position: absolute; cursor: pointer; inset: 0; background: #cbd5e1; transition: .2s; border-radius: 24px; }
+    .switch .slider:before { content: ""; position: absolute; height: 18px; width: 18px; left: 3px; bottom: 3px; background: #fff; transition: .2s; border-radius: 50%; box-shadow: 0 1px 3px rgba(0,0,0,.25); }
+    .switch input:checked + .slider { background: var(--brand); }
+    .switch input:checked + .slider:before { transform: translateX(18px); }
+    .switch input:disabled + .slider { opacity: .5; cursor: not-allowed; }
   </style>
 </head>
 <body data-theme="light">
@@ -4056,10 +4115,24 @@ HTML_PAGE = """<!DOCTYPE html>
                 </div>
               </div>
             </div>
-            <div style="display: flex; gap: 10px; align-items: center;">
+            <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+              <div style="display: flex; align-items: center; gap: 8px; padding: 5px 10px; border-radius: 999px; background: var(--bg-input); border: 1px solid var(--border-subtle);">
+                <span style="font-size: 12px; color: var(--text-secondary); font-weight: 600;">启用</span>
+                <label class="switch" title="开启 / 关闭 STRM 影视库与 302 动态串流网关">
+                  <input type="checkbox" id="strmEnabledSwitch" onchange="onStrmEnabledSwitchChange(this)">
+                  <span class="slider"></span>
+                </label>
+                <span id="strmEnabledText" style="font-size: 12px; color: var(--text-muted); font-weight: 600;">已启用</span>
+              </div>
               <button class="btn-danger" id="strmCancelSyncBtn" onclick="cancelStrmSync()" style="display: none;">⏹️ 停止同步</button>
+              <button class="btn-outline" id="strmClearFilesBtn" onclick="clearGeneratedStrmFiles()">🧹 清除已生成 STRM</button>
               <button class="btn-primary" id="strmStartSyncBtn" onclick="triggerFullStrmSync()">⚡ 立即同步 STRM 影视库</button>
             </div>
+          </div>
+
+          <div id="strmDisabledBanner" style="display: none; align-items: center; gap: 8px; padding: 10px 14px; border-radius: var(--radius-sm); background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.35); color: #b45309; font-size: 12.5px; line-height: 1.5;">
+            <span style="font-size: 15px;">⏸</span>
+            <span>STRM 影视库与 302 网关已关闭：不会自动同步，<code>/strm/...</code> 播放地址返回 403。重新打开右上角开关即可恢复（已生成的 .strm 文件不会被自动删除）。</span>
           </div>
 
           <!-- Two-Column Grid: Config (Left) + Status/Logs (Right) -->
@@ -8766,7 +8839,8 @@ HTML_PAGE = """<!DOCTYPE html>
       baseUrl: "",
       detectedIp: "127.0.0.1",
       panelTab: "recent",
-      running: false
+      running: false,
+      enabled: true
     };
 
     let quickStrmTarget = {
@@ -8792,6 +8866,7 @@ HTML_PAGE = """<!DOCTYPE html>
         strmState.detectedIp = data.detected_ip || "127.0.0.1";
         strmState.outputDir = cfg.output_dir || "";
         strmState.baseUrl = cfg.base_url || `http://${strmState.detectedIp}:8998`;
+        strmState.enabled = cfg.enabled !== false;
 
         if (populateInputs) {
           strmState.cloudParentId = cfg.cloud_parent_id || "";
@@ -8808,6 +8883,7 @@ HTML_PAGE = """<!DOCTYPE html>
           document.getElementById("strmUseProxyCb").checked = !!cfg.use_proxy;
         }
         renderStrmStatus(data);
+        applyStrmEnabledState(strmState.enabled);
       } catch (e) {
         console.error("Failed to load STRM view:", e);
       }
@@ -8987,7 +9063,73 @@ HTML_PAGE = """<!DOCTYPE html>
       }
     }
 
+    function applyStrmEnabledState(enabled) {
+      strmState.enabled = !!enabled;
+      const sw = document.getElementById("strmEnabledSwitch");
+      if (sw) sw.checked = !!enabled;
+      const txt = document.getElementById("strmEnabledText");
+      if (txt) txt.innerText = enabled ? "已启用" : "已关闭";
+      const banner = document.getElementById("strmDisabledBanner");
+      if (banner) banner.style.display = enabled ? "none" : "flex";
+      const startBtn = document.getElementById("strmStartSyncBtn");
+      if (startBtn && !strmState.running) {
+        startBtn.disabled = !enabled;
+        startBtn.innerText = enabled ? "⚡ 立即同步 STRM 影视库" : "⏸ STRM 已关闭";
+      }
+      if (!enabled) {
+        const badge = document.getElementById("strmTopStatusBadge");
+        if (badge && !strmState.running) {
+          badge.className = "status-badge status-warning";
+          badge.innerText = "⏸ 已关闭";
+        }
+      }
+    }
+
+    async function onStrmEnabledSwitchChange(el) {
+      const enabled = !!el.checked;
+      el.disabled = true;
+      try {
+        const res = await fetch("/api/strm/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enabled })
+        });
+        const d = await res.json();
+        const actual = (d.config && d.config.enabled !== undefined) ? !!d.config.enabled : enabled;
+        applyStrmEnabledState(actual);
+        showToast(actual ? "已启用 STRM 影视库与 302 网关" : "已关闭 STRM 影视库与 302 网关");
+        loadStrmView(false);
+      } catch (e) {
+        el.checked = !enabled;
+        alert("切换 STRM 开关失败: " + e.message);
+      } finally {
+        el.disabled = false;
+      }
+    }
+
+    async function clearGeneratedStrmFiles() {
+      const outDir = strmState.outputDir || "（未配置）";
+      const ok = confirm("确定要删除 STRM 输出目录下所有已生成的 .strm 文件吗？\\n\\n目录：" + outDir + "\\n\\n只会删除 .strm 文件，不会删除视频、字幕或其它文件；操作不可恢复。");
+      if (!ok) return;
+      try {
+        const res = await fetch("/api/strm/clear-files", { method: "POST" });
+        const d = await res.json();
+        if (!d.ok) {
+          alert(d.error || "清除失败");
+          return;
+        }
+        showToast(`🧹 已清除 ${d.deleted} 个 STRM 文件` + (d.errors && d.errors.length ? `（${d.errors.length} 个失败）` : ""));
+        loadStrmView(false);
+      } catch (e) {
+        alert("清除 STRM 文件失败: " + e.message);
+      }
+    }
+
     async function triggerFullStrmSync() {
+      if (strmState.enabled === false) {
+        alert("STRM 功能已关闭，请先打开右上角开关");
+        return;
+      }
       await saveStrmConfig(false);
       try {
         const res = await fetch("/api/strm/sync", {
@@ -11299,6 +11441,12 @@ class RequestHandler(BaseHTTPRequestHandler):
 
     def _handle_strm_stream(self, path: str, query: dict, is_head: bool = False):
         """Handle STRM playback requests via 302 redirect (default) or HTTP range proxy."""
+        if not self.app.strm_config.get("enabled", True):
+            if is_head:
+                self._send_empty(403, extra_headers=[("Access-Control-Allow-Origin", "*")])
+            else:
+                self._send_json({"error": "STRM 影视库与 302 网关已关闭"}, 403, allow_cors=True)
+            return
         file_id = ""
         if path.startswith("/strm/"):
             parts = path.split("/")
@@ -12009,6 +12157,13 @@ class RequestHandler(BaseHTTPRequestHandler):
                     self.rfile.read(content_length)
                 cleared = self.app.clear_strm_cache()
                 self._send_json({"success": True, "cleared": cleared})
+                return
+
+            elif path == "/api/strm/clear-files":
+                if content_length > 0 and content_length <= 65536:
+                    self.rfile.read(content_length)
+                res = self.app.clear_generated_strm_files()
+                self._send_json(res, 200 if res.get("ok") else 400)
                 return
 
             elif path == "/api/fs/mkdir":
