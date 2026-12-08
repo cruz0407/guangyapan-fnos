@@ -20,7 +20,7 @@ from .client import GuangyapanClient
 from .downloader import FileDownloader, fix_permissions, format_size, format_speed
 from .ratelimit import TokenBucket
 
-APP_VERSION = "1.2.14"
+APP_VERSION = "1.2.16"
 GITHUB_REPO_URL = "https://github.com/lawzhougc/guangyapan-fnos"
 _VERSION_CACHE = {"last_check": 0, "data": None}
 _VERSION_CACHE_LOCK = threading.Lock()
@@ -1653,6 +1653,11 @@ class GuangyapanApp:
             return ("%d 分 %d 秒" % (minutes, secs)) if secs else ("%d 分钟" % minutes)
         hours, minutes = divmod(minutes, 60)
         return ("%d 小时 %d 分" % (hours, minutes)) if minutes else ("%d 小时" % hours)
+
+    @staticmethod
+    def _sanitize_cloud_folder_name(name) -> str:
+        safe = re.sub(r'[\\/:*?"<>|\r\n\t]+', "_", str(name or "")).strip(" .")
+        return safe[:120] or "云添加任务"
 
     def get_transfer_eta(self) -> dict:
         """Estimated time until every queued/active transfer finishes.
@@ -5111,6 +5116,10 @@ HTML_PAGE = """<!DOCTYPE html>
           </div>
 
           <div style="display: flex; align-items: center; gap: 10px; margin-left: auto;">
+            <label id="cloudAddWrapFolderOption" style="display: none; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--bg-input); cursor: pointer; font-size: 12.5px; color: var(--text-main); user-select: none;" title="勾选后将在目标目录下创建与任务同名的文件夹，并把选中的单个文件放进去">
+              <input type="checkbox" id="cloudAddWrapFolderCb" onchange="onCloudAddWrapFolderChange(this.checked)" style="width: 16px; height: 16px; accent-color: var(--brand); cursor: pointer;">
+              <span>📁 同名文件夹</span>
+            </label>
             <button class="btn-secondary" onclick="backToCloudAddStep1()" style="padding: 9px 14px; font-size: 13px;">⬅️ 返回修改</button>
             <button class="btn-primary" id="confirmCloudAddBtn" onclick="confirmSubmitCloudAdd()">立即添加</button>
           </div>
@@ -8537,6 +8546,7 @@ HTML_PAGE = """<!DOCTYPE html>
 
     // ================= CLOUD ADD (MAGNET / TORRENT) & DESTINATION PICKER =================
     let resolvedCloudData = null;
+    let cloudAddWrapFolder = false;
     let cloudAddTargetParentId = "";
     let cloudAddTargetFolderPath = "全部文件";
     let cloudUserQuotaFreeStr = "--";
@@ -8588,6 +8598,7 @@ HTML_PAGE = """<!DOCTYPE html>
 
     function openCloudAddModal() {
       resolvedCloudData = null;
+      cloudAddWrapFolder = false;
       document.getElementById("magnetInput").value = "";
       selectedTorrentFile = null;
       document.getElementById("torrentFileInput").value = "";
@@ -8859,6 +8870,26 @@ HTML_PAGE = """<!DOCTYPE html>
         confirmBtn.disabled = false;
         confirmBtn.innerText = "立即添加";
       }
+
+      updateCloudAddWrapFolderOption();
+    }
+
+    function updateCloudAddWrapFolderOption() {
+      const wrapEl = document.getElementById("cloudAddWrapFolderOption");
+      const cbEl = document.getElementById("cloudAddWrapFolderCb");
+      if (!wrapEl || !cbEl) return;
+      const allCbs = Array.from(document.querySelectorAll(".cloud-file-cb"));
+      const checkedCount = allCbs.filter(cb => cb.checked).length;
+      // Show only when the task will produce a single item: either a
+      // single-file resource (no subfile list) or exactly one checked file.
+      const show = !!resolvedCloudData && (allCbs.length === 0 || checkedCount === 1);
+      if (!show) cloudAddWrapFolder = false;
+      wrapEl.style.display = show ? "inline-flex" : "none";
+      cbEl.checked = !!cloudAddWrapFolder;
+    }
+
+    function onCloudAddWrapFolderChange(checked) {
+      cloudAddWrapFolder = !!checked;
     }
 
     function backToCloudAddStep1() {
@@ -9528,6 +9559,10 @@ HTML_PAGE = """<!DOCTYPE html>
           fileIndexes: selectedIndexes,
           newName: newName || undefined
         };
+        if (cloudAddWrapFolder) {
+          const wrapName = (newName || resolvedCloudData.title || "").trim();
+          if (wrapName) payload.wrapFolderName = wrapName;
+        }
 
         const res = await fetch("/api/cloud-add/magnet", {
           method: "POST",
@@ -9536,7 +9571,11 @@ HTML_PAGE = """<!DOCTYPE html>
         });
         const d = await res.json();
         if (d.data && d.data.taskId) {
-          showToast(`离线任务添加成功！保存至: ${cloudAddTargetFolderPath}`);
+          if (d.wrapFolderName) {
+            showToast(`离线任务添加成功！已放入文件夹「${d.wrapFolderName}」`);
+          } else {
+            showToast(`离线任务添加成功！保存至: ${cloudAddTargetFolderPath}`);
+          }
           closeModal("cloudAddModal");
           switchView("offline");
           loadCloudTasks();
@@ -12655,6 +12694,19 @@ class RequestHandler(BaseHTTPRequestHandler):
                 parent_id = body.get("parentId", "")
                 file_indexes = body.get("fileIndexes")
                 new_name = body.get("newName")
+                wrap_folder_name = ""
+                if body.get("wrapFolderName"):
+                    try:
+                        wrap_folder_name = self.app._sanitize_cloud_folder_name(body.get("wrapFolderName"))
+                        folder_id = self.app.client.get_or_create_folder(wrap_folder_name, parent_id=parent_id)
+                        if folder_id:
+                            parent_id = folder_id
+                            self.app.log("INFO", "cloud", f"📁 云添加已创建/复用同名文件夹: {wrap_folder_name}")
+                        else:
+                            wrap_folder_name = ""
+                    except Exception as fe:
+                        wrap_folder_name = ""
+                        self.app.log("WARN", "cloud", "⚠️ 创建云添加同名文件夹失败，将直接保存到当前目录", f"错误: {fe}")
                 try:
                     res = self.app.client.cloud_add_magnet(
                         magnet,
@@ -12662,6 +12714,8 @@ class RequestHandler(BaseHTTPRequestHandler):
                         file_indexes=file_indexes,
                         new_name=new_name
                     )
+                    if wrap_folder_name and isinstance(res, dict):
+                        res["wrapFolderName"] = wrap_folder_name
                     task_id = (res.get("data") or {}).get("taskId") if isinstance(res, dict) else None
                     if task_id:
                         self.app._recent_offline_submit_ts = time.time()
@@ -12690,6 +12744,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                 parent_id = ""
                 file_indexes = None
                 new_name = None
+                wrap_folder_name = ""
 
                 for p in parts:
                     if b'name="torrent"' in p:
@@ -12717,11 +12772,27 @@ class RequestHandler(BaseHTTPRequestHandler):
                         header_end = p.find(b"\r\n\r\n")
                         if header_end != -1:
                             new_name = p[header_end + 4 : -2].decode("utf-8").strip()
+                    elif b'name="wrapFolderName"' in p:
+                        header_end = p.find(b"\r\n\r\n")
+                        if header_end != -1:
+                            wrap_folder_name = p[header_end + 4 : -2].decode("utf-8").strip()
 
                 if not torrent_bytes:
                     self._send_json({"error": "No torrent file found"}, 400)
                     return
 
+                if wrap_folder_name:
+                    try:
+                        wrap_folder_name = self.app._sanitize_cloud_folder_name(wrap_folder_name)
+                        folder_id = self.app.client.get_or_create_folder(wrap_folder_name, parent_id=parent_id)
+                        if folder_id:
+                            parent_id = folder_id
+                            self.app.log("INFO", "cloud", f"📁 云添加已创建/复用同名文件夹: {wrap_folder_name}")
+                        else:
+                            wrap_folder_name = ""
+                    except Exception as fe:
+                        wrap_folder_name = ""
+                        self.app.log("WARN", "cloud", "⚠️ 创建云添加同名文件夹失败，将直接保存到当前目录", f"错误: {fe}")
                 try:
                     res = self.app.client.cloud_add_torrent(
                         torrent_bytes,
@@ -12730,6 +12801,8 @@ class RequestHandler(BaseHTTPRequestHandler):
                         file_indexes=file_indexes,
                         new_name=new_name
                     )
+                    if wrap_folder_name and isinstance(res, dict):
+                        res["wrapFolderName"] = wrap_folder_name
                     self.app._recent_offline_submit_ts = time.time()
                     self.app.log("SUCCESS", "cloud", f"⚡ 提交种子离线任务成功: {new_name or filename}")
                     self._send_json(res)

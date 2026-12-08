@@ -68,3 +68,9 @@ class TransferEtaTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CloudFolderNameTests(unittest.TestCase):
+    def test_sanitizes_invalid_characters(self):
+        self.assertEqual(GuangyapanApp._sanitize_cloud_folder_name('a/b:c*?"<>|d'), "a_b_c_d")
+        self.assertEqual(GuangyapanApp._sanitize_cloud_folder_name("   "), "云添加任务")
