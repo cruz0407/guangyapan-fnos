@@ -14,7 +14,7 @@ class GlobalSpeedTests(unittest.TestCase):
         }
         app.upload_tasks = {
             "u": {"status": "running", "stage": "uploading", "speedBytes": 2048.0},
-            "h": {"status": "running", "stage": "hashing", "speedBytes": 100.0},
+            "h": {"status": "running", "stage": "hashing", "speedBytes": 0.0},
         }
         app.folder_upload_tasks = {
             "f": {"status": "running", "speedBytes": 512.0},

@@ -6,6 +6,7 @@ import secrets
 import shutil
 import json
 import time
+import math
 import re
 import glob
 import socket
@@ -19,7 +20,7 @@ from .client import GuangyapanClient
 from .downloader import FileDownloader, fix_permissions, format_size, format_speed
 from .ratelimit import TokenBucket
 
-APP_VERSION = "1.2.13"
+APP_VERSION = "1.2.14"
 GITHUB_REPO_URL = "https://github.com/lawzhougc/guangyapan-fnos"
 _VERSION_CACHE = {"last_check": 0, "data": None}
 _VERSION_CACHE_LOCK = threading.Lock()
@@ -305,6 +306,9 @@ class GuangyapanApp:
         # One shared bucket per direction: the limit covers all tasks combined.
         self.download_limiter = TokenBucket(self.download_limit_kbps * 1024)
         self.upload_limiter = TokenBucket(self.upload_limit_kbps * 1024)
+        # Smooth aggregate throughput for the global ETA (EMA, ~4s time constant).
+        self._eta_ema = {"total": 0.0, "ts": time.time(), "primed": False}
+        self._eta_lock = threading.Lock()
         self.downloader = FileDownloader(use_aria2=True, rate_limiter=self.download_limiter)
         # Initialize structured logger in persistent config directory
         cfg_dir = os.path.dirname(os.path.abspath(self.client.config_path))
@@ -900,6 +904,7 @@ class GuangyapanApp:
                                 task["skippedFiles"] += 1
                                 task["finishedFiles"] += 1
                                 task["finishedBytes"] += sz
+                                task["currentFileUploaded"] = 0
                                 if task["totalBytes"] > 0:
                                     task["overallPercent"] = min(100, int((task["finishedBytes"] / task["totalBytes"]) * 100))
                                 task["stageText"] = f"正在传输: {task['finishedFiles']}/{task['totalFiles']} (秒跳同名文件: {fname})"
@@ -918,15 +923,19 @@ class GuangyapanApp:
                                         task["currentFile"] = rel_f
                                         pct = pinfo.get("percent", 0)
                                         task["currentFilePercent"] = pct
+                                        uploaded_now = int(pinfo.get("uploaded", 0) or 0)
+                                        task["currentFileUploaded"] = uploaded_now
+                                        task["currentFileSize"] = int(pinfo.get("total", 0) or 0)
                                         now = time.time()
+                                        total_done = task["finishedBytes"] + uploaded_now
                                         dt = now - last_speed_check[0]
                                         if dt >= 1.0:
-                                            db = task["finishedBytes"] - last_speed_check[1]
+                                            db = total_done - last_speed_check[1]
                                             spd = max(0.0, db / dt)
                                             task["speed"] = format_speed(spd)
                                             task["speedBytes"] = spd
                                             last_speed_check[0] = now
-                                            last_speed_check[1] = task["finishedBytes"]
+                                            last_speed_check[1] = total_done
 
                                 self.client.upload_file(
                                     abs_f,
@@ -952,6 +961,7 @@ class GuangyapanApp:
                                 if success:
                                     task["finishedFiles"] += 1
                                     task["finishedBytes"] += sz
+                                    task["currentFileUploaded"] = 0
                                 else:
                                     task["failedFiles"] += 1
                                     task["errors"].append({"file": rel_f, "error": str(last_err)})
@@ -1616,7 +1626,7 @@ class GuangyapanApp:
         up = 0.0
         with self.upload_lock:
             for t in self.upload_tasks.values():
-                if t.get("status") in ("running", "pending") and t.get("stage") in ("uploading", "running"):
+                if t.get("status") in ("running", "pending"):
                     try:
                         up += float(t.get("speedBytes") or 0)
                     except (TypeError, ValueError):
@@ -1629,6 +1639,102 @@ class GuangyapanApp:
                     except (TypeError, ValueError):
                         pass
         return max(0.0, down), max(0.0, up)
+
+    @staticmethod
+    def _format_eta(seconds) -> str:
+        try:
+            total = int(max(0, float(seconds)))
+        except (TypeError, ValueError):
+            return "--"
+        if total < 60:
+            return "%d 秒" % max(1, total)
+        minutes, secs = divmod(total, 60)
+        if minutes < 60:
+            return ("%d 分 %d 秒" % (minutes, secs)) if secs else ("%d 分钟" % minutes)
+        hours, minutes = divmod(minutes, 60)
+        return ("%d 小时 %d 分" % (hours, minutes)) if minutes else ("%d 小时" % hours)
+
+    def get_transfer_eta(self) -> dict:
+        """Estimated time until every queued/active transfer finishes.
+
+        Remaining bytes are summed over active **and queued** tasks (downloads and
+        uploads).  The throughput used for the estimate is an EMA of the aggregate
+        speed (about 4 s time constant), because instantaneous per-second speed is
+        noisy and a plain "last second" value makes the ETA jump around.
+        """
+        remaining = 0.0
+        with self.download_queue_lock:
+            for t in self.downloads.values():
+                status = t.get("status")
+                if status not in ("downloading", "pending", "getting_url"):
+                    continue
+                size = float(t.get("fileSize") or 0)
+                if size <= 0:
+                    continue
+                if status == "downloading":
+                    try:
+                        pct = float(t.get("percent") or 0)
+                    except (TypeError, ValueError):
+                        pct = 0.0
+                    remaining += max(0.0, size * (1.0 - pct / 100.0))
+                else:
+                    remaining += size
+        with self.upload_lock:
+            for t in self.upload_tasks.values():
+                if t.get("status") not in ("running", "pending"):
+                    continue
+                total = float(t.get("totalBytes") or t.get("fileSize") or 0)
+                if total <= 0:
+                    continue
+                remaining += max(0.0, total - float(t.get("uploadedBytes") or 0))
+        with self.folder_upload_lock:
+            for t in self.folder_upload_tasks.values():
+                if t.get("status") != "running":
+                    continue
+                total = float(t.get("totalBytes") or 0)
+                if total <= 0:
+                    continue
+                done = float(t.get("finishedBytes") or 0) + float(t.get("currentFileUploaded") or 0)
+                remaining += max(0.0, total - done)
+
+        down_bps, up_bps = self.get_global_speeds()
+        instantaneous = down_bps + up_bps
+        now = time.time()
+        with self._eta_lock:
+            state = self._eta_ema
+            dt = max(0.0, now - state["ts"])
+            if dt >= 0.5:
+                alpha = 1.0 - math.exp(-dt / 4.0)
+                if not state["primed"]:
+                    state["total"] = instantaneous
+                    state["primed"] = True
+                else:
+                    state["total"] = state["total"] + alpha * (instantaneous - state["total"])
+                state["ts"] = now
+            smoothed = state["total"]
+        if smoothed < 1:
+            smoothed = 0.0
+
+        eta_seconds = None
+        if remaining > 0 and smoothed > 0:
+            eta_seconds = remaining / smoothed
+
+        if remaining <= 0:
+            eta_text = "当前无进行中的任务"
+        elif eta_seconds is None:
+            eta_text = "剩余 %s · 预计计算中…" % format_size(remaining)
+        elif eta_seconds > 86400 * 7:
+            eta_text = "剩余 %s · 预计时间过长" % format_size(remaining)
+        else:
+            eta_text = "剩余 %s · 预计 %s" % (format_size(remaining), self._format_eta(eta_seconds))
+
+        return {
+            "remainingBytes": int(remaining),
+            "remainingText": format_size(remaining) if remaining > 0 else "",
+            "etaSeconds": int(eta_seconds) if eta_seconds is not None else None,
+            "etaText": eta_text,
+            "smoothedSpeedBytes": int(smoothed),
+        }
 
     def set_transfer_limits(self, download_kbps=None, upload_kbps=None) -> dict:
         if download_kbps is not None:
@@ -1852,6 +1958,7 @@ class GuangyapanApp:
                 "fileName": safe_name,
                 "status": "pending",
                 "percent": 0,
+                "fileSize": int(file_size or 0),
                 "speed": "排队等待中",
                 "downloaded": "--",
                 "total": format_size(int(file_size)) if file_size else "--",
@@ -3674,10 +3781,11 @@ HTML_PAGE = """<!DOCTYPE html>
     /* Global download/upload speed meter in the top header */
     .global-speed-meter {
       display: flex;
-      align-items: center;
-      gap: 8px;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 1px;
       padding: 4px 10px;
-      border-radius: 999px;
+      border-radius: 10px;
       background: var(--bg-input);
       border: 1px solid var(--border-subtle);
       font-size: 12px;
@@ -3686,6 +3794,8 @@ HTML_PAGE = """<!DOCTYPE html>
       font-variant-numeric: tabular-nums;
       flex-shrink: 0;
     }
+    .global-speed-meter .gsm-row { display: flex; align-items: center; gap: 8px; }
+    .global-speed-meter .gsm-eta { font-size: 10.5px; color: var(--text-muted); line-height: 1.2; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
     .global-speed-meter b { font-weight: 700; color: var(--text-main); }
     .global-speed-meter .gsm-down b { color: var(--brand); }
     .global-speed-meter .gsm-up b { color: #10b981; }
@@ -3856,10 +3966,13 @@ HTML_PAGE = """<!DOCTYPE html>
           </svg>
           <span class="fnos-badge">fnOS</span>
         </div>
-        <div class="global-speed-meter" id="globalSpeedMeter" title="当前所有下载 / 上传任务的合计速度">
-          <span class="gsm-down">↓ <b id="globalDownSpeed">0 KB/s</b></span>
-          <span class="gsm-sep">·</span>
-          <span class="gsm-up">↑ <b id="globalUpSpeed">0 KB/s</b></span>
+        <div class="global-speed-meter" id="globalSpeedMeter" title="所有任务合计速度与预计完成时间">
+          <div class="gsm-row">
+            <span class="gsm-down">↓ <b id="globalDownSpeed">0 KB/s</b></span>
+            <span class="gsm-sep">·</span>
+            <span class="gsm-up">↑ <b id="globalUpSpeed">0 KB/s</b></span>
+          </div>
+          <div class="gsm-eta" id="globalEtaText">当前无进行中的任务</div>
         </div>
       </div>
 
@@ -11294,8 +11407,10 @@ HTML_PAGE = """<!DOCTYPE html>
         const d = await res.json();
         const downEl = document.getElementById("globalDownSpeed");
         const upEl = document.getElementById("globalUpSpeed");
+        const etaEl = document.getElementById("globalEtaText");
         if (downEl) downEl.innerText = d.downloadSpeed || "0 KB/s";
         if (upEl) upEl.innerText = d.uploadSpeed || "0 KB/s";
+        if (etaEl) etaEl.innerText = d.etaText || "当前无进行中的任务";
       } catch (_e) {
       }
     }
@@ -11885,11 +12000,13 @@ class RequestHandler(BaseHTTPRequestHandler):
 
         elif path == "/api/transfers/summary":
             down_bps, up_bps = self.app.get_global_speeds()
+            eta = self.app.get_transfer_eta()
             self._send_json({
                 "downloadBytes": int(down_bps),
                 "uploadBytes": int(up_bps),
                 "downloadSpeed": format_speed(down_bps),
-                "uploadSpeed": format_speed(up_bps)
+                "uploadSpeed": format_speed(up_bps),
+                **eta
             })
 
         elif path == "/api/settings":
@@ -12846,6 +12963,21 @@ class RequestHandler(BaseHTTPRequestHandler):
                         with self.app.folder_upload_lock:
                             task["currentFile"] = rel_path or filename
                             task["currentFilePercent"] = pinfo.get("percent", 0)
+                            uploaded_now = int(pinfo.get("uploaded", 0) or 0)
+                            task["currentFileUploaded"] = uploaded_now
+                            task["currentFileSize"] = int(pinfo.get("total", 0) or 0)
+                            now_ts = time.time()
+                            total_done = task["finishedBytes"] + uploaded_now
+                            prev_check = task.get("_last_speed_check")
+                            if prev_check is None:
+                                task["_last_speed_check"] = [now_ts, total_done]
+                            else:
+                                dt = now_ts - prev_check[0]
+                                if dt >= 0.8:
+                                    spd = max(0.0, (total_done - prev_check[1]) / dt)
+                                    task["speedBytes"] = spd
+                                    task["speed"] = format_speed(spd)
+                                    task["_last_speed_check"] = [now_ts, total_done]
 
                     self.app.client.upload_file(
                         temp_path,
@@ -12865,6 +12997,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                     with self.app.folder_upload_lock:
                         task["finishedFiles"] += 1
                         task["finishedBytes"] += file_size
+                        task["currentFileUploaded"] = 0
                         now = time.time()
                         dt = now - task["_last_speed_check"][0]
                         if dt >= 1.0:
