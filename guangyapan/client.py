@@ -1121,6 +1121,15 @@ class GuangyapanClient:
             "deleteFile": bool(delete_file)
         })
 
+    def delete_cloud_tasks(self, task_ids, delete_file: bool = False) -> Dict[str, Any]:
+        ids = [str(t) for t in (task_ids or []) if str(t).strip()]
+        if not ids:
+            return {"code": 0, "data": {}}
+        return self._post("/cloudcollection/v2/delete_task", {
+            "taskIds": ids,
+            "deleteFile": bool(delete_file)
+        })
+
     def retry_cloud_task(self, task_id: str) -> Dict[str, Any]:
         return self._post("/cloudcollection/v2/retry_task", {
             "taskIds": [task_id]

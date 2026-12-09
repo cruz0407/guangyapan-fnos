@@ -20,7 +20,7 @@ from .client import GuangyapanClient
 from .downloader import FileDownloader, fix_permissions, format_size, format_speed
 from .ratelimit import TokenBucket
 
-APP_VERSION = "1.2.17"
+APP_VERSION = "1.2.18"
 GITHUB_REPO_URL = "https://github.com/lawzhougc/guangyapan-fnos"
 _VERSION_CACHE = {"last_check": 0, "data": None}
 _VERSION_CACHE_LOCK = threading.Lock()
@@ -1658,6 +1658,57 @@ class GuangyapanApp:
     def _sanitize_cloud_folder_name(name) -> str:
         safe = re.sub(r'[\\/:*?"<>|\r\n\t]+', "_", str(name or "")).strip(" .")
         return safe[:120] or "云添加任务"
+
+    def clear_cloud_task_records(self) -> dict:
+        """Remove finished/failed cloud-add task records (never deletes files)."""
+        tasks = []
+        page = 0
+        while page < 100:
+            data = self.client.list_cloud_tasks(page=page, page_size=100)
+            chunk = data.get("list") or []
+            tasks.extend(chunk)
+            try:
+                total = int(data.get("total") or 0)
+            except (TypeError, ValueError):
+                total = 0
+            if not chunk or len(chunk) < 100 or (total and len(tasks) >= total):
+                break
+            page += 1
+        finished = [
+            t for t in tasks
+            if t.get("status") == 2 or t.get("fileId") or t.get("status") == 3 or t.get("errCode")
+        ]
+        ids = [str(t.get("taskId")) for t in finished if t.get("taskId")]
+        cleared = 0
+        errors = []
+        for start in range(0, len(ids), 50):
+            batch = ids[start:start + 50]
+            try:
+                res = self.client.delete_cloud_tasks(batch, delete_file=False)
+            except Exception as exc:
+                res = {"code": -1, "msg": str(exc)}
+            if isinstance(res, dict) and res.get("code") in (0, None):
+                cleared += len(batch)
+                continue
+            # Fallback: some backends only accept one task id per request.
+            for tid in batch:
+                try:
+                    one = self.client.delete_cloud_task(tid, delete_file=False)
+                    if isinstance(one, dict) and one.get("code") in (0, None):
+                        cleared += 1
+                    else:
+                        errors.append((one or {}).get("msg") or "删除失败")
+                except Exception as exc:
+                    errors.append(str(exc))
+        if cleared:
+            self.log("INFO", "cloud", f"🧹 清理云添加任务记录: {cleared} 条",
+                     "仅删除任务记录，未删除网盘文件")
+        return {
+            "cleared": cleared,
+            "failed": max(0, len(ids) - cleared),
+            "total": len(tasks),
+            "errors": errors[:5],
+        }
 
     def get_transfer_eta(self) -> dict:
         """Estimated time until every queued/active transfer finishes.
@@ -4269,6 +4320,7 @@ HTML_PAGE = """<!DOCTYPE html>
             </div>
             <div style="display: flex; gap: 10px;">
               <button class="btn-primary btn-sm" onclick="openCloudAddModal()">⚡ 新建云添加</button>
+              <button class="btn-outline btn-sm" onclick="clearOfflineTaskRecords()">🧹 清理记录</button>
               <button class="btn-outline btn-sm" onclick="loadCloudTasks()">🔄 全部刷新</button>
             </div>
           </div>
@@ -8265,6 +8317,32 @@ HTML_PAGE = """<!DOCTYPE html>
         `;
         container.appendChild(div);
       });
+    }
+
+    async function clearOfflineTaskRecords() {
+      const records = allOfflineTasks.filter(t => t.status === 2 || !!t.fileId || t.status === 3 || !!t.errCode);
+      if (!records.length) {
+        showToast("没有可清理的已完成/失败记录");
+        return;
+      }
+      const ok = confirm(`确定清理 ${records.length} 条已完成/失败的云添加任务记录吗？只删除任务记录，不会删除网盘中的文件。`);
+      if (!ok) return;
+      try {
+        const res = await fetch("/api/cloud-add/clear-finished", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({})
+        });
+        const d = await res.json();
+        if (d.error) {
+          alert("清理失败: " + d.error);
+          return;
+        }
+        showToast(`🧹 已清理 ${d.cleared || 0} 条任务记录` + (d.failed ? `（${d.failed} 条失败）` : ""));
+        loadCloudTasks();
+      } catch (e) {
+        alert("清理失败: " + e.message);
+      }
     }
 
     async function pauseOfflineTask(taskId) {
@@ -12872,6 +12950,17 @@ class RequestHandler(BaseHTTPRequestHandler):
                     self._send_json(res)
                 except Exception as e:
                     self.app.log("ERROR", "cloud", f"❌ 提交种子离线任务失败: {new_name or filename}", f"错误: {e}")
+                    self._send_json({"error": str(e)}, 500)
+                return
+
+            elif path == "/api/cloud-add/clear-finished":
+                if content_length > 0 and content_length <= 65536:
+                    self.rfile.read(content_length)
+                try:
+                    res = self.app.clear_cloud_task_records()
+                    self._send_json(res)
+                except Exception as e:
+                    self.app.log("ERROR", "cloud", "❌ 清理云添加任务记录失败", f"错误: {e}")
                     self._send_json({"error": str(e)}, 500)
                 return
 

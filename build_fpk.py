@@ -17,7 +17,7 @@ if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
         pass
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-VERSION = "1.2.17"
+VERSION = "1.2.18"
 
 
 def _write_lf_text(dst_path: str, text: str):
