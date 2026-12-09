@@ -20,7 +20,7 @@ from .client import GuangyapanClient
 from .downloader import FileDownloader, fix_permissions, format_size, format_speed
 from .ratelimit import TokenBucket
 
-APP_VERSION = "1.2.16"
+APP_VERSION = "1.2.17"
 GITHUB_REPO_URL = "https://github.com/lawzhougc/guangyapan-fnos"
 _VERSION_CACHE = {"last_check": 0, "data": None}
 _VERSION_CACHE_LOCK = threading.Lock()
@@ -3082,6 +3082,8 @@ HTML_PAGE = """<!DOCTYPE html>
       color: var(--brand);
     }
 
+    .mobile-text { display: none; }
+
     .actions-cell {
       display: flex;
       align-items: center;
@@ -3671,6 +3673,68 @@ HTML_PAGE = """<!DOCTYPE html>
       .search-box {
         width: 100% !important;
       }
+
+      /* Compact header on phones */
+      .user-name-label, .vip-tag { display: none !important; }
+      .user-profile-capsule { gap: 0; padding: 3px; }
+      #top-header { gap: 8px; }
+      .header-right { gap: 8px; }
+      .brand-full-logo svg { width: 84px; height: 21px; }
+
+      /* Toolbar wraps into rows instead of overflowing */
+      .toolbar-left { justify-content: flex-start; flex-wrap: wrap; }
+      .toolbar-right { justify-content: flex-start; flex-wrap: wrap; }
+      .file-toolbar { gap: 8px; }
+
+      /* File list becomes compact cards (checkbox + name, actions below) */
+      .col-size, .col-time { display: none !important; }
+      #fileTableContainer table,
+      #fileTableContainer thead,
+      #fileTableContainer tbody,
+      #fileTableContainer tr,
+      #fileTableContainer td { display: block; }
+      #fileTableContainer thead { display: none; }
+      #fileTableContainer tbody tr {
+        display: grid;
+        grid-template-columns: 24px minmax(0, 1fr);
+        align-items: center;
+        gap: 2px 6px;
+        padding: 8px 10px;
+        border-bottom: 1px solid var(--border-subtle);
+      }
+      #fileTableContainer tbody td { padding: 3px 0 !important; border: none; }
+      #fileTableContainer tbody td:first-child { grid-column: 1; }
+      #fileTableContainer tbody td:nth-child(2) { grid-column: 2; min-width: 0; }
+      #fileTableContainer tbody td.col-actions {
+        grid-column: 1 / -1;
+        width: auto !important;
+        text-align: left !important;
+        white-space: normal !important;
+        margin-top: 4px;
+      }
+      #fileTableContainer .actions-cell { min-width: 0; justify-content: flex-start; flex-wrap: wrap; gap: 6px; white-space: normal; }
+      #fileTableContainer .actions-cell .btn-sm { padding: 4px 8px; font-size: 11.5px; }
+      #fileTableContainer .file-name-text { font-size: 12.5px; white-space: normal; word-break: break-all; }
+
+      /* Subtabs scroll sideways instead of clipping */
+      .subtabs { flex-wrap: nowrap; overflow-x: auto; gap: 8px; }
+      .subtabs-left { flex-wrap: nowrap; }
+
+      /* STRM page header stacks */
+      .strm-page-header { flex-direction: column; align-items: stretch !important; }
+      .strm-header-actions { justify-content: flex-start; }
+
+      /* Cloud add modal footer stacks */
+      .cloud-add-footer { flex-direction: column; align-items: stretch !important; }
+      .cloud-add-footer .cloud-dest-pill { max-width: 100%; }
+      .cloud-add-actions { width: 100%; margin-left: 0 !important; justify-content: space-between; flex-wrap: wrap; }
+      #cloudAddWrapFolderOption { white-space: nowrap; padding: 5px 8px; font-size: 12px; }
+      .cloud-add-footer .btn-primary, .cloud-add-footer .btn-secondary { padding: 8px 12px; font-size: 12.5px; }
+
+      /* Responsive text / desktop-only helpers */
+      .desktop-text { display: none !important; }
+      .mobile-text { display: inline !important; }
+      .desktop-only-btn { display: none !important; }
     }
 
     /* Log Console Styles */
@@ -4141,9 +4205,9 @@ HTML_PAGE = """<!DOCTYPE html>
                 <tr>
                   <th style="width: 40px;"><input type="checkbox" id="tableSelectAllCb" onchange="toggleSelectAllTableFiles(this.checked)"></th>
                   <th>名称</th>
-                  <th style="width: 130px;">大小</th>
-                  <th style="width: 170px;">修改时间</th>
-                  <th style="width: 260px; text-align: right; padding-right: 20px;">操作</th>
+                  <th style="width: 130px;" class="col-size">大小</th>
+                  <th style="width: 170px;" class="col-time">修改时间</th>
+                  <th style="width: 260px; text-align: right; padding-right: 20px;" class="col-actions">操作</th>
                 </tr>
               </thead>
               <tbody id="fileTableBody">
@@ -4291,7 +4355,7 @@ HTML_PAGE = """<!DOCTYPE html>
       <div class="content-view" id="view-strm">
         <div style="display: flex; flex-direction: column; flex: 1; min-height: 0; overflow-y: auto; padding: 2px 4px 20px 4px; gap: 18px;">
           <!-- Top Banner -->
-          <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 14px; padding: 16px 20px; border-radius: var(--radius-md); background: var(--bg-subtle); border: 1px solid var(--border);">
+          <div class="strm-page-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 14px; padding: 16px 20px; border-radius: var(--radius-md); background: var(--bg-subtle); border: 1px solid var(--border);">
             <div style="display: flex; align-items: center; gap: 14px;">
               <div style="width: 44px; height: 44px; border-radius: 12px; background: var(--vip-gradient); color: #fff; display: flex; align-items: center; justify-content: center; font-size: 22px; flex-shrink: 0; box-shadow: var(--shadow-brand);">
                 🎬
@@ -4310,7 +4374,7 @@ HTML_PAGE = """<!DOCTYPE html>
                 </div>
               </div>
             </div>
-            <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+            <div class="strm-header-actions" style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
               <div style="display: flex; align-items: center; gap: 8px; padding: 5px 10px; border-radius: 999px; background: var(--bg-input); border: 1px solid var(--border-subtle);">
                 <span style="font-size: 12px; color: var(--text-secondary); font-weight: 600;">启用</span>
                 <label class="switch" title="开启 / 关闭 STRM 影视库与 302 动态串流网关">
@@ -5107,7 +5171,7 @@ HTML_PAGE = """<!DOCTYPE html>
         </div>
 
         <!-- Bottom Bar: Destination Picker & Action Button -->
-        <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
+        <div class="cloud-add-footer" style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
           <div class="cloud-dest-pill" id="cloudAddTargetFolderBtn" onclick="openCloudFolderPickerModal()" title="点击更改保存到网盘的具体文件夹位置">
             <span style="color: var(--text-dim); flex-shrink: 0;">添加到:</span>
             <span id="cloudAddTargetFolderDisplay" style="font-weight: 500; color: var(--text); flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">全部文件/来自: 云添加</span>
@@ -5115,7 +5179,7 @@ HTML_PAGE = """<!DOCTYPE html>
             <span style="font-size: 15px; flex-shrink: 0;">📁</span>
           </div>
 
-          <div style="display: flex; align-items: center; gap: 10px; margin-left: auto;">
+          <div class="cloud-add-actions" style="display: flex; align-items: center; gap: 10px; margin-left: auto;">
             <label id="cloudAddWrapFolderOption" style="display: none; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--bg-input); cursor: pointer; font-size: 12.5px; color: var(--text-main); user-select: none;" title="勾选后将在目标目录下创建与任务同名的文件夹，并把选中的单个文件放进去">
               <input type="checkbox" id="cloudAddWrapFolderCb" onchange="onCloudAddWrapFolderChange(this.checked)" style="width: 16px; height: 16px; accent-color: var(--brand); cursor: pointer;">
               <span>📁 同名文件夹</span>
@@ -6788,12 +6852,12 @@ HTML_PAGE = """<!DOCTYPE html>
               <span class="file-name-text" title="${escapeHtml(item.fileName)}">${escapeHtml(item.fileName)}</span>
             </div>
           </td>
-          <td>${isDir ? '--' : formatBytes(item.fileSize)}</td>
-          <td>${formatDate(item.utime || item.ctime)}</td>
-          <td style="text-align: right; width: 300px; white-space: nowrap;">
+          <td class="col-size">${isDir ? '--' : formatBytes(item.fileSize)}</td>
+          <td class="col-time">${formatDate(item.utime || item.ctime)}</td>
+          <td class="col-actions" style="text-align: right; width: 300px; white-space: nowrap;">
             <div class="actions-cell">
-              ${isDir ? `<button class="btn-secondary btn-sm" onclick="openQuickStrmModal('${item.fileId}', '${escapeJsAttr(item.fileName)}', true)" title="将该文件夹递归生成为本地 STRM 影视库">🎬 STRM</button>` : ''}
-              ${!isDir && isVideoFile(item.fileName) ? `<button class="btn-secondary btn-sm desktop-only-btn" onclick="openQuickStrmModal('${item.fileId}', '${escapeJsAttr(item.fileName)}', false)" title="生成该视频的 .strm 流媒体文件">🎬 STRM</button>` : ''}
+              ${isDir ? `<button class="btn-secondary btn-sm" onclick="openQuickStrmModal('${item.fileId}', '${escapeJsAttr(item.fileName)}', true)" title="将该文件夹递归生成为本地 STRM 影视库">🎬<span class="desktop-text"> STRM</span></button>` : ''}
+              ${!isDir && isVideoFile(item.fileName) ? `<button class="btn-secondary btn-sm desktop-only-btn" onclick="openQuickStrmModal('${item.fileId}', '${escapeJsAttr(item.fileName)}', false)" title="生成该视频的 .strm 流媒体文件">🎬<span class="desktop-text"> STRM</span></button>` : ''}
               <button class="btn-secondary btn-sm" onclick="promptMoveItem('${item.fileId}', '${escapeJsAttr(item.fileName)}')" title="移动到网盘其它目录">📦</button>
               <button class="btn-primary btn-sm" onclick="promptStartDownload('${item.fileId}', '${escapeJsAttr(item.fileName)}', ${isDir ? 2 : 1}, ${item.fileSize || 0})">⬇️<span class="desktop-text"> 下载到NAS</span><span class="mobile-text"> 下载</span></button>
               ${!isDir ? `<button class="btn-secondary btn-sm desktop-only-btn" onclick="copyLink('${item.fileId}')">🔗 直链</button>` : ''}
