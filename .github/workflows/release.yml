@@ -1,0 +1,71 @@
+name: Auto Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: '可选：指定发布标签；留空则使用 manifest 中的版本'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: auto-release-main
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js (frontend JS syntax gate)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Resolve version
+        id: version
+        run: |
+          VERSION=$(grep -m1 '^version=' manifest | sed -E 's/^version="([^"]+)".*/\1/')
+          TAG="${{ github.event.inputs.tag_name }}"
+          if [ -z "$TAG" ]; then TAG="v${VERSION}"; fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Resolved version=${VERSION} tag=${TAG}"
+
+      - name: Build FPK packages (x86_64 + arm)
+        run: python3 build_fpk.py --arch all
+
+      - name: Generate checksums
+        run: sha256sum guangyapan-*.fpk > SHA256SUMS.txt
+
+      - name: Extract release notes
+        run: python3 .github/scripts/extract_release_notes.py "${{ steps.version.outputs.version }}" > release-notes.md
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -e
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists, refreshing assets..."
+            gh release upload "$TAG" guangyapan-*.fpk SHA256SUMS.txt --clobber
+            gh release edit "$TAG" --draft=false --latest \
+              --title "光鸭网盘 fnOS v${VERSION}" \
+              --notes-file release-notes.md
+          else
+            echo "Creating release $TAG ..."
+            gh release create "$TAG" guangyapan-*.fpk SHA256SUMS.txt \
+              --target main \
+              --title "光鸭网盘 fnOS v${VERSION}" \
+              --notes-file release-notes.md \
+              --latest
+          fi
