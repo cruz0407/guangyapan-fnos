@@ -1,5 +1,6 @@
 import json
 import os
+import secrets
 import shutil
 import tempfile
 import threading
@@ -12,7 +13,7 @@ from http.server import ThreadingHTTPServer
 from guangyapan.integration import IntegrationError, IntegrationManager, hash_token, verify_token_hash
 from guangyapan.web_server import RequestHandler
 
-TOKEN = "test-integration-token-0123456789"
+TOKEN = "test-" + secrets.token_hex(12)
 TOKEN_HASH = None
 
 
