@@ -19,6 +19,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from .client import GuangyapanClient
 from .downloader import FileDownloader, fix_permissions, format_size, format_speed
 from .ratelimit import TokenBucket
+from .integration import IntegrationManager, IntegrationError
 
 APP_VERSION = "1.2.18"
 GITHUB_REPO_URL = "https://github.com/lawzhougc/guangyapan-fnos"
@@ -425,6 +426,14 @@ class GuangyapanApp:
         self._last_scheduled_sync_ts = time.time()
         self._last_offline_poll_ts = 0.0
         self._recent_offline_submit_ts = 0.0
+
+        # ================= Integration API (default disabled) =================
+        self.integration = IntegrationManager(self, version=APP_VERSION)
+        try:
+            self.integration.start()
+        except Exception:
+            pass
+
         threading.Thread(target=self._strm_background_scheduler, daemon=True).start()
 
     def _cleanup_stale_upload_temps(self):
@@ -11851,6 +11860,52 @@ class RequestHandler(BaseHTTPRequestHandler):
                 return q_tok
         return ""
 
+    def _handle_integration(self, method: str, path: str, query: dict = None):
+        mgr = getattr(self.app, "integration", None)
+        if mgr is None:
+            self._send_json({"error": "联动接口未启用", "code": "disabled"}, 404)
+            return
+        try:
+            mgr.reload_config()
+        except Exception:
+            pass
+        if not getattr(mgr, "enabled", False):
+            self._send_json({"error": "联动接口未启用", "code": "disabled"}, 404)
+            return
+        token = (self.headers.get("X-Integration-Token") or "").strip()
+        if not mgr.verify_token(token):
+            if method == "POST":
+                try:
+                    length = int(self.headers.get("Content-Length", 0) or 0)
+                    if 0 < length <= 65536:
+                        self.rfile.read(length)
+                    elif length > 65536:
+                        self.close_connection = True
+                except Exception:
+                    pass
+            self._send_json({"error": "未授权", "code": "unauthorized"}, 401)
+            return
+        body = {}
+        if method == "POST":
+            try:
+                body = self._read_json_body()
+            except Exception as exc:
+                self._send_json({"error": f"请求格式无效: {exc}", "code": "bad_request"}, 400)
+                return
+        try:
+            status, payload = mgr.dispatch(method, path, query or {}, body)
+        except IntegrationError as exc:
+            self._send_json({"error": exc.message, "code": exc.code}, exc.status)
+            return
+        except Exception:
+            try:
+                self.app.log("ERROR", "integration", "❌ 联动接口内部错误", f"路径: {path}")
+            except Exception:
+                pass
+            self._send_json({"error": "内部错误", "code": "internal"}, 500)
+            return
+        self._send_json(payload, status)
+
     def _require_web_auth(self, path: str, query: dict = None, is_post: bool = False, content_length: int = 0) -> bool:
         if not self.app.is_web_password_enabled():
             return True
@@ -11990,6 +12045,10 @@ class RequestHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         query = urllib.parse.parse_qs(parsed.query)
+
+        if path.startswith("/api/integration/"):
+            self._handle_integration("GET", path, query)
+            return
 
         if path in ("/", "/index.html"):
             self._send_html(HTML_PAGE)
@@ -12415,6 +12474,10 @@ class RequestHandler(BaseHTTPRequestHandler):
             content_length = int(self.headers.get("Content-Length", 0))
         except ValueError:
             content_length = 0
+
+        if path.startswith("/api/integration/"):
+            self._handle_integration("POST", path, query)
+            return
 
         if path == "/api/web-auth/login":
             try:
