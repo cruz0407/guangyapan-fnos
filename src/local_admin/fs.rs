@@ -306,15 +306,19 @@ pub fn browse_path(target_path: &str, include_files: bool) -> Result<Value, (u16
     }))
 }
 
-fn split_extension(file_name: &str) -> (String, String) {
-    // Mirrors Python os.path.splitext: leading-dot names have no extension.
-    match file_name.rfind('.') {
-        Some(index) if index > 0 => (
+pub(super) fn split_extension(file_name: &str) -> (String, String) {
+    // Mirrors Python os.path.splitext: the extension starts at the last dot,
+    // except for leading-dot and all-dot names (`"."`, `".."`, `"..."`,
+    // `".hidden"`), which Python treats as having no extension.
+    if let Some(index) = file_name.rfind('.')
+        && file_name[..index].chars().any(|ch| ch != '.')
+    {
+        return (
             file_name[..index].to_string(),
             file_name[index..].to_string(),
-        ),
-        _ => (file_name.to_string(), String::new()),
+        );
     }
+    (file_name.to_string(), String::new())
 }
 
 /// Response for `GET /api/fs/check-file`.

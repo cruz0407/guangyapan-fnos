@@ -615,3 +615,124 @@ fn sanitize_fs_name_matches_legacy_rules() {
     assert_eq!(sanitize_fs_name("a/b\\c:d"), "a_b_c_d");
     assert_eq!(sanitize_fs_name("正常 文件名.txt"), "正常 文件名.txt");
 }
+
+#[test]
+fn split_extension_matches_python_splitext_for_all_dot_names() {
+    // Expected values captured from Python os.path.splitext.
+    for (name, base, ext) in [
+        ("..", "..", ""),
+        ("...", "...", ""),
+        (".a.b", ".a", ".b"),
+        ("a..b", "a.", ".b"),
+        ("a.", "a", "."),
+        (".a", ".a", ""),
+        ("a.b", "a", ".b"),
+        ("..a", "..a", ""),
+        ("plain", "plain", ""),
+    ] {
+        assert_eq!(
+            fs::split_extension(name),
+            (base.to_string(), ext.to_string()),
+            "split_extension({name:?})"
+        );
+    }
+}
+
+#[tokio::test]
+async fn check_file_exact_dotdot_suggestion_matches_legacy() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().to_string_lossy().replace('\\', "/");
+    let addr = spawn(state(
+        LogStore::new(),
+        &root,
+        FsRoots::synthetic(vec![], vec![]),
+    ))
+    .await;
+    let response = request(
+        addr,
+        "GET",
+        &format!("/api/fs/check-file?targetDir={root}&fileName=.."),
+        &auth_headers(),
+        None,
+    )
+    .await;
+    assert_eq!(response.status, 200);
+    let payload = response.json();
+    assert_eq!(payload["exists"], true);
+    assert_eq!(payload["suggestedName"], ".. (1)");
+
+    // Traversal names are still sanitised under targetDir (approved difference).
+    let escaped = request(
+        addr,
+        "GET",
+        &format!("/api/fs/check-file?targetDir={root}&fileName=..%2Fescape.txt"),
+        &auth_headers(),
+        None,
+    )
+    .await
+    .json();
+    assert_eq!(escaped["suggestedName"], ".._escape.txt");
+    assert_eq!(escaped["path"], format!("{root}/.._escape.txt"));
+}
+
+#[tokio::test]
+async fn json_body_limit_allows_legacy_3mib_and_rejects_oversized_body() {
+    assert_eq!(MAX_BODY_BYTES, 10 * 1024 * 1024);
+    let addr = spawn(state(
+        LogStore::new(),
+        "",
+        FsRoots::synthetic(vec![], vec![]),
+    ))
+    .await;
+
+    // 3 MiB was rejected by axum's default ~2 MiB limit; legacy accepts up to 10 MiB.
+    let body = format!("{{\"message\":\"large-{}\"}}", "x".repeat(3 * 1024 * 1024));
+    let report = request(
+        addr,
+        "POST",
+        "/api/logs/report",
+        &auth_headers(),
+        Some(&body),
+    )
+    .await;
+    assert_eq!(report.status, 200);
+    assert_eq!(report.json(), json!({"ok": true}));
+    assert_eq!(
+        report.headers.get("cache-control").map(String::as_str),
+        Some("no-store")
+    );
+
+    // Over the cap returns a bounded JSON 413 (not axum's plain-text default).
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let small_addr = listener.local_addr().unwrap();
+    let small_state = state(LogStore::new(), "", FsRoots::synthetic(vec![], vec![]));
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, routes_with_body_limit(small_state, 32)).await;
+    });
+    let rejected = request(
+        small_addr,
+        "POST",
+        "/api/logs/report",
+        &auth_headers(),
+        Some("{\"message\":\"this payload is longer than 32 bytes\"}"),
+    )
+    .await;
+    assert_eq!(rejected.status, 413);
+    assert_eq!(
+        rejected.headers.get("cache-control").map(String::as_str),
+        Some("no-store")
+    );
+    assert_eq!(rejected.json(), json!({"error": "JSON 请求体超出限制"}));
+    let mkdir_rejected = request(
+        small_addr,
+        "POST",
+        "/api/fs/mkdir",
+        &auth_headers(),
+        Some("{\"path\":\"a directory path longer than thirty-two bytes\"}"),
+    )
+    .await;
+    assert_eq!(mkdir_rejected.status, 413);
+    assert!(mkdir_rejected.json()["error"].is_string());
+}

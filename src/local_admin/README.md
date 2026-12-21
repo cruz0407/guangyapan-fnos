@@ -76,3 +76,21 @@
 - **旧版对照**：`PYTHONDONTWRITEBYTECODE=1 python src/local_admin/legacy_probe.py` 在回环端口启动封存 `a422a06` `RequestHandler`（`FakeApp` 合成配置，无云登录/无 NAS），对照返回：`/api/logs` 三分类计数 `all=3/download=1/system=2`、`report` 默认值与 `WARNING/download` 大写归一、`since_id`/`limit`、导出头文本、`clear` 后 `total=1,max_id=4`、`check-file` 清洗/冲突 `a_b_c (2).txt`、`mkdir` 成功/空路径 `400 {"error":"Empty path"}`、`browse` 文件列表与 `用户空间 (1000)` 命名，均与 Rust 测试断言一致（旧版探测脚本归一化了时间与磁盘容量字段；报告见提交说明）。
 - **说明**：D3 交付时根项目 `cargo test` 在本机因既有 `gosh-dl` 依赖 `aws-lc-sys` 的 MSVC/NASM 环境无法完成编译，与本模块无关；按仓库 C7/C8 惯例，本模块测试在仅含其所需依赖的临时 crate 中复现（将 `src/local_admin` 复制到临时 crate 并在 `src/lib.rs` 声明 `pub mod local_admin;`）。未修改旧版、CI、其他工作区，未推送。
 - **D6 接线复验**：根项目 `cargo test` 在本机可完整构建；接线后库测试 62 项、二进制测试 58 项全部通过（含本模块 6 项、STRM 17 项、宿主接线 1 项、库暴露 1 项），`cargo fmt --check` 与 `cargo clippy --all-targets -- -D warnings` 通过；未访问真实云/NAS，未改旧版/归档与 CI。
+
+## D11 修复（D9 发现的两个 local_admin 差异）
+
+1. **`check-file` 全点文件名建议名**：`fs::split_extension` 改为严格对照 Python `os.path.splitext`：
+   最后一个点之前若全是点则无扩展名（`.`/`..`/`...`/`.hidden` 均不拆扩展名），
+   `fileName=..` 冲突时生成旧版一致的 `.. (1)`（原为 `. (1).`）。`sanitize_fs_name` 与
+   `../escape.txt -> .._escape.txt`、NUL 拒绝等既有规则保持不变，未复刻旧版越界跟随。
+2. **POST 请求体上限**：`local_admin::routes` 为本地管理路由单独设置
+   `DefaultBodyLimit::max(MAX_BODY_BYTES)`（`MAX_BODY_BYTES = 10 * 1024 * 1024`，对应旧版
+   `_read_json_body` 10 MiB 上限），只影响这 7 个本地接口，其余宿主路由仍用 axum 默认限制。
+   `logs/clear`、`logs/report`、`fs/mkdir` 通过 `Result<Bytes, BytesRejection>` 自行处理超限：
+   返回 `413 {"error":"JSON 请求体超出限制"}` 且带 `Cache-Control: no-store`（不再输出 axum
+   默认纯文本 413），其他缓冲错误仍为 `400`；不会放开到无限。
+3. **验证**：新增 `split_extension`/`check-file ..`/3 MiB 与超限 413 单测（先红后绿）；
+   `cargo test`（库 65、二进制 58）、`cargo fmt --check`、严格 clippy 全部通过；D9
+   `tests/local_web_parity` 中 `test_check_file_exact_dotdot_suggestion_format` 与
+   `test_large_json_body_within_legacy_10mib_limit` 对真实 Rust 二进制转绿（其余 6 个方法仍为
+   已批准差异：HEAD Content-Length、非 dict/字段类型收紧、NUL mkdir 400、STRM 路由 404）；旧版基线仍 14/14 通过。

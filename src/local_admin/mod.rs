@@ -24,7 +24,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::body::{Body, Bytes};
-use axum::extract::{Query, State};
+use axum::extract::rejection::BytesRejection;
+use axum::extract::{DefaultBodyLimit, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -68,6 +69,15 @@ impl LocalAdmin {
 }
 
 pub fn routes(state: Arc<LocalAdmin>) -> Router {
+    routes_with_body_limit(state, MAX_BODY_BYTES)
+}
+
+/// Maximum request body accepted by the local admin routes. Mirrors the legacy
+/// `_read_json_body(max_bytes=10 * 1024 * 1024)` cap and keeps a hard bound on
+/// buffered memory (axum's default ~2 MiB would reject valid legacy payloads).
+pub const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
+
+pub(crate) fn routes_with_body_limit(state: Arc<LocalAdmin>, limit: usize) -> Router {
     Router::<Arc<LocalAdmin>>::new()
         .route("/api/logs", get(logs_get))
         .route("/api/logs/export", get(logs_export))
@@ -76,6 +86,7 @@ pub fn routes(state: Arc<LocalAdmin>) -> Router {
         .route("/api/fs/browse", get(fs_browse))
         .route("/api/fs/check-file", get(fs_check_file))
         .route("/api/fs/mkdir", post(fs_mkdir))
+        .layer(DefaultBodyLimit::max(limit))
         .with_state(state)
 }
 
@@ -97,6 +108,23 @@ fn unauthorized_response() -> Response {
         StatusCode::UNAUTHORIZED,
         json!({"error": "需要验证 Web 访问密码", "web_auth_required": true}),
     )
+}
+
+/// Unwrap the buffered request body or return a bounded JSON error.
+///
+/// The router applies `DefaultBodyLimit::max(MAX_BODY_BYTES)` (legacy 10 MiB
+/// cap); exceeding it becomes `413 {"error":"JSON 请求体超出限制"}` instead of
+/// axum's plain-text default, while other buffering failures stay `400`.
+fn body_bytes(body: Result<Bytes, BytesRejection>) -> Result<Bytes, Response> {
+    body.map_err(|rejection| {
+        let status = rejection.status();
+        let error = if status == StatusCode::PAYLOAD_TOO_LARGE {
+            "JSON 请求体超出限制".to_string()
+        } else {
+            format!("请求格式无效: {}", rejection.body_text())
+        };
+        json_response(status, json!({"error": error}))
+    })
 }
 
 fn status_code(code: u16) -> StatusCode {
@@ -181,10 +209,13 @@ async fn logs_clear(
     State(state): State<Arc<LocalAdmin>>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
-    _body: Bytes,
+    body: Result<Bytes, BytesRejection>,
 ) -> Response {
     if !authorized(&state, &headers, &query) {
         return unauthorized_response();
+    }
+    if let Err(response) = body_bytes(body) {
+        return response;
     }
     state.logs.clear();
     json_response(StatusCode::OK, json!({"success": true}))
@@ -194,11 +225,15 @@ async fn logs_report(
     State(state): State<Arc<LocalAdmin>>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
-    body: Bytes,
+    body: Result<Bytes, BytesRejection>,
 ) -> Response {
     if !authorized(&state, &headers, &query) {
         return unauthorized_response();
     }
+    let body = match body_bytes(body) {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
     let body = match parse_json_object(&body) {
         Ok(body) => body,
         Err(error) => return json_response(StatusCode::BAD_REQUEST, error),
@@ -280,11 +315,15 @@ async fn fs_mkdir(
     State(state): State<Arc<LocalAdmin>>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
-    body: Bytes,
+    body: Result<Bytes, BytesRejection>,
 ) -> Response {
     if !authorized(&state, &headers, &query) {
         return unauthorized_response();
     }
+    let body = match body_bytes(body) {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
     let body = match parse_json_object(&body) {
         Ok(body) => body,
         Err(error) => return json_response(StatusCode::BAD_REQUEST, error),
