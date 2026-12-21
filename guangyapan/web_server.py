@@ -21,7 +21,7 @@ from .downloader import FileDownloader, fix_permissions, format_size, format_spe
 from .ratelimit import TokenBucket
 from .integration import IntegrationManager, IntegrationError
 
-APP_VERSION = "1.2.18"
+APP_VERSION = "1.2.19"
 GITHUB_REPO_URL = "https://github.com/lawzhougc/guangyapan-fnos"
 _VERSION_CACHE = {"last_check": 0, "data": None}
 _VERSION_CACHE_LOCK = threading.Lock()

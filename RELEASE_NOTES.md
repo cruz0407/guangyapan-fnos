@@ -1,3 +1,31 @@
+## 光鸭网盘 fnOS 原生适配版 v1.2.19
+
+本次 `v1.2.19` 新增**通用联动下载接口**，供 JavSP 等外部调度方把磁链交给光鸭离线并下载到 NAS（光鸭只负责下载，不含刮削/媒体库逻辑）：
+
+- 新增 `X-Integration-Token` 独立令牌保护的 `/api/integration/*` 作业接口；**默认关闭**（`integration.enabled: false`），关闭时全部返回 404。
+- 独立令牌只存哈希（`integration.token_hash`，PBKDF2-SHA256）或测试环境变量 `GUANGYAPAN_INTEGRATION_TOKEN`；令牌不进日志、不出现在响应。
+- **目录白名单** `integration.allowed_roots` 必填：拒绝 `..`、符号链接逃逸和半成品隔离目录；每个作业独立落地目录，失败/取消移入 `.guangyapan-incomplete/`，完成清单只包含通过落盘校验（存在/大小/无 `.aria2`/稳定窗）的文件。
+- 作业持久化（`integration_jobs.json`，0600 原子写）：稳定 `job_id`、幂等提交、失败重试/取消、重启后台对账补查。
+- 多文件按选择清单提交与校验，全部文件通过才进入 `local_done`；云完成不等于落盘。
+
+### 配置提示
+
+在持久化 `config.json` 增加 `integration` 段（示例见 `config.example.json`）：
+
+- `enabled: true`
+- `token_hash`: 由 `python -c "from guangyapan.integration import hash_token; print(hash_token('随机长令牌'))"` 生成
+- `allowed_roots`: 例如 `["/vol1/1000/Downloads/guangya"]`（与 JavSP `root_map` 的服务端根目录一致）
+- 其余 `stability_seconds`（默认 15）、`max_attempts`（默认 3）、`reconcile_interval_seconds`（默认 5）按需调整
+
+详见 `docs/integration-api.md`。
+
+### 📦 安装包
+
+- **Intel / AMD x86_64**: `guangyapan-1.2.19-x86_64.fpk`
+- **ARM / ARM64 (斐讯 N1 / RK3588 / RK3568 等)**: `guangyapan-1.2.19-arm.fpk`
+
+---
+
 ## 光鸭网盘 fnOS 原生适配版 v1.2.18
 
 本次 `v1.2.18` 在云添加页面新增**一键清理记录**：

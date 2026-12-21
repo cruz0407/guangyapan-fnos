@@ -133,7 +133,7 @@ class IntegrationJobTests(unittest.TestCase):
 
     def make_manager(self, app=None, **kwargs):
         app = app or FakeApp(self.tmp, **kwargs)
-        mgr = IntegrationManager(app, version="1.2.18")
+        mgr = IntegrationManager(app, version="1.2.19")
         return app, mgr
 
     def create_single(self, app, mgr, **extra):
@@ -359,7 +359,7 @@ class IntegrationJobTests(unittest.TestCase):
         # simulate service restart: jobs persisted, in-memory downloads lost
         app2 = FakeApp(self.tmp)
         app2.client.cloud_tasks = app.client.cloud_tasks
-        mgr2 = IntegrationManager(app2, version="1.2.18")
+        mgr2 = IntegrationManager(app2, version="1.2.19")
         self.assertIn(job_id, mgr2.jobs)
         restored = mgr2.jobs[job_id]
         self.write_file(restored, "ABC-123.mp4", b"0123456789")
@@ -378,7 +378,7 @@ class IntegrationJobTests(unittest.TestCase):
         job2 = mgr2.get_job(job2_id)
         app3 = FakeApp(self.tmp)
         app3.client.cloud_tasks = app2.client.cloud_tasks
-        mgr3 = IntegrationManager(app3, version="1.2.18")
+        mgr3 = IntegrationManager(app3, version="1.2.19")
         restored2 = mgr3.jobs[job2_id]
         self.write_file(restored2, "ABC-123.mp4", b"0123")
         with open(os.path.join(restored2["landing_dir"], "ABC-123.mp4.aria2"), "wb") as handle:
@@ -491,7 +491,7 @@ class IntegrationJobTests(unittest.TestCase):
         status, body = self.request_json("GET", base + "/api/integration/health", token=TOKEN)
         self.assertEqual(status, 200)
         self.assertTrue(body["enabled"])
-        self.assertEqual(body["version"], "1.2.18")
+        self.assertEqual(body["version"], "1.2.19")
 
         status, body = self.request_json("POST", base + "/api/integration/jobs", token=TOKEN, body={
             "magnet": "magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567",
