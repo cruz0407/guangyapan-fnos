@@ -1,7 +1,6 @@
 // Integration HTTP boundary: config reload, token authentication and the
 // public health probe. Job state-machine handlers are intentionally not faked
-// here; authenticated job routes report `not_implemented` until a real store
-// and reconciler are wired in.
+// here; the host wires authenticated GET /jobs/{id} to the local JobStore.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -20,6 +19,11 @@ pub struct RequestInput<'a> {
     pub token: &'a str,
     pub env_token: Option<&'a str>,
     pub app_version: &'a str,
+}
+
+pub enum Route {
+    Respond(StatusCode, Value),
+    GetJob(String),
 }
 
 struct IntegrationConfig {
@@ -121,21 +125,54 @@ fn verify_token(token: &str, config: &IntegrationConfig) -> bool {
     false
 }
 
-fn disabled() -> (StatusCode, Value) {
-    (
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && index + 2 < bytes.len()
+            && let Some(high) = hex_value(bytes[index + 1])
+            && let Some(low) = hex_value(bytes[index + 2])
+        {
+            out.push((high << 4) | low);
+            index += 3;
+            continue;
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn respond(status: StatusCode, body: Value) -> Route {
+    Route::Respond(status, body)
+}
+
+fn disabled() -> Route {
+    respond(
         StatusCode::NOT_FOUND,
         json!({"error": "联动接口未启用", "code": "disabled"}),
     )
 }
 
-fn unauthorized() -> (StatusCode, Value) {
-    (
+fn unauthorized() -> Route {
+    respond(
         StatusCode::UNAUTHORIZED,
         json!({"error": "未授权", "code": "unauthorized"}),
     )
 }
 
-pub fn handle(input: &RequestInput<'_>, data: &Map<String, Value>) -> (StatusCode, Value) {
+pub fn resolve(input: &RequestInput<'_>, data: &Map<String, Value>) -> Route {
     let config = load_config(data, input.env_token);
     if !config.enabled {
         return disabled();
@@ -150,7 +187,7 @@ pub fn handle(input: &RequestInput<'_>, data: &Map<String, Value>) -> (StatusCod
         .unwrap_or(input.path)
         .trim_end_matches('/');
     if method == "GET" && relative == "/health" {
-        return (
+        return respond(
             StatusCode::OK,
             json!({
                 "enabled": config.enabled,
@@ -160,13 +197,20 @@ pub fn handle(input: &RequestInput<'_>, data: &Map<String, Value>) -> (StatusCod
             }),
         );
     }
+    if method == "GET"
+        && let Some(job_segment) = relative.strip_prefix("/jobs/")
+        && !job_segment.is_empty()
+        && !job_segment.contains('/')
+    {
+        return Route::GetJob(percent_decode(job_segment));
+    }
     if relative == "/jobs" || relative.starts_with("/jobs/") {
-        return (
+        return respond(
             StatusCode::NOT_IMPLEMENTED,
             json!({"error": "联动作业状态机尚未接入", "code": "not_implemented"}),
         );
     }
-    (
+    respond(
         StatusCode::NOT_FOUND,
         json!({"error": "接口不存在", "code": "not_found"}),
     )
@@ -199,14 +243,21 @@ mod tests {
         data
     }
 
+    fn respond(route: Route) -> (StatusCode, Value) {
+        match route {
+            Route::Respond(status, body) => (status, body),
+            Route::GetJob(id) => panic!("unexpected job route: {id}"),
+        }
+    }
+
     #[test]
     fn missing_section_and_explicit_disabled_are_always_404_disabled() {
         let mut missing = Map::new();
         missing.insert("download_dir".into(), json!("/d"));
-        let (status, body) = handle(
+        let (status, body) = respond(resolve(
             &request("GET", "/api/integration/health", TEST_TOKEN),
             &missing,
-        );
+        ));
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(body["code"], json!("disabled"));
         assert_eq!(body["error"], json!("联动接口未启用"));
@@ -218,8 +269,10 @@ mod tests {
             .unwrap()
             .insert("enabled".into(), json!(false));
         for token in ["", TEST_TOKEN, "wrong"] {
-            let (status, body) =
-                handle(&request("GET", "/api/integration/health", token), &disabled);
+            let (status, body) = respond(resolve(
+                &request("GET", "/api/integration/health", token),
+                &disabled,
+            ));
             assert_eq!(status, StatusCode::NOT_FOUND);
             assert_eq!(body["code"], json!("disabled"));
         }
@@ -231,17 +284,23 @@ mod tests {
             json!(TEST_HASH),
             json!(["/tmp/downloads/", "/tmp/downloads", "  "]),
         );
-        let (status, body) = handle(&request("GET", "/api/integration/health", ""), &data);
+        let (status, body) = respond(resolve(
+            &request("GET", "/api/integration/health", ""),
+            &data,
+        ));
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         assert_eq!(body["code"], json!("unauthorized"));
-        let (status, body) = handle(&request("GET", "/api/integration/health", "wrong"), &data);
+        let (status, body) = respond(resolve(
+            &request("GET", "/api/integration/health", "wrong"),
+            &data,
+        ));
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         assert_eq!(body["code"], json!("unauthorized"));
 
-        let (status, body) = handle(
+        let (status, body) = respond(resolve(
             &request("GET", "/api/integration/health", TEST_TOKEN),
             &data,
-        );
+        ));
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["enabled"], json!(true));
         assert_eq!(body["version"], json!("1.2.19"));
@@ -254,10 +313,10 @@ mod tests {
     #[test]
     fn malformed_token_hash_never_authorizes() {
         let data = enabled_config(json!("not-a-hash"), json!([]));
-        let (status, body) = handle(
+        let (status, body) = respond(resolve(
             &request("GET", "/api/integration/health", "anything"),
             &data,
-        );
+        ));
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         assert_eq!(body["code"], json!("unauthorized"));
     }
@@ -272,7 +331,7 @@ mod tests {
             env_token: Some(" env-secret "),
             app_version: "1.2.19",
         };
-        let (status, body) = handle(&input, &no_hash);
+        let (status, body) = respond(resolve(&input, &no_hash));
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["allowed_roots_count"], json!(1));
 
@@ -280,7 +339,7 @@ mod tests {
             token: "wrong",
             ..input
         };
-        let (status, _) = handle(&wrong, &no_hash);
+        let (status, _) = respond(resolve(&wrong, &no_hash));
         assert_eq!(status, StatusCode::UNAUTHORIZED);
 
         let hashed = enabled_config(json!(TEST_HASH), json!([]));
@@ -291,33 +350,58 @@ mod tests {
             env_token: Some("env-secret"),
             app_version: "1.2.19",
         };
-        let (status, _) = handle(&env_with_hash, &hashed);
+        let (status, _) = respond(resolve(&env_with_hash, &hashed));
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
     #[test]
-    fn authenticated_unknown_and_job_routes_do_not_fabricate_data() {
+    fn authenticated_get_job_route_is_extracted_and_mutations_stay_closed() {
         let data = enabled_config(json!(TEST_HASH), json!([]));
-        let (status, body) = handle(
-            &request("GET", "/api/integration/jobs/job-1", TEST_TOKEN),
+        match resolve(
+            &request("GET", "/api/integration/jobs/gy%2Done", TEST_TOKEN),
             &data,
-        );
+        ) {
+            Route::GetJob(id) => assert_eq!(id, "gy-one"),
+            Route::Respond(_, body) => panic!("expected job route, got {body}"),
+        }
+        // Unauthorized requests never resolve to a state-mutating or query handler.
+        match resolve(
+            &request("GET", "/api/integration/jobs/gy-one", "wrong"),
+            &data,
+        ) {
+            Route::Respond(status, body) => {
+                assert_eq!(status, StatusCode::UNAUTHORIZED);
+                assert_eq!(body["code"], json!("unauthorized"));
+            }
+            Route::GetJob(_) => panic!("unauthorized job query must not reach the store"),
+        }
+        let (status, body) = respond(resolve(
+            &request("GET", "/api/integration/jobs", TEST_TOKEN),
+            &data,
+        ));
         assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
         assert_eq!(body["code"], json!("not_implemented"));
         assert!(body.get("job").is_none());
         assert!(body.get("jobs").is_none());
 
-        let (status, body) = handle(
+        let (status, body) = respond(resolve(
+            &request("POST", "/api/integration/jobs/gy-one/retry", TEST_TOKEN),
+            &data,
+        ));
+        assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+        assert_eq!(body["code"], json!("not_implemented"));
+
+        let (status, body) = respond(resolve(
             &request("GET", "/api/integration/unknown", TEST_TOKEN),
             &data,
-        );
+        ));
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(body["code"], json!("not_found"));
 
-        let (status, body) = handle(
+        let (status, body) = respond(resolve(
             &request("POST", "/api/integration/health", TEST_TOKEN),
             &data,
-        );
+        ));
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(body["code"], json!("not_found"));
     }

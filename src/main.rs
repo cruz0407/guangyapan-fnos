@@ -1,6 +1,7 @@
 mod auth;
 mod config;
 mod crypto;
+mod integration;
 mod static_assets;
 mod web;
 
@@ -43,7 +44,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let state = Arc::new(web::AppState {
         config: Mutex::new(store),
         auth: Mutex::new(web::AuthRuntime::new()),
+        integration: web::IntegrationRuntime::new(),
     });
+    web::initialize_integration(state.clone()).await;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port(value.as_deref())?)).await?;
     eprintln!(
         "Web listening on {}; config: {}",

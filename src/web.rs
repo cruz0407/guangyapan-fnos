@@ -1,8 +1,10 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::body::{Body, Bytes};
 use axum::extract::{Query, State};
@@ -14,6 +16,7 @@ use serde_json::{Map, Value, json};
 
 use crate::auth;
 use crate::config::ConfigStore;
+use crate::integration::JobStore;
 
 #[path = "integration_http.rs"]
 mod integration_http;
@@ -38,9 +41,130 @@ impl AuthRuntime {
     }
 }
 
+pub struct IntegrationRuntime {
+    store: Mutex<Option<JobStore>>,
+    open_error: Mutex<Option<String>>,
+    initialized: AtomicBool,
+    timer_started: AtomicBool,
+}
+
+impl IntegrationRuntime {
+    pub fn new() -> Self {
+        Self {
+            store: Mutex::new(None),
+            open_error: Mutex::new(None),
+            initialized: AtomicBool::new(false),
+            timer_started: AtomicBool::new(false),
+        }
+    }
+
+    fn set_open_result(&self, result: io::Result<Option<JobStore>>) {
+        let mut store = self
+            .store
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut error = self
+            .open_error
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match result {
+            Ok(value) => {
+                *store = value;
+                *error = None;
+            }
+            Err(err) => {
+                *store = None;
+                *error = Some(sanitize_store_error(&err));
+            }
+        }
+    }
+
+    fn get_job(&self, id: &str) -> io::Result<Option<Value>> {
+        let mut store = self
+            .store
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(store) = store.as_mut() {
+            return store.get_job(id);
+        }
+        let error = self
+            .open_error
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if error.is_some() {
+            return Err(io::Error::other("jobs store unavailable"));
+        }
+        Ok(None)
+    }
+
+    fn reconcile_once(&self) {
+        let mut store = self
+            .store
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(store) = store.as_mut() {
+            let _ = store.reconcile_all();
+        }
+    }
+}
+
+fn sanitize_store_error(_err: &io::Error) -> String {
+    "联动作业存储不可用".to_string()
+}
+
+fn reconcile_interval(integration: &Value) -> f64 {
+    let value = match integration.get("reconcile_interval_seconds") {
+        Some(Value::Number(number)) => number.as_f64(),
+        Some(Value::String(text)) => text.trim().parse::<f64>().ok(),
+        _ => None,
+    }
+    .filter(|value| value.is_finite())
+    .unwrap_or(5.0);
+    value.max(1.0)
+}
+
+pub async fn initialize_integration(state: Arc<AppState>) {
+    if state.integration.initialized.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let (config_path, integration) = {
+        let store = lock_config(&state);
+        (
+            store.path().to_path_buf(),
+            store
+                .data()
+                .get("integration")
+                .cloned()
+                .unwrap_or(Value::Null),
+        )
+    };
+    let interval = reconcile_interval(&integration);
+    let enabled = integration.get("enabled") == Some(&Value::Bool(true));
+    let open_result =
+        match tokio::task::spawn_blocking(move || JobStore::open(&config_path, &integration)).await
+        {
+            Ok(result) => result,
+            Err(err) => Err(io::Error::other(err.to_string())),
+        };
+    let has_store = matches!(open_result, Ok(Some(_)));
+    state.integration.set_open_result(open_result);
+    if enabled && has_store && !state.integration.timer_started.swap(true, Ordering::SeqCst) {
+        let timer_state = state.clone();
+        let _ = thread::Builder::new()
+            .name("integration-reconcile".to_string())
+            .spawn(move || {
+                loop {
+                    thread::sleep(Duration::from_secs_f64(interval));
+                    timer_state.integration.reconcile_once();
+                }
+            });
+    }
+}
+
 pub struct AppState {
     pub config: Mutex<ConfigStore>,
     pub auth: Mutex<AuthRuntime>,
+    pub integration: IntegrationRuntime,
 }
 
 pub fn routes(state: Arc<AppState>) -> Router {
@@ -196,8 +320,8 @@ fn revoke_token(state: &AppState, token: &str) {
     }
 }
 
-fn integration_response(
-    state: &AppState,
+async fn integration_response(
+    state: Arc<AppState>,
     method: &str,
     uri: &axum::http::Uri,
     headers: &HeaderMap,
@@ -207,17 +331,38 @@ fn integration_response(
         .get("x-integration-token")
         .and_then(|value| value.to_str().ok())
         .unwrap_or("");
-    let store = lock_config(state);
-    let input = integration_http::RequestInput {
-        method,
-        path: uri.path(),
-        token,
-        env_token: env_token.as_deref(),
-        app_version: APP_VERSION,
+    let route = {
+        let store = lock_config(&state);
+        let input = integration_http::RequestInput {
+            method,
+            path: uri.path(),
+            token,
+            env_token: env_token.as_deref(),
+            app_version: APP_VERSION,
+        };
+        integration_http::resolve(&input, store.data())
     };
-    let (status, payload) = integration_http::handle(&input, store.data());
-    drop(store);
-    json_response(status, payload, None)
+    match route {
+        integration_http::Route::Respond(status, payload) => json_response(status, payload, None),
+        integration_http::Route::GetJob(job_id) => {
+            let task_state = state.clone();
+            let result =
+                tokio::task::spawn_blocking(move || task_state.integration.get_job(&job_id)).await;
+            match result {
+                Ok(Ok(Some(job))) => json_response(StatusCode::OK, json!({"job": job}), None),
+                Ok(Ok(None)) => json_response(
+                    StatusCode::NOT_FOUND,
+                    json!({"error": "作业不存在", "code": "not_found"}),
+                    None,
+                ),
+                Ok(Err(_)) | Err(_) => json_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    json!({"error": "联动作业存储不可用", "code": "internal"}),
+                    None,
+                ),
+            }
+        }
+    }
 }
 
 async fn integration_get(
@@ -226,7 +371,7 @@ async fn integration_get(
     headers: HeaderMap,
 ) -> Response {
     let env_token = std::env::var("GUANGYAPAN_INTEGRATION_TOKEN").ok();
-    integration_response(&state, "GET", &uri, &headers, env_token)
+    integration_response(state, "GET", &uri, &headers, env_token).await
 }
 
 async fn integration_post(
@@ -236,7 +381,7 @@ async fn integration_post(
     _body: Bytes,
 ) -> Response {
     let env_token = std::env::var("GUANGYAPAN_INTEGRATION_TOKEN").ok();
-    integration_response(&state, "POST", &uri, &headers, env_token)
+    integration_response(state, "POST", &uri, &headers, env_token).await
 }
 
 async fn index() -> Response {
