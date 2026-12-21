@@ -1,0 +1,29 @@
+test_AUDIT_EXT_02_list (test_external.ExternalCommandAuditTest.test_AUDIT_EXT_02_list) ... ok
+test_AUDIT_EXT_03_tasks (test_external.ExternalCommandAuditTest.test_AUDIT_EXT_03_tasks) ... ok
+test_AUDIT_EXT_04_magnet (test_external.ExternalCommandAuditTest.test_AUDIT_EXT_04_magnet) ... ok
+test_AUDIT_EXT_05_torrent (test_external.ExternalCommandAuditTest.test_AUDIT_EXT_05_torrent) ... ok
+test_AUDIT_EXT_06_download_success_and_missing_url (test_external.ExternalCommandAuditTest.test_AUDIT_EXT_06_download_success_and_missing_url) ... ok
+test_AUDIT_EXT_07B_upload_instant_156 (test_external.ExternalCommandAuditTest.test_AUDIT_EXT_07B_upload_instant_156) ... ok
+test_AUDIT_EXT_07_upload_flash_missing_and_non_flash (test_external.ExternalCommandAuditTest.test_AUDIT_EXT_07_upload_flash_missing_and_non_flash) ... ok
+test_AUDIT_EXT_08_mkdir (test_external.ExternalCommandAuditTest.test_AUDIT_EXT_08_mkdir) ... ok
+test_AUDIT_ARG_01_unknown_subcommand (test_public.PublicEntryAuditTest.test_AUDIT_ARG_01_unknown_subcommand) ... ok
+test_AUDIT_ARG_02_missing_required_arguments (test_public.PublicEntryAuditTest.test_AUDIT_ARG_02_missing_required_arguments) ... ok
+test_AUDIT_ARG_03_invalid_port_type (test_public.PublicEntryAuditTest.test_AUDIT_ARG_03_invalid_port_type) ... ok
+test_AUDIT_ARG_04_unknown_option (test_public.PublicEntryAuditTest.test_AUDIT_ARG_04_unknown_option) ... ok
+test_AUDIT_CFG_01_explicit_config_wins_over_env (test_public.PublicEntryAuditTest.test_AUDIT_CFG_01_explicit_config_wins_over_env) ... ok
+test_AUDIT_CFG_02_default_config_uses_config_path_env (test_public.PublicEntryAuditTest.test_AUDIT_CFG_02_default_config_uses_config_path_env) ... ok
+test_AUDIT_CFG_03_config_sentinel_uses_env_and_trim_pkgvar (test_public.PublicEntryAuditTest.test_AUDIT_CFG_03_config_sentinel_uses_env_and_trim_pkgvar) ... ok
+test_AUDIT_CFG_04_list_creates_config_before_cloud_failure (test_public.PublicEntryAuditTest.test_AUDIT_CFG_04_list_creates_config_before_cloud_failure) ... ok
+test_AUDIT_HELP_01_top_level (test_public.PublicEntryAuditTest.test_AUDIT_HELP_01_top_level) ... ok
+test_AUDIT_HELP_02_all_subcommands (test_public.PublicEntryAuditTest.test_AUDIT_HELP_02_all_subcommands) ... ok
+test_AUDIT_SRV_01_explicit_port_config_lifecycle (test_public.PublicEntryAuditTest.test_AUDIT_SRV_01_explicit_port_config_lifecycle) ... ok
+test_AUDIT_SRV_02_no_subcommand_default_port_8998 (test_public.PublicEntryAuditTest.test_AUDIT_SRV_02_no_subcommand_default_port_8998) ... ok
+test_AUDIT_SRV_03_port_env_behavior_is_target_specific (test_public.PublicEntryAuditTest.test_AUDIT_SRV_03_port_env_behavior_is_target_specific) ... ok
+test_AUDIT_SEC_01_no_ca_refuses_safely (test_security.SecurityAuditTest.test_AUDIT_SEC_01_no_ca_refuses_safely) ... ok
+test_AUDIT_SEC_02_wrong_ca_denied_matching_ca_works (test_security.SecurityAuditTest.test_AUDIT_SEC_02_wrong_ca_denied_matching_ca_works) ... ok
+
+----------------------------------------------------------------------
+Ran 23 tests in 42.116s
+
+OK
+

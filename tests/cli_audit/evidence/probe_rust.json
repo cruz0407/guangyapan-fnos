@@ -1,0 +1,90 @@
+{
+  "target": "rust",
+  "probes": {
+    "ERR-DEBUG-01": {
+      "result": {
+        "returncode": 1,
+        "stdout": "",
+        "stderr": "Error: Isolation\n"
+      },
+      "guard_requests": [],
+      "config_created": true
+    },
+    "SEC-SECRET-01": {
+      "result": {
+        "returncode": 1,
+        "stdout": "",
+        "stderr": "Error: Api(\"[redacted]\")\n"
+      },
+      "secret_leaked_in_output": false
+    },
+    "NUM-FLOAT-01": {
+      "tasks": {
+        "returncode": 0,
+        "stdout": "\n📋 离线任务总数: 1\n任务ID                   | 进度     | 状态     | 任务名称\n---------------------------------------------------------------------------\nct-float               | 100.0% | 进行中    | FloatDone.mp4\n",
+        "stderr": ""
+      },
+      "list": {
+        "returncode": 0,
+        "stdout": "\n📂 文件总数: 1\nID                     | 类型   | 大小         | 文件名\n---------------------------------------------------------------------------\nd-float                | 文件   | 0.0MB      | FloatDir\n",
+        "stderr": ""
+      },
+      "tasks_reports_completed": false,
+      "list_reports_directory": false
+    },
+    "DL-EXISTING-01": {
+      "existing_result": {
+        "returncode": 0,
+        "stdout": "⬇️ 开始下载: <TMP>\\work\\existing.bin\n✅ 下载完成: <TMP>\\work\\existing.bin\n",
+        "stderr": ""
+      },
+      "existing_after": "NEW-BYTES",
+      "default_result": {
+        "returncode": 0,
+        "stdout": "⬇️ 开始下载: .\\download_f1\n✅ 下载完成: .\\download_f1\n",
+        "stderr": ""
+      },
+      "default_file_exists": true
+    },
+    "DL-HTTP404-01": {
+      "result": {
+        "returncode": 1,
+        "stdout": "⬇️ 开始下载: <TMP>\\work\\dl\\download_f1\n",
+        "stderr": "Error: \"HTTP 404\"\n"
+      },
+      "output_dir_entries": [],
+      "download_requests": 1
+    },
+    "TORRENT-DIR-01": {
+      "result": {
+        "returncode": 1,
+        "stdout": "",
+        "stderr": "Error: Os { code: 5, kind: PermissionDenied, message: \"拒绝访问。\" }\n"
+      },
+      "cloud_requests": 0
+    },
+    "PORT-RANGE-01": {
+      "result": {
+        "returncode": 2,
+        "stdout": "",
+        "stderr": "error: invalid int value '65536' for '--port <PORT>': 65536 is not in 0..=65535\n\nFor more information, try '--help'.\n"
+      }
+    },
+    "PORT-ENV-01": {
+      "result": {
+        "returncode": 1,
+        "stdout": "",
+        "stderr": "Error: ParseIntError { kind: InvalidDigit }\n"
+      },
+      "port": 52055
+    },
+    "UPLOAD-TOKEN-ERR-01": {
+      "result": {
+        "returncode": 1,
+        "stdout": "⬆️ 开始上传: <TMP>\\work\\f.bin\n[1/3] 哈希计算完成 (GCID/CID)\n",
+        "stderr": "Error: \"Failed to get upload token: code 401: token denied\"\n"
+      },
+      "cloud_requests": 1
+    }
+  }
+}

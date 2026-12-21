@@ -1,0 +1,91 @@
+{
+  "target": "legacy",
+  "probes": {
+    "ERR-DEBUG-01": {
+      "result": {
+        "returncode": 1,
+        "stdout": "",
+        "stderr": "Traceback (most recent call last):\n  File \"<PYTHON>\\Lib\\urllib\\request.py\", line 1344, in do_open\n    h.request(req.get_method(), req.selector, req.data, headers,\n  File \"<PYTHON>\\Lib\\http\\client.py\", line 1338, in request\n    self._send_request(method, url, body, headers, encode_chunked)\n  File \"<PYTHON>\\Lib\\http\\client.py\", line 1384, in _send_request\n    self.endheaders(body, encode_chunked=encode_chunked)\n  File \"<PYTHON>\\Lib\\http\\client.py\", line 1333, in endheaders\n    self._send_output(message_body, encode_chunked=encode_chunked)\n  File \"<PYTHON>\\Lib\\http\\client.py\", line 1093, in _send_output\n    self.send(msg)\n  File \"<PYTHON>\\Lib\\http\\client.py\", line 1037, in send\n    self.connect()\n  File \"<PYTHON>\\Lib\\http\\client.py\", line 1472, in connect\n    super().connect()\n  File \"<PYTHON>\\Lib\\http\\client.py\", line 1013, in connect\n    self._tunnel()\n  File \"<PYTHON>\\Lib\\http\\client.py\", line 981, in _tunnel\n    raise OSError(f\"Tunnel connection failed: {code} {message.strip()}\")\nOSError: Tunnel connection failed: 502 Bad Gateway\n\nDuring handling of the above exception, another exception occurred:\n\nTraceback (most recent call last):\n  File \"<TMP>\\guangyapan\\client.py\", line 349, in _post\n    with urllib.request.urlopen(req, timeout=30) as resp:\n         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<PYTHON>\\Lib\\urllib\\request.py\", line 215, in urlopen\n    return opener.open(url, data, timeout)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<HOME>\\AppData\\Loca"
+      },
+      "guard_requests": [
+        {
+          "kind": "CONNECT",
+          "host": "api.guangyapan.com:443",
+          "path": "api.guangyapan.com:443"
+        }
+      ],
+      "config_created": true
+    },
+    "SEC-SECRET-01": {
+      "result": {
+        "returncode": 1,
+        "stdout": "",
+        "stderr": "Traceback (most recent call last):\n  File \"<TMP>\\cli.py\", line 155, in <module>\n    main()\n  File \"<TMP>\\cli.py\", line 68, in main\n    res = client.list_files(parent_id=args.parent_id)\n          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<TMP>\\guangyapan\\client.py\", line 755, in list_files\n    self._ensure_api_ok(res, \"读取网盘目录\")\n  File \"<TMP>\\guangyapan\\client.py\", line 386, in _ensure_api_ok\n    raise RuntimeError(f\"{action_desc}失败: {msg} (code={code})\")\nRuntimeError: 读取网盘目录失败: upstream echoed <TEST-ACCESS-TOKEN> and <TEST-REFRESH-TOKEN> (code=1)\n"
+      },
+      "secret_leaked_in_output": true
+    },
+    "NUM-FLOAT-01": {
+      "tasks": {
+        "returncode": 0,
+        "stdout": "\n📋 离线任务总数: 1\n任务ID                   | 进度     | 状态     | 任务名称\n---------------------------------------------------------------------------\nct-float               | 100.0% | 已完成    | FloatDone.mp4\n",
+        "stderr": ""
+      },
+      "list": {
+        "returncode": 0,
+        "stdout": "\n📂 文件总数: 1\nID                     | 类型   | 大小         | 文件名\n---------------------------------------------------------------------------\nd-float                | 目录   | --         | FloatDir\n",
+        "stderr": ""
+      },
+      "tasks_reports_completed": true,
+      "list_reports_directory": true
+    },
+    "DL-EXISTING-01": {
+      "existing_result": {
+        "returncode": 0,
+        "stdout": "⬇️ 开始下载: <TMP>\\work\\existing.bin\n进度: {'downloaded': '9 B', 'total': '9 B', 'percent': 100, 'speed': '0 KB/s', 'speedBytes': 0, 'eta': '--'}\n✅ 下载完成: <TMP>\\work\\existing.bin\n",
+        "stderr": ""
+      },
+      "existing_after": "NEW-BYTES",
+      "default_result": {
+        "returncode": 0,
+        "stdout": "⬇️ 开始下载: ./download_f1\n进度: {'downloaded': '9 B', 'total': '9 B', 'percent': 100, 'speed': '8.8 KB/s', 'speedBytes': 8998.506793802146, 'eta': '--'}\n✅ 下载完成: ./download_f1\n",
+        "stderr": ""
+      },
+      "default_file_exists": true
+    },
+    "DL-HTTP404-01": {
+      "result": {
+        "returncode": 1,
+        "stdout": "⬇️ 开始下载: <TMP>\\work\\dl\\download_f1\n",
+        "stderr": "Traceback (most recent call last):\n  File \"<TMP>\\cli.py\", line 155, in <module>\n    main()\n  File \"<TMP>\\cli.py\", line 94, in main\n    ok = downloader.download(signed_url, out, lambda p: print(\"进度:\", p))\n         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<TMP>\\guangyapan\\downloader.py\", line 150, in download\n    ok = self._download_python(url, output_path, progress_callback, task_id)\n         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<TMP>\\guangyapan\\downloader.py\", line 259, in _download_python\n    with urllib.request.urlopen(req, timeout=30) as resp, open(tmp_path, \"wb\") as f:\n         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<PYTHON>\\Lib\\urllib\\request.py\", line 215, in urlopen\n    return opener.open(url, data, timeout)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<PYTHON>\\Lib\\urllib\\request.py\", line 521, in open\n    response = meth(req, response)\n               ^^^^^^^^^^^^^^^^^^^\n  File \"<PYTHON>\\Lib\\urllib\\request.py\", line 630, in http_response\n    response = self.parent.error(\n               ^^^^^^^^^^^^^^^^^^\n  File \"<PYTHON>\\Lib\\urllib\\request.py\", line 559, in error\n    return self._call_chain(*args)\n           ^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<PYTHON>\\Lib\\urllib\\request.py\", line 492, in _call_chain\n    result = func(*args)\n             ^^^^^^^^^^^\n  File \"<PYTHON>\\Lib\\urllib\\request.py\", line 639, in http_error_default\n    raise HTTPError(req.full_url, code, msg, hdrs, fp)\nurllib.error.HTTPError: HTTP E"
+      },
+      "output_dir_entries": [],
+      "download_requests": 1
+    },
+    "TORRENT-DIR-01": {
+      "result": {
+        "returncode": 1,
+        "stdout": "",
+        "stderr": "Traceback (most recent call last):\n  File \"<TMP>\\cli.py\", line 155, in <module>\n    main()\n  File \"<TMP>\\cli.py\", line 108, in main\n    with open(args.torrent_path, \"rb\") as f:\n         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nPermissionError: [Errno 13] Permission denied: '<HOME>\\\\AppData\\\\Local\\\\Temp\\\\<TMP>ayzvrvhf\\\\work\\\\adir'\n"
+      },
+      "cloud_requests": 0
+    },
+    "PORT-RANGE-01": {
+      "result": {
+        "returncode": 1,
+        "stdout": "[2026-12-22 02:29:10] [INFO   ] [system  ] 🚀 光鸭网盘客户端核心引擎初始化 (版本: 1.2.19)\n[2026-12-22 02:29:10] [INFO   ] [system  ] ⚙️ 配置文件持久化保护生效: <HOME>/AppData/Local/Temp/<TMP>pts2gzue/config.json\n",
+        "stderr": "Traceback (most recent call last):\n  File \"<TMP>\\cli.py\", line 155, in <module>\n    main()\n  File \"<TMP>\\cli.py\", line 59, in main\n    run_server(port=port, config_path=config)\n  File \"<TMP>\\guangyapan\\web_server.py\", line 13487, in run_server\n    server = GracefulThreadingHTTPServer((\"0.0.0.0\", port), RequestHandler)\n             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<PYTHON>\\Lib\\socketserver.py\", line 457, in __init__\n    self.server_bind()\n  File \"<PYTHON>\\Lib\\http\\server.py\", line 136, in server_bind\n    socketserver.TCPServer.server_bind(self)\n  File \"<PYTHON>\\Lib\\socketserver.py\", line 478, in server_bind\n    self.socket.bind(self.server_address)\nOverflowError: bind(): port must be 0-65535.\n"
+      }
+    },
+    "PORT-ENV-01": {
+      "skipped": "legacy no-subcommand server would listen on 8998"
+    },
+    "UPLOAD-TOKEN-ERR-01": {
+      "result": {
+        "returncode": 1,
+        "stdout": "⬆️ 开始上传: <TMP>\\work\\f.bin\n[1/3] 哈希计算完成 (GCID/CID)\n",
+        "stderr": "Traceback (most recent call last):\n  File \"<TMP>\\cli.py\", line 155, in <module>\n    main()\n  File \"<TMP>\\cli.py\", line 141, in main\n    res = client.upload_file(args.file_path, parent_id=args.dir, custom_name=args.name, progress_callback=p_cb)\n          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<TMP>\\guangyapan\\client.py\", line 1204, in upload_file\n    raise RuntimeError(f\"Failed to get upload token: {token_res}\")\nRuntimeError: Failed to get upload token: {'code': 401, 'msg': 'token denied'}\n"
+      },
+      "cloud_requests": 1
+    }
+  }
+}

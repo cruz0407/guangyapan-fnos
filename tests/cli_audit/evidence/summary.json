@@ -1,0 +1,38 @@
+{
+  "shas": {
+    "head": "a193ddcd197e61965213ff1a29b5c2e278c7eab9",
+    "origin_main": "a193ddcd197e61965213ff1a29b5c2e278c7eab9",
+    "legacy_baseline": "a422a06a8f88b00b39f58ba5dd1643ad2b129e35",
+    "c14": "4a81fc9893cff60e19aa7a9c75a234796141a849",
+    "b8_first": "02fd08d6d12db1f5ce4f8f7c6a4594bd8ee631b3",
+    "b8_external": "be5b5e1050613b9365b8f87b415d10d0d1a83961",
+    "branch": "cruz0407/d10-cli-audit",
+    "status": "?? tests/cli_audit/"
+  },
+  "build": {
+    "skipped": true
+  },
+  "rust_suite": {
+    "returncode": 0,
+    "tests": 23,
+    "passed": true
+  },
+  "legacy_suite": {
+    "returncode": 0,
+    "tests": 23,
+    "passed": true
+  },
+  "probes": {
+    "rust": {
+      "returncode": 0
+    },
+    "legacy": {
+      "returncode": 0
+    }
+  },
+  "negative_controls": {
+    "total": 10,
+    "caught": 10,
+    "missed": 0
+  }
+}
