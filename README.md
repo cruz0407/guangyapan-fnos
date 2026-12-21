@@ -1,5 +1,11 @@
 # 光鸭网盘 fnOS 飞牛私有云官方适配版套件
 
+> ⚠️ **Rust 开发快照说明（当前 `main`）**
+> - 当前 `main` **包含正在迁移中的 Rust 开发快照**（`src/`、`Cargo.toml`、`assets/web/` 等），以及保留用于旧版行为对照的 Python 代码（`guangyapan/`、`main.py`、`cli.py`）。Rust 版本**尚未发布**，不会随 `main` 推送自动构建 FPK 或 GitHub Release。
+> - **尚未接通的 Rust 功能**：真实下载执行链（C7 下载模块目前仅作为库暴露，Web 传输队列尚只入队/快照）、上传与秒传、网盘文件/云添加/离线任务、STRM 302 网关、日志与版本检查接口，以及封存 `cli.py` 八命令（无命令/`server`、`list`、`download`、`magnet`、`torrent`、`tasks`、`upload`、`mkdir`）的 Rust 宿主接线；当前 CLI 仍参考旧版 Python `cli.py` 基线。
+> - **稳定版位置**：可直接使用的旧版 v1.2.19 位于分支 `archive/python-v1.2.19` 与标签 `v1.2.19`；Rust 迁移完成前请以该分支/标签与既有稳定发布为准，交互式界面与旧版行为对照也以封存源码为准。
+> - **发布策略**：Release 工作流已改为仅手动 `workflow_dispatch` 触发；`main` 上运行的 CI 为只读校验（不发布、不部署、不访问真实云/NAS）。
+
 <p align="center">
   <img src="ui/images/icon_256.png" width="128" height="128" alt="光鸭网盘 fnOS" style="border-radius: 24px;">
 </p>
