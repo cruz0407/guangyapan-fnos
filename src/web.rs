@@ -1,0 +1,667 @@
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::io;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use axum::body::Bytes;
+use axum::extract::{Query, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde_json::{Map, Value, json};
+
+use crate::auth;
+use crate::config::ConfigStore;
+use crate::crypto::{hex_encode, random_bytes};
+
+pub const APP_VERSION: &str = "1.2.19";
+pub const GITHUB_REPO_URL: &str = "https://github.com/lawzhougc/guangyapan-fnos";
+const SESSION_COOKIE: &str = "gyp_web_session";
+
+pub struct AuthRuntime {
+    failures: HashMap<String, Vec<f64>>,
+    revoked: HashSet<String>,
+}
+
+impl AuthRuntime {
+    pub fn new() -> Self {
+        Self {
+            failures: HashMap::new(),
+            revoked: HashSet::new(),
+        }
+    }
+}
+
+pub struct AppState {
+    pub config: Mutex<ConfigStore>,
+    pub auth: Mutex<AuthRuntime>,
+}
+
+pub fn routes(state: Arc<AppState>) -> Router {
+    Router::<Arc<AppState>>::new()
+        .route("/api/web-auth/status", get(web_auth_status))
+        .route("/api/web-auth/login", post(web_auth_login))
+        .route("/api/web-auth/logout", post(web_auth_logout))
+        .route("/api/web-auth/password", post(web_auth_password))
+        .route("/api/settings", get(get_settings).post(post_settings))
+        .fallback(not_found)
+        .with_state(state)
+}
+
+fn lock_config(state: &AppState) -> MutexGuard<'_, ConfigStore> {
+    state
+        .config
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn lock_auth(state: &AppState) -> MutexGuard<'_, AuthRuntime> {
+    state
+        .auth
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn json_response(status: StatusCode, body: Value, set_cookie: Option<&str>) -> Response {
+    let mut response = Json(body).into_response();
+    *response.status_mut() = status;
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if let Some(cookie) = set_cookie
+        && let Ok(value) = HeaderValue::from_str(cookie)
+    {
+        headers.insert(header::SET_COOKIE, value);
+    }
+    response
+}
+
+fn error_json(status: StatusCode, message: &str) -> Response {
+    json_response(status, json!({"error": message}), None)
+}
+
+fn unauthorized_response() -> Response {
+    json_response(
+        StatusCode::UNAUTHORIZED,
+        json!({"error": "需要验证 Web 访问密码", "web_auth_required": true}),
+        None,
+    )
+}
+
+fn cookie_header(token: &str, max_age: i64) -> String {
+    format!("{SESSION_COOKIE}={token}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Lax")
+}
+
+fn parse_body(bytes: &Bytes) -> Option<Map<String, Value>> {
+    if bytes.is_empty() {
+        return Some(Map::new());
+    }
+    let value: Value = serde_json::from_slice(bytes).ok()?;
+    value.as_object().cloned()
+}
+
+fn config_string(data: &Map<String, Value>, key: &str) -> String {
+    data.get(key)
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string()
+}
+
+fn auth_snapshot(state: &AppState) -> (bool, String, String) {
+    let store = lock_config(state);
+    let hash = config_string(store.data(), "web_password_hash");
+    let secret = config_string(store.data(), "web_session_secret");
+    let enabled = !hash.is_empty();
+    (enabled, hash, secret)
+}
+
+fn extract_token(headers: &HeaderMap, query: Option<&HashMap<String, String>>) -> String {
+    if let Some(value) = headers.get("x-web-session")
+        && let Ok(text) = value.to_str()
+    {
+        let token = text.trim();
+        if !token.is_empty() {
+            return token.to_string();
+        }
+    }
+    if let Some(cookies) = headers.get(header::COOKIE)
+        && let Ok(text) = cookies.to_str()
+    {
+        for part in text.split(';') {
+            let part = part.trim();
+            if let Some((name, value)) = part.split_once('=')
+                && name.trim() == SESSION_COOKIE
+            {
+                let token = value.trim().trim_matches('"').trim();
+                if !token.is_empty() {
+                    return token.to_string();
+                }
+            }
+        }
+    }
+    if let Some(query) = query
+        && let Some(token) = query.get("web_session")
+    {
+        let token = token.trim();
+        if !token.is_empty() {
+            return token.to_string();
+        }
+    }
+    String::new()
+}
+
+fn is_authenticated(
+    state: &AppState,
+    headers: &HeaderMap,
+    query: Option<&HashMap<String, String>>,
+) -> bool {
+    let (enabled, hash, secret) = auth_snapshot(state);
+    if !enabled {
+        return true;
+    }
+    let token = extract_token(headers, query);
+    if token.is_empty() {
+        return false;
+    }
+    let runtime = lock_auth(state);
+    auth::verify_session_token(&token, &secret, &hash, &runtime.revoked, auth::now_secs())
+}
+
+fn revoke_token(state: &AppState, token: &str) {
+    if let Some(nonce) = auth::token_nonce(token) {
+        let mut runtime = lock_auth(state);
+        if runtime.revoked.len() > 2048 {
+            runtime.revoked.clear();
+        }
+        runtime.revoked.insert(nonce);
+    }
+}
+
+async fn web_auth_status(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let (enabled, hash, secret) = auth_snapshot(&state);
+    let authenticated = if enabled {
+        let token = extract_token(&headers, Some(&query));
+        if token.is_empty() {
+            false
+        } else {
+            let runtime = lock_auth(&state);
+            auth::verify_session_token(&token, &secret, &hash, &runtime.revoked, auth::now_secs())
+        }
+    } else {
+        true
+    };
+    json_response(
+        StatusCode::OK,
+        json!({"enabled": enabled, "authenticated": authenticated}),
+        None,
+    )
+}
+
+async fn web_auth_login(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
+    let Some(body) = parse_body(&body) else {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({"success": false, "error": "请求格式无效"}),
+            None,
+        );
+    };
+    let password = match body.get("password") {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Null) | None => String::new(),
+        Some(other) => other.to_string(),
+    };
+    let (enabled, hash, secret) = auth_snapshot(&state);
+    if !enabled {
+        return json_response(
+            StatusCode::OK,
+            json!({"success": true, "enabled": false, "session_token": ""}),
+            None,
+        );
+    }
+    let client_ip = "127.0.0.1";
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs_f64())
+        .unwrap_or(0.0);
+    {
+        let mut runtime = lock_auth(&state);
+        let recent = runtime
+            .failures
+            .get_mut(client_ip)
+            .map(|list| {
+                list.retain(|ts| now - *ts < 60.0);
+                list.clone()
+            })
+            .unwrap_or_default();
+        if recent.len() >= 5 {
+            let wait_sec = (60.0 - (now - recent[0])).max(1.0) as i64;
+            return json_response(
+                StatusCode::TOO_MANY_REQUESTS,
+                json!({
+                    "success": false,
+                    "code": 429,
+                    "error": format!("密码尝试次数过多，请 {wait_sec} 秒后再试")
+                }),
+                None,
+            );
+        }
+    }
+    if auth::verify_password(&password, &hash) {
+        {
+            let mut runtime = lock_auth(&state);
+            runtime.failures.remove(client_ip);
+        }
+        let token =
+            auth::issue_session_token(&secret, &hash, auth::now_secs(), auth::SESSION_TTL_SECS);
+        let cookie = cookie_header(&token, auth::SESSION_TTL_SECS);
+        return json_response(
+            StatusCode::OK,
+            json!({"success": true, "enabled": true, "session_token": token}),
+            Some(&cookie),
+        );
+    }
+    {
+        let mut runtime = lock_auth(&state);
+        runtime
+            .failures
+            .entry(client_ip.to_string())
+            .or_default()
+            .push(now);
+    }
+    json_response(
+        StatusCode::UNAUTHORIZED,
+        json!({"success": false, "code": 401, "error": "访问密码错误，请重新输入"}),
+        None,
+    )
+}
+
+async fn web_auth_logout(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let token = extract_token(&headers, Some(&query));
+    if !token.is_empty() {
+        revoke_token(&state, &token);
+    }
+    let cookie = cookie_header("", 0);
+    json_response(StatusCode::OK, json!({"success": true}), Some(&cookie))
+}
+
+async fn web_auth_password(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Response {
+    if !is_authenticated(&state, &headers, Some(&query)) {
+        return unauthorized_response();
+    }
+    let Some(body) = parse_body(&body) else {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({"success": false, "error": "请求格式无效"}),
+            None,
+        );
+    };
+    let new_password = body
+        .get("new_password")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let current_password = body
+        .get("current_password")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let (enabled, hash, _) = auth_snapshot(&state);
+    if enabled {
+        if current_password.is_empty() {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                json!({
+                    "success": false,
+                    "code": 400,
+                    "error": "已启用密码保护，修改或关闭密码时必须输入当前密码"
+                }),
+                None,
+            );
+        }
+        if !auth::verify_password(&current_password, &hash) {
+            return json_response(
+                StatusCode::FORBIDDEN,
+                json!({"success": false, "code": 403, "error": "当前密码输入错误"}),
+                None,
+            );
+        }
+    }
+    if !new_password.is_empty() && new_password.chars().count() < 4 {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({"success": false, "code": 400, "error": "新密码长度至少为 4 位字符"}),
+            None,
+        );
+    }
+    let new_secret = hex_encode(&random_bytes::<32>());
+    let new_hash = if new_password.is_empty() {
+        String::new()
+    } else {
+        auth::hash_password(&new_password)
+    };
+    let mut updates = Map::new();
+    updates.insert(
+        "web_password_hash".to_string(),
+        Value::String(new_hash.clone()),
+    );
+    updates.insert(
+        "web_session_secret".to_string(),
+        Value::String(new_secret.clone()),
+    );
+    {
+        let mut store = lock_config(&state);
+        if let Err(err) = store.update(updates) {
+            return json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({"success": false, "error": err.to_string()}),
+                None,
+            );
+        }
+    }
+    {
+        let mut runtime = lock_auth(&state);
+        runtime.revoked.clear();
+    }
+    if new_hash.is_empty() {
+        let cookie = cookie_header("", 0);
+        return json_response(
+            StatusCode::OK,
+            json!({"success": true, "enabled": false, "session_token": ""}),
+            Some(&cookie),
+        );
+    }
+    let token = auth::issue_session_token(
+        &new_secret,
+        &new_hash,
+        auth::now_secs(),
+        auth::SESSION_TTL_SECS,
+    );
+    let cookie = cookie_header(&token, auth::SESSION_TTL_SECS);
+    json_response(
+        StatusCode::OK,
+        json!({"success": true, "enabled": true, "session_token": token}),
+        Some(&cookie),
+    )
+}
+
+fn parse_int_value(value: &Value) -> Option<i64> {
+    match value {
+        Value::Number(number) => number
+            .as_i64()
+            .or_else(|| number.as_f64().map(|float| float as i64)),
+        Value::String(text) => text.trim().parse::<i64>().ok(),
+        Value::Bool(flag) => Some(i64::from(*flag)),
+        _ => None,
+    }
+}
+
+fn clamp_setting(data: &Map<String, Value>, key: &str, min: i64, max: i64, default: i64) -> i64 {
+    data.get(key)
+        .and_then(parse_int_value)
+        .map(|value| value.clamp(min, max))
+        .unwrap_or(default)
+}
+
+fn parse_limit(value: Option<&Value>) -> i64 {
+    let parsed = match value {
+        Some(Value::Number(number)) => number.as_f64().map(|float| float as i64),
+        Some(Value::String(text)) => text.trim().parse::<f64>().ok().map(|float| float as i64),
+        Some(Value::Bool(flag)) => Some(i64::from(*flag)),
+        _ => None,
+    }
+    .unwrap_or(0);
+    parsed.clamp(0, 1024 * 1024)
+}
+
+fn effective_download_dir(data: &Map<String, Value>) -> String {
+    let configured = data
+        .get("download_dir")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim_end_matches(['/', '\\'])
+        .replace('\\', "/");
+    if !configured.is_empty() && std::path::Path::new(&configured).is_dir() {
+        return configured;
+    }
+    let home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .unwrap_or_else(|_| ".".to_string())
+        .replace('\\', "/");
+    format!("{}/Downloads/光鸭网盘", home.trim_end_matches('/'))
+}
+
+pub fn settings_payload(store: &ConfigStore) -> Value {
+    let data = store.data();
+    let web_password_enabled = !config_string(data, "web_password_hash").is_empty();
+    let path = store.path().to_string_lossy().replace('\\', "/");
+    json!({
+        "download_dir": effective_download_dir(data),
+        "max_concurrent_downloads": clamp_setting(data, "max_concurrent_downloads", 1, 16, 3),
+        "max_concurrent_uploads": clamp_setting(data, "max_concurrent_uploads", 1, 8, 2),
+        "file_page_size": clamp_setting(data, "file_page_size", 0, 5000, 20),
+        "download_limit_kbps": clamp_setting(data, "download_limit_kbps", 0, 1024 * 1024, 0),
+        "upload_limit_kbps": clamp_setting(data, "upload_limit_kbps", 0, 1024 * 1024, 0),
+        "use_aria2": data.get("use_aria2").and_then(Value::as_bool).unwrap_or(true),
+        "web_password_enabled": web_password_enabled,
+        "config_path": path,
+        "version": APP_VERSION,
+        "github_url": GITHUB_REPO_URL,
+    })
+}
+
+fn apply_settings(store: &mut ConfigStore, body: &Map<String, Value>) -> io::Result<()> {
+    let mut updates = Map::new();
+    if let Some(value) = body.get("download_dir")
+        && let Some(raw) = value.as_str()
+        && !raw.trim().is_empty()
+    {
+        let cleaned = raw.trim().replace('\\', "/");
+        let cleaned = cleaned.trim_end_matches('/').to_string();
+        if !cleaned.is_empty() {
+            let _ = fs::create_dir_all(&cleaned);
+            updates.insert("download_dir".to_string(), Value::String(cleaned));
+        }
+    }
+    if let Some(value) = body.get("max_concurrent_downloads") {
+        let clamped = parse_int_value(value)
+            .map(|parsed| parsed.clamp(1, 16))
+            .unwrap_or(3);
+        updates.insert("max_concurrent_downloads".to_string(), Value::from(clamped));
+    }
+    if let Some(value) = body.get("file_page_size") {
+        let clamped = parse_int_value(value)
+            .map(|parsed| parsed.clamp(0, 5000))
+            .unwrap_or(20);
+        updates.insert("file_page_size".to_string(), Value::from(clamped));
+    }
+    let has_download_limit = body.contains_key("download_limit_kbps");
+    let has_upload_limit = body.contains_key("upload_limit_kbps");
+    if has_download_limit || has_upload_limit {
+        let current_download = parse_limit(store.data().get("download_limit_kbps"));
+        let current_upload = parse_limit(store.data().get("upload_limit_kbps"));
+        let download = if has_download_limit {
+            parse_limit(body.get("download_limit_kbps"))
+        } else {
+            current_download
+        };
+        let upload = if has_upload_limit {
+            parse_limit(body.get("upload_limit_kbps"))
+        } else {
+            current_upload
+        };
+        updates.insert("download_limit_kbps".to_string(), Value::from(download));
+        updates.insert("upload_limit_kbps".to_string(), Value::from(upload));
+    }
+    if updates.is_empty() {
+        return Ok(());
+    }
+    store.update(updates)
+}
+
+async fn get_settings(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if !is_authenticated(&state, &headers, Some(&query)) {
+        return unauthorized_response();
+    }
+    let store = lock_config(&state);
+    json_response(StatusCode::OK, settings_payload(&store), None)
+}
+
+async fn post_settings(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Response {
+    if !is_authenticated(&state, &headers, Some(&query)) {
+        return unauthorized_response();
+    }
+    let Some(body) = parse_body(&body) else {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({"success": false, "error": "请求格式无效"}),
+            None,
+        );
+    };
+    {
+        let mut store = lock_config(&state);
+        if let Err(err) = apply_settings(&mut store, &body) {
+            return json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({"success": false, "error": err.to_string()}),
+                None,
+            );
+        }
+    }
+    let store = lock_config(&state);
+    let payload = settings_payload(&store);
+    json_response(
+        StatusCode::OK,
+        json!({
+            "success": true,
+            "download_dir": payload["download_dir"],
+            "max_concurrent_downloads": payload["max_concurrent_downloads"],
+            "file_page_size": payload["file_page_size"],
+            "download_limit_kbps": payload["download_limit_kbps"],
+            "upload_limit_kbps": payload["upload_limit_kbps"],
+        }),
+        None,
+    )
+}
+
+async fn not_found() -> Response {
+    error_json(StatusCode::NOT_FOUND, "Not Found")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_config(name: &str, data: Option<Value>) -> (std::path::PathBuf, ConfigStore) {
+        let dir = std::env::temp_dir().join(format!(
+            "gyp-c2-{}-{}-{}",
+            name,
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        if let Some(value) = data {
+            fs::write(&path, serde_json::to_string_pretty(&value).unwrap()).unwrap();
+        }
+        let store = ConfigStore::initialize(path).unwrap();
+        (dir, store)
+    }
+
+    #[test]
+    fn settings_payload_matches_legacy_contract_and_clamps() {
+        let (dir, mut store) = temp_config(
+            "settings",
+            Some(json!({
+                "max_concurrent_downloads": 99,
+                "max_concurrent_uploads": 0,
+                "file_page_size": -3,
+                "download_limit_kbps": 99999999,
+                "upload_limit_kbps": "2048",
+                "use_aria2": false,
+                "web_session_secret": "s".repeat(64)
+            })),
+        );
+        let download_dir = dir.join("downloads");
+        fs::create_dir_all(&download_dir).unwrap();
+        let download_dir_text = download_dir.to_string_lossy().replace('\\', "/");
+        let mut updates = Map::new();
+        updates.insert("download_dir".into(), json!(download_dir_text));
+        store.update(updates).unwrap();
+        let payload = settings_payload(&store);
+        assert_eq!(payload["download_dir"], json!(download_dir_text));
+        assert_eq!(payload["max_concurrent_downloads"], json!(16));
+        assert_eq!(payload["max_concurrent_uploads"], json!(1));
+        assert_eq!(payload["file_page_size"], json!(0));
+        assert_eq!(payload["download_limit_kbps"], json!(1024 * 1024));
+        assert_eq!(payload["upload_limit_kbps"], json!(2048));
+        assert_eq!(payload["use_aria2"], json!(false));
+        assert_eq!(payload["web_password_enabled"], json!(false));
+        assert_eq!(payload["version"], json!("1.2.19"));
+        assert_eq!(payload["github_url"], json!(GITHUB_REPO_URL));
+        assert_eq!(
+            payload["config_path"],
+            json!(store.path().to_string_lossy().replace('\\', "/"))
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn apply_settings_persists_and_preserves_unknown_keys() {
+        let (dir, mut store) = temp_config(
+            "apply",
+            Some(json!({
+                "web_session_secret": "s".repeat(64),
+                "unknown_key": {"keep": true},
+                "download_limit_kbps": 100
+            })),
+        );
+        let new_dir = dir
+            .join("new-downloads")
+            .to_string_lossy()
+            .replace('\\', "/");
+        let mut body = Map::new();
+        body.insert("download_dir".into(), json!(new_dir));
+        body.insert("max_concurrent_downloads".into(), json!(0));
+        body.insert("file_page_size".into(), json!("bad"));
+        body.insert("upload_limit_kbps".into(), json!(4096));
+        apply_settings(&mut store, &body).unwrap();
+        let saved: Value =
+            serde_json::from_str(&fs::read_to_string(store.path()).unwrap()).unwrap();
+        assert_eq!(saved["download_dir"], json!(new_dir.trim_end_matches('/')));
+        assert_eq!(saved["max_concurrent_downloads"], json!(1));
+        assert_eq!(saved["file_page_size"], json!(20));
+        assert_eq!(saved["download_limit_kbps"], json!(100));
+        assert_eq!(saved["upload_limit_kbps"], json!(4096));
+        assert_eq!(saved["unknown_key"], json!({"keep": true}));
+        assert!(std::path::Path::new(&new_dir).is_dir());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

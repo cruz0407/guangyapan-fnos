@@ -1,20 +1,14 @@
+mod auth;
 mod config;
+mod crypto;
+mod web;
 
-use axum::Router;
-use std::{env, io, net::Ipv4Addr, path::PathBuf, sync::Arc};
+use std::sync::{Arc, Mutex};
+use std::{env, io, net::Ipv4Addr, path::PathBuf};
 use tokio::{net::TcpListener, signal};
-
-struct AppState {
-    config_path: PathBuf,
-}
 
 fn port(value: Option<&str>) -> Result<u16, std::num::ParseIntError> {
     value.unwrap_or("8998").trim().parse()
-}
-
-fn routes(state: Arc<AppState>) -> Router {
-    // Unimplemented routes retain Axum's 404 until real handlers are mounted.
-    Router::<Arc<AppState>>::new().with_state(state)
 }
 
 #[cfg(unix)]
@@ -44,17 +38,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         env::var_os("TRIM_PKGVAR").map(PathBuf::from).as_deref(),
     );
     let store = config::ConfigStore::initialize(config_path)?;
-    let state = Arc::new(AppState {
-        config_path: store.path().to_path_buf(),
+    let config_display = store.path().to_path_buf();
+    let state = Arc::new(web::AppState {
+        config: Mutex::new(store),
+        auth: Mutex::new(web::AuthRuntime::new()),
     });
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port(value.as_deref())?)).await?;
     eprintln!(
         "Web listening on {}; config: {}",
         listener.local_addr()?,
-        state.config_path.display()
+        config_display.display()
     );
     let (stop, stopped) = tokio::sync::oneshot::channel();
-    let server = axum::serve(listener, routes(state)).with_graceful_shutdown(async {
+    let server = axum::serve(listener, web::routes(state)).with_graceful_shutdown(async {
         let _ = stopped.await;
     });
     let server = std::future::IntoFuture::into_future(server);

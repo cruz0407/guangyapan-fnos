@@ -311,7 +311,6 @@ impl ConfigStore {
         &self.path
     }
 
-    #[allow(dead_code)]
     pub fn data(&self) -> &Map<String, Value> {
         &self.data
     }
@@ -328,7 +327,6 @@ impl ConfigStore {
         Ok(())
     }
 
-    #[allow(dead_code)]
     pub fn update(&mut self, updates: Map<String, Value>) -> io::Result<()> {
         if !self.writable {
             return Err(io::Error::new(
