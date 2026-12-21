@@ -64,3 +64,28 @@
 5. gzip 压缩优化（当前 stored block 未压缩）、大文件流式处理（当前整包内存组装）。
 6. 旧版 `verify_frontend_javascript()` node 门禁未包含在新工具中；legacy-python 发布流程若继续使用，需在调用侧保留该门禁。
 7. CI 未接入（按边界要求未修改 CI）、未执行 `git push` / Release / NAS 部署。
+
+## 4. P1 修复：stop 精确匹配与生命周期脚本末尾 LF
+
+根因（D1 packaging-ci run 50817486862 x86_64 smoke，verifier exit 143）：`verify_fpk.py` 命令行带 `--binary target/.../release/guangyapan-rs`，`packaging/rust/cmd/main` 的 `stop_process` 执行 `pkill -9 -f "guangyapan-rs"` 时把父验证进程也匹配并发送信号，导致 verifier 提前退出；同时 9 个 Rust cmd 脚本缺末尾 LF（B12 观察项）。
+
+修复范围仅 `packaging/rust/cmd/`（及本模块测试/文档）：
+
+- `main`、`upgrade_init`、`uninstall_init` 移除 `pkill -f` / `pkill -u -f` 广播与 `fuser -k`，改为自包含的精确进程发现：pidfile 先经 `/proc/<pid>/exe`（精确 `${TARGET_DIR}/guangyapan-rs`，含真实路径与 ` (deleted)`）身份校验；shebang 脚本服务仅在解释器匹配且 `argv[1]` 精确等于服务路径时命中；fallback 扫描 `/proc/[0-9]*` 同一规则（无 procfs 时仅 pidfile + `pgrep -x guangyapan-rs`）；旧 Python 服务仅在 exe 为 `python*` 且 cmdline 精确包含安装路径 `main.py` 时停止；排除 `$$`/`$PPID`。
+- 9 个脚本统一补齐末尾单个 LF（LF-only；`bash -n` 通过，包内脚本经打包器 LF 归一后与源码一致且末尾有 LF）。
+
+本地隔离验证（Windows Git Bash，临时目录 + `TRIM_APPDEST`/`TRIM_PKGVAR`；不碰 NAS）：
+
+| 验证 | 结果 |
+| --- | --- |
+| `tests/packaging_parity/test_lifecycle_stop.py`（5 用例） | PASS：9 脚本末尾单 LF/无 CR、无 `pkill`/`fuser`、`bash -n`、打包器 CRLF→LF 归一后内容一致、隔离启停全流程 |
+| `tests/packaging_parity/lifecycle_stop_checks.sh real`（本机编译的 `target/release/guangyapan-rs.exe` 作为 `${TARGET_DIR}/guangyapan-rs`） | PASS 30 项：`main start` 成功并写 pidfile；`status` 0/3；`stop` 停止真实服务、移除 pidfile、保留 config.json 与 info.log；幂等 stop；删除 pidfile 后按 `/proc` 精确匹配停止孤儿服务；`upgrade_init` 停止服务并生成 config.json.bak、保留配置/日志；`uninstall_init` 停止服务且不删除 `@appdata`；shebang 脚本服务通过 `argv[1]` 精确匹配停止 |
+| 误匹配反例（stop 期间持续存活） | PASS：`bash -c 'sleep 120' --binary <服务绝对路径>`；其他目录同名 `guangyapan-rs` 进程；`exec -a <服务绝对路径> sleep 120` 伪造 argv[0]；另手工验证 `python -c 'time.sleep(120)' --binary <服务路径>`（验证器形态）均存活；start/stop/restart 后反复检查 |
+| `cargo fmt --check` / `cargo clippy --all-targets -D warnings` / `cargo test --offline`（fpk-packager） | PASS：fmt/clippy 干净，12 个 Rust 单测通过 |
+| `packaging/fpk-packager` P1 套件：`test_packaging_parity`、`run_parity`、`run_negative_controls` | PASS：12 用例通过；run_parity ok=true；12 差分负对照 + 6 打包器负对照全部 CAUGHT |
+| `tests/packaging_ci/test_verify_fpk.py`（从 `origin/main` d71d412 临时取出运行后已清理，未改工作区） | PASS：12 用例通过（含 x86_64/arm 有效包与 10 项负对照；Windows 下 `--smoke-start` 按设计跳过） |
+
+仍未验证（本次不宣称已修复 CI 实跑）：
+
+- GitHub Actions packaging-ci run 的 Linux x86_64 ELF `--smoke-start` 尚未重跑；本地仅用 Windows PE 产物与 mock 服务模拟，真实 ELF 在 `/proc` 下的 `exe`/`argv[1]` 行为与 CI 环境一致（静态 verify_fpk 通过）。
+- 真实 fnOS 上 `useradd`、`chown`、`systemctl`、TRIM_* 路径与应用中心升级/卸载流程未执行；未推送、未发布、未触碰 NAS。

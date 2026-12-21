@@ -62,15 +62,164 @@ for cand in $(ls /vol*/@appcenter/guangyapan/config.json 2>/dev/null) $(ls /vol*
     fi
 done
 
+
+# --- safe process discovery (exact executable matching, no name substring broadcast) ---
+SERVICE_BIN="${TARGET_DIR}/guangyapan-rs"
+SERVICE_BIN_REAL="$SERVICE_BIN"
+if command -v readlink >/dev/null 2>&1; then
+    SERVICE_BIN_REAL=$(readlink -f "$SERVICE_BIN" 2>/dev/null || printf '%s' "$SERVICE_BIN")
+fi
+
+is_self_or_parent() {
+    case "$1" in
+        ''|*[!0-9]*) return 0 ;;
+    esac
+    [ "$1" -le 1 ] && return 0
+    [ "$1" -eq "$$" ] && return 0
+    [ "$1" -eq "${PPID:-0}" ] && return 0
+    return 1
+}
+
+is_service_pid() {
+    local pid="$1"
+    is_self_or_parent "$pid" && return 1
+    kill -0 "$pid" 2>/dev/null || return 1
+    if [ -d "/proc" ]; then
+        local exe=""
+        if [ -L "/proc/${pid}/exe" ]; then
+            exe=$(readlink "/proc/${pid}/exe" 2>/dev/null) || exe=""
+            exe=${exe% (deleted)}
+            if [ "$exe" = "$SERVICE_BIN" ] || [ "$exe" = "$SERVICE_BIN_REAL" ]; then
+                return 0
+            fi
+        fi
+        if [ -r "/proc/${pid}/cmdline" ]; then
+            local index=0 token
+            while IFS= read -r -d '' token; do
+                if [ "$index" -eq 1 ]; then
+                    case "${exe##*/}" in
+                        bash|sh|dash|zsh|env|py*)
+                            if [ "$token" = "$SERVICE_BIN" ] || [ "$token" = "$SERVICE_BIN_REAL" ]; then
+                                return 0
+                            fi
+                            ;;
+                    esac
+                    break
+                fi
+                index=$((index + 1))
+            done < "/proc/${pid}/cmdline" 2>/dev/null
+        fi
+        return 1
+    fi
+    local comm
+    comm=$(ps -p "$pid" -o comm= 2>/dev/null | tr -d '[:space:]') || comm=""
+    [ "$comm" = "guangyapan-rs" ]
+}
+
+is_legacy_python_pid() {
+    local pid="$1"
+    is_self_or_parent "$pid" && return 1
+    kill -0 "$pid" 2>/dev/null || return 1
+    [ -r "/proc/${pid}/cmdline" ] || return 1
+    local exe="" token
+    if [ -L "/proc/${pid}/exe" ]; then
+        exe=$(readlink "/proc/${pid}/exe" 2>/dev/null) || exe=""
+    fi
+    case "${exe##*/}" in
+        python|python[0-9]*|py[0-9]*) ;;
+        *) return 1 ;;
+    esac
+    while IFS= read -r -d '' token; do
+        case "$token" in
+            "${TARGET_DIR}/main.py"|"${DATA_DIR}/main.py"|*/@appdata/guangyapan/main.py|*/@appcenter/guangyapan/main.py|/usr/local/apps/@appdata/guangyapan/main.py|/var/apps/guangyapan/*/main.py)
+                return 0
+                ;;
+        esac
+    done < "/proc/${pid}/cmdline" 2>/dev/null
+    return 1
+}
+
+FOUND_PIDS=""
+add_found_pid() {
+    case " ${FOUND_PIDS} " in
+        *" $1 "*) ;;
+        *) FOUND_PIDS="${FOUND_PIDS}${FOUND_PIDS:+ }$1" ;;
+    esac
+}
+
+find_service_pids() {
+    local pidfile_pid="$1"
+    local d pid
+    FOUND_PIDS=""
+    if [ ! -d "/proc" ]; then
+        if [ -n "$pidfile_pid" ] && ! is_self_or_parent "$pidfile_pid" && kill -0 "$pidfile_pid" 2>/dev/null; then
+            add_found_pid "$pidfile_pid"
+        fi
+        if command -v pgrep >/dev/null 2>&1; then
+            for pid in $(pgrep -x guangyapan-rs 2>/dev/null || true); do
+                ! is_self_or_parent "$pid" && kill -0 "$pid" 2>/dev/null && add_found_pid "$pid"
+            done
+        fi
+        return 0
+    fi
+    if [ -n "$pidfile_pid" ] && is_service_pid "$pidfile_pid"; then
+        add_found_pid "$pidfile_pid"
+    fi
+    for d in /proc/[0-9]*; do
+        [ -d "$d" ] || continue
+        pid=${d#/proc/}
+        if is_service_pid "$pid"; then
+            add_found_pid "$pid"
+        fi
+    done
+}
+
+find_legacy_pids() {
+    local d pid
+    FOUND_PIDS=""
+    [ -d "/proc" ] || return 0
+    for d in /proc/[0-9]*; do
+        [ -d "$d" ] || continue
+        pid=${d#/proc/}
+        if is_legacy_python_pid "$pid"; then
+            add_found_pid "$pid"
+        fi
+    done
+}
+
+stop_pids() {
+    local signal="$1"
+    local pid
+    for pid in $2; do
+        kill "-${signal}" "$pid" 2>/dev/null || true
+    done
+}
+
+wait_pids_gone() {
+    local pids="$1" attempts="$2" i pid alive
+    for i in $(seq 1 "$attempts"); do
+        alive=""
+        for pid in $pids; do
+            if kill -0 "$pid" 2>/dev/null; then
+                alive="1"
+                break
+            fi
+        done
+        [ -z "$alive" ] && return 0
+        sleep 0.5
+    done
+    return 1
+}
+
 # 优雅停止旧进程后再做兜底清理（兼容旧 Python 进程与新 Rust 进程）
-pkill -TERM -f "guangyapan-rs" 2>/dev/null || true
-pkill -TERM -f "guangyapan.*main\.py" 2>/dev/null || true
-sleep 1
-pkill -9 -f "guangyapan-rs" 2>/dev/null || true
-pkill -9 -f "guangyapan.*main\.py" 2>/dev/null || true
-pkill -9 -f "@appdata/guangyapan/main\.py" 2>/dev/null || true
-pkill -9 -f "@appcenter/guangyapan/main\.py" 2>/dev/null || true
-fuser -k 8998/tcp 2>/dev/null || true
-pkill -u guangyapan -f main.py 2>/dev/null || true
+find_service_pids "$(cat "${DATA_DIR}/app.pid" 2>/dev/null || true)"
+service_pids="$FOUND_PIDS"
+find_legacy_pids
+legacy_pids="$FOUND_PIDS"
+if [ -n "$service_pids" ] || [ -n "$legacy_pids" ]; then
+    stop_pids TERM "${service_pids} ${legacy_pids}"
+    sleep 1
+    stop_pids KILL "${service_pids} ${legacy_pids}"
+fi
 
 exit 0

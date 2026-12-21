@@ -49,12 +49,25 @@
 
 - 目录解析优先级：`TRIM_APPDEST`/`TRIM_PKGVAR` → `/var/apps/guangyapan/{target,var}` → `/vol*/@appcenter/guangyapan`、`/vol*/@appdata/guangyapan` → `/usr/local/apps/@appdata/guangyapan` → `/vol1/...` 兜底。
 - `install_callback`：创建 `guangyapan` 用户/组、建 `@appdata`、`config.json` 迁移（`.bak` → 旧 `TARGET_DIR` → `/vol*` 历史路径）或从 `config.example.json` 初始化、`chmod 600` 配置、目录/UI 权限与 `chown guangyapan:guangyapan`。
-- `upgrade_init`：解包前备份/抢救配置到 `@appdata/config.json(.bak)`，`has_user_config` 识别有效配置，然后停止旧进程（`TERM` → `sleep 1` → `KILL`、`fuser -k 8998/tcp`）。
+- `upgrade_init`：解包前备份/抢救配置到 `@appdata/config.json(.bak)`，`has_user_config` 识别有效配置，然后按精确进程匹配停止旧进程（`TERM` → `sleep 1` → `KILL`）。
 - `upgrade_callback`：缺失 `config.json` 时从 `.bak` 恢复，重设权限与属主。
-- `uninstall_init`：停止进程、释放 8998、`systemctl stop guangyapan`；**不删除 `@appdata`**。
+- `uninstall_init`：精确停止本安装服务进程、`systemctl stop guangyapan`；**不删除 `@appdata`**。
 - `cmd/main`：`APP_PORT=8998`、`app.pid`/`info.log`、启动前 `>10MB` 日志轮转、PID 管理、15 秒端口探测、`start|stop|status|restart`；`status` 返回 0/3。
 - 旧版 `install_callback`/`cmd/main`/`upgrade_callback` 会后台 `pip install oss2`、`cmd/main` 用 `python3 -c socket` 探测端口；Rust 版本**移除所有 Python/pip 调用**，端口探测改用 Bash `/dev/tcp/127.0.0.1/$port`。
-- Rust 版本额外停止 `guangyapan-rs` 进程（同时保留旧 `main.py` 停止模式，便于覆盖升级切换），并 `chmod 755 "${TARGET_DIR}/guangyapan-rs"`。
+- Rust 版本停止 `${TARGET_DIR}/guangyapan-rs` 真实服务进程（兼容旧 Python `main.py` 路径精确匹配，便于覆盖升级切换），并 `chmod 755 "${TARGET_DIR}/guangyapan-rs"`。
+
+### 1.5 进程停止安全匹配（P1 修复：避免误杀验证器/同机其他进程）
+
+背景：D1 packaging-ci 的 x86_64 smoke 失败（verifier exit 143），原因是旧 `cmd/main` 的 `pkill -9 -f "guangyapan-rs"` 把命令行参数含 `--binary .../guangyapan-rs` 的父验证进程一并匹配并杀死。现已改为精确匹配并移除广播式停止：
+
+- 移除全部 `pkill -f` / `pkill -u -f main.py` 子串匹配与 `fuser -k 8998/tcp`（避免误杀仅参数含目标名或占用端口的无关进程）。
+- `main`、`upgrade_init`、`uninstall_init` 共用同一套安全发现逻辑（各脚本内自包含，无外部依赖）：
+  1. 先读 `${DATA_DIR}/app.pid`，校验为数字、非 `$$`/`$PPID`、存活，且满足服务身份校验才加入停止列表；
+  2. 服务身份校验基于 `/proc/<pid>/exe` 精确等于 `${TARGET_DIR}/guangyapan-rs`（含解析后的真实路径与升级中被替换后的 ` (deleted)` 后缀）；对 shebang 脚本型服务，仅当解释器为 bash/sh/dash/zsh/env/py* 且 `/proc/<pid>/cmdline` 的 `argv[1]` 精确等于服务路径时才匹配，不扫描任意后续参数；
+  3. fallback 扫描 `/proc/[0-9]*` 用同一精确校验补获 pidfile 缺失/过期的孤儿服务；无 procfs 环境退回 `pidfile + pgrep -x guangyapan-rs`（comm 精确名，不用 `-f`）；
+  4. 旧 Python 服务仅在 `/proc/<pid>/exe` 为 `python*` 且 cmdline 中存在精确安装脚本路径（`${TARGET_DIR}/main.py`、`${DATA_DIR}/main.py`、`*/@appdata/guangyapan/main.py`、`*/@appcenter/guangyapan/main.py`、`/usr/local/apps/@appdata/guangyapan/main.py`、`/var/apps/guangyapan/*/main.py`）时停止。
+- 因此命令行仅“出现”目标名/路径的启动器、验证器、同名其他目录进程、`exec -a` 伪造 argv[0] 的进程以及占用 8998 的无关监听都不会被误杀；真正由 `cmd/main` 启动的服务、孤儿服务与旧版 Python 服务仍可被停止。
+- 9 个 `packaging/rust/cmd/*` 脚本统一补齐末尾单个 LF、LF-only（此前 9 个均缺末尾换行；b 报告 B12 观察项）。
 
 ## 2. 工具与用法
 
@@ -104,6 +117,7 @@ packaging/fpk-packager/target/release/fpk-packager build --help
 
 ```sh
 python -m unittest tests.packaging_parity.test_packaging_parity -v
+python -m unittest tests.packaging_parity.test_lifecycle_stop -v
 python -m tests.packaging_parity.run_parity
 python -m tests.packaging_parity.run_negative_controls
 ```
@@ -118,7 +132,7 @@ python -m tests.packaging_parity.run_negative_controls
 ## 4. 未验证项（不得宣称可上线）
 
 - Linux 环境下用本工具实际构建 ELF 版 `guangyapan-rs`（含 `aarch64-unknown-linux-gnu` 交叉产物）并打包：仅在 Windows 工作区用本机 PE 产物做了布局验证。
-- 产物在真实 fnOS 上的安装/升级/回滚/卸载：`cmd/*` 的 `bash /dev/tcp` 探测、`useradd`、`fuser`、`pkill`、`chown` 路径、TRIM_* 环境变量及与应用中心交互（未签名包确认/`10236` 更新流程）均未执行。
+- 产物在真实 fnOS 上的安装/升级/回滚/卸载：`cmd/*` 的 `bash /dev/tcp` 探测、`useradd`、`chown`、`systemctl`、`/proc` 进程匹配在 fnOS 实机及 Linux CI smoke（ELF 版 `cmd/main start/status/stop`）均尚未执行；只在本机 Git Bash + 编译产物/模拟服务下做隔离验证。
 - `ui/config` 在 fnOS 桌面（微应用窗口）对 `guangyapan-rs` 的启动效果；Rust 核心当前 `src/main.rs` 绑定 `127.0.0.1` 而非 `0.0.0.0`，本任务未改核心，打包产物会如实携带该行为。
 - 旧版 `verify_frontend_javascript()` 的 node 语法门禁未纳入新打包器（Rust 核心不内嵌 `web_server.py`；若保留 Python profile 发布，仍须在调用方执行该门禁）。
 - 未在 CI 中接入新测试（按要求未改 CI），未推送 GitHub、未发布 Release、未触碰 NAS。
