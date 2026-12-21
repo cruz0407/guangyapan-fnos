@@ -527,11 +527,15 @@ async fn web_auth_status(
     } else {
         true
     };
-    json_response(
-        StatusCode::OK,
-        json!({"enabled": enabled, "authenticated": authenticated}),
-        None,
+    // Legacy clients also depend on json.dumps' spaces after separators.
+    (
+        [
+            (header::CONTENT_TYPE, "application/json"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        format!(r#"{{"enabled": {enabled}, "authenticated": {authenticated}}}"#),
     )
+        .into_response()
 }
 
 async fn web_auth_login(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
@@ -779,7 +783,8 @@ pub(crate) fn effective_download_dir(data: &Map<String, Value>) -> String {
 pub fn settings_payload(store: &ConfigStore) -> Value {
     let data = store.data();
     let web_password_enabled = !config_string(data, "web_password_hash").is_empty();
-    let path = store.path().to_string_lossy().replace('\\', "/");
+    // Environment paths are normalized by resolve_config_path; keep explicit -c verbatim.
+    let path = store.path().to_string_lossy();
     json!({
         "download_dir": effective_download_dir(data),
         "max_concurrent_downloads": clamp_setting(data, "max_concurrent_downloads", 1, 16, 3),
@@ -1030,7 +1035,7 @@ mod tests {
         assert_eq!(payload["github_url"], json!(GITHUB_REPO_URL));
         assert_eq!(
             payload["config_path"],
-            json!(store.path().to_string_lossy().replace('\\', "/"))
+            json!(store.path().to_string_lossy())
         );
         fs::remove_dir_all(&dir).unwrap();
     }

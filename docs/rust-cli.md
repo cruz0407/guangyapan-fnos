@@ -1,0 +1,17 @@
+# Rust CLI 宿主（C14）
+
+`cargo build --locked` 后运行 `target/debug/guangyapan-rs --help`（Windows 加 `.exe`）。`cli.py` 是帮助中的兼容名称，不会启动 Python。解析沿用 C12 `6f040a1`：帮助退出 0，参数错误退出 2，均不初始化配置；执行错误退出 1。命令和参数以 `a422a06:cli.py` 为基线。
+
+- 无命令等价于 `server`。`server -p 9090 -c ./local.json` 复用正式 Web 宿主、队列、信号处理和回环监听。端口按 `-p`、`PORT`、8998 选择。`-c` 仅 server 可用，非空自定义路径原样使用；缺省或 `config.json` 哨兵走 `CONFIG_PATH`、`TRIM_PKGVAR` 与原路径解析器。其余命令也走默认解析器。
+- `list [parent_id]`、`tasks` 走 `CloudClient`，分别请求第一页 100/20 项。`magnet url [-d dir] [-n name]`、`torrent torrent_path [-d dir]`、`mkdir name [-d dir]` 复用创建接口，保留旧版业务失败打印 ❌ 但退出 0 的行为。客户端轮转仅将补丁写回 `ConfigStore`。
+- `download file_id [-o output]` 使用 `transfer_host::scheduler`，未指定输出或输出为目录时使用 `download_<file_id>`，不允许 ID 改写目标目录。等待队列终态才退出。共享解析器将直链缺失、无效、请求错误统一为失败，不重复请求或猜测具体原因，因此缺直链也退出 1，而非旧版 0。
+- `upload file_path [-d dir] [-n name]` 通过 CLI 内部 `UploadCloud` 适配器调用 `upload_flash`，由共享上传模块计算哈希并确认结果。物理 OSS 未接通，非秒传明确失败，不报告成功。
+
+## 隔离验证（Windows debug）
+
+`CloudClient::from_env` 仍要求回环 HTTPS 代理和独立 CA，未改系统信任、未配置跳过验证、未新增 mock 开关。**这不是已验证的公网客户端**。未验真实云、真实 CDN/OSS、真实种子、NAS、发布构建或跨重启恢复（QC08）。
+
+- 只读导出 `be5b5e1:tests/cli_parity`（首批测试文件与 `02fd08d` 相同）及 `tests/parity/mock_cloud.py`。临时外部启动器只将 `[sys.executable, cli_target(), ...]` 换为绝对路径 Rust 二进制；红测时为避免原宿主常驻，将非 server 生命周期子进程超时收紧至 0.5 秒。`2f0a817` 首批 11 项仅默认 server 通过，10 项错误。接线后原超时、原断言 16/18 通过（首批 10/11）。
+- EXT-01 原启动器移除 `SSL_CERT_FILE`，客户端在发 CONNECT 前安全拒绝，未满足「代理必须观察到请求」。仅在临时启动器为拒绝代理用例注入一次性独立 CA，原断言通过。另以不同 CA 连接假云，非零且无应用请求；换回匹配 CA 后成功。
+- EXT-06 成功路径通过请求、单次 GET 和落盘字节断言，缺直链退出码差异如上。补验缺直链一次 API、零 GET、未落盘、无完成提示；另以 provider 1、未命中秒传补验两次 API 后物理端口未配置，退出 1。
+- `ed41489:tests/queue_exec_parity/audit_queue_contract.py` 的 `QueueContractAudit.test_QC10_cli_entry_behavior_contract` 通过，`QUEUE_PARITY_RUST_BIN` 指向本次构建，旧入口来自 `a422a06`。该项仅检查 Rust 顶层帮助及八个命令名，功能结论来自 B8，不将 QC10 当作八命令端到端验证。

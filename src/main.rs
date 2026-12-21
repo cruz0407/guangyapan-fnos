@@ -1,4 +1,5 @@
 mod auth;
+mod cli;
 mod config;
 mod crypto;
 mod integration;
@@ -30,17 +31,38 @@ async fn shutdown() -> io::Result<()> {
     signal::ctrl_c().await
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let value = match env::var("PORT") {
-        Ok(value) => Some(value),
-        Err(env::VarError::NotPresent) => None,
-        Err(err) => return Err(err.into()),
-    };
-    let config_path = config::resolve_config_path(
+fn default_config() -> PathBuf {
+    config::resolve_config_path(
         env::var("CONFIG_PATH").ok().as_deref(),
         env::var_os("TRIM_PKGVAR").map(PathBuf::from).as_deref(),
-    );
+    )
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let (listen_port, explicit) = match cli::parse() {
+        cli::Command::Server {
+            port: requested,
+            config,
+        } => {
+            let listen_port = match requested {
+                Some(number) => number,
+                None => match env::var("PORT") {
+                    Ok(value) => port(Some(&value))?,
+                    Err(env::VarError::NotPresent) => port(None)?,
+                    Err(err) => return Err(err.into()),
+                },
+            };
+            (listen_port, config)
+        }
+        command => {
+            let store = config::ConfigStore::initialize(default_config())?;
+            return cli::run(command, store).await;
+        }
+    };
+    let config_path = explicit
+        .filter(|path| !path.as_os_str().is_empty() && path.as_os_str() != "config.json")
+        .unwrap_or_else(default_config);
     let store = config::ConfigStore::initialize(config_path)?;
     let config_display = store.path().to_path_buf();
     let download_dir = web::effective_download_dir(store.data());
@@ -57,7 +79,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         transfers,
     });
     web::initialize_integration(state.clone()).await;
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port(value.as_deref())?)).await?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, listen_port)).await?;
     eprintln!(
         "Web listening on {}; config: {}",
         listener.local_addr()?,
