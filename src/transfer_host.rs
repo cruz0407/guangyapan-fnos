@@ -17,11 +17,13 @@ pub fn scheduler(config: Arc<Mutex<ConfigStore>>) -> Scheduler {
         (Value::Object(store.data().clone()), slots)
     };
     let queue = Arc::new(TransferQueue::new());
-    if !["access_token", "refresh_token"].iter().any(|&key| {
+    let has_account = ["access_token", "refresh_token"].iter().any(|&key| {
         snapshot[key]
             .as_str()
             .is_some_and(|value| !value.trim().is_empty())
-    }) {
+    });
+    let integration_enabled = snapshot["integration"]["enabled"] == true;
+    if !has_account && !integration_enabled {
         return Scheduler::unavailable(queue, slots);
     }
     let Ok(client) = CloudClient::from_env(&snapshot) else {
@@ -36,19 +38,32 @@ pub fn scheduler(config: Arc<Mutex<ConfigStore>>) -> Scheduler {
             .update(updates.clone())
             .map_err(|_| CloudError::Persistence)
     });
-    Scheduler::new(queue, slots, move |id| {
-        let client = client.clone();
-        async move {
-            let data = client.get_download_url(&id).await.ok()?;
-            let url = data["signedURL"].as_str()?;
-            let parsed = reqwest::Url::parse(url).ok()?;
-            if !matches!(parsed.scheme(), "http" | "https")
-                || !parsed.username().is_empty()
-                || parsed.password().is_some()
-            {
-                return None;
-            }
-            Some(url.to_owned())
-        }
-    })
+    // Integration may use the same anonymous proxy session as cloud submission.
+    // This never grants unauthenticated Web queue entries a resolver.
+    let mut scheduler = if has_account {
+        let web_client = client.clone();
+        Scheduler::new(queue, slots, move |id| {
+            let client = web_client.clone();
+            async move { resolve(&client, &id).await }
+        })
+    } else {
+        Scheduler::unavailable(queue, slots)
+    };
+    if integration_enabled {
+        scheduler.integration_cloud = Some(client);
+    }
+    scheduler
+}
+
+pub(crate) async fn resolve(client: &CloudClient, id: &str) -> Option<String> {
+    let data = client.get_download_url(id).await.ok()?;
+    let url = data["signedURL"].as_str()?;
+    let parsed = reqwest::Url::parse(url).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return None;
+    }
+    Some(url.to_owned())
 }

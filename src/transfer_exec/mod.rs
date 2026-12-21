@@ -20,6 +20,7 @@ pub struct Scheduler {
     queue: Arc<TransferQueue>,
     slots: usize,
     resolve: Option<Resolver>,
+    pub(crate) integration_cloud: Option<guangyapan_hash::cloud::CloudClient>,
 }
 impl Scheduler {
     /// Resolver receives fileId and returns signedURL, never exposed in snapshots.
@@ -32,6 +33,7 @@ impl Scheduler {
             queue,
             slots: slots.max(1),
             resolve: Some(Arc::new(move |id| Box::pin(resolve(id)))),
+            integration_cloud: None,
         }
     }
     /// Host without a cloud adapter: fail explicitly, never interpret a fileId as a URL.
@@ -40,6 +42,7 @@ impl Scheduler {
             queue,
             slots: slots.max(1),
             resolve: None,
+            integration_cloud: None,
         }
     }
     fn lock(&self) -> MutexGuard<'_, QueueState> {
@@ -49,6 +52,35 @@ impl Scheduler {
         let id = self.queue.enqueue(file_id, name, dir, size);
         self.schedule();
         id
+    }
+    pub(crate) fn enqueue_managed(
+        &self,
+        file_id: &str,
+        name: &str,
+        dir: &str,
+        size: i64,
+    ) -> Option<String> {
+        let mut s = self.lock();
+        let path = Path::new(dir).join(name);
+        if s.tasks.values().any(|t| {
+            Path::new(t["path"].as_str().unwrap_or_default()) == path
+                && !TERMINAL_STATUSES.contains(&t["status"].as_str().unwrap_or_default())
+        }) {
+            return None;
+        }
+        let id = TransferQueue::insert(&mut s, file_id, name, dir, size);
+        s.managed.insert(id.clone());
+        s.protected.insert(id.clone());
+        drop(s);
+        self.schedule();
+        Some(id)
+    }
+    pub(crate) fn managed_status(&self, id: &str) -> Option<String> {
+        let s = self.lock();
+        if !s.managed.contains(id) {
+            return None;
+        }
+        Some(s.tasks.get(id)?["status"].as_str()?.to_owned())
     }
     pub fn cancel(&self, id: &str) -> bool {
         self.cancel_matching(Some(id)) != 0
@@ -83,10 +115,12 @@ impl Scheduler {
     pub fn retry(&self, id: &str) -> bool {
         {
             let mut s = self.lock();
-            if !matches!(
-                s.tasks.get(id).and_then(|t| t["status"].as_str()),
-                Some("failed" | "cancelled")
-            ) {
+            if s.managed.contains(id)
+                || !matches!(
+                    s.tasks.get(id).and_then(|t| t["status"].as_str()),
+                    Some("failed" | "cancelled")
+                )
+            {
                 return false;
             }
             if s.tasks.values().any(|other| {
@@ -210,8 +244,18 @@ impl Scheduler {
         path: &Path,
         token: &CancellationToken,
     ) -> Result<(tempfile::TempDir, u64), String> {
-        let resolver = self.resolve.as_ref().ok_or("未配置云端下载客户端")?;
-        let resolve = async { resolver(task["fileId"].as_str().unwrap().to_owned()).await };
+        let managed = self.lock().managed.contains(id);
+        if !managed && self.resolve.is_none() {
+            return Err("未配置云端下载客户端".into());
+        }
+        let resolve = async {
+            let fid = task["fileId"].as_str()?;
+            if managed {
+                crate::transfer_host::resolve(self.integration_cloud.as_ref()?, fid).await
+            } else {
+                (self.resolve.as_ref()?)(fid.to_owned()).await
+            }
+        };
         let url = tokio::select! {
             biased;
             _ = token.cancelled() => return Err("已取消".into()),
@@ -223,7 +267,9 @@ impl Scheduler {
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        fs::create_dir_all(parent).map_err(|_| "创建下载目录失败")?;
+        if !managed {
+            fs::create_dir_all(parent).map_err(|_| "创建下载目录失败")?;
+        }
         let dir = tempfile::tempdir_in(parent).map_err(|_| "创建暂存目录失败")?;
         {
             let mut state = self.lock();

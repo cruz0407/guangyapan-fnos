@@ -3,7 +3,6 @@ use std::fs;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::body::{Body, Bytes};
@@ -102,6 +101,16 @@ impl IntegrationRuntime {
     }
 
     fn reconcile_once(&self) {
+        let ids = self
+            .store
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(JobStore::active_jobs)
+            .unwrap_or_default();
+        for id in ids {
+            let _ = crate::integration::refresh(&self.store, &id);
+        }
         let mut store = self
             .store
             .lock()
@@ -150,18 +159,24 @@ pub async fn initialize_integration(state: Arc<AppState>) {
             Ok(result) => result,
             Err(err) => Err(io::Error::other(err.to_string())),
         };
+    let mut open_result = open_result;
+    if let Ok(Some(store)) = &mut open_result {
+        store.transfers = Some(state.transfers.clone());
+    }
     let has_store = matches!(open_result, Ok(Some(_)));
     state.integration.set_open_result(open_result);
     if enabled && has_store && !state.integration.timer_started.swap(true, Ordering::SeqCst) {
-        let timer_state = state.clone();
-        let _ = thread::Builder::new()
-            .name("integration-reconcile".to_string())
-            .spawn(move || {
-                loop {
-                    thread::sleep(Duration::from_secs_f64(interval));
-                    timer_state.integration.reconcile_once();
-                }
-            });
+        let weak = Arc::downgrade(&state);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs_f64(interval)).await;
+                let Some(state) = weak.upgrade() else {
+                    break;
+                };
+                let _ =
+                    tokio::task::spawn_blocking(move || state.integration.reconcile_once()).await;
+            }
+        });
     }
 }
 

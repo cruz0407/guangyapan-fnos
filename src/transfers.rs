@@ -20,6 +20,7 @@ pub struct TransferQueue {
 struct QueueState {
     seq: u64,
     protected: std::collections::HashSet<String>,
+    managed: std::collections::HashSet<String>,
     delivered: std::collections::HashMap<String, exec::Receipt>,
     tasks: Map<String, Value>,
     active: std::collections::HashMap<String, tokio_util::sync::CancellationToken>,
@@ -37,6 +38,7 @@ impl TransferQueue {
             state: Mutex::new(QueueState {
                 seq: 0,
                 protected: Default::default(),
+                managed: Default::default(),
                 delivered: Default::default(),
                 tasks: Map::new(),
                 active: Default::default(),

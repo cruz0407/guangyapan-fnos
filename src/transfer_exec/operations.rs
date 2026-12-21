@@ -143,6 +143,7 @@ impl Scheduler {
         for key in &keys {
             let task = s.tasks.remove(key).expect("selected under queue lock");
             s.protected.remove(key);
+            s.managed.remove(key);
             let receipt = s.delivered.remove(key);
             if delete_file
                 && task["status"] == "completed"

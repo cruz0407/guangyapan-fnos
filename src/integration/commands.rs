@@ -1,3 +1,4 @@
+use super::text;
 use super::{
     JobStore,
     cloud::{self, Cloud},
@@ -12,6 +13,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+mod delivery;
 #[cfg(test)]
 mod tests;
 
@@ -256,6 +258,9 @@ fn create(shared: &Shared, body: &Value, cloud: &impl Cloud) -> Result<Reply> {
             return Err(conflict());
         }
         s.save(job.clone())?;
+        if job["auto_download"] == true {
+            s.live.insert(text(&job, "job_id")?.to_owned());
+        }
         Ok(None)
     })?;
     if let Some(reply) = existing {
@@ -289,7 +294,10 @@ fn submit(shared: &Shared, job: &Value, cloud: &impl Cloud) -> Result<Value> {
         }
     })?;
     poll_pending(shared, id, &task_id, &job["attempts"], cloud)?;
-    locked(shared, |s| s.get_job(id)?.ok_or_else(invalid))
+    locked(shared, |s| {
+        delivery::drive(s, id)?;
+        s.get_job(id)?.ok_or_else(invalid)
+    })
 }
 
 fn poll_pending(
@@ -302,6 +310,7 @@ fn poll_pending(
     let Some(task) = cloud::poll(cloud, task_id) else {
         return Ok(());
     };
+    let expanded = delivery::expand(shared, id, &task)?;
     locked(shared, |s| {
         let mut current = s.find(id)?;
         if current["status"] == "cloud_pending"
@@ -310,6 +319,13 @@ fn poll_pending(
         {
             let before = current.clone();
             cloud::apply_task(&mut current, &task);
+            if current["status"] == "cloud_pending"
+                && let Some(files) = expanded
+            {
+                current["delivered_files"] = Value::Array(files);
+                current["cloud_done"] = json!(true);
+                current["status"] = json!("cloud_done");
+            }
             if current != before {
                 s.save(current)?;
             }
@@ -342,7 +358,8 @@ pub fn refresh(shared: &Mutex<Option<JobStore>>, id: &str) -> io::Result<()> {
         poll_pending(shared, id, &task, &attempts, &cloud::ProxyCloud)
             .map_err(|_| io::Error::other("poll commit failed"))?;
     }
-    Ok(())
+    locked(shared, |s| delivery::drive(s, id))
+        .map_err(|_| io::Error::other("local delivery failed"))
 }
 
 fn retry(shared: &Shared, id: &str, cloud: &impl Cloud) -> Result<Reply> {
@@ -368,7 +385,11 @@ fn retry(shared: &Shared, id: &str, cloud: &impl Cloud) -> Result<Reply> {
             job["status"] = json!("cloud_pending");
         }
         s.save(job.clone())?;
-        Ok(job)
+        if job["auto_download"] == true {
+            s.live.insert(id.to_owned());
+            delivery::drive(s, id)?;
+        }
+        s.find(id)
     })?;
     let view = if job["cloud_done"] == true {
         public_job(&job)
@@ -379,16 +400,22 @@ fn retry(shared: &Shared, id: &str, cloud: &impl Cloud) -> Result<Reply> {
 }
 
 fn cancel(store: &mut JobStore, id: &str) -> Result<Reply> {
-    let mut job = store.find(id)?;
+    let job = store.find(id)?;
     if job["status"] == "local_done" {
         return Err(conflict());
     }
     if job["status"] == "cancelled" {
         return Ok((200, json!({"job":public_job(&job)})));
     }
+    finish(store, job, false)
+}
+
+fn finish(store: &mut JobStore, mut job: Value, failed: bool) -> Result<Reply> {
+    let id = text(&job, "job_id")?.to_owned();
     let landing = verify::landing(&job, &store.roots)
         .map_err(|_| forbidden())?
         .to_owned();
+    delivery::stop(store, &job);
     let mut moved = None;
     if landing.try_exists()? {
         let base = fs::canonicalize(
@@ -427,11 +454,14 @@ fn cancel(store: &mut JobStore, id: &str) -> Result<Reply> {
         job["quarantine_dir"] = json!(slash(&dest));
         moved = Some(dest);
     }
-    job["status"] = json!("cancelled");
-    job["last_error"] = json!("");
-    job["can_retry"] = json!(false);
+    job["status"] = json!(if failed { "failed" } else { "cancelled" });
+    job["last_error"] = json!(if failed { "本地下载失败" } else { "" });
+    job["can_retry"] = json!(failed);
     match store.save(job) {
-        Ok(view) => Ok((200, json!({"job":view}))),
+        Ok(view) => {
+            store.live.remove(&id);
+            Ok((200, json!({"job":view})))
+        }
         Err(e) => {
             if let Some(dest) = moved
                 && !landing.try_exists()?

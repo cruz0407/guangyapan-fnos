@@ -9,7 +9,7 @@
 //! No separate worker may write the same jobs file. The host owns timer shutdown.
 //!
 //! Cloud transport is isolated to explicit loopback TLS proxies. No real-account
-//! transport or local transfer enqueue/cancel is provided by this module.
+//! transport. Only new or explicitly retried jobs own local queue attempts.
 
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -43,6 +43,8 @@ pub struct JobStore {
     roots: Vec<PathBuf>,
     stability_seconds: f64,
     max_attempts: u64,
+    pub(crate) transfers: Option<crate::transfers::exec::Scheduler>,
+    live: HashSet<String>,
 }
 
 impl JobStore {
@@ -95,6 +97,8 @@ impl JobStore {
             path,
             data,
             snapshot,
+            transfers: None,
+            live: HashSet::new(),
             roots,
             stability_seconds,
             max_attempts: integration["max_attempts"]
@@ -105,6 +109,10 @@ impl JobStore {
         };
         store.reconcile_all()?;
         Ok(Some(store))
+    }
+
+    pub(crate) fn active_jobs(&self) -> Vec<String> {
+        self.live.iter().cloned().collect()
     }
 
     pub fn reconcile_all(&mut self) -> io::Result<()> {
@@ -136,7 +144,9 @@ impl JobStore {
         {
             // A consumer may have moved a delivered file. Never redeliver it or
             // let its absence prevent other jobs from recovering on startup.
-            if (id.is_none() && job["status"] == "local_done")
+            // Live attempts must check their queue outcome before disk verification.
+            if (self.transfers.is_some() && self.live.contains(text(job, "job_id")?))
+                || (id.is_none() && job["status"] == "local_done")
                 || id.is_some_and(|id| job["job_id"] != id)
             {
                 continue;
