@@ -1,3 +1,5 @@
+mod config;
+
 use axum::Router;
 use std::{env, io, net::Ipv4Addr, path::PathBuf, sync::Arc};
 use tokio::{net::TcpListener, signal};
@@ -8,16 +10,6 @@ struct AppState {
 
 fn port(value: Option<&str>) -> Result<u16, std::num::ParseIntError> {
     value.unwrap_or("8998").trim().parse()
-}
-
-fn config_path(explicit: Option<&str>, pkgvar: Option<PathBuf>) -> PathBuf {
-    if let Some(path) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
-        return path.replace('\\', "/").into();
-    }
-    pkgvar
-        .filter(|dir| dir.is_dir())
-        .unwrap_or_default()
-        .join("config.json")
 }
 
 fn routes(state: Arc<AppState>) -> Router {
@@ -47,11 +39,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(env::VarError::NotPresent) => None,
         Err(err) => return Err(err.into()),
     };
+    let config_path = config::resolve_config_path(
+        env::var("CONFIG_PATH").ok().as_deref(),
+        env::var_os("TRIM_PKGVAR").map(PathBuf::from).as_deref(),
+    );
+    let store = config::ConfigStore::initialize(config_path)?;
     let state = Arc::new(AppState {
-        config_path: config_path(
-            env::var("CONFIG_PATH").ok().as_deref(),
-            env::var_os("TRIM_PKGVAR").map(PathBuf::from),
-        ),
+        config_path: store.path().to_path_buf(),
     });
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port(value.as_deref())?)).await?;
     eprintln!(
@@ -94,18 +88,26 @@ mod tests {
 
     #[test]
     fn explicit_path_wins() {
+        let expected = "custom/config.json";
         assert_eq!(
-            config_path(Some(" custom/config.json "), Some(std::env::temp_dir())),
-            PathBuf::from("custom/config.json")
+            config::resolve_config_path(Some(" custom/config.json "), Some(&std::env::temp_dir()))
+                .to_string_lossy(),
+            expected
+        );
+        assert_eq!(
+            &config::resolve_config_path(Some(" custom/config.json "), Some(&std::env::temp_dir())),
+            &PathBuf::from(expected)
         );
     }
 
     #[test]
     fn blank_path_uses_pkgvar() {
         let dir = std::env::temp_dir();
+        let base = dir.to_string_lossy().replace('\\', "/");
+        let expected = format!("{}/config.json", base.trim_end_matches('/'));
         assert_eq!(
-            config_path(Some(" "), Some(dir.clone())),
-            dir.join("config.json")
+            config::resolve_config_path(Some(" "), Some(&dir)).to_string_lossy(),
+            expected
         );
     }
 }
