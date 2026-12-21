@@ -1,7 +1,7 @@
 {
-  "generated_at": "2026-12-21T14:06:31.612514+00:00",
-  "total": 8,
-  "hits": 8,
+  "generated_at": "2026-12-21T14:13:10.510070+00:00",
+  "total": 10,
+  "hits": 10,
   "all_hit": true,
   "isolation": "disposable temp copy of main.py+guangyapan/ only; repository/tests/expected values untouched; no real cloud/NAS",
   "results": [
@@ -17,17 +17,17 @@
         {
           "step": "clean_before",
           "returncode": 0,
-          "duration_ms": 2783
+          "duration_ms": 2760
         },
         {
           "step": "injected",
           "returncode": 1,
-          "duration_ms": 2220
+          "duration_ms": 2209
         },
         {
           "step": "restored",
           "returncode": 0,
-          "duration_ms": 2233
+          "duration_ms": 2235
         }
       ],
       "hit": true
@@ -44,17 +44,17 @@
         {
           "step": "clean_before",
           "returncode": 0,
-          "duration_ms": 2248
+          "duration_ms": 2235
         },
         {
           "step": "injected",
           "returncode": 1,
-          "duration_ms": 2236
+          "duration_ms": 2213
         },
         {
           "step": "restored",
           "returncode": 0,
-          "duration_ms": 2232
+          "duration_ms": 2215
         }
       ],
       "hit": true
@@ -71,17 +71,17 @@
         {
           "step": "clean_before",
           "returncode": 0,
-          "duration_ms": 2231
+          "duration_ms": 2222
         },
         {
           "step": "injected",
           "returncode": 1,
-          "duration_ms": 2234
+          "duration_ms": 2230
         },
         {
           "step": "restored",
           "returncode": 0,
-          "duration_ms": 2233
+          "duration_ms": 2818
         }
       ],
       "hit": true
@@ -98,17 +98,17 @@
         {
           "step": "clean_before",
           "returncode": 0,
-          "duration_ms": 2236
+          "duration_ms": 2243
         },
         {
           "step": "injected",
           "returncode": 1,
-          "duration_ms": 2265
+          "duration_ms": 2795
         },
         {
           "step": "restored",
           "returncode": 0,
-          "duration_ms": 2253
+          "duration_ms": 2244
         }
       ],
       "hit": true
@@ -125,17 +125,17 @@
         {
           "step": "clean_before",
           "returncode": 0,
-          "duration_ms": 3493
+          "duration_ms": 3995
         },
         {
           "step": "injected",
           "returncode": 1,
-          "duration_ms": 3452
+          "duration_ms": 3384
         },
         {
           "step": "restored",
           "returncode": 0,
-          "duration_ms": 3469
+          "duration_ms": 4000
         }
       ],
       "hit": true
@@ -152,17 +152,17 @@
         {
           "step": "clean_before",
           "returncode": 0,
-          "duration_ms": 3095
+          "duration_ms": 3481
         },
         {
           "step": "injected",
           "returncode": 1,
-          "duration_ms": 2912
+          "duration_ms": 2869
         },
         {
           "step": "restored",
           "returncode": 0,
-          "duration_ms": 3439
+          "duration_ms": 3404
         }
       ],
       "hit": true
@@ -179,17 +179,17 @@
         {
           "step": "clean_before",
           "returncode": 0,
-          "duration_ms": 2883
+          "duration_ms": 2918
         },
         {
           "step": "injected",
           "returncode": 1,
-          "duration_ms": 2971
+          "duration_ms": 2889
         },
         {
           "step": "restored",
           "returncode": 0,
-          "duration_ms": 3514
+          "duration_ms": 2841
         }
       ],
       "hit": true
@@ -206,17 +206,71 @@
         {
           "step": "clean_before",
           "returncode": 0,
-          "duration_ms": 3019
+          "duration_ms": 3074
         },
         {
           "step": "injected",
           "returncode": 1,
-          "duration_ms": 3015
+          "duration_ms": 3003
         },
         {
           "step": "restored",
           "returncode": 0,
-          "duration_ms": 3003
+          "duration_ms": 3086
+        }
+      ],
+      "hit": true
+    },
+    {
+      "id": "NC-REM-09",
+      "category": "HTTP-18 version cache",
+      "mutation": "版本检查成功缓存命中逻辑失效",
+      "file": "web_server.py",
+      "test": "tests.remaining_parity.test_version_upload_contract.VersionUploadParityTest.test_HTTP_18_version_check_update_fields_and_force_cache",
+      "expect": "HTTP-18: non-forced call must use the cached result",
+      "occurrences": 1,
+      "steps": [
+        {
+          "step": "clean_before",
+          "returncode": 0,
+          "duration_ms": 3595
+        },
+        {
+          "step": "injected",
+          "returncode": 1,
+          "duration_ms": 2900
+        },
+        {
+          "step": "restored",
+          "returncode": 0,
+          "duration_ms": 2831
+        }
+      ],
+      "hit": true
+    },
+    {
+      "id": "NC-REM-10",
+      "category": "UP-01 upload token capacity",
+      "mutation": "上传令牌请求 capacity 30 -> 20",
+      "file": "client.py",
+      "test": "tests.remaining_parity.test_version_upload_contract.VersionUploadParityTest.test_UP_01_06_upload_nas_json_task_lifecycle_and_errors",
+      "expect": "UP-01: token request must use capacity 30",
+      "occurrences": 1,
+      "steps": [
+        {
+          "step": "clean_before",
+          "returncode": 0,
+          "duration_ms": 2873
+        },
+        {
+          "step": "injected",
+          "returncode": 1,
+          "duration_ms": 2892
+        },
+        {
+          "step": "restored",
+          "returncode": 0,
+          "duration_ms": 2877
         }
       ],
       "hit": true

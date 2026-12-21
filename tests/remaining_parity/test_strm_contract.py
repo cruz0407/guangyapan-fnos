@@ -385,6 +385,7 @@ class StrmParityTest(unittest.TestCase):
 
         status = wait_until(_finished, timeout=15.0, interval=0.1)
         self.assertIsNotNone(status, "STRM-03: sync must finish within timeout")
+        assert status is not None
         self.assertEqual(status["status"], "completed",
                          "STRM-03: sync status must become completed")
         self.assertEqual(status["failedCount"], 0,
@@ -440,6 +441,7 @@ class StrmParityTest(unittest.TestCase):
         self.assertIs(again.json.get("started"), True,
                       "STRM-03: second sync must start")
         status2 = wait_until(_finished, timeout=15.0, interval=0.1)
+        assert status2 is not None
         self.assertEqual(status2["status"], "completed",
                          "STRM-03: second sync must complete")
         self.assertEqual(status2["createdStrm"], 0,

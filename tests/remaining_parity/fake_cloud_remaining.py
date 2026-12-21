@@ -12,10 +12,17 @@ No real cloud, credential, OSS or NAS endpoint is ever contacted.
 # ruff: noqa
 
 import contextlib
+import datetime
 import http.server
 import ssl
 import threading
 import urllib.parse
+from typing import Any, Callable, Optional
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID
 
 from tests.parity.mock_cloud import FakeCloud
 
@@ -31,25 +38,85 @@ class RemainingFakeCloud(FakeCloud):
             "phone": "138****0000",
         }
         self.assets = {"code": 0, "data": {"capacity": 1000, "used": 10, "vip": 1}}
-        self.assets_error = None
-        self.file_pages = {}  # parent_id -> list | page -> list
-        self.trash_list = []
-        self.trash_error = None
-        self.create_dir_error = None
-        self.delete_error = None
-        self.move_error = None
-        self.download_url_error = None
+        self.assets_error: Optional[str] = None
+        self.file_pages: dict = {}  # parent_id -> list | page -> list
+        self.trash_list: list = []
+        self.trash_error: Optional[str] = None
+        self.create_dir_error: Optional[str] = None
+        self.delete_error: Optional[str] = None
+        self.move_error: Optional[str] = None
+        self.download_url_error: Optional[str] = None
         self.download_url_duration = 1800
-        self.pause_error = None
-        self.torrent_resolve = {}
-        self.torrent_error = None
+        self.pause_error: Optional[dict] = None
+        self.torrent_resolve: dict = {}
+        self.torrent_error: Optional[str] = None
+        self.upload_token_response: dict = {"code": 156, "data": {"fileId": "uploaded-1"}}
+        self.upload_token_error: Optional[str] = None
+        self.github_release: dict = {
+            "tag_name": "v1.2.19",
+            "html_url": "https://github.com/lawzhougc/guangyapan-fnos/releases/tag/v1.2.19",
+            "name": "v1.2.19",
+            "body": "synthetic release notes",
+            "published_at": "2025-12-01T00:00:00Z",
+        }
         self.created_tasks = []
         self.paused = []
         self.recycled = []
         self.cleared_recycle = []
         self.moved_alt = []
         self._dir_seq = 0
-        self.download_url_override = None
+        self.download_url_override: Optional[Callable[[str], str]] = None
+
+    # ------------------------------------------------------------------
+    # certificate with the extra GitHub API SAN used by /api/version/check
+    # ------------------------------------------------------------------
+    def _generate_certs(self):
+        now = datetime.datetime.now(datetime.UTC)
+        ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Remaining Parity CA")])
+        ca_cert = (
+            x509.CertificateBuilder()
+            .subject_name(ca_name)
+            .issuer_name(ca_name)
+            .public_key(ca_key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(days=1))
+            .not_valid_after(now + datetime.timedelta(days=30))
+            .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+            .sign(ca_key, hashes.SHA256())
+        )
+        server_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        server_name = x509.Name(
+            [x509.NameAttribute(NameOID.COMMON_NAME, "api.guangyapan.com")]
+        )
+        server_cert = (
+            x509.CertificateBuilder()
+            .subject_name(server_name)
+            .issuer_name(ca_name)
+            .public_key(server_key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(days=1))
+            .not_valid_after(now + datetime.timedelta(days=30))
+            .add_extension(
+                x509.SubjectAlternativeName([
+                    x509.DNSName("api.guangyapan.com"),
+                    x509.DNSName("account.guangyapan.com"),
+                    x509.DNSName("api.github.com"),
+                ]),
+                critical=False,
+            )
+            .sign(ca_key, hashes.SHA256())
+        )
+        with open(self.ca_file, "wb") as handle:
+            handle.write(ca_cert.public_bytes(serialization.Encoding.PEM))
+        with open(self.server_cert, "wb") as handle:
+            handle.write(server_cert.public_bytes(serialization.Encoding.PEM))
+        with open(self.server_key, "wb") as handle:
+            handle.write(server_key.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.TraditionalOpenSSL,
+                serialization.NoEncryption(),
+            ))
 
     # ------------------------------------------------------------------
     # TLS response router
@@ -152,6 +219,12 @@ class RemainingFakeCloud(FakeCloud):
             if self.pause_error:
                 return self.pause_error
             return {"code": 0, "data": {}}
+        if path.endswith("/userres/v2/get_res_center_token"):
+            if self.upload_token_error:
+                return {"code": 1, "msg": self.upload_token_error}
+            return dict(self.upload_token_response)
+        if path.endswith("/repos/lawzhougc/guangyapan-fnos/releases/latest"):
+            return dict(self.github_release)
         return super()._respond(method, path, body)
 
 

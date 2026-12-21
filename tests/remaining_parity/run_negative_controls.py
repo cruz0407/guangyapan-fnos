@@ -133,6 +133,30 @@ CASES = [
         "expect": "HTTP-13: second request must hit the in-memory cache",
     },
     {
+        "id": "NC-REM-09",
+        "category": "HTTP-18 version cache",
+        "file": "web_server.py",
+        "mutation": "版本检查成功缓存命中逻辑失效",
+        "old": "                if not force_refresh and cached_data and (now - cached_ts < ttl):",
+        "new": "                if False and not force_refresh and cached_data and (now - cached_ts < ttl):",
+        "test": ("tests.remaining_parity.test_version_upload_contract."
+                 "VersionUploadParityTest."
+                 "test_HTTP_18_version_check_update_fields_and_force_cache"),
+        "expect": "HTTP-18: non-forced call must use the cached result",
+    },
+    {
+        "id": "NC-REM-10",
+        "category": "UP-01 upload token capacity",
+        "file": "client.py",
+        "mutation": "上传令牌请求 capacity 30 -> 20",
+        "old": '            "capacity": 30,',
+        "new": '            "capacity": 20,',
+        "test": ("tests.remaining_parity.test_version_upload_contract."
+                 "VersionUploadParityTest."
+                 "test_UP_01_06_upload_nas_json_task_lifecycle_and_errors"),
+        "expect": "UP-01: token request must use capacity 30",
+    },
+    {
         "id": "NC-REM-08",
         "category": "STRM-04 .strm content",
         "file": "web_server.py",

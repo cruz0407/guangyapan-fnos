@@ -13,7 +13,7 @@
 ## 运行（仓库根目录）
 
 ```bash
-# 本轮全部旧版基线（18 用例，旧版应全绿）
+# 本轮全部旧版基线（23 用例，旧版应全绿）
 PYTHONDONTWRITEBYTECODE=1 PYTHONIOENCODING=utf-8 \
   python -m unittest discover -s tests/remaining_parity -p "test_*.py" -v
 
@@ -34,18 +34,19 @@ REMAINING_TARGET_CWD=/optional/cwd \
 未设置时默认 `sys.executable main.py`。兼容 `PARITY_TARGET_EXE` / `PARITY_TARGET_ARGS` /
 `PARITY_TARGET_CWD`。测试只通过 HTTP 公共面带断言，不内嵌 Python 业务调用，也不修改目标实现。
 
-## 分母与行为 ID 映射（18 个测试方法）
+## 分母与行为 ID 映射（23 个测试方法）
 
 | 测试文件 | 方法数 | 覆盖 A 矩阵行为 ID | 主要输入/输出/副作用断言 |
 | --- | --- | --- | --- |
 | `test_local_http_contract.py` | 10 | `GYP-HTTP-01..09/11/12/19`、`LOG-01..06`、`CFG-13/15/19`、`RATE-06/09/10/11`、`FILE-09/10/11/17`、`LOG-07` 部分 | 静态资源类型/缓存/字节长度；HEAD/OPTIONS/404；畸形 JSON 400 与非 dict `{}`；日志过滤/尾部 limit/导出附件/清空截断 `app.log`；设置启动钳制、POST 子集更新并持久化、非法数值回退；`download_dir` 自动创建且空值不覆盖；`fs/browse` dot/@ 过滤、排序、400；`fs/check-file` 清洗/递增建议名且零写入；`fs/mkdir` 空路径、幂等、文件冲突 500 |
 | `test_cloud_file_offline_contract.py` | 4 | `GYP-FILE-01..08/12`、`GYP-OFF-01..07/09/10/11` | 用户资料合并 `assets`；云盘多页合并去重；下载直链透传；建目录/移动（含备用路由）/删除与错误码；回收站分页/还原/彻底删除/清空；resolve bt/url/generic/torrent 与 `excludeIndices`；磁链/种子提交、同名包裹目录、逻辑错误透传；离线删除 `taskIds+deleteFile`、重试、暂停 128 透传、任务列表分页参数 |
 | `test_strm_contract.py` | 4 | `GYP-STRM-01..06/08`、`GYP-HTTP-13..17`、`GYP-AUTH-22` 部分 | config/status 字段集与合并保存/持久化/开关禁用阻止同步与网关 403；302 重定向、缓存命中计数、清缓存、缺 fileId 400、取链失败 502 与日志；代理模式 Range 206、HEAD、上游 415/416 透传；同步扫描生成 `.strm` 内容/嵌套目录、字幕下载、孤儿 `.strm` 清理、非 `.strm` 保留、二次同步跳过、`clear-files` 非 `/volN` 拒绝且零删除 |
+| `test_version_upload_contract.py` | 5 | `GYP-HTTP-18`、`GYP-UP-01/02/06/07/13`（部分） | 版本检查成功/更新/缓存/force 刷新；离线 GitHub 失败 error/error_hint/15s 失败缓存/force 重试；上传 NAS JSON 校验、秒传任务生命周期（capacity 30/文件名/md5/父目录）、状态/列表/清理、令牌失败落 failed；multipart 流接收/文件名/父目录/临时文件清理/非法 Content-Type 与 boundary；NAS 文件夹扫描、忽略 `.DS_Store`、云端目录树创建、嵌套文件上传与完成计数 |
 
-首组 `test_local_http_contract.py` 的 10 用例先落在本地提交 `700ae4d`；其余 8 用例、负对照与
+首组 `test_local_http_contract.py` 的 10 用例先落在本地提交 `700ae4d`；其余 13 用例、负对照与
 证据在后续本地提交。
 
-## 负对照（8/8 命中）
+## 负对照（10/10 命中）
 
 `run_negative_controls.py` 每次只复制 `main.py` + `guangyapan/` 到系统临时目录并注入 1 处可观察错误，
 断言/期望/输入与仓库源码均不改：
@@ -60,6 +61,8 @@ REMAINING_TARGET_CWD=/optional/cwd \
 | NC-REM-06 | `resolve` 的 `selected` 对 `excludeIndices` 反向 | `OFF-11` |
 | NC-REM-07 | STRM 直链缓存命中被禁用 | `HTTP-13` |
 | NC-REM-08 | `.strm` URL 的 id/name 顺序对调 | `STRM-04` |
+| NC-REM-09 | 版本检查成功缓存命中失效 | `HTTP-18` |
+| NC-REM-10 | 上传令牌 capacity 30→20 | `UP-01` |
 
 结果见 `evidence/negative_control_results.json`（脱敏：仅 ID/类别/注入说明/返回码/耗时/命中标记，
 不含令牌、临时绝对路径或真实主机信息）。
@@ -71,9 +74,11 @@ REMAINING_TARGET_CWD=/optional/cwd \
    （`cloud_parity`）、OSS 物理上传链（`oss_parity`）、下载队列执行（`download_parity` /
    `queue_exec_parity`）、三哈希（`hash_parity`）、打包（`packaging_parity`）。
 2. **AUTH-01..04 设备码/轮询/短信登录**：本轮未接回环假云端点，留待后续组；不得伪造成功。
-3. **上传 HTTP 任务层 `UP-01..07/11/13`**：`/api/upload` streaming、文件夹上传、上传状态/取消/清理、
-   并发信号量本轮未覆盖（见下一批若时间允许；未完成则列为缺口）。
-4. **版本检查 `HTTP-18` / `UNK-08`**：真实 GitHub API 依赖未验证；离线 stub 的 TTL/字段留待下一批。
+3. **上传浏览器文件夹层 `UP-03/04/05`、上传并发信号量 `UP-11`、真实上传完成轮询 `UP-12`**：
+   `/api/upload/folder/init-browser|browser-file|finish-browser` 流水线、多文件并发上限与真实云端
+   轮询未覆盖；本轮只覆盖单文件 JSON/multipart、NAS 文件夹与上传任务状态/清理。
+4. **版本检查真实 GitHub API**：本轮用回环 TLS 假 released 响应与本地拒绝代理验证字段/缓存/离线错误；
+   真实 GitHub 网络、企业代理与私有仓库行为未验。
 5. **超限 body**：>10MiB JSON 与 >50MiB torrent 的关闭连接行为未实测（避免资源/时序抖动）。
 6. **真实依赖行为**：真实 aria2c、真实阿里云 OSS/oss2 签名与断点续传、真实 CDN/TLS、真实网盘账号、
    `provider!=1`、真实 fnOS `/volN` 权限与 `/api/strm/clear-files` 成功删除路径、`/api/fs/browse`
@@ -86,6 +91,6 @@ REMAINING_TARGET_CWD=/optional/cwd \
 
 ## 证据
 
-- `evidence/baseline_legacy.out`：本轮 18 用例旧版全绿输出（Ran 18 tests ... OK）。
+- `evidence/baseline_legacy.out`：本轮 23 用例旧版全绿输出（Ran 23 tests ... OK）。
 - `evidence/baseline_legacy_local.out`：首组 10 用例旧版全绿输出。
-- `evidence/negative_control_results.json`：8/8 负对照命中记录。
+- `evidence/negative_control_results.json`：10/10 负对照命中记录。

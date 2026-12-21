@@ -34,8 +34,18 @@ test_STRM_01_02_06_config_status_save_and_disable_safety (test_strm_contract.Str
 STRM-01/02 + HTTP-15: GET shape, POST merge/clamp/persist, disable blocks. ... ok
 test_STRM_03_04_05_sync_writes_strm_subtitles_and_clean_orphans (test_strm_contract.StrmParityTest.test_STRM_03_04_05_sync_writes_strm_subtitles_and_clean_orphans)
 STRM-03/04/05/06: scan -> .strm, subtitle download, clean orphans, clear-files refusal. ... ok
+test_HTTP_18_version_check_offline_error_and_failure_cache (test_version_upload_contract.VersionUploadParityTest.test_HTTP_18_version_check_offline_error_and_failure_cache)
+HTTP-18: network failure returns error/error_hint; cached 15s unless force. ... ok
+test_HTTP_18_version_check_update_fields_and_force_cache (test_version_upload_contract.VersionUploadParityTest.test_HTTP_18_version_check_update_fields_and_force_cache)
+HTTP-18: GitHub release fields mapped; 300s cache respects force=1. ... ok
+test_UP_01_06_upload_multipart_stream_and_temp_cleanup (test_version_upload_contract.VersionUploadParityTest.test_UP_01_06_upload_multipart_stream_and_temp_cleanup)
+UP-01/06: multipart stream, filename/parentId parsing, temp cleanup. ... ok
+test_UP_01_06_upload_nas_json_task_lifecycle_and_errors (test_version_upload_contract.VersionUploadParityTest.test_UP_01_06_upload_nas_json_task_lifecycle_and_errors)
+UP-01/06/07/13: validation, instant upload task, status/list/clear. ... ok
+test_UP_02_06_upload_nas_folder_validation_and_tree (test_version_upload_contract.VersionUploadParityTest.test_UP_02_06_upload_nas_folder_validation_and_tree)
+UP-02/06: folder validation, cloud tree creation, file upload, status. ... ok
 
 ----------------------------------------------------------------------
-Ran 18 tests in 47.600s
+Ran 23 tests in 56.677s
 
 OK
