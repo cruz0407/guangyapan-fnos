@@ -1,3 +1,5 @@
+/target/
+
 # Ignore root level scripts
 /*.py
 !/main.py
