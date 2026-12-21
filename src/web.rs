@@ -17,6 +17,7 @@ use serde_json::{Map, Value, json};
 use crate::auth;
 use crate::config::ConfigStore;
 use crate::integration::JobStore;
+use crate::transfers::TransferQueue;
 
 #[path = "integration_http.rs"]
 mod integration_http;
@@ -165,6 +166,7 @@ pub struct AppState {
     pub config: Mutex<ConfigStore>,
     pub auth: Mutex<AuthRuntime>,
     pub integration: IntegrationRuntime,
+    pub transfers: TransferQueue,
 }
 
 pub fn routes(state: Arc<AppState>) -> Router {
@@ -187,6 +189,8 @@ pub fn routes(state: Arc<AppState>) -> Router {
         .route("/api/web-auth/logout", post(web_auth_logout))
         .route("/api/web-auth/password", post(web_auth_password))
         .route("/api/settings", get(get_settings).post(post_settings))
+        .route("/api/transfers", get(get_transfers))
+        .route("/api/download-task", post(post_download_task))
         .fallback(not_found)
         .with_state(state)
 }
@@ -723,7 +727,7 @@ fn parse_limit(value: Option<&Value>) -> i64 {
     parsed.clamp(0, 1024 * 1024)
 }
 
-fn effective_download_dir(data: &Map<String, Value>) -> String {
+pub(crate) fn effective_download_dir(data: &Map<String, Value>) -> String {
     let configured = data
         .get("download_dir")
         .and_then(Value::as_str)
@@ -860,6 +864,77 @@ async fn post_settings(
         }),
         None,
     )
+}
+
+async fn get_transfers(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if !is_authenticated(&state, &headers, Some(&query)) {
+        return unauthorized_response();
+    }
+    json_response(StatusCode::OK, state.transfers.snapshot(), None)
+}
+
+async fn post_download_task(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Response {
+    if !is_authenticated(&state, &headers, Some(&query)) {
+        return unauthorized_response();
+    }
+    let Some(body) = parse_body(&body) else {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({"error": "请求格式无效"}),
+            None,
+        );
+    };
+    let file_id = body
+        .get("fileId")
+        .map(value_to_text)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let file_name = body
+        .get("fileName")
+        .map(value_to_text)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if file_id.is_empty() || file_name.is_empty() {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({"error": "fileId 与 fileName 不能为空"}),
+            None,
+        );
+    }
+    let default_dir = {
+        let store = lock_config(&state);
+        effective_download_dir(store.data())
+    };
+    let target_dir = body
+        .get("targetDir")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .unwrap_or(default_dir);
+    let file_size = body.get("fileSize").and_then(parse_int_value).unwrap_or(0);
+    let task_id = state
+        .transfers
+        .enqueue(&file_id, &file_name, &target_dir, file_size);
+    json_response(StatusCode::OK, json!({"taskId": task_id}), None)
+}
+
+fn value_to_text(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
 }
 
 async fn not_found() -> Response {

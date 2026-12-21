@@ -3,6 +3,7 @@ mod config;
 mod crypto;
 mod integration;
 mod static_assets;
+mod transfers;
 mod web;
 
 use std::sync::{Arc, Mutex};
@@ -41,10 +42,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     let store = config::ConfigStore::initialize(config_path)?;
     let config_display = store.path().to_path_buf();
+    let download_dir = web::effective_download_dir(store.data());
+    let now = std::time::SystemTime::now();
+    for dir in transfers::cleanup_dirs(&download_dir) {
+        let _ = transfers::cleanup_stale_upload_temps(&dir, now);
+    }
     let state = Arc::new(web::AppState {
         config: Mutex::new(store),
         auth: Mutex::new(web::AuthRuntime::new()),
         integration: web::IntegrationRuntime::new(),
+        transfers: transfers::TransferQueue::new(),
     });
     web::initialize_integration(state.clone()).await;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port(value.as_deref())?)).await?;
