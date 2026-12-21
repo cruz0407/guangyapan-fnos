@@ -1,0 +1,225 @@
+{
+  "generated_at": "2026-12-21T14:06:31.612514+00:00",
+  "total": 8,
+  "hits": 8,
+  "all_hit": true,
+  "isolation": "disposable temp copy of main.py+guangyapan/ only; repository/tests/expected values untouched; no real cloud/NAS",
+  "results": [
+    {
+      "id": "NC-REM-01",
+      "category": "LOG-03 tail limit",
+      "mutation": "返回最早 N 条而非最新 N 条日志",
+      "file": "web_server.py",
+      "test": "tests.remaining_parity.test_local_http_contract.LocalHttpParityTest.test_LOG_01_03_logs_startup_filters_and_tail",
+      "expect": "LOG-03: limit must take the newest entries",
+      "occurrences": 1,
+      "steps": [
+        {
+          "step": "clean_before",
+          "returncode": 0,
+          "duration_ms": 2783
+        },
+        {
+          "step": "injected",
+          "returncode": 1,
+          "duration_ms": 2220
+        },
+        {
+          "step": "restored",
+          "returncode": 0,
+          "duration_ms": 2233
+        }
+      ],
+      "hit": true
+    },
+    {
+      "id": "NC-REM-02",
+      "category": "FILE-17 suggestedName",
+      "mutation": "冲突建议名从 (2) 开始而不是 (1)",
+      "file": "web_server.py",
+      "test": "tests.remaining_parity.test_local_http_contract.LocalHttpParityTest.test_FILE_10_17_fs_check_file_sanitize_and_suggestions",
+      "expect": "FILE-17: suggestion must be the first nonexistent increment",
+      "occurrences": 1,
+      "steps": [
+        {
+          "step": "clean_before",
+          "returncode": 0,
+          "duration_ms": 2248
+        },
+        {
+          "step": "injected",
+          "returncode": 1,
+          "duration_ms": 2236
+        },
+        {
+          "step": "restored",
+          "returncode": 0,
+          "duration_ms": 2232
+        }
+      ],
+      "hit": true
+    },
+    {
+      "id": "NC-REM-03",
+      "category": "RATE-09 clamp",
+      "mutation": "下载并发上限误钳制到 8",
+      "file": "web_server.py",
+      "test": "tests.remaining_parity.test_local_http_contract.LocalHttpParityTest.test_CFG_13_RATE_10_11_settings_get_post_clamp_and_persist",
+      "expect": "RATE-09: POST download concurrency must clamp to 16",
+      "occurrences": 1,
+      "steps": [
+        {
+          "step": "clean_before",
+          "returncode": 0,
+          "duration_ms": 2231
+        },
+        {
+          "step": "injected",
+          "returncode": 1,
+          "duration_ms": 2234
+        },
+        {
+          "step": "restored",
+          "returncode": 0,
+          "duration_ms": 2233
+        }
+      ],
+      "hit": true
+    },
+    {
+      "id": "NC-REM-04",
+      "category": "FILE-09 sort",
+      "mutation": "目录列表降序排序",
+      "file": "web_server.py",
+      "test": "tests.remaining_parity.test_local_http_contract.LocalHttpParityTest.test_FILE_09_fs_browse_filters_sort_and_missing",
+      "expect": "FILE-09: folders must be sorted",
+      "occurrences": 1,
+      "steps": [
+        {
+          "step": "clean_before",
+          "returncode": 0,
+          "duration_ms": 2236
+        },
+        {
+          "step": "injected",
+          "returncode": 1,
+          "duration_ms": 2265
+        },
+        {
+          "step": "restored",
+          "returncode": 0,
+          "duration_ms": 2253
+        }
+      ],
+      "hit": true
+    },
+    {
+      "id": "NC-REM-05",
+      "category": "OFF-05 deleteFile bool",
+      "mutation": "delete_task 的 deleteFile 布尔值取反",
+      "file": "client.py",
+      "test": "tests.remaining_parity.test_cloud_file_offline_contract.CloudFileOfflineParityTest.test_OFF_02_04_resolve_magnet_torrent_controls",
+      "expect": "OFF-05: delete body must use taskIds list + deleteFile bool",
+      "occurrences": 1,
+      "steps": [
+        {
+          "step": "clean_before",
+          "returncode": 0,
+          "duration_ms": 3493
+        },
+        {
+          "step": "injected",
+          "returncode": 1,
+          "duration_ms": 3452
+        },
+        {
+          "step": "restored",
+          "returncode": 0,
+          "duration_ms": 3469
+        }
+      ],
+      "hit": true
+    },
+    {
+      "id": "NC-REM-06",
+      "category": "OFF-11 excludeIndices",
+      "mutation": "selected 标志把 excludeIndices 反向",
+      "file": "web_server.py",
+      "test": "tests.remaining_parity.test_cloud_file_offline_contract.CloudFileOfflineParityTest.test_OFF_02_04_resolve_magnet_torrent_controls",
+      "expect": "OFF-11: excludeIndices must clear selected flag",
+      "occurrences": 1,
+      "steps": [
+        {
+          "step": "clean_before",
+          "returncode": 0,
+          "duration_ms": 3095
+        },
+        {
+          "step": "injected",
+          "returncode": 1,
+          "duration_ms": 2912
+        },
+        {
+          "step": "restored",
+          "returncode": 0,
+          "duration_ms": 3439
+        }
+      ],
+      "hit": true
+    },
+    {
+      "id": "NC-REM-07",
+      "category": "HTTP-13 gateway cache",
+      "mutation": "STRM 直链缓存命中逻辑被禁用",
+      "file": "web_server.py",
+      "test": "tests.remaining_parity.test_strm_contract.StrmParityTest.test_HTTP_13_14_16_STRM_gateway_redirect_cache_and_errors",
+      "expect": "HTTP-13: second request must hit the in-memory cache",
+      "occurrences": 1,
+      "steps": [
+        {
+          "step": "clean_before",
+          "returncode": 0,
+          "duration_ms": 2883
+        },
+        {
+          "step": "injected",
+          "returncode": 1,
+          "duration_ms": 2971
+        },
+        {
+          "step": "restored",
+          "returncode": 0,
+          "duration_ms": 3514
+        }
+      ],
+      "hit": true
+    },
+    {
+      "id": "NC-REM-08",
+      "category": "STRM-04 .strm content",
+      "mutation": ".strm URL 误把 id/name 顺序对调",
+      "file": "web_server.py",
+      "test": "tests.remaining_parity.test_strm_contract.StrmParityTest.test_STRM_03_04_05_sync_writes_strm_subtitles_and_clean_orphans",
+      "expect": "STRM-04: .strm content must be base_url/strm/id/name",
+      "occurrences": 1,
+      "steps": [
+        {
+          "step": "clean_before",
+          "returncode": 0,
+          "duration_ms": 3019
+        },
+        {
+          "step": "injected",
+          "returncode": 1,
+          "duration_ms": 3015
+        },
+        {
+          "step": "restored",
+          "returncode": 0,
+          "duration_ms": 3003
+        }
+      ],
+      "hit": true
+    }
+  ]
+}
