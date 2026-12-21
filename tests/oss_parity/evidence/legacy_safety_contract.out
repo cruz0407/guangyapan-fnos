@@ -7,15 +7,15 @@ test_SAFE_OSS_04_physical_timeout_raises_without_completed_success_event (tests.
 FAIL: test_SAFE_OSS_01_156_without_fileid_must_not_report_success (tests.oss_parity.audit_safety_contract.SafetyContractTests.test_SAFE_OSS_01_156_without_fileid_must_not_report_success)
 ----------------------------------------------------------------------
 Traceback (most recent call last):
-  File "C:\Users\CRUZ\orca\workspaces\guangyapan-fnos-migration\cunner\tests\oss_parity\audit_safety_contract.py", line 31, in test_SAFE_OSS_01_156_without_fileid_must_not_report_success
-    self.assertIsNotNone(
-AssertionError: unexpectedly None : SAFE-OSS-01: code 156 without data.fileId must not report success without a fileId
+  File "C:\Users\CRUZ\orca\workspaces\guangyapan-fnos-migration\cunner\tests\oss_parity\audit_safety_contract.py", line 45, in test_SAFE_OSS_01_156_without_fileid_must_not_report_success
+    self.assertTrue(
+AssertionError: None is not true : SAFE-OSS-01: code 156 without data.fileId must not report success without a fileId
 
 ======================================================================
 FAIL: test_SAFE_OSS_02_flash_completed_event_must_wait_for_poll_confirmation (tests.oss_parity.audit_safety_contract.SafetyContractTests.test_SAFE_OSS_02_flash_completed_event_must_wait_for_poll_confirmation)
 ----------------------------------------------------------------------
 Traceback (most recent call last):
-  File "C:\Users\CRUZ\orca\workspaces\guangyapan-fnos-migration\cunner\tests\oss_parity\audit_safety_contract.py", line 49, in test_SAFE_OSS_02_flash_completed_event_must_wait_for_poll_confirmation
+  File "C:\Users\CRUZ\orca\workspaces\guangyapan-fnos-migration\cunner\tests\oss_parity\audit_safety_contract.py", line 70, in test_SAFE_OSS_02_flash_completed_event_must_wait_for_poll_confirmation
     self.assertNotIn(
 AssertionError: 'completed' unexpectedly found in ['hashing', 'hash_ready', 'completed'] : SAFE-OSS-02: completed must not be emitted before poll confirms fileId
 
@@ -23,11 +23,11 @@ AssertionError: 'completed' unexpectedly found in ['hashing', 'hash_ready', 'com
 FAIL: test_SAFE_OSS_03_flash_poll_timeout_must_not_have_emitted_completed (tests.oss_parity.audit_safety_contract.SafetyContractTests.test_SAFE_OSS_03_flash_poll_timeout_must_not_have_emitted_completed)
 ----------------------------------------------------------------------
 Traceback (most recent call last):
-  File "C:\Users\CRUZ\orca\workspaces\guangyapan-fnos-migration\cunner\tests\oss_parity\audit_safety_contract.py", line 61, in test_SAFE_OSS_03_flash_poll_timeout_must_not_have_emitted_completed
+  File "C:\Users\CRUZ\orca\workspaces\guangyapan-fnos-migration\cunner\tests\oss_parity\audit_safety_contract.py", line 82, in test_SAFE_OSS_03_flash_poll_timeout_must_not_have_emitted_completed
     self.assertNotIn(
 AssertionError: 'completed' unexpectedly found in ['hashing', 'hash_ready', 'completed'] : SAFE-OSS-03: poll timeout must not have emitted completed/success for flash upload
 
 ----------------------------------------------------------------------
-Ran 4 tests in 0.378s
+Ran 4 tests in 0.345s
 
 FAILED (failures=3)

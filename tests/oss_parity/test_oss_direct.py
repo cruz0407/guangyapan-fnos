@@ -178,6 +178,26 @@ class DirectUploadTests(OssParityBase):
     def test_OSS_04_token_code_156_without_fileid_still_reports_instant(self):
         path, _info = self.make_file("data/instant-empty.bin", 10, "oss04")
         self.cloud.token_response = {"code": 156, "data": {}}
+        if self.safe_delivery:
+            result, exc = self.upload_outcome(path, custom_name="InstantEmpty.bin")
+            self.assertIsNone(
+                result,
+                "OSS-04: safe delivery must not return success for 156 without fileId",
+            )
+            self.assertIsNotNone(
+                exc,
+                "OSS-04: safe delivery must reject code 156 without data.fileId",
+            )
+            self.assertNotIn(
+                "completed",
+                [e.get("stage") for e in self.progress],
+                "OSS-04: rejected 156 must not emit completed",
+            )
+            self.assertEqual(self.cloud.paths(), ["/userres/v2/get_res_center_token"],
+                             "OSS-04: code 156 without fileId must not poll")
+            self.assertEqual(self.oss.requests, [],
+                             "OSS-04: code 156 without fileId must not upload OSS bytes")
+            return
         result = self.upload(path, custom_name="InstantEmpty.bin")
         self.assertEqual(
             result, {"fileId": None, "instant": True},
@@ -211,10 +231,17 @@ class DirectUploadTests(OssParityBase):
         )
         self.assertEqual(self.fake_oss.calls, [], "OSS-05: flash hit must not construct oss2 auth/bucket")
         self.assertEqual(self.oss.requests, [], "OSS-05: flash hit must not send OSS bytes")
-        self.assertEqual(
-            stages_at_poll, [["hashing", "hash_ready", "completed"]],
-            "OSS-05: legacy emits completed before the poll confirms fileId",
-        )
+        if self.safe_delivery:
+            self.assertNotIn(
+                "completed",
+                stages_at_poll[0],
+                "OSS-05: safe delivery must not emit completed before poll confirms fileId",
+            )
+        else:
+            self.assertEqual(
+                stages_at_poll, [["hashing", "hash_ready", "completed"]],
+                "OSS-05: legacy emits completed before the poll confirms fileId",
+            )
         self.assertNotIn("verifying", [e["stage"] for e in self.progress],
                          "OSS-05: flash hit has no verifying stage")
 
@@ -235,10 +262,17 @@ class DirectUploadTests(OssParityBase):
         )
         self.assertEqual(self.fake_time.sleeps, [1] * 30,
                          "OSS-06: poll must sleep 1s before each of the 30 attempts")
-        self.assertEqual(
-            [e["stage"] for e in self.progress], ["hashing", "hash_ready", "completed"],
-            "OSS-06: legacy already emitted completed even though poll timed out",
-        )
+        if self.safe_delivery:
+            self.assertNotIn(
+                "completed",
+                [e.get("stage") for e in self.progress],
+                "OSS-06: safe delivery timeout must not have emitted completed",
+            )
+        else:
+            self.assertEqual(
+                [e["stage"] for e in self.progress], ["hashing", "hash_ready", "completed"],
+                "OSS-06: legacy already emitted completed even though poll timed out",
+            )
         self.assertEqual(self.oss.requests, [], "OSS-06: flash timeout never uploads OSS bytes")
 
     def test_OSS_07_missing_task_id_raises_with_token_response(self):
@@ -280,6 +314,37 @@ class DirectUploadTests(OssParityBase):
     def test_OSS_09_missing_oss2_raises_install_hint(self):
         path, _info = self.make_file("data/no-sdk.bin", 100, "oss09")
         self.disable_oss2()
+        if self.safe_delivery:
+            result, exc = self.upload_outcome(path)
+            self.assertIsNone(
+                result,
+                "OSS-09: missing OSS transport must not report success",
+            )
+            self.assertIsNotNone(
+                exc,
+                "OSS-09: missing OSS transport must raise an explicit error",
+            )
+            self.assertRegex(
+                str(exc),
+                r"(?i)(oss2|sdk|storage|transport|physical|object storage|对象存储|未配置|missing)",
+                "OSS-09: error must indicate missing OSS transport/SDK",
+            )
+            self.assertEqual(
+                self.cloud.paths(),
+                [
+                    "/userres/v2/get_res_center_token",
+                    "/userres/v1/check_can_flash_upload",
+                ],
+                "OSS-09: missing OSS transport must not poll",
+            )
+            self.assertEqual(self.oss.requests, [],
+                             "OSS-09: missing OSS transport must not send OSS bytes")
+            self.assertNotIn(
+                "completed",
+                [e.get("stage") for e in self.progress],
+                "OSS-09: missing OSS transport must not emit completed",
+            )
+            return
         with self.assertRaises(RuntimeError) as ctx:
             self.upload(path)
         self.assertEqual(

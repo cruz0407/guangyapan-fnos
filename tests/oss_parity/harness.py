@@ -18,7 +18,7 @@ The module under test can be redirected to a disposable copy with
 ``OSS_PARITY_MODULE_ROOT`` (used by the negative-control runner).
 """
 
-# ruff: noqa: S104, S105, S106, S108, S110, S314, S324, S603, SIM105, SIM117, BLE001, UP031
+# ruff: noqa: A002, B010, C416, S104, S105, S106, S108, S110, S310, S314, S324, S603, SIM105, SIM117, BLE001, UP031
 # pyright: reportAttributeAccessIssue=false, reportOptionalCall=false, reportIncompatibleMethodOverride=false, reportOptionalSubscript=false, reportArgumentType=false, reportOptionalMemberAccess=false, reportGeneralTypeIssues=false, reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownParameterType=false, reportUnknownArgumentType=false, reportMissingParameterType=false, reportIndexIssue=false
 
 import hashlib
@@ -64,6 +64,19 @@ _MODULE_CACHE = {}
 
 def module_root() -> Path:
     return Path(os.environ.get("OSS_PARITY_MODULE_ROOT") or REPO_ROOT)
+
+
+def safe_delivery_mode() -> bool:
+    """True when the target implements the approved safe-delivery contract.
+
+    Legacy Python runs without this flag and keeps its historical contract
+    (including recorded legacy defects).  The Rust target sets
+    ``OSS_PARITY_SAFE_DELIVERY=1`` so approved safety differences are asserted
+    instead of the old defect behavior.
+    """
+    return os.environ.get("OSS_PARITY_SAFE_DELIVERY", "").strip().lower() in (
+        "1", "true", "yes", "on",
+    )
 
 
 def load_legacy():
@@ -223,7 +236,7 @@ class LoopbackCloud:
         self.poll_responses = []
         self.poll_handler = None
         self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _CloudHandler)
-        setattr(self._server, "cloud", self)
+        self._server.cloud = self
         self._thread = threading.Thread(
             target=lambda: self._server.serve_forever(poll_interval=0.01), daemon=True
         )
@@ -304,7 +317,7 @@ class _CloudHandler(http.server.BaseHTTPRequestHandler):
             body = json.loads(raw.decode("utf-8")) if raw else {}
         except Exception:
             body = {"_raw": raw.decode("utf-8", "replace")}
-        cloud = getattr(self.server, "cloud")
+        cloud = self.server.cloud
         status, payload = cloud.handle(
             method, self.path, dict(self.headers.items()), body
         )
@@ -339,7 +352,7 @@ class LoopbackOss:
         self._lock = threading.Lock()
         self._seq = 0
         self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _OssHandler)
-        setattr(self._server, "oss", self)
+        self._server.oss = self
         self._thread = threading.Thread(
             target=lambda: self._server.serve_forever(poll_interval=0.01), daemon=True
         )
@@ -504,7 +517,7 @@ class LoopbackOss:
             self.completed_uploads.clear()
 
     def object_for(self, key):
-        for (bucket, obj_key), value in self.objects.items():
+        for (_bucket, obj_key), value in self.objects.items():
             if obj_key == key:
                 return value
         return None
@@ -522,7 +535,7 @@ class _OssHandler(http.server.BaseHTTPRequestHandler):
 
     def _serve(self, method):
         body = self._read_body()
-        oss = getattr(self.server, "oss")
+        oss = self.server.oss
         status, headers, payload = oss.handle(
             method, self.path, dict(self.headers.items()), body
         )
@@ -682,7 +695,7 @@ class FakeOss2Controller:
                     method=method,
                 )
                 with urllib.request.urlopen(req, timeout=30) as resp:
-                    return resp.status, {k: v for k, v in resp.headers.items()}, resp.read()
+                    return resp.status, dict(resp.headers.items()), resp.read()
 
             def put_object(self, key, data, progress_callback=None, **kw):
                 chunks = []
@@ -856,10 +869,10 @@ class FakeOss2Controller:
             )
             return bucket._sdk_resumable_put(key, body)
 
-        setattr(oss2, "StsAuth", StsAuth)
-        setattr(oss2, "Bucket", Bucket)
-        setattr(oss2, "resumable_upload", resumable_upload)
-        setattr(oss2, "models", types.SimpleNamespace(PartInfo=PartInfo))
+        oss2.StsAuth = StsAuth
+        oss2.Bucket = Bucket
+        oss2.resumable_upload = resumable_upload
+        oss2.models = types.SimpleNamespace(PartInfo=PartInfo)
         sys.modules["oss2"] = oss2
         return oss2
 
@@ -958,6 +971,10 @@ class OssParityBase(unittest.TestCase):
     def progress_cb(self, event):
         self.progress.append(event)
 
+    @property
+    def safe_delivery(self):
+        return safe_delivery_mode()
+
     def upload(
         self,
         file_path,
@@ -975,6 +992,13 @@ class OssParityBase(unittest.TestCase):
             cancel_event=cancel_event,
             rate_limiter=rate_limiter,
         )
+
+    def upload_outcome(self, file_path, **kwargs):
+        """Return (result, None) on success or (None, exception) on rejection."""
+        try:
+            return self.upload(file_path, **kwargs), None
+        except Exception as exc:
+            return None, exc
 
     def reset_records(self):
         self.progress.clear()

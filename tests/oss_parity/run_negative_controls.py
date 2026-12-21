@@ -244,6 +244,127 @@ CONTROLS = [
     },
 ]
 
+# Approved safe-delivery target patch (disposable copies only): mirrors the
+# B13-approved Rust safety behavior on top of the disposable legacy Python copy
+# so the updated safe-delivery assertions and their negative controls can be
+# exercised without touching the repository implementation.
+SAFE_156_BLOCK_OLD = """        if token_res.get("code") == 156:
+            if progress_callback:
+                progress_callback({"stage": "completed", "percent": 100, "file": file_name, "instant": True})
+            return {"fileId": token_data.get("fileId"), "instant": True}"""
+SAFE_156_BLOCK_NEW = """        if token_res.get("code") == 156:
+            if not token_data.get("fileId"):
+                raise RuntimeError("invalid response at 156 fileId")
+            if progress_callback:
+                progress_callback({"stage": "completed", "percent": 100, "file": file_name, "instant": True})
+            return {"fileId": token_data.get("fileId"), "instant": True}"""
+SAFE_FLASH_BLOCK_OLD = """        if flash_data.get("canFlashUpload"):
+            if progress_callback:
+                progress_callback({"stage": "completed", "percent": 100, "file": file_name, "instant": True})
+            return self._poll_uploaded_file(task_id, file_size, cancel_event=cancel_event)"""
+SAFE_FLASH_BLOCK_NEW = """        if flash_data.get("canFlashUpload"):
+            data = self._poll_uploaded_file(task_id, file_size, cancel_event=cancel_event)
+            if progress_callback:
+                progress_callback({"stage": "completed", "percent": 100, "file": file_name, "instant": True})
+            return data"""
+SAFE_156_BLOCK_BAD_COMPLETED = """        if token_res.get("code") == 156:
+            if not token_data.get("fileId"):
+                if progress_callback:
+                    progress_callback({"stage": "completed", "percent": 100, "file": file_name, "instant": True})
+                raise RuntimeError("invalid response at 156 fileId")
+            if progress_callback:
+                progress_callback({"stage": "completed", "percent": 100, "file": file_name, "instant": True})
+            return {"fileId": token_data.get("fileId"), "instant": True}"""
+MISSING_OSS2_OLD = '                raise RuntimeError("检测到未安装阿里云 OSS SDK (oss2)。非秒传文件需要物理上传至对象存储，请在 NAS 终端执行: pip install oss2 -i https://pypi.tuna.tsinghua.edu.cn/simple --break-system-packages")'
+MISSING_OSS2_NEW = '                raise RuntimeError("boom")'
+
+SAFE_CONTROLS = [
+    {
+        "id": "NC-SAFE-01",
+        "safe": True,
+        "category": "安全差异/156 缺 fileId",
+        "behavior": "OSS-04",
+        "mutation": "safe 副本移除 156 缺 fileId 拒绝守卫，回退旧版成功+completed",
+        "old": SAFE_156_BLOCK_NEW,
+        "new": SAFE_156_BLOCK_OLD,
+        "test": "tests.oss_parity.test_oss_direct.DirectUploadTests."
+                "test_OSS_04_token_code_156_without_fileid_still_reports_instant",
+        "expect": "OSS-04: safe delivery must not return success for 156 without fileId",
+    },
+    {
+        "id": "NC-SAFE-02",
+        "safe": True,
+        "category": "安全差异/秒传提前 completed",
+        "behavior": "OSS-05",
+        "mutation": "safe 副本把秒传 completed 事件挪回 poll 确认之前",
+        "old": SAFE_FLASH_BLOCK_NEW,
+        "new": SAFE_FLASH_BLOCK_OLD,
+        "test": "tests.oss_parity.test_oss_direct.DirectUploadTests."
+                "test_OSS_05_flash_hit_emits_completed_before_poll_confirmation",
+        "expect": "OSS-05: safe delivery must not emit completed before poll confirms fileId",
+    },
+    {
+        "id": "NC-SAFE-03",
+        "safe": True,
+        "category": "安全差异/超时提前 completed",
+        "behavior": "OSS-06",
+        "mutation": "safe 副本在 poll 超时前先发 completed 事件",
+        "old": SAFE_FLASH_BLOCK_NEW,
+        "new": SAFE_FLASH_BLOCK_OLD,
+        "test": "tests.oss_parity.test_oss_direct.DirectUploadTests."
+                "test_OSS_06_flash_hit_times_out_after_premature_completed",
+        "expect": "OSS-06: safe delivery timeout must not have emitted completed",
+    },
+    {
+        "id": "NC-SAFE-04",
+        "safe": True,
+        "category": "安全交付/SAFE-01 缺 ID 成功",
+        "behavior": "SAFE-OSS-01",
+        "mutation": "safe 副本移除 156 缺 ID 拒绝守卫，返回旧版成功+completed",
+        "old": SAFE_156_BLOCK_NEW,
+        "new": SAFE_156_BLOCK_OLD,
+        "test": "tests.oss_parity.audit_safety_contract.SafetyContractTests."
+                "test_SAFE_OSS_01_156_without_fileid_must_not_report_success",
+        "expect": "SAFE-OSS-01: code 156 without data.fileId must not report success without a fileId",
+    },
+    {
+        "id": "NC-SAFE-05",
+        "safe": True,
+        "category": "安全交付/SAFE-01 拒绝时发 completed",
+        "behavior": "SAFE-OSS-01",
+        "mutation": "safe 副本拒绝 156 缺 ID 前先发 completed 事件",
+        "old": SAFE_156_BLOCK_NEW,
+        "new": SAFE_156_BLOCK_BAD_COMPLETED,
+        "test": "tests.oss_parity.audit_safety_contract.SafetyContractTests."
+                "test_SAFE_OSS_01_156_without_fileid_must_not_report_success",
+        "expect": "SAFE-OSS-01: rejected 156 must not emit completed",
+    },
+    {
+        "id": "NC-SAFE-06",
+        "safe": True,
+        "category": "环境差异归一化/缺传输仍 poll",
+        "behavior": "OSS-09",
+        "mutation": "safe 副本缺 OSS 传输时吞掉 ImportError 继续 poll 并报成功",
+        "old": MISSING_OSS2_OLD,
+        "new": "                pass",
+        "test": "tests.oss_parity.test_oss_direct.DirectUploadTests."
+                "test_OSS_09_missing_oss2_raises_install_hint",
+        "expect": "OSS-09: missing OSS transport must not report success",
+    },
+    {
+        "id": "NC-SAFE-07",
+        "safe": True,
+        "category": "环境差异归一化/错误文案失真",
+        "behavior": "OSS-09",
+        "mutation": "safe 副本缺 OSS 传输错误文案改为无关的 boom",
+        "old": MISSING_OSS2_OLD,
+        "new": MISSING_OSS2_NEW,
+        "test": "tests.oss_parity.test_oss_direct.DirectUploadTests."
+                "test_OSS_09_missing_oss2_raises_install_hint",
+        "expect": "OSS-09: error must indicate missing OSS transport/SDK",
+    },
+]
+
 
 # --------------------------------------------------------------------------- #
 # copy + run helpers
@@ -270,7 +391,12 @@ def patch_file(root: Path, filename: str, old: str, new: str):
     path.write_text(text.replace(old, new), encoding="utf-8")
 
 
-def run_unittest(test_path: str, module_root: Path | None, timeout: int = 180):
+def apply_safe_delivery(root: Path):
+    patch_file(root, "client.py", SAFE_156_BLOCK_OLD, SAFE_156_BLOCK_NEW)
+    patch_file(root, "client.py", SAFE_FLASH_BLOCK_OLD, SAFE_FLASH_BLOCK_NEW)
+
+
+def run_unittest(test_path: str, module_root: Path | None, timeout: int = 180, safe: bool = False):
     env = dict(os.environ)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
@@ -278,6 +404,10 @@ def run_unittest(test_path: str, module_root: Path | None, timeout: int = 180):
         env["OSS_PARITY_MODULE_ROOT"] = str(module_root)
     else:
         env.pop("OSS_PARITY_MODULE_ROOT", None)
+    if safe:
+        env["OSS_PARITY_SAFE_DELIVERY"] = "1"
+    else:
+        env.pop("OSS_PARITY_SAFE_DELIVERY", None)
     proc = subprocess.run(
         [PY, "-m", "unittest", "-v", test_path],
         cwd=str(REPO_ROOT),
@@ -300,6 +430,7 @@ def failed_test_names(output: str):
 
 
 def run_control(case: dict):
+    safe = bool(case.get("safe", False))
     record = {
         "id": case["id"],
         "category": case["category"],
@@ -307,18 +438,23 @@ def run_control(case: dict):
         "mutation": case["mutation"],
         "test": case["test"],
         "expected_assertion": case["expect"],
+        "target_mode": "safe-delivery" if safe else "legacy",
     }
     clean_root = make_copy()
+    if safe:
+        apply_safe_delivery(clean_root)
     try:
-        rc_clean, out_clean = run_unittest(case["test"], clean_root)
+        rc_clean, out_clean = run_unittest(case["test"], clean_root, safe=safe)
         record["clean"] = {"returncode": rc_clean, "passed": rc_clean == 0}
         if rc_clean != 0:
             record["clean_tail"] = out_clean[-2000:]
 
         mutated_root = make_copy()
         try:
+            if safe:
+                apply_safe_delivery(mutated_root)
             patch_file(mutated_root, "client.py", case["old"], case["new"])
-            rc_mut, out_mut = run_unittest(case["test"], mutated_root)
+            rc_mut, out_mut = run_unittest(case["test"], mutated_root, safe=safe)
         finally:
             shutil.rmtree(mutated_root, ignore_errors=True)
         record["mutated"] = {
@@ -330,8 +466,10 @@ def run_control(case: dict):
         record["mutated_tail"] = out_mut[-2000:]
 
         restored_root = make_copy()
+        if safe:
+            apply_safe_delivery(restored_root)
         try:
-            rc_rest, out_rest = run_unittest(case["test"], restored_root)
+            rc_rest, out_rest = run_unittest(case["test"], restored_root, safe=safe)
         finally:
             shutil.rmtree(restored_root, ignore_errors=True)
         record["restored"] = {"returncode": rc_rest, "passed": rc_rest == 0}
@@ -360,7 +498,7 @@ def main():
     args = parser.parse_args()
 
     controls = []
-    for case in CONTROLS:
+    for case in CONTROLS + SAFE_CONTROLS:
         if args.only and args.only not in ("all", case["id"]):
             continue
         result = run_control(case)
@@ -377,6 +515,8 @@ def main():
     }
     doc = {
         "baseline_commit": BASELINE_COMMIT,
+        "approved_judge_base_commit": "ea99a052843a0e19ced299f93952ceddd186ba3e",
+        "judge_update": "B13-approved safe-delivery/legacy-defect normalization",
         "working_head": subprocess.run(
             ["git", "rev-parse", "HEAD"], cwd=str(REPO_ROOT), capture_output=True, text=True
         ).stdout.strip(),

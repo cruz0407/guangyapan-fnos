@@ -1,0 +1,458 @@
+{
+  "baseline_commit": "a422a06a8f88b00b39f58ba5dd1643ad2b129e35",
+  "working_head": "8be22483cc669453bcb2526f62306ee822af9274",
+  "client_sha256": "cb433d27ed6b2b4a410626a8b89e96d14a747e143166e370eaa232d7e3cb9231",
+  "cli_sha256": "2122360cc315c063f902fbd6092490e01b84de68d9202e2eda598528b533a2e5",
+  "generated_at_utc": "2026-12-21T12:54:56.372154+00:00",
+  "python": "3.12.10",
+  "platform": "win32",
+  "controls": [
+    {
+      "id": "NC-OSS-01",
+      "category": "真实字节/漏传",
+      "behavior": "OSS-01",
+      "mutation": "非秒传 put_object 只传入 file_size-1 字节（进度仍沿用原文件大小）",
+      "test": "tests.oss_parity.test_oss_direct.DirectUploadTests.test_OSS_01_non_instant_put_object_real_bytes_progress_and_cloud_order",
+      "expected_assertion": "OSS-01: put_object size mismatch",
+      "clean": {
+        "returncode": 0,
+        "passed": true
+      },
+      "mutated": {
+        "returncode": 1,
+        "failed_tests": [
+          "test_OSS_01_non_instant_put_object_real_bytes_progress_and_cloud_order"
+        ],
+        "expected_fragment_found": true,
+        "assertion_failure": true
+      },
+      "mutated_tail": "test_OSS_01_non_instant_put_object_real_bytes_progress_and_cloud_order (tests.oss_parity.test_oss_direct.DirectUploadTests.test_OSS_01_non_instant_put_object_real_bytes_progress_and_cloud_order) ... FAIL\r\n\r\n======================================================================\r\nFAIL: test_OSS_01_non_instant_put_object_real_bytes_progress_and_cloud_order (tests.oss_parity.test_oss_direct.DirectUploadTests.test_OSS_01_non_instant_put_object_real_bytes_progress_and_cloud_order)\r\n----------------------------------------------------------------------\r\nTraceback (most recent call last):\r\n  File \"C:\\Users\\CRUZ\\orca\\workspaces\\guangyapan-fnos-migration\\cunner\\tests\\oss_parity\\test_oss_direct.py\", line 64, in test_OSS_01_non_instant_put_object_real_bytes_progress_and_cloud_order\r\n    self.assertEqual(put_call[\"size\"], size, \"OSS-01: put_object size mismatch\")\r\nAssertionError: 1048575 != 1048576 : OSS-01: put_object size mismatch\r\n\r\n----------------------------------------------------------------------\r\nRan 1 test in 0.154s\r\n\r\nFAILED (failures=1)\r\n",
+      "restored": {
+        "returncode": 0,
+        "passed": true
+      },
+      "hit": true
+    },
+    {
+      "id": "NC-OSS-02",
+      "category": "分片截断",
+      "behavior": "OSS-20",
+      "mutation": "限速分片每片少传 1 字节（uploaded 计数仍按原片长累计）",
+      "test": "tests.oss_parity.test_oss_multipart.MultipartUploadTests.test_OSS_20_limited_multipart_real_bytes_parts_etags_progress",
+      "expected_assertion": "OSS-20: 2MiB+123 must split into 1MiB/1MiB/123 byte parts",
+      "clean": {
+        "returncode": 0,
+        "passed": true
+      },
+      "mutated": {
+        "returncode": 1,
+        "failed_tests": [
+          "test_OSS_20_limited_multipart_real_bytes_parts_etags_progress"
+        ],
+        "expected_fragment_found": true,
+        "assertion_failure": true
+      },
+      "mutated_tail": "test_OSS_20_limited_multipart_real_bytes_parts_etags_progress (tests.oss_parity.test_oss_multipart.MultipartUploadTests.test_OSS_20_limited_multipart_real_bytes_parts_etags_progress) ... FAIL\r\n\r\n======================================================================\r\nFAIL: test_OSS_20_limited_multipart_real_bytes_parts_etags_progress (tests.oss_parity.test_oss_multipart.MultipartUploadTests.test_OSS_20_limited_multipart_real_bytes_parts_etags_progress)\r\n----------------------------------------------------------------------\r\nTraceback (most recent call last):\r\n  File \"C:\\Users\\CRUZ\\orca\\workspaces\\guangyapan-fnos-migration\\cunner\\tests\\oss_parity\\test_oss_multipart.py\", line 67, in test_OSS_20_limited_multipart_real_bytes_parts_etags_progress\r\n    self.assertEqual([p[\"size\"] for p in parts], [1048576, 1048576, 123],\r\nAssertionError: Lists differ: [1048575, 1048575, 122] != [1048576, 1048576, 123]\r\n\r\nFirst differing element 0:\r\n1048575\r\n1048576\r\n\r\n- [1048575, 1048575, 122]\r\n?        ^        ^    ^\r\n\r\n+ [1048576, 1048576, 123]\r\n?        ^        ^    ^\r\n : OSS-20: 2MiB+123 must split into 1MiB/1MiB/123 byte parts\r\n\r\n----------------------------------------------------------------------\r\nRan 1 test in 0.148s\r\n\r\nFAILED (failures=1)\r\n",
+      "restored": {
+        "returncode": 0,
+        "passed": true
+      },
+      "hit": true
+    },
+    {
+      "id": "NC-OSS-03",
+      "category": "分片顺序",
+      "behavior": "OSS-20",
+      "mutation": "part_number 每次 +2，分片编号变为 1,3,5 而非 1,2,3",
+      "test": "tests.oss_parity.test_oss_multipart.MultipartUploadTests.test_OSS_20_limited_multipart_real_bytes_parts_etags_progress",
+      "expected_assertion": "OSS-20: part numbers must be sequential from 1",
+      "clean": {
+        "returncode": 0,
+        "passed": true
+      },
+      "mutated": {
+        "returncode": 1,
+        "failed_tests": [
+          "test_OSS_20_limited_multipart_real_bytes_parts_etags_progress"
+        ],
+        "expected_fragment_found": true,
+        "assertion_failure": true
+      },
+      "mutated_tail": "test_OSS_20_limited_multipart_real_bytes_parts_etags_progress (tests.oss_parity.test_oss_multipart.MultipartUploadTests.test_OSS_20_limited_multipart_real_bytes_parts_etags_progress) ... FAIL\r\n\r\n======================================================================\r\nFAIL: test_OSS_20_limited_multipart_real_bytes_parts_etags_progress (tests.oss_parity.test_oss_multipart.MultipartUploadTests.test_OSS_20_limited_multipart_real_bytes_parts_etags_progress)\r\n----------------------------------------------------------------------\r\nTraceback (most recent call last):\r\n  File \"C:\\Users\\CRUZ\\orca\\workspaces\\guangyapan-fnos-migration\\cunner\\tests\\oss_parity\\test_oss_multipart.py\", line 65, in test_OSS_20_limited_multipart_real_bytes_parts_etags_progress\r\n    self.assertEqual([p[\"part_number\"] for p in parts], [1, 2, 3],\r\nAssertionError: Lists differ: [1, 3, 5] != [1, 2, 3]\r\n\r\nFirst differing element 1:\r\n3\r\n2\r\n\r\n- [1, 3, 5]\r\n+ [1, 2, 3] : OSS-20: part numbers must be sequential from 1\r\n\r\n----------------------------------------------------------------------\r\nRan 1 test in 0.136s\r\n\r\nFAILED (failures=1)\r\n",
+      "restored": {
+        "returncode": 0,
+        "passed": true
+      },
+      "hit": true
+    },
+    {
+      "id": "NC-OSS-04",
+      "category": "PartInfo/ETag 列表顺序",
+      "behavior": "OSS-20",
+      "mutation": "complete_multipart_upload 收到逆序 PartInfo 列表",
+      "test": "tests.oss_parity.test_oss_multipart.MultipartUploadTests.test_OSS_20_limited_multipart_real_bytes_parts_etags_progress",
+      "expected_assertion": "OSS-20: complete must pass PartInfo list with part_number/etag/size",
+      "clean": {
+        "returncode": 0,
+        "passed": true
+      },
+      "mutated": {
+        "returncode": 1,
+        "failed_tests": [
+          "test_OSS_20_limited_multipart_real_bytes_parts_etags_progress"
+        ],
+        "expected_fragment_found": true,
+        "assertion_failure": true
+      },
+      "mutated_tail": "ited_multipart_real_bytes_parts_etags_progress) ... FAIL\r\n\r\n======================================================================\r\nFAIL: test_OSS_20_limited_multipart_real_bytes_parts_etags_progress (tests.oss_parity.test_oss_multipart.MultipartUploadTests.test_OSS_20_limited_multipart_real_bytes_parts_etags_progress)\r\n----------------------------------------------------------------------\r\nTraceback (most recent call last):\r\n  File \"C:\\Users\\CRUZ\\orca\\workspaces\\guangyapan-fnos-migration\\cunner\\tests\\oss_parity\\test_oss_multipart.py\", line 96, in test_OSS_20_limited_multipart_real_bytes_parts_etags_progress\r\n    self.assertEqual(\r\nAssertionError: Lists differ: [{'part_number': 3, 'etag': '9916e4dac696eb793d177a23e6dd7[272 chars]576}] != [{'part_number': 1, 'etag': '2ceb8abbf7617fbc0e8b85c9c41f0[272 chars]123}]\r\n\r\nFirst differing element 0:\r\n{'part_number': 3, 'etag': '9916e4dac696eb793d177a23e6dd7[45 chars] 123}\r\n{'part_number': 1, 'etag': '2ceb8abbf7617fbc0e8b85c9c41f0[49 chars]8576}\r\n\r\n- [{'etag': '9916e4dac696eb793d177a23e6dd7726e99b35775ae13e6915cc0ca7ea942e4a',\r\n+ [{'etag': '2ceb8abbf7617fbc0e8b85c9c41f08fc0a3677c651d14451df225543685011ef',\r\n-   'part_number': 3,\r\n?                  ^\r\n\r\n+   'part_number': 1,\r\n?                  ^\r\n\r\n-   'size': 123},\r\n?            ^^\r\n\r\n+   'size': 1048576},\r\n?            ^^^^^^\r\n\r\n   {'etag': '556e1b399decc9a604c7ee8ceff28d4f1f9de902687955e4f69974e7bce06d24',\r\n    'part_number': 2,\r\n    'size': 1048576},\r\n-  {'etag': '2ceb8abbf7617fbc0e8b85c9c41f08fc0a3677c651d14451df225543685011ef',\r\n+  {'etag': '9916e4dac696eb793d177a23e6dd7726e99b35775ae13e6915cc0ca7ea942e4a',\r\n-   'part_number': 1,\r\n?                  ^\r\n\r\n+   'part_number': 3,\r\n?                  ^\r\n\r\n-   'size': 1048576}]\r\n?            ^^^^^^\r\n\r\n+   'size': 123}]\r\n?            ^^\r\n : OSS-20: complete must pass PartInfo list with part_number/etag/size\r\n\r\n----------------------------------------------------------------------\r\nRan 1 test in 0.137s\r\n\r\nFAILED (failures=1)\r\n",
+      "restored": {
+        "returncode": 0,
+        "passed": true
+      },
+      "hit": true
+    },
+    {
+      "id": "NC-OSS-05",
+      "category": "PartInfo 元数据",
+      "behavior": "OSS-20",
+      "mutation": "PartInfo 的 size 置 0，丢失每片实际大小",
+      "test": "tests.oss_parity.test_oss_multipart.MultipartUploadTests.test_OSS_20_limited_multipart_real_bytes_parts_etags_progress",
+      "expected_assertion": "OSS-20: PartInfo sizes must match each uploaded part",
+      "clean": {
+        "returncode": 0,
+        "passed": true
+      },
+      "mutated": {
+        "returncode": 1,
+        "failed_tests": [
+          "test_OSS_20_limited_multipart_real_bytes_parts_etags_progress"
+        ],
+        "expected_fragment_found": true,
+        "assertion_failure": true
+      },
+      "mutated_tail": "test_OSS_20_limited_multipart_real_bytes_parts_etags_progress (tests.oss_parity.test_oss_multipart.MultipartUploadTests.test_OSS_20_limited_multipart_real_bytes_parts_etags_progress) ... FAIL\r\n\r\n======================================================================\r\nFAIL: test_OSS_20_limited_multipart_real_bytes_parts_etags_progress (tests.oss_parity.test_oss_multipart.MultipartUploadTests.test_OSS_20_limited_multipart_real_bytes_parts_etags_progress)\r\n----------------------------------------------------------------------\r\nTraceback (most recent call last):\r\n  File \"C:\\Users\\CRUZ\\orca\\workspaces\\guangyapan-fnos-migration\\cunner\\tests\\oss_parity\\test_oss_multipart.py\", line 104, in test_OSS_20_limited_multipart_real_bytes_parts_etags_progress\r\n    self.assertEqual(\r\nAssertionError: Lists differ: [0, 0, 0] != [1048576, 1048576, 123]\r\n\r\nFirst differing element 0:\r\n0\r\n1048576\r\n\r\n- [0, 0, 0]\r\n+ [1048576, 1048576, 123] : OSS-20: PartInfo sizes must match each uploaded part\r\n\r\n----------------------------------------------------------------------\r\nRan 1 test in 0.156s\r\n\r\nFAILED (failures=1)\r\n",
+      "restored": {
+        "returncode": 0,
+        "passed": true
+      },
+      "hit": true
+    },
+    {
+      "id": "NC-OSS-06",
+      "category": "失败后 abort",
+      "behavior": "OSS-22",
+      "mutation": "上传失败后不再调用 abort_multipart_upload",
+      "test": "tests.oss_parity.test_oss_multipart.MultipartUploadTests.test_OSS_22_multipart_part_failure_aborts_and_never_completes",
+      "expected_assertion": "OSS-22: part 2 failure must abort the multipart upload without completing",
+      "clean": {
+        "returncode": 0,
+        "passed": true
+      },
+      "mutated": {
+        "returncode": 1,
+        "failed_tests": [
+          "test_OSS_22_multipart_part_failure_aborts_and_never_completes"
+        ],
+        "expected_fragment_found": true,
+        "assertion_failure": true
+      },
+      "mutated_tail": "test_OSS_22_multipart_part_failure_aborts_and_never_completes (tests.oss_parity.test_oss_multipart.MultipartUploadTests.test_OSS_22_multipart_part_failure_aborts_and_never_completes) ... FAIL\r\n\r\n======================================================================\r\nFAIL: test_OSS_22_multipart_part_failure_aborts_and_never_completes (tests.oss_parity.test_oss_multipart.MultipartUploadTests.test_OSS_22_multipart_part_failure_aborts_and_never_completes)\r\n----------------------------------------------------------------------\r\nTraceback (most recent call last):\r\n  File \"C:\\Users\\CRUZ\\orca\\workspaces\\guangyapan-fnos-migration\\cunner\\tests\\oss_parity\\test_oss_multipart.py\", line 239, in test_OSS_22_multipart_part_failure_aborts_and_never_completes\r\n    self.assertEqual(\r\nAssertionError: Lists differ: ['Sts[34 chars]pload', 'upload_part', 'upload_part'] != ['Sts[34 chars]pload', 'upload_part', 'upload_part', 'abort_multipart_upload']\r\n\r\nSecond list contains 1 additional elements.\r\nFirst extra element 5:\r\n'abort_multipart_upload'\r\n\r\n- ['StsAuth', 'Bucket', 'init_multipart_upload', 'upload_part', 'upload_part']\r\n+ ['StsAuth',\r\n+  'Bucket',\r\n+  'init_multipart_upload',\r\n+  'upload_part',\r\n+  'upload_part',\r\n+  'abort_multipart_upload'] : OSS-22: part 2 failure must abort the multipart upload without completing\r\n\r\n----------------------------------------------------------------------\r\nRan 1 test in 0.116s\r\n\r\nFAILED (failures=1)\r\n",
+      "restored": {
+        "returncode": 0,
+        "passed": true
+      },
+      "hit": true
+    },
+    {
+      "id": "NC-OSS-07",
+      "category": "取消后 abort",
+      "behavior": "OSS-25",
+      "mutation": "取消后不再调用 abort_multipart_upload",
+      "test": "tests.oss_parity.test_oss_multipart.MultipartUploadTests.test_OSS_25_cancel_mid_multipart_aborts_remaining_parts",
+      "expected_assertion": "OSS-25: cancel after part 1 must abort before part 2 and never complete",
+      "clean": {
+        "returncode": 0,
+        "passed": true
+      },
+      "mutated": {
+        "returncode": 1,
+        "failed_tests": [
+          "test_OSS_25_cancel_mid_multipart_aborts_remaining_parts"
+        ],
+        "expected_fragment_found": true,
+        "assertion_failure": true
+      },
+      "mutated_tail": "test_OSS_25_cancel_mid_multipart_aborts_remaining_parts (tests.oss_parity.test_oss_multipart.MultipartUploadTests.test_OSS_25_cancel_mid_multipart_aborts_remaining_parts) ... FAIL\r\n\r\n======================================================================\r\nFAIL: test_OSS_25_cancel_mid_multipart_aborts_remaining_parts (tests.oss_parity.test_oss_multipart.MultipartUploadTests.test_OSS_25_cancel_mid_multipart_aborts_remaining_parts)\r\n----------------------------------------------------------------------\r\nTraceback (most recent call last):\r\n  File \"C:\\Users\\CRUZ\\orca\\workspaces\\guangyapan-fnos-migration\\cunner\\tests\\oss_parity\\test_oss_multipart.py\", line 320, in test_OSS_25_cancel_mid_multipart_aborts_remaining_parts\r\n    self.assertEqual(\r\nAssertionError: Lists differ: ['Sts[19 chars]nit_multipart_upload', 'upload_part'] != ['Sts[19 chars]nit_multipart_upload', 'upload_part', 'abort_multipart_upload']\r\n\r\nSecond list contains 1 additional elements.\r\nFirst extra element 4:\r\n'abort_multipart_upload'\r\n\r\n- ['StsAuth', 'Bucket', 'init_multipart_upload', 'upload_part']\r\n+ ['StsAuth',\r\n+  'Bucket',\r\n+  'init_multipart_upload',\r\n+  'upload_part',\r\n+  'abort_multipart_upload'] : OSS-25: cancel after part 1 must abort before part 2 and never complete\r\n\r\n----------------------------------------------------------------------\r\nRan 1 test in 0.123s\r\n\r\nFAILED (failures=1)\r\n",
+      "restored": {
+        "returncode": 0,
+        "passed": true
+      },
+      "hit": true
+    },
+    {
+      "id": "NC-OSS-08",
+      "category": "取消检测（直接上传进度）",
+      "behavior": "OSS-36",
+      "mutation": "oss_progress 内忽略 cancel_event 取消标记（取消延后到轮询前才生效）",
+      "test": "tests.oss_parity.test_oss_direct.DirectUploadTests.test_OSS_36_cancel_inside_put_object_progress_stops_before_poll",
+      "expected_assertion": "OSS-36: cancelled upload must not send a completed OSS PUT through the fake SDK",
+      "clean": {
+        "returncode": 0,
+        "passed": true
+      },
+      "mutated": {
+        "returncode": 1,
+        "failed_tests": [
+          "test_OSS_36_cancel_inside_put_object_progress_stops_before_poll"
+        ],
+        "expected_fragment_found": true,
+        "assertion_failure": true
+      },
+      "mutated_tail": "arity.test_oss_direct.DirectUploadTests.test_OSS_36_cancel_inside_put_object_progress_stops_before_poll)\r\n----------------------------------------------------------------------\r\nTraceback (most recent call last):\r\n  File \"C:\\Users\\CRUZ\\orca\\workspaces\\guangyapan-fnos-migration\\cunner\\tests\\oss_parity\\test_oss_direct.py\", line 396, in test_OSS_36_cancel_inside_put_object_progress_stops_before_poll\r\n    self.assertEqual(self.oss.requests, [],\r\nAssertionError: Lists differ: [{'method': 'PUT', 'bucket': 'test-bucket'[466 chars]21'}] != []\r\n\r\nFirst list contains 1 additional elements.\r\nFirst extra element 0:\r\n{'method': 'PUT', 'bucket': 'test-bucket', 'key': 'objects/obj-1.bin', 'query': {}, 'headers': {'accept-encoding': 'identity', 'content-type': 'application/x-www-form-urlencoded', 'host': '127.0.0.1:55026', 'user-agent': 'Python-urllib/3.12', 'x-oss-security-token': 'STS-OSS-PARITY-FAKE-TOKEN', 'authorization': 'OSS AK-OSS-PARITY-FAKE:fake-signature', 'content-length': '1048576', 'connection': 'close'}, 'body_size': 1048576, 'body_sha256': 'c349f78405f00f3f000ea7efcb2dfb4bc91c1a76674aaaee9cab941d64fca921'}\r\n\r\n+ []\r\n- [{'body_sha256': 'c349f78405f00f3f000ea7efcb2dfb4bc91c1a76674aaaee9cab941d64fca921',\r\n-   'body_size': 1048576,\r\n-   'bucket': 'test-bucket',\r\n-   'headers': {'accept-encoding': 'identity',\r\n-               'authorization': 'OSS AK-OSS-PARITY-FAKE:fake-signature',\r\n-               'connection': 'close',\r\n-               'content-length': '1048576',\r\n-               'content-type': 'application/x-www-form-urlencoded',\r\n-               'host': '127.0.0.1:55026',\r\n-               'user-agent': 'Python-urllib/3.12',\r\n-               'x-oss-security-token': 'STS-OSS-PARITY-FAKE-TOKEN'},\r\n-   'key': 'objects/obj-1.bin',\r\n-   'method': 'PUT',\r\n-   'query': {}}] : OSS-36: cancelled upload must not send a completed OSS PUT through the fake SDK\r\n\r\n----------------------------------------------------------------------\r\nRan 1 test in 0.130s\r\n\r\nFAILED (failures=1)\r\n",
+      "restored": {
+        "returncode": 0,
+        "passed": true
+      },
+      "hit": true
+    },
+    {
+      "id": "NC-OSS-09",
+      "category": "轮询超时误报成功",
+      "behavior": "OSS-15",
+      "mutation": "轮询 30 次超时后返回成功结果而非 TimeoutError",
+      "test": "tests.oss_parity.test_oss_poll.PollContractTests.test_OSS_15_poll_timeout_after_exactly_30_attempts",
+      "expected_assertion": "TimeoutError not raised",
+      "clean": {
+        "returncode": 0,
+        "passed": true
+      },
+      "mutated": {
+        "returncode": 1,
+        "failed_tests": [
+          "test_OSS_15_poll_timeout_after_exactly_30_attempts"
+        ],
+        "expected_fragment_found": true,
+        "assertion_failure": true
+      },
+      "mutated_tail": "test_OSS_15_poll_timeout_after_exactly_30_attempts (tests.oss_parity.test_oss_poll.PollContractTests.test_OSS_15_poll_timeout_after_exactly_30_attempts) ... FAIL\r\n\r\n======================================================================\r\nFAIL: test_OSS_15_poll_timeout_after_exactly_30_attempts (tests.oss_parity.test_oss_poll.PollContractTests.test_OSS_15_poll_timeout_after_exactly_30_attempts)\r\n----------------------------------------------------------------------\r\nTraceback (most recent call last):\r\n  File \"C:\\Users\\CRUZ\\orca\\workspaces\\guangyapan-fnos-migration\\cunner\\tests\\oss_parity\\test_oss_poll.py\", line 79, in test_OSS_15_poll_timeout_after_exactly_30_attempts\r\n    with self.assertRaises(TimeoutError) as ctx:\r\n         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\r\nAssertionError: TimeoutError not raised\r\n\r\n----------------------------------------------------------------------\r\nRan 1 test in 0.139s\r\n\r\nFAILED (failures=1)\r\n",
+      "restored": {
+        "returncode": 0,
+        "passed": true
+      },
+      "hit": true
+    },
+    {
+      "id": "NC-OSS-10",
+      "category": "156 缺 fileId",
+      "behavior": "OSS-04",
+      "mutation": "code=156 且 data 无 fileId 时伪造 fallback-file-id 并继续 instant",
+      "test": "tests.oss_parity.test_oss_direct.DirectUploadTests.test_OSS_04_token_code_156_without_fileid_still_reports_instant",
+      "expected_assertion": "OSS-04: legacy code 156 without data.fileId still returns instant with fileId None",
+      "clean": {
+        "returncode": 0,
+        "passed": true
+      },
+      "mutated": {
+        "returncode": 1,
+        "failed_tests": [
+          "test_OSS_04_token_code_156_without_fileid_still_reports_instant"
+        ],
+        "expected_fragment_found": true,
+        "assertion_failure": true
+      },
+      "mutated_tail": "test_OSS_04_token_code_156_without_fileid_still_reports_instant (tests.oss_parity.test_oss_direct.DirectUploadTests.test_OSS_04_token_code_156_without_fileid_still_reports_instant) ... FAIL\r\n\r\n======================================================================\r\nFAIL: test_OSS_04_token_code_156_without_fileid_still_reports_instant (tests.oss_parity.test_oss_direct.DirectUploadTests.test_OSS_04_token_code_156_without_fileid_still_reports_instant)\r\n----------------------------------------------------------------------\r\nTraceback (most recent call last):\r\n  File \"C:\\Users\\CRUZ\\orca\\workspaces\\guangyapan-fnos-migration\\cunner\\tests\\oss_parity\\test_oss_direct.py\", line 182, in test_OSS_04_token_code_156_without_fileid_still_reports_instant\r\n    self.assertEqual(\r\nAssertionError: {'fileId': 'fallback-file-id', 'instant': True} != {'fileId': None, 'instant': True}\r\n- {'fileId': 'fallback-file-id', 'instant': True}\r\n?            ^^^^^^^^^^^^^ ----\r\n\r\n+ {'fileId': None, 'instant': True}\r\n?            ^^^\r\n : OSS-04: legacy code 156 without data.fileId still returns instant with fileId None\r\n\r\n----------------------------------------------------------------------\r\nRan 1 test in 0.103s\r\n\r\nFAILED (failures=1)\r\n",
+      "restored": {
+        "returncode": 0,
+        "passed": true
+      },
+      "hit": true
+    },
+    {
+      "id": "NC-OSS-11",
+      "category": "限速阈值边界",
+      "behavior": "OSS-21",
+      "mutation": "限速分片阈值 >=100KiB 改为 >100KiB",
+      "test": "tests.oss_parity.test_oss_multipart.MultipartUploadTests.test_OSS_21_limited_threshold_100kib_boundary_and_inactive_limiter",
+      "expected_assertion": "OSS-21: exactly 100KiB with active limiter must use multipart with one part",
+      "clean": {
+        "returncode": 0,
+        "passed": true
+      },
+      "mutated": {
+        "returncode": 1,
+        "failed_tests": [
+          "test_OSS_21_limited_threshold_100kib_boundary_and_inactive_limiter"
+        ],
+        "expected_fragment_found": true,
+        "assertion_failure": true
+      },
+      "mutated_tail": "test_OSS_21_limited_threshold_100kib_boundary_and_inactive_limiter (tests.oss_parity.test_oss_multipart.MultipartUploadTests.test_OSS_21_limited_threshold_100kib_boundary_and_inactive_limiter) ... FAIL\r\n\r\n======================================================================\r\nFAIL: test_OSS_21_limited_threshold_100kib_boundary_and_inactive_limiter (tests.oss_parity.test_oss_multipart.MultipartUploadTests.test_OSS_21_limited_threshold_100kib_boundary_and_inactive_limiter)\r\n----------------------------------------------------------------------\r\nTraceback (most recent call last):\r\n  File \"C:\\Users\\CRUZ\\orca\\workspaces\\guangyapan-fnos-migration\\cunner\\tests\\oss_parity\\test_oss_multipart.py\", line 200, in test_OSS_21_limited_threshold_100kib_boundary_and_inactive_limiter\r\n    self.assertEqual(\r\nAssertionError: Lists differ: ['Sts[13 chars]t', 'put_object'] != ['Sts[13 chars]t', 'init_multipart_upload', 'upload_part', 'c[21 chars]oad']\r\n\r\nFirst differing element 2:\r\n'put_object'\r\n'init_multipart_upload'\r\n\r\nSecond list contains 2 additional elements.\r\nFirst extra element 3:\r\n'upload_part'\r\n\r\n- ['StsAuth', 'Bucket', 'put_object']\r\n+ ['StsAuth',\r\n+  'Bucket',\r\n+  'init_multipart_upload',\r\n+  'upload_part',\r\n+  'complete_multipart_upload'] : OSS-21: exactly 100KiB with active limiter must use multipart with one part\r\n\r\n----------------------------------------------------------------------\r\nRan 1 test in 0.109s\r\n\r\nFAILED (failures=1)\r\n",
+      "restored": {
+        "returncode": 0,
+        "passed": true
+      },
+      "hit": true
+    },
+    {
+      "id": "NC-OSS-12",
+      "category": "限速扣桶",
+      "behavior": "OSS-20",
+      "mutation": "限速分片跳过 rate_limiter.consume 令牌桶",
+      "test": "tests.oss_parity.test_oss_multipart.MultipartUploadTests.test_OSS_20_limited_multipart_real_bytes_parts_etags_progress",
+      "expected_assertion": "OSS-20: every part must pay the rate limiter before upload_part",
+      "clean": {
+        "returncode": 0,
+        "passed": true
+      },
+      "mutated": {
+        "returncode": 1,
+        "failed_tests": [
+          "test_OSS_20_limited_multipart_real_bytes_parts_etags_progress"
+        ],
+        "expected_fragment_found": true,
+        "assertion_failure": true
+      },
+      "mutated_tail": "test_OSS_20_limited_multipart_real_bytes_parts_etags_progress (tests.oss_parity.test_oss_multipart.MultipartUploadTests.test_OSS_20_limited_multipart_real_bytes_parts_etags_progress) ... FAIL\r\n\r\n======================================================================\r\nFAIL: test_OSS_20_limited_multipart_real_bytes_parts_etags_progress (tests.oss_parity.test_oss_multipart.MultipartUploadTests.test_OSS_20_limited_multipart_real_bytes_parts_etags_progress)\r\n----------------------------------------------------------------------\r\nTraceback (most recent call last):\r\n  File \"C:\\Users\\CRUZ\\orca\\workspaces\\guangyapan-fnos-migration\\cunner\\tests\\oss_parity\\test_oss_multipart.py\", line 82, in test_OSS_20_limited_multipart_real_bytes_parts_etags_progress\r\n    self.assertEqual(\r\nAssertionError: Lists differ: [] != [1048576, 1048576, 123]\r\n\r\nSecond list contains 3 additional elements.\r\nFirst extra element 0:\r\n1048576\r\n\r\n- []\r\n+ [1048576, 1048576, 123] : OSS-20: every part must pay the rate limiter before upload_part\r\n\r\n----------------------------------------------------------------------\r\nRan 1 test in 0.165s\r\n\r\nFAILED (failures=1)\r\n",
+      "restored": {
+        "returncode": 0,
+        "passed": true
+      },
+      "hit": true
+    },
+    {
+      "id": "NC-OSS-13",
+      "category": "大文件回退漏字节",
+      "behavior": "OSS-31",
+      "mutation": ">50MiB resumable 失败回退 put_object 时改传空字节",
+      "test": "tests.oss_parity.test_oss_resumable.ResumableBranchTests.test_OSS_31_over_50mib_resumable_exception_falls_back_to_put_object",
+      "expected_assertion": "OSS-31: fallback put_object must send full file size",
+      "clean": {
+        "returncode": 0,
+        "passed": true
+      },
+      "mutated": {
+        "returncode": 1,
+        "failed_tests": [
+          "test_OSS_31_over_50mib_resumable_exception_falls_back_to_put_object"
+        ],
+        "expected_fragment_found": true,
+        "assertion_failure": true
+      },
+      "mutated_tail": "test_OSS_31_over_50mib_resumable_exception_falls_back_to_put_object (tests.oss_parity.test_oss_resumable.ResumableBranchTests.test_OSS_31_over_50mib_resumable_exception_falls_back_to_put_object) ... FAIL\r\n\r\n======================================================================\r\nFAIL: test_OSS_31_over_50mib_resumable_exception_falls_back_to_put_object (tests.oss_parity.test_oss_resumable.ResumableBranchTests.test_OSS_31_over_50mib_resumable_exception_falls_back_to_put_object)\r\n----------------------------------------------------------------------\r\nTraceback (most recent call last):\r\n  File \"C:\\Users\\CRUZ\\orca\\workspaces\\guangyapan-fnos-migration\\cunner\\tests\\oss_parity\\test_oss_resumable.py\", line 99, in test_OSS_31_over_50mib_resumable_exception_falls_back_to_put_object\r\n    self.assertEqual(put_calls[0][\"size\"], size,\r\nAssertionError: 0 != 52428801 : OSS-31: fallback put_object must send full file size\r\n\r\n----------------------------------------------------------------------\r\nRan 1 test in 0.313s\r\n\r\nFAILED (failures=1)\r\n",
+      "restored": {
+        "returncode": 0,
+        "passed": true
+      },
+      "hit": true
+    },
+    {
+      "id": "NC-OSS-14",
+      "category": "进度 completing 字段",
+      "behavior": "OSS-01",
+      "mutation": "verifying 进度百分比 99 改为 100",
+      "test": "tests.oss_parity.test_oss_direct.DirectUploadTests.test_OSS_01_non_instant_put_object_real_bytes_progress_and_cloud_order",
+      "expected_assertion": "OSS-01: verifying progress must be percent 99",
+      "clean": {
+        "returncode": 0,
+        "passed": true
+      },
+      "mutated": {
+        "returncode": 1,
+        "failed_tests": [
+          "test_OSS_01_non_instant_put_object_real_bytes_progress_and_cloud_order"
+        ],
+        "expected_fragment_found": true,
+        "assertion_failure": true
+      },
+      "mutated_tail": "test_OSS_01_non_instant_put_object_real_bytes_progress_and_cloud_order (tests.oss_parity.test_oss_direct.DirectUploadTests.test_OSS_01_non_instant_put_object_real_bytes_progress_and_cloud_order) ... FAIL\r\n\r\n======================================================================\r\nFAIL: test_OSS_01_non_instant_put_object_real_bytes_progress_and_cloud_order (tests.oss_parity.test_oss_direct.DirectUploadTests.test_OSS_01_non_instant_put_object_real_bytes_progress_and_cloud_order)\r\n----------------------------------------------------------------------\r\nTraceback (most recent call last):\r\n  File \"C:\\Users\\CRUZ\\orca\\workspaces\\guangyapan-fnos-migration\\cunner\\tests\\oss_parity\\test_oss_direct.py\", line 120, in test_OSS_01_non_instant_put_object_real_bytes_progress_and_cloud_order\r\n    self.assertEqual(\r\nAssertionError: {'stage': 'verifying', 'percent': 100, 'file': 'Report.bin'} != {'stage': 'verifying', 'percent': 99, 'file': 'Report.bin'}\r\n- {'file': 'Report.bin', 'percent': 100, 'stage': 'verifying'}\r\n?                                   ^^^\r\n\r\n+ {'file': 'Report.bin', 'percent': 99, 'stage': 'verifying'}\r\n?                                   ^^\r\n : OSS-01: verifying progress must be percent 99\r\n\r\n----------------------------------------------------------------------\r\nRan 1 test in 0.117s\r\n\r\nFAILED (failures=1)\r\n",
+      "restored": {
+        "returncode": 0,
+        "passed": true
+      },
+      "hit": true
+    },
+    {
+      "id": "NC-OSS-15",
+      "category": "失败文案/缺 SDK",
+      "behavior": "OSS-09",
+      "mutation": "缺少 oss2 的 RuntimeError 安装提示文案漂移",
+      "test": "tests.oss_parity.test_oss_direct.DirectUploadTests.test_OSS_09_missing_oss2_raises_install_hint",
+      "expected_assertion": "OSS-09: missing oss2 must raise the exact legacy install-hint RuntimeError",
+      "clean": {
+        "returncode": 0,
+        "passed": true
+      },
+      "mutated": {
+        "returncode": 1,
+        "failed_tests": [
+          "test_OSS_09_missing_oss2_raises_install_hint"
+        ],
+        "expected_fragment_found": true,
+        "assertion_failure": true
+      },
+      "mutated_tail": "test_OSS_09_missing_oss2_raises_install_hint (tests.oss_parity.test_oss_direct.DirectUploadTests.test_OSS_09_missing_oss2_raises_install_hint) ... FAIL\r\n\r\n======================================================================\r\nFAIL: test_OSS_09_missing_oss2_raises_install_hint (tests.oss_parity.test_oss_direct.DirectUploadTests.test_OSS_09_missing_oss2_raises_install_hint)\r\n----------------------------------------------------------------------\r\nTraceback (most recent call last):\r\n  File \"C:\\Users\\CRUZ\\orca\\workspaces\\guangyapan-fnos-migration\\cunner\\tests\\oss_parity\\test_oss_direct.py\", line 285, in test_OSS_09_missing_oss2_raises_install_hint\r\n    self.assertEqual(\r\nAssertionError: 'missing oss2' != '检测到未安装阿里云 OSS SDK (oss2)。非秒传文件需要物理上传至对象存储[94 chars]ages'\r\n- missing oss2\r\n+ 检测到未安装阿里云 OSS SDK (oss2)。非秒传文件需要物理上传至对象存储，请在 NAS 终端执行: pip install oss2 -i https://pypi.tuna.tsinghua.edu.cn/simple --break-system-packages\r\n : OSS-09: missing oss2 must raise the exact legacy install-hint RuntimeError\r\n\r\n----------------------------------------------------------------------\r\nRan 1 test in 0.125s\r\n\r\nFAILED (failures=1)\r\n",
+      "restored": {
+        "returncode": 0,
+        "passed": true
+      },
+      "hit": true
+    },
+    {
+      "id": "NC-OSS-16",
+      "category": "秒传提前 completed",
+      "behavior": "OSS-05",
+      "mutation": "秒传命中分支在轮询前不再发出 completed 进度事件",
+      "test": "tests.oss_parity.test_oss_direct.DirectUploadTests.test_OSS_05_flash_hit_emits_completed_before_poll_confirmation",
+      "expected_assertion": "OSS-05: legacy emits completed before the poll confirms fileId",
+      "clean": {
+        "returncode": 0,
+        "passed": true
+      },
+      "mutated": {
+        "returncode": 1,
+        "failed_tests": [
+          "test_OSS_05_flash_hit_emits_completed_before_poll_confirmation"
+        ],
+        "expected_fragment_found": true,
+        "assertion_failure": true
+      },
+      "mutated_tail": "test_OSS_05_flash_hit_emits_completed_before_poll_confirmation (tests.oss_parity.test_oss_direct.DirectUploadTests.test_OSS_05_flash_hit_emits_completed_before_poll_confirmation) ... FAIL\r\n\r\n======================================================================\r\nFAIL: test_OSS_05_flash_hit_emits_completed_before_poll_confirmation (tests.oss_parity.test_oss_direct.DirectUploadTests.test_OSS_05_flash_hit_emits_completed_before_poll_confirmation)\r\n----------------------------------------------------------------------\r\nTraceback (most recent call last):\r\n  File \"C:\\Users\\CRUZ\\orca\\workspaces\\guangyapan-fnos-migration\\cunner\\tests\\oss_parity\\test_oss_direct.py\", line 214, in test_OSS_05_flash_hit_emits_completed_before_poll_confirmation\r\n    self.assertEqual(\r\nAssertionError: Lists differ: [['hashing', 'hash_ready']] != [['hashing', 'hash_ready', 'completed']]\r\n\r\nFirst differing element 0:\r\n['hashing', 'hash_ready']\r\n['hashing', 'hash_ready', 'completed']\r\n\r\n- [['hashing', 'hash_ready']]\r\n+ [['hashing', 'hash_ready', 'completed']]\r\n?                          +++++++++++++\r\n : OSS-05: legacy emits completed before the poll confirms fileId\r\n\r\n----------------------------------------------------------------------\r\nRan 1 test in 0.113s\r\n\r\nFAILED (failures=1)\r\n",
+      "restored": {
+        "returncode": 0,
+        "passed": true
+      },
+      "hit": true
+    },
+    {
+      "id": "NC-OSS-17",
+      "category": "147 待完成误报完成",
+      "behavior": "OSS-13",
+      "mutation": "轮询 code=147 待处理直接当作完成返回 fake fileId",
+      "test": "tests.oss_parity.test_oss_poll.PollContractTests.test_OSS_13_poll_code_147_and_empty_data_retry_until_fileid",
+      "expected_assertion": "OSS-13: poll must retry code 147 and missing fileId until fileId appears",
+      "clean": {
+        "returncode": 0,
+        "passed": true
+      },
+      "mutated": {
+        "returncode": 1,
+        "failed_tests": [
+          "test_OSS_13_poll_code_147_and_empty_data_retry_until_fileid"
+        ],
+        "expected_fragment_found": true,
+        "assertion_failure": true
+      },
+      "mutated_tail": "test_OSS_13_poll_code_147_and_empty_data_retry_until_fileid (tests.oss_parity.test_oss_poll.PollContractTests.test_OSS_13_poll_code_147_and_empty_data_retry_until_fileid) ... FAIL\r\n\r\n======================================================================\r\nFAIL: test_OSS_13_poll_code_147_and_empty_data_retry_until_fileid (tests.oss_parity.test_oss_poll.PollContractTests.test_OSS_13_poll_code_147_and_empty_data_retry_until_fileid)\r\n----------------------------------------------------------------------\r\nTraceback (most recent call last):\r\n  File \"C:\\Users\\CRUZ\\orca\\workspaces\\guangyapan-fnos-migration\\cunner\\tests\\oss_parity\\test_oss_poll.py\", line 34, in test_OSS_13_poll_code_147_and_empty_data_retry_until_fileid\r\n    self.assertEqual(result[\"fileId\"], \"file-after-retry\",\r\nAssertionError: 'premature-147' != 'file-after-retry'\r\n- premature-147\r\n+ file-after-retry\r\n : OSS-13: poll must retry code 147 and missing fileId until fileId appears\r\n\r\n----------------------------------------------------------------------\r\nRan 1 test in 0.101s\r\n\r\nFAILED (failures=1)\r\n",
+      "restored": {
+        "returncode": 0,
+        "passed": true
+      },
+      "hit": true
+    }
+  ],
+  "summary": {
+    "hit": 17,
+    "total": 17
+  },
+  "verdict": "ALL_CONTROLS_CAUGHT"
+}

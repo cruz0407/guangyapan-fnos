@@ -40,6 +40,6 @@ test_OSS_34_exactly_50mib_uses_put_object_not_resumable (test_oss_resumable.Resu
 test_OSS_35_cancel_inside_resumable_progress_propagates_without_fallback (test_oss_resumable.ResumableBranchTests.test_OSS_35_cancel_inside_resumable_progress_propagates_without_fallback) ... ok
 
 ----------------------------------------------------------------------
-Ran 39 tests in 3.921s
+Ran 39 tests in 3.743s
 
 OK

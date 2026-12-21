@@ -27,11 +27,32 @@ class SafetyContractTests(OssParityBase):
     def test_SAFE_OSS_01_156_without_fileid_must_not_report_success(self):
         path, _info = self.make_file("data/safe-156.bin", 128, "safe01")
         self.cloud.token_response = {"code": 156, "data": {}}
-        result = self.upload(path)
-        self.assertIsNotNone(
-            result.get("fileId"),
-            "SAFE-OSS-01: code 156 without data.fileId must not report success without a fileId",
+        result, exc = self.upload_outcome(path)
+        if exc is not None:
+            self.assertIsNone(
+                result,
+                "SAFE-OSS-01: explicit rejection must not also return a success result",
+            )
+            stages = [e.get("stage") for e in self.progress]
+            self.assertNotIn(
+                "completed",
+                stages,
+                "SAFE-OSS-01: rejected 156 must not emit completed",
+            )
+        else:
+            self.assertIsInstance(result, dict,
+                                  "SAFE-OSS-01: returned result must be a mapping")
+            self.assertTrue(
+                result.get("fileId"),
+                "SAFE-OSS-01: code 156 without data.fileId must not report success without a fileId",
+            )
+        self.assertEqual(
+            self.cloud.paths(),
+            ["/userres/v2/get_res_center_token"],
+            "SAFE-OSS-01: code 156 without fileId must not call flash/OSS/poll",
         )
+        self.assertEqual(self.oss.requests, [],
+                         "SAFE-OSS-01: code 156 without fileId must not send OSS bytes")
 
     def test_SAFE_OSS_02_flash_completed_event_must_wait_for_poll_confirmation(self):
         path, _info = self.make_file("data/safe-flash.bin", 256, "safe02")
