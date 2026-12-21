@@ -1,0 +1,323 @@
+use super::*;
+use std::sync::{Arc, Mutex};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+    time::sleep,
+};
+
+const SIZE: usize = 1024 * 1024;
+fn bytes() -> Vec<u8> {
+    (0..SIZE).map(|i| (i % 251) as u8).collect()
+}
+
+#[derive(Clone, Copy)]
+enum Reply {
+    Full,
+    Slow,
+    Short,
+    Unknown,
+    Empty,
+    Stall,
+    Status(u16),
+    BrokenChunk,
+}
+struct Source {
+    url: String,
+    requests: Arc<Mutex<Vec<String>>>,
+    task: tokio::task::JoinHandle<()>,
+}
+impl Drop for Source {
+    fn drop(&mut self) {
+        self.task.abort()
+    }
+}
+async fn source(kind: Reply) -> Source {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/file", listener.local_addr().unwrap());
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let log = requests.clone();
+    let task = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut request = Vec::new();
+            let mut buf = [0; 1024];
+            while !request.ends_with(b"\r\n\r\n") && request.len() < 8192 {
+                match stream.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => request.extend_from_slice(&buf[..n]),
+                }
+            }
+            let request = String::from_utf8(request).unwrap();
+            log.lock().unwrap().push(request.clone());
+            let status = match kind {
+                Reply::Status(n) => n,
+                _ => 200,
+            };
+            let length = match kind {
+                Reply::Empty | Reply::Status(_) => "Content-Length: 0\r\n".to_owned(),
+                Reply::Unknown => String::new(),
+                Reply::BrokenChunk => "Transfer-Encoding: chunked\r\n".to_owned(),
+                _ => format!("Content-Length: {SIZE}\r\n"),
+            };
+            let header = format!(
+                "HTTP/1.1 {status} Test\r\n{length}Accept-Ranges: bytes\r\nConnection: close\r\n\r\n"
+            );
+            if stream.write_all(header.as_bytes()).await.is_err() || request.starts_with("HEAD ") {
+                continue;
+            }
+            if matches!(kind, Reply::BrokenChunk) {
+                let _ = stream.write_all(b"20\r\nabc").await;
+                continue;
+            }
+            let n = match kind {
+                Reply::Status(_) | Reply::Empty => 0,
+                Reply::Short => SIZE / 2,
+                Reply::Unknown => 3000,
+                _ => SIZE,
+            };
+            for chunk in bytes()[..n].chunks(65536) {
+                if stream.write_all(chunk).await.is_err() {
+                    break;
+                }
+                match kind {
+                    Reply::Slow => sleep(Duration::from_millis(60)).await,
+                    Reply::Stall => sleep(Duration::from_secs(30)).await,
+                    _ => {}
+                }
+            }
+        }
+    });
+    Source {
+        url,
+        requests,
+        task,
+    }
+}
+fn clean(dir: &Path) {
+    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
+}
+const LIMIT: Duration = Duration::from_secs(6);
+#[tokio::test]
+async fn exact_bytes_incremental_progress_and_private_staging() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("nested/out");
+    let src = source(Reply::Slow).await;
+    let mut events = vec![];
+    let n = download(
+        &src.url,
+        &path,
+        None,
+        CancellationToken::new(),
+        LIMIT,
+        |p| {
+            if p.percent != Some(100) {
+                assert!(!path.exists());
+            }
+            events.push(p)
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(n, SIZE as u64);
+    assert_eq!(std::fs::read(&path).unwrap(), bytes());
+    assert_eq!(path.parent().unwrap().read_dir().unwrap().count(), 1);
+    assert!(events.len() >= 2);
+    assert!(events[0].downloaded > 0 && events[0].percent.unwrap() < 100);
+    assert!(
+        events
+            .windows(2)
+            .all(|w| w[0].downloaded <= w[1].downloaded)
+    );
+    assert_eq!(events.last().unwrap().percent, Some(100));
+    let log = src.requests.lock().unwrap();
+    assert_eq!(log.iter().filter(|r| r.starts_with("GET ")).count(), 1);
+    assert!(
+        log.iter()
+            .all(|r| r.contains("GuangShanYun/1.0.0") && !r.to_lowercase().contains("\r\nrange:"))
+    );
+}
+#[tokio::test]
+async fn unknown_eof_and_empty() {
+    for (kind, n) in [(Reply::Unknown, 3000), (Reply::Empty, 0)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("out");
+        let src = source(kind).await;
+        assert_eq!(
+            download(
+                &src.url,
+                &path,
+                None,
+                CancellationToken::new(),
+                LIMIT,
+                |p| assert_eq!(p.percent, None)
+            )
+            .await
+            .unwrap(),
+            n as u64
+        );
+        assert_eq!(std::fs::read(path).unwrap(), bytes()[..n]);
+    }
+}
+#[tokio::test]
+async fn short_body_or_invalid_chunk_never_publishes() {
+    for kind in [Reply::Short, Reply::BrokenChunk] {
+        for existing in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let path = tmp.path().join("out");
+            if existing {
+                std::fs::write(&path, b"GOOD").unwrap();
+            }
+            let src = source(kind).await;
+            assert!(
+                download(
+                    &src.url,
+                    &path,
+                    None,
+                    CancellationToken::new(),
+                    LIMIT,
+                    |p| assert_ne!(p.percent, Some(100))
+                )
+                .await
+                .is_err()
+            );
+            assert!(
+                src.requests
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r.starts_with("GET "))
+            );
+            if existing {
+                assert_eq!(std::fs::read(path).unwrap(), b"GOOD");
+                assert_eq!(tmp.path().read_dir().unwrap().count(), 1);
+            } else {
+                clean(tmp.path())
+            }
+        }
+    }
+}
+#[tokio::test]
+async fn external_size_mismatch_and_no_clobber() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("out");
+    let src = source(Reply::Full).await;
+    for n in [0, SIZE as u64 - 1, SIZE as u64 + 1] {
+        assert!(matches!(
+            download(
+                &src.url,
+                &path,
+                Some(n),
+                CancellationToken::new(),
+                LIMIT,
+                |p| assert_ne!(p.percent, Some(100))
+            )
+            .await,
+            Err(DownloadError::Length { .. })
+        ));
+        clean(tmp.path())
+    }
+    std::fs::write(&path, b"GOOD").unwrap();
+    assert!(matches!(
+        download(
+            &src.url,
+            &path,
+            None,
+            CancellationToken::new(),
+            LIMIT,
+            |p| assert_ne!(p.percent, Some(100))
+        )
+        .await,
+        Err(DownloadError::Exists)
+    ));
+    assert_eq!(std::fs::read(path).unwrap(), b"GOOD");
+    assert_eq!(tmp.path().read_dir().unwrap().count(), 1);
+}
+#[tokio::test]
+async fn cancel_before_network_and_during_transfer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("nested/out");
+    let src = source(Reply::Slow).await;
+    let token = CancellationToken::new();
+    token.cancel();
+    assert!(matches!(
+        download(&src.url, &path, None, token, LIMIT, |_| {}).await,
+        Err(DownloadError::Cancelled)
+    ));
+    clean(tmp.path());
+    assert!(src.requests.lock().unwrap().is_empty());
+    let token = CancellationToken::new();
+    assert!(matches!(
+        download(&src.url, &path, None, token.clone(), LIMIT, |_| token
+            .cancel())
+        .await,
+        Err(DownloadError::Cancelled)
+    ));
+    clean(path.parent().unwrap());
+}
+#[tokio::test]
+async fn timeout_cleans_partial() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = source(Reply::Stall).await;
+    assert!(matches!(
+        download(
+            &src.url,
+            &tmp.path().join("out"),
+            None,
+            CancellationToken::new(),
+            Duration::from_millis(500),
+            |_| {}
+        )
+        .await,
+        Err(DownloadError::Timeout)
+    ));
+    assert!(
+        src.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.starts_with("GET "))
+    );
+    clean(tmp.path());
+}
+#[tokio::test]
+async fn errors_surface_and_retry_is_caller_owned() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("out");
+    for status in [404, 500] {
+        let src = source(Reply::Status(status)).await;
+        let err = download(
+            &src.url,
+            &path,
+            None,
+            CancellationToken::new(),
+            LIMIT,
+            |_| {},
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains(&status.to_string()), "{err}");
+        clean(tmp.path());
+    }
+    let src = source(Reply::Full).await;
+    let url = src.url.clone();
+    src.task.abort();
+    let _ = tokio::task::yield_now().await;
+    assert!(
+        download(&url, &path, None, CancellationToken::new(), LIMIT, |_| {})
+            .await
+            .is_err()
+    );
+    clean(tmp.path());
+    let src = source(Reply::Full).await;
+    download(
+        &src.url,
+        &path,
+        Some(SIZE as u64),
+        CancellationToken::new(),
+        LIMIT,
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), bytes());
+}
