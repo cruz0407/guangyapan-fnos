@@ -1,0 +1,116 @@
+test_auth_401_no_store_all_seven_routes_and_no_side_effects (test_local_admin_contract.LocalAdminParityTest.test_auth_401_no_store_all_seven_routes_and_no_side_effects) ... ok
+test_auth_header_cookie_query_and_logout_revocation (test_local_admin_contract.LocalAdminParityTest.test_auth_header_cookie_query_and_logout_revocation) ... ok
+test_check_file_exact_dotdot_suggestion_format (test_local_admin_contract.LocalAdminParityTest.test_check_file_exact_dotdot_suggestion_format) ... FAIL
+test_field_type_handling_on_report_and_mkdir (test_local_admin_contract.LocalAdminParityTest.test_field_type_handling_on_report_and_mkdir) ... FAIL
+test_fs_browse_check_file_and_mkdir_contract (test_local_admin_contract.LocalAdminParityTest.test_fs_browse_check_file_and_mkdir_contract) ... ok
+test_head_content_length_legacy_contract (test_local_admin_contract.LocalAdminParityTest.test_head_content_length_legacy_contract) ... 
+  test_head_content_length_legacy_contract (test_local_admin_contract.LocalAdminParityTest.test_head_content_length_legacy_contract) (path='/api/settings') ... FAIL
+  test_head_content_length_legacy_contract (test_local_admin_contract.LocalAdminParityTest.test_head_content_length_legacy_contract) (path='/api/logs') ... FAIL
+  test_head_content_length_legacy_contract (test_local_admin_contract.LocalAdminParityTest.test_head_content_length_legacy_contract) (path='/api/fs/browse') ... FAIL
+test_large_json_body_within_legacy_10mib_limit (test_local_admin_contract.LocalAdminParityTest.test_large_json_body_within_legacy_10mib_limit) ... FAIL
+test_logs_filters_report_export_clear_and_file_mirror (test_local_admin_contract.LocalAdminParityTest.test_logs_filters_report_export_clear_and_file_mirror) ... ok
+test_malformed_and_non_dict_json_bodies (test_local_admin_contract.LocalAdminParityTest.test_malformed_and_non_dict_json_bodies) ... FAIL
+test_nul_inputs_browse_mkdir_and_check_file (test_local_admin_contract.LocalAdminParityTest.test_nul_inputs_browse_mkdir_and_check_file) ... FAIL
+test_path_traversal_and_symlink_escape_behaviour (test_local_admin_contract.LocalAdminParityTest.test_path_traversal_and_symlink_escape_behaviour) ... ok
+test_strm_pure_helpers_match_legacy_and_guard_traversal (test_strm_local.StrmHelperProbeTest.test_strm_pure_helpers_match_legacy_and_guard_traversal) ... ok
+test_strm_config_status_merge_persist_and_disable_safety (test_strm_local.StrmLocalHttpParityTest.test_strm_config_status_merge_persist_and_disable_safety) ... FAIL
+test_strm_gateway_missing_fileid_clear_cache_and_volume_guard (test_strm_local.StrmLocalHttpParityTest.test_strm_gateway_missing_fileid_clear_cache_and_volume_guard) ... FAIL
+
+======================================================================
+FAIL: test_check_file_exact_dotdot_suggestion_format (test_local_admin_contract.LocalAdminParityTest.test_check_file_exact_dotdot_suggestion_format)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "C:\Users\CRUZ\orca\workspaces\guangyapan-fnos-migration\osprey\tests\local_web_parity\test_local_admin_contract.py", line 578, in test_check_file_exact_dotdot_suggestion_format
+    self.assertEqual(
+AssertionError: '. (1).' != '.. (1)'
+- . (1).
+?      -
++ .. (1)
+?  +
+ : legacy splitext treats all-dot names as having no extension
+
+======================================================================
+FAIL: test_field_type_handling_on_report_and_mkdir (test_local_admin_contract.LocalAdminParityTest.test_field_type_handling_on_report_and_mkdir)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "C:\Users\CRUZ\orca\workspaces\guangyapan-fnos-migration\osprey\tests\local_web_parity\test_local_admin_contract.py", line 524, in test_field_type_handling_on_report_and_mkdir
+    self.assertEqual(msg_int.status, 200, "legacy stringifies message")
+AssertionError: 400 != 200 : legacy stringifies message
+
+======================================================================
+FAIL: test_head_content_length_legacy_contract (test_local_admin_contract.LocalAdminParityTest.test_head_content_length_legacy_contract) (path='/api/settings')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "C:\Users\CRUZ\orca\workspaces\guangyapan-fnos-migration\osprey\tests\local_web_parity\test_local_admin_contract.py", line 561, in test_head_content_length_legacy_contract
+    self.assertEqual(
+AssertionError: '418' != '0'
+- 418
++ 0
+ : HEAD /api/settings: legacy empty 200 advertises Content-Length 0
+
+======================================================================
+FAIL: test_head_content_length_legacy_contract (test_local_admin_contract.LocalAdminParityTest.test_head_content_length_legacy_contract) (path='/api/logs')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "C:\Users\CRUZ\orca\workspaces\guangyapan-fnos-migration\osprey\tests\local_web_parity\test_local_admin_contract.py", line 561, in test_head_content_length_legacy_contract
+    self.assertEqual(
+AssertionError: '520' != '0'
+- 520
++ 0
+ : HEAD /api/logs: legacy empty 200 advertises Content-Length 0
+
+======================================================================
+FAIL: test_head_content_length_legacy_contract (test_local_admin_contract.LocalAdminParityTest.test_head_content_length_legacy_contract) (path='/api/fs/browse')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "C:\Users\CRUZ\orca\workspaces\guangyapan-fnos-migration\osprey\tests\local_web_parity\test_local_admin_contract.py", line 561, in test_head_content_length_legacy_contract
+    self.assertEqual(
+AssertionError: '240' != '0'
+- 240
++ 0
+ : HEAD /api/fs/browse: legacy empty 200 advertises Content-Length 0
+
+======================================================================
+FAIL: test_large_json_body_within_legacy_10mib_limit (test_local_admin_contract.LocalAdminParityTest.test_large_json_body_within_legacy_10mib_limit)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "C:\Users\CRUZ\orca\workspaces\guangyapan-fnos-migration\osprey\tests\local_web_parity\test_local_admin_contract.py", line 516, in test_large_json_body_within_legacy_10mib_limit
+    self.assertEqual(large.status, 200, "3 MiB JSON report is within legacy 10 MiB")
+AssertionError: 413 != 200 : 3 MiB JSON report is within legacy 10 MiB
+
+======================================================================
+FAIL: test_malformed_and_non_dict_json_bodies (test_local_admin_contract.LocalAdminParityTest.test_malformed_and_non_dict_json_bodies)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "C:\Users\CRUZ\orca\workspaces\guangyapan-fnos-migration\osprey\tests\local_web_parity\test_local_admin_contract.py", line 494, in test_malformed_and_non_dict_json_bodies
+    self.assertEqual(non_dict.status, 200, "legacy non-dict JSON -> defaults")
+AssertionError: 400 != 200 : legacy non-dict JSON -> defaults
+
+======================================================================
+FAIL: test_nul_inputs_browse_mkdir_and_check_file (test_local_admin_contract.LocalAdminParityTest.test_nul_inputs_browse_mkdir_and_check_file)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "C:\Users\CRUZ\orca\workspaces\guangyapan-fnos-migration\osprey\tests\local_web_parity\test_local_admin_contract.py", line 544, in test_nul_inputs_browse_mkdir_and_check_file
+    self.assertEqual(mkdir_nul.status, 500, "legacy NUL mkdir raises -> 500")
+AssertionError: 400 != 500 : legacy NUL mkdir raises -> 500
+
+======================================================================
+FAIL: test_strm_config_status_merge_persist_and_disable_safety (test_strm_local.StrmLocalHttpParityTest.test_strm_config_status_merge_persist_and_disable_safety)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "C:\Users\CRUZ\orca\workspaces\guangyapan-fnos-migration\osprey\tests\local_web_parity\test_strm_local.py", line 70, in test_strm_config_status_merge_persist_and_disable_safety
+    self.assertEqual(cfg.status, 200)
+AssertionError: 404 != 200
+
+======================================================================
+FAIL: test_strm_gateway_missing_fileid_clear_cache_and_volume_guard (test_strm_local.StrmLocalHttpParityTest.test_strm_gateway_missing_fileid_clear_cache_and_volume_guard)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "C:\Users\CRUZ\orca\workspaces\guangyapan-fnos-migration\osprey\tests\local_web_parity\test_strm_local.py", line 148, in test_strm_gateway_missing_fileid_clear_cache_and_volume_guard
+    self.assertEqual(missing.status, 400, "missing fileId must be rejected locally")
+AssertionError: 404 != 400 : missing fileId must be rejected locally
+
+----------------------------------------------------------------------
+Ran 14 tests in 16.028s
+
+FAILED (failures=10)

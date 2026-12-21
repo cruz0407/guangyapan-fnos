@@ -1,0 +1,127 @@
+{
+  "total": 12,
+  "hit": 12,
+  "controls": [
+    {
+      "id": "NC-D9-01",
+      "category": "logs tail limit",
+      "mutation": "日志 limit 取最早 N 条而非最新 N 条",
+      "clean_passed": true,
+      "mutated_failed": true,
+      "expected_message_hit": true,
+      "restored_passed": true,
+      "seconds": 7.15
+    },
+    {
+      "id": "NC-D9-02",
+      "category": "check-file suggestion format",
+      "mutation": "冲突建议名格式去掉空格",
+      "clean_passed": true,
+      "mutated_failed": true,
+      "expected_message_hit": true,
+      "restored_passed": true,
+      "seconds": 6.57
+    },
+    {
+      "id": "NC-D9-03",
+      "category": "sanitize_fs_name colon",
+      "mutation": "sanitize_fs_name 不再替换冒号",
+      "clean_passed": true,
+      "mutated_failed": true,
+      "expected_message_hit": true,
+      "restored_passed": true,
+      "seconds": 6.6
+    },
+    {
+      "id": "NC-D9-04",
+      "category": "browse user-space label",
+      "mutation": "数字 >=1000 目录不再显示为用户空间",
+      "clean_passed": true,
+      "mutated_failed": true,
+      "expected_message_hit": true,
+      "restored_passed": true,
+      "seconds": 6.65
+    },
+    {
+      "id": "NC-D9-05",
+      "category": "auth 401 no-store",
+      "mutation": "_send_json 不再输出 Cache-Control: no-store",
+      "clean_passed": true,
+      "mutated_failed": true,
+      "expected_message_hit": true,
+      "restored_passed": true,
+      "seconds": 6.57
+    },
+    {
+      "id": "NC-D9-06",
+      "category": "auth bypass",
+      "mutation": "_require_web_auth 恒返回 True（跳过密码校验）",
+      "clean_passed": true,
+      "mutated_failed": true,
+      "expected_message_hit": true,
+      "restored_passed": true,
+      "seconds": 6.59
+    },
+    {
+      "id": "NC-D9-07",
+      "category": "logs report prefix",
+      "mutation": "前端日志不再加 🌐 [Web 前端] 前缀",
+      "clean_passed": true,
+      "mutated_failed": true,
+      "expected_message_hit": true,
+      "restored_passed": true,
+      "seconds": 6.61
+    },
+    {
+      "id": "NC-D9-08",
+      "category": "logs export filename",
+      "mutation": "导出附件文件名固定为 logs.txt",
+      "clean_passed": true,
+      "mutated_failed": true,
+      "expected_message_hit": true,
+      "restored_passed": true,
+      "seconds": 6.81
+    },
+    {
+      "id": "NC-D9-09",
+      "category": "check-file traversal sanitize",
+      "mutation": "check-file 不再清洗 fileName（允许 ../ 拼接）",
+      "clean_passed": true,
+      "mutated_failed": true,
+      "expected_message_hit": true,
+      "restored_passed": true,
+      "seconds": 6.65
+    },
+    {
+      "id": "NC-D9-10",
+      "category": "STRM output_dir normalization",
+      "mutation": "STRM 保存配置不再去掉 output_dir 尾部斜杠",
+      "clean_passed": true,
+      "mutated_failed": true,
+      "expected_message_hit": true,
+      "restored_passed": true,
+      "seconds": 6.65
+    },
+    {
+      "id": "NC-D9-11",
+      "category": "STRM clear-files volume guard",
+      "mutation": "clear-files 跳过 /volN 存储卷校验",
+      "clean_passed": true,
+      "mutated_failed": true,
+      "expected_message_hit": true,
+      "restored_passed": true,
+      "seconds": 6.71
+    },
+    {
+      "id": "NC-D9-12",
+      "category": "mkdir empty path status",
+      "mutation": "mkdir 空路径返回 200 而不是 400",
+      "clean_passed": true,
+      "mutated_failed": true,
+      "expected_message_hit": true,
+      "restored_passed": true,
+      "seconds": 6.62
+    }
+  ],
+  "all_passed": true
+}
