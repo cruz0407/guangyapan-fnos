@@ -1,0 +1,70 @@
+# D3 剩余非云端 Web 管理接口（local_admin）
+
+基线 `origin/main=d031a8f`，对照封存 `a422a06` 根 `cli.py`（八命令：`server/list/download/magnet/torrent/tasks/upload/mkdir`）、旧 `guangyapan/web_server.py` 与 A 矩阵/裁判口径。本模块只落地**不需要云登录、不发起云/外网请求、且当前 `src/web.rs` 尚未实现**的本地管理端点；不改 `web.rs`/`main.rs`/`auth`/`settings`/`integration`/`transfers`/旧版/CI/其他工作区，不推送、不触碰真实云或 NAS。
+
+## 已实现（7 个端点）
+
+| 旧版入口 | 方法 | 行为/契约 | 旧版源码行（a422a06） |
+| --- | --- | --- | --- |
+| `/api/logs` | GET | `category`(默认 `all`)、`level`(默认 `ALL`)、`keyword`、`limit`(默认 300，坏值回退 300)、`since_id`；返回 `{logs,total,max_id,categories}`，`categories` 固定含 `all/download/cloud/strm/system`；`limit<=0` 不截断；`since_id>0` 取 `id > since_id`；保留 `last limit` 条 | 12267-12281、227-270 |
+| `/api/logs/export` | GET | `200 text/plain; charset=utf-8`，`Content-Disposition: attachment; filename="guangyapan_logs_YYYYmmdd_HHMMSS.txt"`；头部 4 行 + `-`×60 + 空行，每条 `[time] [LEVEL<7] [category<8>] message`，非空 `details` 追加 `\n    详情: ...`；无尾随换行 | 12282-12291、284-300 |
+| `/api/logs/clear` | POST | 清空内存日志、截断 `app.log`，随后写入一条 `INFO/system` `🧹 用户清空了系统运行日志`（旧版语义，`max_id` 继续递增）；返回 `{"success":true}`；忽略请求体 | 12607-12613、272-282 |
+| `/api/logs/report` | POST | JSON 对象字段 `category`(默认 `system`)、`level`(默认 `ERROR`，大写归一)、`message`(默认 `前端运行异常`)、`details`(默认 `""`)；写入 `🌐 [Web 前端] {message}`；返回 `{"ok":true}` | 12614-12623 |
+| `/api/fs/browse` | GET | 无 `path` 返回共享目录 + 存储卷根（fnOS 挂载发现，或回退主目录/根目录）；有 `path` 时列目录，跳过 `.`/`@` 开头条目，`includeFiles`(`1/true/yes`) 才含文件，数字且 ≥1000 的目录名显示为 `用户空间 (N)`；`currentPath/folders/files/freeBytes/totalBytes`；不存在 400、无权限 403、其他 I/O 500 | 12346-12437、79-133 |
+| `/api/fs/check-file` | GET | `targetDir` 缺省用下载目录；`fileName` 经旧版 `sanitize_fs_name`（`/ \ : \0`→`_`，空→`unnamed`）；冲突时按 `base (N)ext` 递增求 `suggestedName`；返回 `{exists,path,suggestedName}` | 12445-12467、72-77 |
+| `/api/fs/mkdir` | POST | `{path}` 去空白；空/缺失返回 `400 {"error":"Empty path"}`；`create_dir_all` 成功 `{"success":true,"path":"..."}`，I/O 失败 500 `{"error":"..."}` | 12688-12700 |
+
+### 鉴权与错误格式
+
+- 所有 7 个端点都在处理前调用宿主注入的 `AdminAuth` 判定；`AdminAuth::new` 接收与 `web.rs::is_authenticated(&state, headers, query)` 一致的闭包（支持 `X-Web-Session`、`gyp_web_session` Cookie、`?web_session=`；未启用 Web 密码时恒真）。
+- 未授权统一返回 `401`，`Content-Type: application/json`，`Cache-Control: no-store`，体为旧版/现行一致的 `{"error":"需要验证 Web 访问密码","web_auth_required":true}`，且不产生任何副作用（例如未授权 `mkdir` 不会建目录）。
+- 成功 JSON 响应同样带 `Cache-Control: no-store`；坏 JSON/非对象/字段非字符串返回 `400 {"error":"请求格式无效: ..."}`；`fs/mkdir` 非字符串 `path` 返回 `400 {"error":"Invalid path"}`；坏 `limit/since_id` 按旧版回退默认值。
+
+### 与旧版的已知差异（均属收紧或平台限制）
+
+1. `logs` 条目 `time`/导出时间用 **UTC** 而非 Python `localtime`（无时区库依赖，文本格式一致）。
+2. `freeBytes`/`totalBytes` 固定 `0`：不引入 `libc/statvfs` FFI；旧版在 `shutil.disk_usage` 失败时同样为 `0`。
+3. 坏输入更严格：旧版 `/api/logs/report` 非对象按 `{}` 处理、字段非字符串抛 500；本模块返回 `400`，避免静默伪造默认日志。
+4. `/api/fs/mkdir` 不做旧版 `fix_permissions` 的 0777/0666 递归改权，避免在非 NAS 测试环境产生副作用。
+5. `POST /api/fs/mkdir` 拒绝含 NUL 路径（400）；`fs/browse` 不跟随越界语义变化（仅 `fs::metadata` 跟随符号链接，与旧版 `follow_symlinks=True` 一致）。
+
+## 仅列契约（未实现，不伪造数据）
+
+| 入口 | 未实现原因 / 契约要点 |
+| --- | --- |
+| `GET /api/user`、`GET /api/files`、`GET /api/trash`、`GET /api/download-url`、`GET /api/cloud-add/tasks`、`POST /api/cloud-add/*`、`POST /api/create-folder`、`POST /api/files/move`、`POST /api/delete-file`、`POST /api/trash/*`、`POST /api/upload*`、`POST /api/auth/*` | 依赖光鸭云登录或云端请求；应交由 `src/cloud`（Wrasse 分支）与传输层接线。错误响应保持 `{"error": ...}`、云端异常 500；登录类未鉴权 401。 |
+| `GET /api/version/check` | 需出站访问 GitHub Releases HTTPS；本任务禁止外网/云端请求。契约：`{current_version, latest_version, has_update, release_url, release_title, release_notes, published_at, error, error_hint?}`，失败时保留当前版本与 `release_url` 并附 `error_hint`，缓存 TTL 正常 300s/失败 15s。 |
+| `GET /api/transfers/summary` | 核心调度（全局上下行速率/ETA）；契约 `{downloadBytes, uploadBytes, downloadSpeed, uploadSpeed, ...eta}`，待 `transfers` 队列接线后由宿主提供。 |
+| `GET /api/transfers/uploads`、`GET /api/upload/status`、`POST /api/upload/cancel`、`POST /api/upload/clear-completed` | 上传任务核心调度；`{"error":"Upload task not found"}` 404 等契约已在旧版。 |
+| `GET /api/strm/status`、`POST /api/strm/config|sync|cancel|clear-cache|clear-files`、`/strm/*` | STRM 调度/云扫描/文件清理；属核心调度与云端联动，仅保留契约。 |
+| `POST /api/web-auth/*`、`GET/POST /api/settings`、`GET /api/transfers`、`POST /api/download-task`、`/api/integration/*` | 当前主线 `web.rs` 已实现，不重复。 |
+| 静态资源 `/`、`/index.html`、图标、`/qrcode.min.js` | 当前主线 `web.rs` + `static_assets.rs` 已实现。 |
+
+## 接线说明（宿主 integrator）
+
+1. 在 `src/lib.rs`（或二进制 crate 的模块清单）加入 `pub mod local_admin;`（本次提交故意不改共享文件）。
+2. 在 `web.rs::routes` 构建完成后合并：
+   ```rust
+   let logs = local_admin::LogStore::with_log_dir(log_dir.as_deref()); // 或 LogStore::new()
+   let fs = local_admin::FsState::new(local_admin::FsRoots::discover(), &download_dir);
+   let admin = Arc::new(local_admin::LocalAdmin::new(
+       local_admin::AdminAuth::new({
+           let state = state.clone();
+           move |headers, query| web::is_authenticated(&state, headers, query)
+       }),
+       logs,
+       fs,
+   ));
+   router = router.merge(local_admin::routes(admin));
+   ```
+   需要把 `web::is_authenticated` 对 crate 内可见（`pub(crate)`）或在 `web.rs` 提供一个公开包装；`LogStore` 放在 `Arc<LocalAdmin>` 内共享，启动/上报日志统一走它。
+3. `LocalAdmin::routes` 返回 `Router<()>`，不含 fallback，合并后未匹配路径仍落到 `web.rs::not_found`（旧版 404 `{"error":"Not Found"}`）。所有路由均为回环服务设计（`main.rs` 已绑定 `127.0.0.1`）。
+4. 生产环境如希望 `app.log` 镜像，传入日志目录（旧版 `log_dir` 对应 `app.log`，超过 5MB 轮转为 `app.log.1`）；内存上限默认 2000。
+
+## 验证记录
+
+- **红测**：先仅创建 `mod.rs` 路由桩（空 `Router`）+ 完整测试，在隔离临时 crate（仅依赖 axum/tokio/serde_json/tempfile，避免根 `gosh-dl` 触发的 `aws-lc-sys` Windows 构建失败）执行 `cargo test --offline`：6 个测试中 5 个失败（4 个 HTTP 断言为 `404 vs 401/200`，1 个旋转/日志断言因测试输入 `warn` 与旧版 `.upper()` 语义不符），1 个纯函数通过。
+- **绿测**：实现 `mod.rs` 处理器后重跑：`cargo test --offline` → **6 passed; 0 failed**（覆盖逐端点未授权 401 + `X-Web-Session`/Cookie/query 三种鉴权形式、日志上报/默认值/过滤/`since_id`/坏参数回退/导出头与文本/清空语义、`check-file` 清洗与冲突建议名、`mkdir` 成功与空/缺失/非字符串/坏 JSON 负例、`browse` 根/目录/隐藏过滤/用户空间命名/文件开关/不存在 400/非目录 500、回退根、日志文件持久化轮转与清空、`sanitize_fs_name`）。
+- **静态检查**：临时 crate `cargo clippy --offline --all-targets -- -D warnings` 通过。
+- **旧版对照**：`PYTHONDONTWRITEBYTECODE=1 python src/local_admin/legacy_probe.py` 在回环端口启动封存 `a422a06` `RequestHandler`（`FakeApp` 合成配置，无云登录/无 NAS），对照返回：`/api/logs` 三分类计数 `all=3/download=1/system=2`、`report` 默认值与 `WARNING/download` 大写归一、`since_id`/`limit`、导出头文本、`clear` 后 `total=1,max_id=4`、`check-file` 清洗/冲突 `a_b_c (2).txt`、`mkdir` 成功/空路径 `400 {"error":"Empty path"}`、`browse` 文件列表与 `用户空间 (1000)` 命名，均与 Rust 测试断言一致（旧版探测脚本归一化了时间与磁盘容量字段；报告见提交说明）。
+- **说明**：根项目 `cargo test` 在本机因既有 `gosh-dl` 依赖 `aws-lc-sys` 的 MSVC/NASM 环境无法完成编译，与本模块无关；按仓库 C7/C8 惯例，本模块测试在仅含其所需依赖的临时 crate 中复现（将 `src/local_admin` 复制到临时 crate 并在 `src/lib.rs` 声明 `pub mod local_admin;`）。未修改旧版、共享文件、CI、其他工作区，未推送。
