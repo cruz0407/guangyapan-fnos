@@ -1,0 +1,190 @@
+name: Offline Parity CI
+
+# Independent workflow for the offline, loopback-only differential suites
+# added to main (legacy upgrade scripts, remaining interfaces, OSS upload
+# contract, packaging parity/audit and legacy Python unit tests).
+# It does not modify rust-ci.yml, packaging-ci.yml or release.yml, uses no
+# secrets, has read-only repository permissions and never touches a real
+# cloud, OSS, NAS or system service.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: offline-parity-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+  PYTHONIOENCODING: utf-8
+
+jobs:
+  # D4: legacy cmd/* install/upgrade/uninstall scripts in a stub sandbox.
+  # Pure Python + bash, no external packages, no network.
+  upgrade-parity:
+    name: upgrade/rollback script parity (legacy sandbox)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Run D4 upgrade parity suite
+        run: python3 -m unittest -v tests.upgrade_parity.test_upgrade_parity
+
+  # D5: remaining HTTP interfaces against the sealed legacy Python target.
+  # All cloud traffic is a loopback TLS fake cloud with a throwaway CA.
+  remaining-parity:
+    name: remaining interface parity (loopback fake cloud)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install python3-cryptography (throwaway CA)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq python3-cryptography
+      - name: Run D5 remaining interface parity suite
+        run: |
+          python3 -m unittest discover -s tests/remaining_parity \
+            -p "test_*.py" -v
+
+  remaining-negative-controls:
+    name: remaining parity negative controls (temp copy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install python3-cryptography (throwaway CA)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq python3-cryptography
+      - name: Run D5 negative controls (10 expected hits, temp copy only)
+        run: |
+          python3 tests/remaining_parity/run_negative_controls.py \
+            --json-out /tmp/remaining_negative_controls.json
+
+  # B13: sealed legacy OSS upload contract (39 cases) and its negative controls.
+  # oss2 is intentionally absent: the fake SDK + loopback OSS endpoint are used.
+  oss-parity:
+    name: OSS upload contract (legacy, fake SDK + loopback)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Run OSS legacy contract suite (39 cases)
+        run: |
+          python3 -m unittest discover -s tests/oss_parity \
+            -p "test_*.py" -v
+
+  oss-negative-controls:
+    name: OSS parity negative controls (temp copy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Run OSS negative controls (24 expected hits, temp copy only)
+        run: |
+          python3 tests/oss_parity/run_negative_controls.py \
+            --json-out /tmp/oss_negative_controls.json
+
+  # Known legacy failure baseline, reported separately and never counted as a
+  # pass: the sealed legacy upload chain fails SAFE-OSS-01..03 and passes
+  # SAFE-OSS-04. The script runs the unmodified assertions and exits 0 only if
+  # that exact classification is observed.
+  oss-safety-known-legacy-baseline:
+    name: OSS safety known-legacy baseline (SAFE-OSS-01..03 fail)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Lock and report known legacy safety baseline
+        run: python3 .github/scripts/check_oss_safety_baseline.py
+
+  # FPK packager parity suite and static lifecycle script invariants.
+  packaging-parity:
+    name: FPK packager parity + static lifecycle checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Setup Rust 1.97.1
+        uses: dtolnay/rust-toolchain@da2b554c362a8fbda0a607a8a294b84449b1f5a4
+      - name: Run packager parity suite (12 cases, offline build)
+        run: python3 -m unittest -v tests.packaging_parity.test_packaging_parity
+      - name: Run static lifecycle script checks (LF, no pkill/fuser, bash -n)
+        run: |
+          python3 -m unittest -v \
+            tests.packaging_parity.test_lifecycle_stop.LifecycleStaticTests
+
+  # B12 independent packaging audit. Requires full git history for the sealed
+  # a422a06 baseline (git archive) and origin/main metadata, plus node for the
+  # legacy build_fpk.py frontend syntax gate.
+  packaging-audit:
+    name: B12 packaging audit (legacy vs Rust packager)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout (full history for sealed a422a06 baseline)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Setup Rust 1.97.1
+        uses: dtolnay/rust-toolchain@da2b554c362a8fbda0a607a8a294b84449b1f5a4
+      - name: Setup Node.js 20 (legacy build_fpk.py frontend syntax gate)
+        # actions/setup-node v4.4.0
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '20'
+      - name: Ensure origin/main ref exists for audit baseline metadata
+        run: |
+          git rev-parse --verify refs/remotes/origin/main >/dev/null 2>&1 || \
+            git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+      - name: Run B12 independent packaging audit
+        run: python3 -m unittest -v tests.packaging_audit.test_packaging_audit
+
+  # Legacy Python unit tests already on main (loopback HTTP only, no SDK/cloud).
+  legacy-python-unit:
+    name: legacy Python unit tests (offline)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Run legacy unit tests
+        run: |
+          python3 -m unittest -v \
+            tests.test_cloud_clear \
+            tests.test_global_speed \
+            tests.test_ratelimit \
+            tests.test_transfer_eta \
+            tests.test_transfer_limit \
+            tests.test_integration_jobs
