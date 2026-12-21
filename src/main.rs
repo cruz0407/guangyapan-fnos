@@ -1,6 +1,7 @@
 mod auth;
 mod config;
 mod crypto;
+mod static_assets;
 mod web;
 
 use std::sync::{Arc, Mutex};

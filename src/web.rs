@@ -4,7 +4,7 @@ use std::io;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -15,6 +15,7 @@ use serde_json::{Map, Value, json};
 use crate::auth;
 use crate::config::ConfigStore;
 use crate::crypto::{hex_encode, random_bytes};
+use crate::static_assets;
 
 pub const APP_VERSION: &str = "1.2.19";
 pub const GITHUB_REPO_URL: &str = "https://github.com/lawzhougc/guangyapan-fnos";
@@ -41,6 +42,15 @@ pub struct AppState {
 
 pub fn routes(state: Arc<AppState>) -> Router {
     Router::<Arc<AppState>>::new()
+        .route("/", get(index).head(index_head))
+        .route("/index.html", get(index).head(index_head))
+        .route("/qrcode.min.js", get(qrcode_js))
+        .route("/empty.png", get(empty_png))
+        .route("/brand_guangya_txt.svg", get(brand_svg))
+        .route("/brand_logo_text.png", get(brand_png))
+        .route("/icon.png", get(icon_png))
+        .route("/icon-256.png", get(icon_png))
+        .route("/favicon.ico", get(favicon_ico))
         .route("/api/web-auth/status", get(web_auth_status))
         .route("/api/web-auth/login", post(web_auth_login))
         .route("/api/web-auth/logout", post(web_auth_logout))
@@ -177,6 +187,96 @@ fn revoke_token(state: &AppState, token: &str) {
         }
         runtime.revoked.insert(nonce);
     }
+}
+
+async fn index() -> Response {
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .header(
+            header::CONTENT_LENGTH,
+            static_assets::INDEX_HTML.len().to_string(),
+        )
+        .header(header::CACHE_CONTROL, "no-cache, no-store, must-revalidate")
+        .header(header::PRAGMA, "no-cache")
+        .header(header::EXPIRES, "0")
+        .body(Body::from(static_assets::INDEX_HTML))
+        .expect("valid index response")
+}
+
+async fn index_head() -> Response {
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .header(
+            header::CONTENT_LENGTH,
+            static_assets::INDEX_HTML.len().to_string(),
+        )
+        .body(Body::empty())
+        .expect("valid index HEAD response")
+}
+
+fn static_response(
+    body: &'static [u8],
+    content_type: &'static str,
+    cache_control: &'static str,
+) -> Response {
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CONTENT_LENGTH, body.len().to_string())
+        .header(header::CACHE_CONTROL, cache_control)
+        .body(Body::from(body))
+        .expect("valid static asset response")
+}
+
+async fn qrcode_js() -> Response {
+    static_response(
+        static_assets::QRCODE_JS,
+        "application/javascript; charset=utf-8",
+        "public, max-age=86400",
+    )
+}
+
+async fn empty_png() -> Response {
+    static_response(
+        static_assets::EMPTY_PNG,
+        "image/png",
+        "public, max-age=86400",
+    )
+}
+
+async fn brand_svg() -> Response {
+    static_response(
+        static_assets::BRAND_SVG,
+        "image/svg+xml",
+        "public, max-age=86400",
+    )
+}
+
+async fn brand_png() -> Response {
+    static_response(
+        static_assets::BRAND_PNG,
+        "image/png",
+        "public, max-age=86400",
+    )
+}
+
+async fn icon_png() -> Response {
+    // Legacy serves guangyapan/icon-256.png for both /icon.png and /icon-256.png.
+    static_response(
+        static_assets::ICON_256_PNG,
+        "image/png",
+        "no-cache, no-store, must-revalidate",
+    )
+}
+
+async fn favicon_ico() -> Response {
+    static_response(
+        static_assets::FAVICON_ICO,
+        "image/x-icon",
+        "no-cache, no-store, must-revalidate",
+    )
 }
 
 async fn web_auth_status(
