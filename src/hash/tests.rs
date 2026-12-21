@@ -296,3 +296,137 @@ fn missing_file_and_reader_errors_are_propagated() {
     let err = calculate_all_hashes_reader(&mut FailingReader, 10).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
 }
+
+fn temp_file(name: &str, size: u64, sparse: bool) -> std::path::PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(1000);
+    let dir = std::env::temp_dir().join(format!(
+        "gyp-hash-ctrl-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    let file = std::fs::File::create(&path).unwrap();
+    if sparse {
+        file.set_len(size).unwrap();
+    } else {
+        drop(file);
+        std::fs::write(&path, sample(size as usize)).unwrap();
+    }
+    path
+}
+
+#[test]
+fn file_level_cancel_before_start_errors_and_closes_resource() {
+    let path = temp_file("cancel.bin", 100_000, false);
+    let token = CancelToken::new();
+    token.cancel();
+    let mut events = Vec::new();
+    let err =
+        calculate_all_hashes_with_progress_and_cancel(&path, Some(&token), |offset, total| {
+            events.push((offset, total))
+        })
+        .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+    assert_eq!(err.to_string(), CANCELLED_MESSAGE);
+    assert!(events.is_empty());
+    // The cancelled call must drop/close its file handle before returning.
+    std::fs::remove_file(&path).unwrap();
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn file_level_cancel_from_first_progress_stops_at_16mib_window() {
+    let size = PROGRESS_INTERVAL + 1;
+    let path = temp_file("cancel-progress.bin", size, true);
+    let token = CancelToken::new();
+    let progress_token = token.clone();
+    let mut events = Vec::new();
+    let err =
+        calculate_all_hashes_with_progress_and_cancel(&path, Some(&token), |offset, total| {
+            events.push((offset, total));
+            if events.len() == 1 {
+                progress_token.cancel();
+            }
+        })
+        .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+    assert_eq!(err.to_string(), CANCELLED_MESSAGE);
+    assert_eq!(events, vec![(PROGRESS_INTERVAL, size)]);
+    std::fs::remove_file(&path).unwrap();
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn cancel_on_final_progress_and_empty_file_follow_legacy_loop_semantics() {
+    // Empty file: the while loop never runs, so pre-cancel is not observed.
+    let empty = temp_file("empty-cancel.bin", 0, false);
+    let token = CancelToken::new();
+    token.cancel();
+    let result = calculate_all_hashes_with_progress_and_cancel(&empty, Some(&token), |_, _| {
+        panic!("empty file must not emit progress")
+    })
+    .unwrap();
+    assert_eq!(result.md5, "d41d8cd98f00b204e9800998ecf8427e");
+    assert_eq!(result.gcid, "DA39A3EE5E6B4B0D3255BFEF95601890AFD80709");
+    assert_eq!(result.cid, "DA39A3EE5E6B4B0D3255BFEF95601890AFD80709");
+    std::fs::remove_file(&empty).unwrap();
+    std::fs::remove_dir_all(empty.parent().unwrap()).unwrap();
+
+    // Exactly 16 MiB: the first progress callback is the EOF callback; the
+    // legacy loop exits immediately, so cancelling there still returns hashes.
+    let exact = temp_file("exact-16m.bin", PROGRESS_INTERVAL, true);
+    let token = CancelToken::new();
+    let progress_token = token.clone();
+    let mut events = Vec::new();
+    let result =
+        calculate_all_hashes_with_progress_and_cancel(&exact, Some(&token), |offset, total| {
+            events.push((offset, total));
+            progress_token.cancel();
+        })
+        .unwrap();
+    assert_eq!(events, vec![(PROGRESS_INTERVAL, PROGRESS_INTERVAL)]);
+    assert_eq!(result.file_size, PROGRESS_INTERVAL);
+    assert_eq!(result.md5.len(), 32);
+    std::fs::remove_file(&exact).unwrap();
+    std::fs::remove_dir_all(exact.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn declared_size_changes_after_stat_follow_legacy_read_semantics() {
+    // Shrunk stream: 70,000 bytes available for declared 100,000-byte file.
+    let full = sample(100_000);
+    let actual = &full[..70_000];
+    let mut shrunk = io::Cursor::new(actual);
+    let mut events = Vec::new();
+    let hashes =
+        calculate_all_hashes_reader_with_control(&mut shrunk, 100_000, None, |offset, total| {
+            events.push((offset, total))
+        })
+        .unwrap();
+    assert_eq!(hashes.file_size, 100_000);
+    assert_eq!(hashes.md5, hex_lower(&Md5::digest(actual)));
+    assert_eq!(hashes.gcid, hex_upper(&Sha1::digest(&Sha1::digest(actual))));
+    let mut cid_expected = Sha1::new();
+    cid_expected.update(&actual[..20_480]);
+    cid_expected.update(&actual[33_333..53_813]);
+    assert_eq!(hashes.cid, hex_upper(&cid_expected.finalize()));
+    // 70,000 != declared 100,000: no progress event fires before EOF break.
+    assert!(events.is_empty());
+
+    // Grown stream: extra bytes beyond the declared stat size are ignored.
+    let mut grown = io::Cursor::new(sample(200_000));
+    let mut events = Vec::new();
+    let hashes =
+        calculate_all_hashes_reader_with_control(&mut grown, 100_000, None, |offset, total| {
+            events.push((offset, total))
+        })
+        .unwrap();
+    let expected = LEGACY_VECTORS[5];
+    assert_eq!(hashes.md5, expected.1);
+    assert_eq!(hashes.gcid, expected.2);
+    assert_eq!(hashes.cid, expected.3);
+    assert_eq!(hashes.file_size, 100_000);
+    assert_eq!(events, vec![(100_000, 100_000)]);
+}

@@ -20,6 +20,46 @@
 - **Short reads / shrinking file**: chunk reads loop until the requested chunk
   length or EOF; partial/zero reads follow the legacy `_read_exact` behavior.
 
+## Public file-level progress and cancellation API
+
+- `CancelToken` (`new`, `cancel`, `is_cancelled`, cloneable/`Arc<AtomicBool>`).
+- `calculate_all_hashes_with_progress_and_cancel(path, cancel: Option<&CancelToken>, progress: FnMut(u64, u64))`
+  stats before opening (legacy `getsize` order), then runs the legacy progress
+  cadence. Cancellation returns `io::ErrorKind::Interrupted` with message
+  `CANCELLED_MESSAGE` (`"上传任务已取消"`, via `cancelled_error()`).
+- `calculate_all_hashes_reader_with_control(reader, file_size, cancel, progress)`
+  exposes the same contract for streams/short-read tests; existing
+  `calculate_all_hashes`, `calculate_gcid_cid`, `calculate_file_md5` and helper
+  signatures/results are unchanged.
+- Cancellation is checked **before each chunk read** (not inside the short-read
+  loop). It is also not checked inside the final EOF loop exit:
+  - pre-cancelled non-empty file -> error before first read;
+  - pre-cancelled empty file -> completes (loop never runs, legacy behavior);
+  - callback cancel at the 16 MiB window of a >16 MiB file -> next loop
+    iteration fails with `Interrupted` after exactly one progress event;
+  - cancel set on the final EOF progress callback -> result is still returned;
+  - `File` is dropped on every return path, closing the handle on cancel/error.
+- Legacy Python edge evidence (isolated temp script against a422a06
+  `hash_utils.py`):
+  - empty pre-cancel: `EMPTY_PRE_CANCEL 0 d41d8cd98f00b204e9800998ecf8427e`
+  - exact 16 MiB final-progress cancel:
+    `EXACT16_FINAL_CANCEL_OK 16777216 [(16777216, 16777216)] 2c7ab85a893283e98c931e9511add182`
+  - 16 MiB+1 first-progress cancel: raises `InterruptedError` at
+    `[(16777216, 16777217)]`.
+
+## Stat-to-read length changes
+
+The declared size is fixed before opening, matching legacy `getsize` then
+`open` + `_read_exact`:
+
+- shortened stream: bytes actually read are hashed; `fileSize` and CID ranges
+  stay based on the declared size, no progress event fires unless a qualifying
+  chunk offset was reached, and EOF breaks the loop;
+- grown stream: reads never exceed the declared size, extra bytes are ignored.
+- Reader-level tests cover both cases deterministically; racing a real file
+  mutation between `stat` and read is not black-box deterministic and remains
+  covered by source-level semantics/unit readers.
+
 ## Memory boundary
 
 `calculate_all_hashes_reader` allocates only the selected block-size buffer
@@ -35,9 +75,9 @@ first/read request never exceeds the 2 MiB block for that size.
   bytes of each block (not the raw chunk).
 - File-size mismatches (file grows/shrinks between `stat` and read) follow the
   declared size passed to the reader; shrinking files hash only bytes read.
-- Progress callback cadence (`>= 16 MiB` or EOF) is preserved in
-  `calculate_all_hashes_reader_with_progress`; cancellation and upload/秒传
-  callers are intentionally not wired in this round.
+- Progress callback cadence (`>= 16 MiB` or EOF) and cooperative cancellation
+  are exposed in the public API above; upload/秒传 callers are intentionally
+  not wired in this round.
 
 ## Deterministic evidence
 
@@ -65,3 +105,18 @@ Failure cases covered by tests: missing file (`NotFound`), reader error
 propagation (`PermissionDenied`), intentional stop on a declared 4 GiB stream
 after 1.5 MB while asserting every read buffer stays `<= 2 MiB`, and short
 reads (7 bytes per call) matching the legacy vector.
+
+## B7 progress/cancel audit evidence
+
+Against read-only `tests/hash_parity` (commit 0d15b32) with a temporary
+JSON-lines adapter calling the new public API:
+
+- `HASH_PARITY_TARGET_CAPS=progress,cancel`: `audit_hash_target_contract`
+  **7/7 OK** (AB7-01..07 including progress events and cancel_before) and
+  `discover -s tests/hash_parity` **8/8 OK** (legacy + command target).
+- 26 fixed vectors remain 0-diff; `cargo test --offline --lib` has 13 hash tests
+  (deterministic vectors + thresholds + cancellation timing + resource close +
+  short reads + stat-size shrink/grow + bounded 2 MiB request for 4 GiB stream).
+- Remaining unverified: real concurrent `stat`/file-length race on actual disks,
+  OS permission/symlink failures beyond reader `PermissionDenied`, >512 MiB+1
+  actual payload sampling (threshold function covered), and upload/秒传 wiring.

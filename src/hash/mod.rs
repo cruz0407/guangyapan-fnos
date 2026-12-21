@@ -13,6 +13,8 @@ mod sha1;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub use md5::Md5;
 pub use sha1::Sha1;
@@ -25,6 +27,34 @@ pub const CID_SLICE: u64 = 20_480;
 pub const CID_THRESHOLD: u64 = 61_440;
 pub const MD5_CHUNK_SIZE: usize = 1_048_576;
 pub const PROGRESS_INTERVAL: u64 = 16 * 1024 * 1024;
+pub const CANCELLED_MESSAGE: &str = "上传任务已取消";
+
+/// Cooperative cancellation flag matching legacy `cancel_event.is_set()`.
+/// Cloneable handle shared between the caller and a progress callback.
+#[derive(Debug, Clone, Default)]
+pub struct CancelToken {
+    cancelled: Arc<AtomicBool>,
+}
+
+impl CancelToken {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+}
+
+/// Error raised when a cancelled hash operation stops before returning hashes.
+/// Mirrors legacy `InterruptedError("上传任务已取消")`.
+pub fn cancelled_error() -> io::Error {
+    io::Error::new(io::ErrorKind::Interrupted, CANCELLED_MESSAGE)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AllHashes {
@@ -80,6 +110,21 @@ pub fn calculate_all_hashes_reader<R: Read>(
 pub fn calculate_all_hashes_reader_with_progress<R: Read, F: FnMut(u64, u64)>(
     reader: &mut R,
     file_size: u64,
+    progress: F,
+) -> io::Result<AllHashes> {
+    calculate_all_hashes_reader_with_control(reader, file_size, None, progress)
+}
+
+/// Reader-level streaming calculation with cooperative cancellation.
+///
+/// Cancellation is checked before each chunk read (not inside a short-read
+/// loop), matching legacy `cancel_event.is_set()` placement. Progress follows
+/// the legacy cadence. If the stream ends early, hashing stops with the bytes
+/// actually read while `file_size` remains the declared size.
+pub fn calculate_all_hashes_reader_with_control<R: Read, F: FnMut(u64, u64)>(
+    reader: &mut R,
+    file_size: u64,
+    cancel: Option<&CancelToken>,
     mut progress: F,
 ) -> io::Result<AllHashes> {
     let block_size = gcid_block_size(file_size);
@@ -91,6 +136,9 @@ pub fn calculate_all_hashes_reader_with_progress<R: Read, F: FnMut(u64, u64)>(
     let mut offset = 0u64;
     let mut last_progress = 0u64;
     while offset < file_size {
+        if cancel.is_some_and(CancelToken::is_cancelled) {
+            return Err(cancelled_error());
+        }
         let chunk_len = block_size.min(file_size - offset) as usize;
         let read = read_exact_up_to(reader, &mut buffer[..chunk_len])?;
         if read == 0 {
@@ -124,11 +172,27 @@ pub fn calculate_all_hashes_reader_with_progress<R: Read, F: FnMut(u64, u64)>(
     })
 }
 
-pub fn calculate_all_hashes<P: AsRef<Path>>(path: P) -> io::Result<AllHashes> {
+/// Public file-level MD5/GCID/CID entry with legacy progress and cancellation.
+///
+/// Stat happens before opening, matching legacy `os.path.getsize` ordering.
+/// Cancellation is checked before each block; a pre-cancelled non-empty file
+/// returns an `Interrupted` error with [`CANCELLED_MESSAGE`], while an empty
+/// file completes without entering the loop (legacy behavior). Progress is
+/// invoked after each qualifying block; cancelling inside the final EOF
+/// callback does not retroactively discard the result, matching legacy code.
+pub fn calculate_all_hashes_with_progress_and_cancel<P: AsRef<Path>, F: FnMut(u64, u64)>(
+    path: P,
+    cancel: Option<&CancelToken>,
+    progress: F,
+) -> io::Result<AllHashes> {
     let path = path.as_ref();
     let file_size = fs::metadata(path)?.len();
     let mut file = File::open(path)?;
-    calculate_all_hashes_reader(&mut file, file_size)
+    calculate_all_hashes_reader_with_control(&mut file, file_size, cancel, progress)
+}
+
+pub fn calculate_all_hashes<P: AsRef<Path>>(path: P) -> io::Result<AllHashes> {
+    calculate_all_hashes_with_progress_and_cancel(path, None, |_, _| {})
 }
 
 pub fn calculate_gcid_cid<P: AsRef<Path>>(path: P) -> io::Result<GcidCid> {
