@@ -93,10 +93,29 @@ pub enum UploadError {
     Storage(&'static str),
     #[error("uploaded data does not match source")]
     Integrity,
-    #[error("Upload verification failed with code {0}")]
-    Verification(i64),
+    #[error("Failed to get upload token: code {0}: {1}")]
+    Token(String, &'static str),
+    #[error("Upload verification failed with code {0}: {1}")]
+    Verification(i64, &'static str),
     #[error("Timed out polling upload completion for task {0}")]
     Timeout(String),
+}
+
+// An upstream message can echo credentials, even when it looks like plain text.
+// Keep only recognized public phrases; never retain the envelope in an error.
+fn public_message(reply: &Value) -> &'static str {
+    match reply["msg"].as_str() {
+        Some("token denied") => "token denied",
+        Some("verify failed") => "verify failed",
+        _ => "request rejected",
+    }
+}
+
+fn token_error(reply: &Value) -> UploadError {
+    let code = reply["code"]
+        .as_i64()
+        .map_or_else(|| "unknown".into(), |n| n.to_string());
+    UploadError::Token(code, public_message(reply))
 }
 
 fn check(cancel: &CancelToken) -> Result<(), UploadError> {
@@ -167,12 +186,12 @@ pub async fn upload_file<C: UploadCloud>(
         return Ok(serde_json::json!({"fileId":id,"instant":true}));
     }
     if token["code"] != 0 {
-        return Err(UploadError::Invalid("token"));
+        return Err(token_error(&token));
     }
     let task = token["data"]["taskId"]
         .as_str()
         .filter(|s| !s.is_empty())
-        .ok_or(UploadError::Invalid("token"))?
+        .ok_or_else(|| token_error(&token))?
         .to_owned();
     let flash = cloud
         .check_flash(&task, &hash.gcid, &hash.cid)
@@ -237,7 +256,7 @@ async fn poll(
         match reply["code"].as_i64() {
             Some(147) => continue,
             Some(0) => {}
-            Some(code) => return Err(UploadError::Verification(code)),
+            Some(code) => return Err(UploadError::Verification(code, public_message(&reply))),
             None => return Err(UploadError::Invalid("lookup")),
         }
         if file_id(&reply).is_some() {

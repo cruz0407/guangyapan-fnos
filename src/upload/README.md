@@ -23,10 +23,12 @@ The working tree deliberately does not export this module. In a temporary crate 
 
 From that directory: `python -m unittest discover -s tests/oss_parity -p 'test_*.py' -v` and separately `-p 'audit_safety_contract.py'`.
 
-| Suite | Result | Differences, not waived |
+Follow-up on `1bfbfc8`: OSS-07 and OSS-14 now keep the legacy error prefixes, numeric code and exact allowlisted messages (`token denied`, `verify failed`). All other messages become `request rejected`; no raw server envelope or credentials are retained in these errors. `UploadError::Token` is new and `Verification` now carries the safe message as a second field. The denial test first failed on the old token prefix, then passed along with the original four tests (5/5). The results below are raw `ea99a05` counts, not a rerun of the pending B13 judge. Earlier mutation counts refer to `1bfbfc8`.
+
+| Suite | Result | Differences and B13 disposition |
 | --- | --- | --- |
-| Legacy OSS | 33/39 passed; 5 failures, 1 error | OSS-04 missing ID rejected, 05/06 no premature completion; 07/14 no raw server denial/verification message; 09 no legacy Python pip installation hint. |
-| SAFE-OSS | 3/4 passed (02–04), 1 error | SAFE-01 expects to call `.get` on a returned dictionary and cannot catch a rejection. Rust returns `Err(Invalid("156 fileId"))` with no completion. Self-test covers this; independent assertion still unresolved. |
+| Legacy OSS | 35/39 passed; 3 failures, 1 error | OSS-07/14 now pass. OSS-04 missing ID rejected and 05/06 no premature completion are approved safety changes; 09 Python pip installation hint is environment-specific. |
+| SAFE-OSS | 3/4 passed (02–04), 1 error | SAFE-01 expects to call `.get` on a returned dictionary and cannot catch a rejection. Rust returns `Err(Invalid("156 fileId"))` with no completion. Self-test covers this approved safety change; the original judge still reports an error. |
 | Rust disposable negative controls against judge | 5/5 caught and restored | Part-byte flip (20), removed abort (22), 29 polls (15), premature completion (SAFE-02), verifying 100 (01). Not the judge author's 17 legacy mutations. |
 | Additional disposable self-test mutations | 4/4 caught and restored | Removed PUT count check, removed part size check, accepted 147 with ID, forged fallback ID on malformed 156. |
 

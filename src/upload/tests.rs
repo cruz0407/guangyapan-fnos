@@ -5,6 +5,65 @@ use std::sync::{Arc, Mutex};
 #[path = "physical_tests.rs"]
 mod physical;
 
+struct Denied {
+    token: Value,
+    poll: Value,
+}
+impl UploadCloud for Denied {
+    type Error = ();
+    async fn wait_before_poll(&self) {}
+    async fn upload_token(&self, _: &str, _: &str, _: u64, _: &str) -> Result<Value, ()> {
+        Ok(self.token.clone())
+    }
+    async fn check_flash(&self, _: &str, _: &str, _: &str) -> Result<Value, ()> {
+        Ok(json!({"code":0,"data":{"canFlashUpload":true}}))
+    }
+    async fn uploaded_file(&self, _: &str) -> Result<Value, ()> {
+        Ok(self.poll.clone())
+    }
+}
+
+#[tokio::test]
+async fn cloud_denials_keep_prefixes_without_exposing_envelopes() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let accepted = json!({"code":0,"data":{"taskId":"test"}});
+    for (token, poll, expected) in [
+        (
+            json!({"code":1,"msg":"token denied","data":{"creds":"PRIVATE"}}),
+            Value::Null,
+            "Failed to get upload token: code 1: token denied",
+        ),
+        (
+            json!({"code":0,"msg":"token denied\nPRIVATE","data":{}}),
+            Value::Null,
+            "Failed to get upload token: code 0: request rejected",
+        ),
+        (
+            accepted.clone(),
+            json!({"code":148,"msg":"verify failed","data":{"creds":"PRIVATE"}}),
+            "Upload verification failed with code 148: verify failed",
+        ),
+        (
+            accepted,
+            json!({"code":148,"msg":"PRIVATE"}),
+            "Upload verification failed with code 148: request rejected",
+        ),
+    ] {
+        let err = upload_flash(
+            &Denied { token, poll },
+            file.path(),
+            "",
+            None,
+            &CancelToken::new(),
+            |event| assert_ne!(event, Progress::FlashHit),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.to_string(), expected);
+        assert!(!format!("{err:?}").contains("PRIVATE"));
+    }
+}
+
 struct Pending(Mutex<usize>);
 impl UploadCloud for Pending {
     type Error = ();
