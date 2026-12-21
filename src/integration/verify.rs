@@ -6,7 +6,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
-fn leaf(name: &str) -> io::Result<()> {
+pub(super) fn leaf(name: &str) -> io::Result<()> {
     if name.is_empty()
         || name.starts_with(' ')
         || name.ends_with(['.', ' '])
@@ -36,7 +36,7 @@ fn directory(raw: &str) -> io::Result<&Path> {
     Ok(path)
 }
 
-fn landing<'a>(job: &'a Value, roots: &[PathBuf]) -> io::Result<&'a Path> {
+pub(super) fn landing<'a>(job: &'a Value, roots: &[PathBuf]) -> io::Result<&'a Path> {
     let target = directory(text(job, "target_dir")?)?;
     let landing = directory(text(job, "landing_dir")?)?;
     let id = text(job, "job_id")?;

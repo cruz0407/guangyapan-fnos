@@ -1,6 +1,5 @@
-//! Local recovery only. Keep one `Mutex<Option<JobStore>>` per AppState; run open,
-//! reconcile_all (timer) and get_job (authenticated GET) on a blocking worker.
-//! This module never starts transfers, contacts the cloud or moves user files.
+//! Keep one `Mutex<Option<JobStore>>` per AppState. Run store operations on blocking
+//! workers. Cloud calls use detached snapshots and never hold the store mutex.
 //!
 //! Wiring: initialize once via `JobStore::open(store.path(),
 //! store.data().get("integration").unwrap_or(&Value::Null))`. Keep an open error
@@ -9,11 +8,8 @@
 //! `{"job": ...}`, maps None to not_found and propagates I/O errors without paths.
 //! No separate worker may write the same jobs file. The host owns timer shutdown.
 //!
-//! Legacy tests T-INT-02/03/04/08/09/12: only local verification, path checks,
-//! restart, stability and public projection are addressed, not whole scenarios.
-//! Pending ports: POST /jobs (idempotent create), /jobs/{id}/cancel and /retry,
-//! cloud submit/poll/retry, transfer snapshot/enqueue/cancel and quarantine.
-//! Never infer an empty /api/transfers snapshot from the absence of these ports.
+//! Cloud transport is isolated to explicit loopback TLS proxies. No real-account
+//! transport or local transfer enqueue/cancel is provided by this module.
 
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -22,6 +18,9 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod cloud;
+mod commands;
+pub use commands::{Action, execute, refresh};
 #[cfg(test)]
 mod tests;
 mod verify;
@@ -43,6 +42,7 @@ pub struct JobStore {
     snapshot: Option<Vec<u8>>,
     roots: Vec<PathBuf>,
     stability_seconds: f64,
+    max_attempts: u64,
 }
 
 impl JobStore {
@@ -97,6 +97,11 @@ impl JobStore {
             snapshot,
             roots,
             stability_seconds,
+            max_attempts: integration["max_attempts"]
+                .as_u64()
+                .or_else(|| integration["max_attempts"].as_str()?.parse().ok())
+                .unwrap_or(3)
+                .max(1),
         };
         store.reconcile_all()?;
         Ok(Some(store))
@@ -147,11 +152,16 @@ impl JobStore {
         }
         if next != self.data {
             next["updated_at"] = timestamp;
-            let bytes = serde_json::to_vec_pretty(&next)?;
-            atomic_save(&self.path, &bytes, self.snapshot.as_deref())?;
-            self.snapshot = Some(bytes);
-            self.data = next;
+            self.commit(next)?;
         }
+        Ok(())
+    }
+
+    fn commit(&mut self, next: Value) -> io::Result<()> {
+        let bytes = serde_json::to_vec_pretty(&next)?;
+        atomic_save(&self.path, &bytes, self.snapshot.as_deref())?;
+        self.snapshot = Some(bytes);
+        self.data = next;
         Ok(())
     }
 }

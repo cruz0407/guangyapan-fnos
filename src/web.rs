@@ -81,6 +81,7 @@ impl IntegrationRuntime {
     }
 
     fn get_job(&self, id: &str) -> io::Result<Option<Value>> {
+        crate::integration::refresh(&self.store, id)?;
         let mut store = self
             .store
             .lock()
@@ -330,24 +331,52 @@ async fn integration_response(
     uri: &axum::http::Uri,
     headers: &HeaderMap,
     env_token: Option<String>,
+    body: Bytes,
 ) -> Response {
     let token = headers
         .get("x-integration-token")
         .and_then(|value| value.to_str().ok())
         .unwrap_or("");
-    let route = {
-        let store = lock_config(&state);
+    let mut data = Map::new();
+    if let Some(cfg) = lock_config(&state).data().get("integration") {
+        data.insert("integration".into(), cfg.clone());
+    }
+    let method = method.to_owned();
+    let path = uri.path().to_owned();
+    let token = token.to_owned();
+    let Ok(route) = tokio::task::spawn_blocking(move || {
         let input = integration_http::RequestInput {
-            method,
-            path: uri.path(),
-            token,
+            method: &method,
+            path: &path,
+            token: &token,
             env_token: env_token.as_deref(),
             app_version: APP_VERSION,
         };
-        integration_http::resolve(&input, store.data())
+        integration_http::resolve(&input, &data)
+    })
+    .await
+    else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     match route {
         integration_http::Route::Respond(status, payload) => json_response(status, payload, None),
+        integration_http::Route::Command(action) => {
+            let Query(query) =
+                Query::<HashMap<String, String>>::try_from_uri(uri).unwrap_or_default();
+            let result = tokio::task::spawn_blocking(move || {
+                let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                crate::integration::execute(&state.integration.store, action, body, query)
+            })
+            .await;
+            match result {
+                Ok((code, payload)) => json_response(
+                    StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                    payload,
+                    None,
+                ),
+                Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+            }
+        }
         integration_http::Route::GetJob(job_id) => {
             let task_state = state.clone();
             let result =
@@ -375,17 +404,17 @@ async fn integration_get(
     headers: HeaderMap,
 ) -> Response {
     let env_token = std::env::var("GUANGYAPAN_INTEGRATION_TOKEN").ok();
-    integration_response(state, "GET", &uri, &headers, env_token).await
+    integration_response(state, "GET", &uri, &headers, env_token, Bytes::new()).await
 }
 
 async fn integration_post(
     State(state): State<Arc<AppState>>,
     uri: axum::http::Uri,
     headers: HeaderMap,
-    _body: Bytes,
+    body: Bytes,
 ) -> Response {
     let env_token = std::env::var("GUANGYAPAN_INTEGRATION_TOKEN").ok();
-    integration_response(state, "POST", &uri, &headers, env_token).await
+    integration_response(state, "POST", &uri, &headers, env_token, body).await
 }
 
 async fn index() -> Response {

@@ -1,0 +1,483 @@
+use super::{
+    JobStore,
+    cloud::{self, Cloud},
+    public_job, verify,
+};
+use crate::crypto::{Sha256, hex_encode};
+use serde_json::{Value, json};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+#[cfg(test)]
+mod tests;
+
+pub enum Action {
+    List,
+    Create,
+    Cancel(String),
+    Retry(String),
+}
+
+type Shared = Mutex<Option<JobStore>>;
+type Reply = (u16, Value);
+type Result<T> = std::result::Result<T, Failure>;
+#[derive(Debug)]
+struct Failure(u16, &'static str, String);
+impl From<io::Error> for Failure {
+    fn from(_: io::Error) -> Self {
+        Self(500, "internal", "联动作业存储不可用".into())
+    }
+}
+fn invalid() -> Failure {
+    Failure(400, "bad_request", "参数无效".into())
+}
+fn forbidden() -> Failure {
+    Failure(403, "forbidden", "目标目录不在允许范围内".into())
+}
+fn conflict() -> Failure {
+    Failure(409, "conflict", "当前状态不允许此操作".into())
+}
+fn upstream(msg: String) -> Failure {
+    Failure(502, "upstream", msg)
+}
+fn now() -> Value {
+    json!(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs_f64()
+    )
+}
+fn random() -> Result<u64> {
+    getrandom::u64().map_err(|_| io::Error::other("random unavailable").into())
+}
+fn digest(s: &str) -> String {
+    hex_encode(&Sha256::digest(s.as_bytes()))
+}
+// Python used json.dumps(sort_keys=True, separators=(",", ":")) with
+// ensure_ascii=True. Preserve those keys across upgrades, including surrogate pairs.
+fn legacy_key(hash: &str, selection: &Value, target: &str) -> String {
+    use std::fmt::Write;
+    let mut encoded = String::new();
+    for unit in selection.to_string().encode_utf16() {
+        if unit < 127 {
+            encoded.push(unit as u8 as char);
+        } else {
+            let _ = write!(encoded, "\\u{unit:04x}");
+        }
+    }
+    digest(&format!("{hash}|{encoded}|{target}"))
+}
+
+fn slash(path: &Path) -> String {
+    path.to_string_lossy()
+        .trim_start_matches(r"\\?\")
+        .replace('\\', "/")
+}
+
+fn locked<T>(shared: &Shared, f: impl FnOnce(&mut JobStore) -> Result<T>) -> Result<T> {
+    let mut store = shared
+        .lock()
+        .map_err(|_| io::Error::other("store poisoned"))?;
+    f(store
+        .as_mut()
+        .ok_or_else(|| io::Error::other("store unavailable"))?)
+}
+
+impl JobStore {
+    fn jobs(&self) -> &[Value] {
+        self.data["jobs"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+    fn find(&self, id: &str) -> Result<Value> {
+        self.jobs()
+            .iter()
+            .find(|j| j["job_id"] == id)
+            .cloned()
+            .ok_or_else(|| Failure(404, "not_found", "作业不存在".into()))
+    }
+    fn duplicate(&self, key: &Value) -> Option<Reply> {
+        self.jobs()
+            .iter()
+            .find(|j| j["idempotency_key"] == *key)
+            .map(|j| (200, json!({"job":public_job(j),"deduplicated":true})))
+    }
+    fn save(&mut self, mut job: Value) -> Result<Value> {
+        let mut data = self.data.clone();
+        let stamp = now();
+        data["updated_at"] = stamp.clone();
+        job["updated_at"] = stamp;
+        let jobs = data["jobs"]
+            .as_array_mut()
+            .ok_or_else(|| io::Error::other("invalid jobs"))?;
+        let view = public_job(&job);
+        if let Some(slot) = jobs.iter_mut().find(|j| j["job_id"] == job["job_id"]) {
+            *slot = job;
+        } else {
+            jobs.push(job);
+        }
+        self.commit(data)?;
+        Ok(view)
+    }
+}
+
+fn target(raw: &str, roots: &[PathBuf]) -> Result<(String, String)> {
+    let normalized = raw.trim().replace('\\', "/");
+    let path = Path::new(&normalized);
+    if !path.is_absolute() || normalized.contains('\0') {
+        return Err(invalid());
+    }
+    if normalized
+        .split('/')
+        .any(|s| s == ".." || s.eq_ignore_ascii_case(".guangyapan-incomplete"))
+    {
+        return Err(forbidden());
+    }
+    // Do not resolve UNC/device paths from user input (may contact a remote host).
+    if normalized.starts_with("//") {
+        return Err(forbidden());
+    }
+    let real = fs::canonicalize(path).map_err(|_| forbidden())?;
+    if !real.is_dir()
+        || real
+            .components()
+            .any(|s| s.as_os_str().eq_ignore_ascii_case(".guangyapan-incomplete"))
+    {
+        return Err(forbidden());
+    }
+    let root = roots
+        .iter()
+        .filter_map(|r| fs::canonicalize(r).ok())
+        .find(|r| real.starts_with(r))
+        .ok_or_else(forbidden)?;
+    Ok((slash(&real), slash(&root)))
+}
+
+fn selection(raw: &Value) -> Result<Value> {
+    if !raw.is_null() && !raw.is_object() {
+        return Err(invalid());
+    }
+    let mut out = json!({});
+    for key in ["file_indexes", "file_names"] {
+        let mut values = Vec::new();
+        if !raw[key].is_null() {
+            for item in raw[key]
+                .as_array()
+                .filter(|v| v.len() <= 1000)
+                .ok_or_else(invalid)?
+            {
+                let v = if key == "file_indexes" {
+                    json!(item.as_u64().ok_or_else(invalid)?)
+                } else {
+                    json!(
+                        item.as_str()
+                            .and_then(|s| s.trim().rsplit(['/', '\\']).next())
+                            .filter(|s| !s.is_empty())
+                            .ok_or_else(invalid)?
+                    )
+                };
+                if !values.contains(&v) {
+                    values.push(v);
+                }
+            }
+        }
+        out[key] = Value::Array(values);
+    }
+    Ok(out)
+}
+
+fn prepare(body: &Value, roots: &[PathBuf]) -> Result<Value> {
+    let magnet = body["magnet"].as_str().map(str::trim).ok_or_else(invalid)?;
+    let lower = magnet.to_ascii_lowercase();
+    if !lower.starts_with("magnet:") || magnet.chars().count() > 8192 {
+        return Err(invalid());
+    }
+    let hash = lower
+        .split_once("urn:btih:")
+        .ok_or_else(invalid)?
+        .1
+        .chars()
+        .take_while(char::is_ascii_alphanumeric)
+        .take(40)
+        .collect::<String>()
+        .to_ascii_uppercase();
+    if hash.len() < 32 {
+        return Err(invalid());
+    }
+    let selection = selection(&body["selection"])?;
+    let (target, base) = target(body["target_dir"].as_str().ok_or_else(invalid)?, roots)?;
+    let key = if body["idempotency_key"].is_null() {
+        legacy_key(&hash, &selection, &target)
+    } else {
+        body["idempotency_key"]
+            .as_str()
+            .filter(|v| v.chars().count() <= 256)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(invalid)?
+            .to_owned()
+    };
+    let id = format!("gy-{:016x}", random()?);
+    let name = body["name"]
+        .as_str()
+        .unwrap_or_default()
+        .trim()
+        .chars()
+        .take(200)
+        .collect::<String>();
+    Ok(json!({
+        "job_id":id,"idempotency_key":key,"name":name,"btih":hash,"magnet":magnet,"magnet_hash":digest(magnet),
+        "selection":selection,"target_dir":target,"base_dir":base,"landing_dir":slash(&Path::new(&target).join(&id)),
+        "cloud_parent_id":body["cloud_parent_id"].as_str().unwrap_or_default().trim(),"cloud_task_id":"","cloud_status":null,
+        "cloud_done":false,"delivered_files":[],"expected_files":[],"auto_download":body["auto_download"].as_bool().unwrap_or(true),
+        "status":"cloud_pending","files":[],"attempts":0,"last_error":"","can_retry":false,"quarantine_dir":"","created_at":now()
+    }))
+}
+
+fn create(shared: &Shared, body: &Value, cloud: &impl Cloud) -> Result<Reply> {
+    let roots = locked(shared, |s| Ok(s.roots.clone()))?;
+    let mut job = prepare(body, &roots)?;
+    if let Some(reply) = locked(shared, |s| Ok(s.duplicate(&job["idempotency_key"])))? {
+        return Ok(reply);
+    }
+    cloud::resolve(cloud, &mut job).map_err(upstream)?;
+    // Resolve is read-only. Atomically check again and durably reserve before submitting.
+    let existing = locked(shared, |s| {
+        if let Some(reply) = s.duplicate(&job["idempotency_key"]) {
+            return Ok(Some(reply));
+        }
+        if s.jobs().iter().any(|j| j["job_id"] == job["job_id"]) {
+            return Err(conflict());
+        }
+        s.save(job.clone())?;
+        Ok(None)
+    })?;
+    if let Some(reply) = existing {
+        return Ok(reply);
+    }
+    let view = submit(shared, &job, cloud)?;
+    Ok((201, json!({"job":view,"deduplicated":false})))
+}
+
+fn submit(shared: &Shared, job: &Value, cloud: &impl Cloud) -> Result<Value> {
+    let id = job["job_id"].as_str().ok_or_else(invalid)?;
+    let result = cloud::submit(cloud, job);
+    let task_id = locked(shared, |s| {
+        let mut current = s.find(id)?;
+        if current["status"] != "cloud_pending" || current["attempts"] != job["attempts"] {
+            return Err(conflict());
+        }
+        match result {
+            Ok(task_id) => {
+                current["cloud_task_id"] = json!(task_id);
+                s.save(current)?;
+                Ok(task_id)
+            }
+            Err(msg) => {
+                current["status"] = json!("failed");
+                current["last_error"] = json!(msg);
+                current["can_retry"] = json!(true);
+                s.save(current)?;
+                Err(upstream(msg))
+            }
+        }
+    })?;
+    poll_pending(shared, id, &task_id, &job["attempts"], cloud)?;
+    locked(shared, |s| s.get_job(id)?.ok_or_else(invalid))
+}
+
+fn poll_pending(
+    shared: &Shared,
+    id: &str,
+    task_id: &str,
+    attempts: &Value,
+    cloud: &impl Cloud,
+) -> Result<()> {
+    let Some(task) = cloud::poll(cloud, task_id) else {
+        return Ok(());
+    };
+    locked(shared, |s| {
+        let mut current = s.find(id)?;
+        if current["status"] == "cloud_pending"
+            && current["cloud_task_id"] == task_id
+            && current["attempts"] == *attempts
+        {
+            let before = current.clone();
+            cloud::apply_task(&mut current, &task);
+            if current != before {
+                s.save(current)?;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// GET may refresh a submitted task, but never resubmits a pending reservation.
+pub fn refresh(shared: &Mutex<Option<JobStore>>, id: &str) -> io::Result<()> {
+    let pending = {
+        let guard = shared
+            .lock()
+            .map_err(|_| io::Error::other("store poisoned"))?;
+        guard
+            .as_ref()
+            .and_then(|s| {
+                s.jobs().iter().find(|j| {
+                    j["job_id"] == id && j["status"] == "cloud_pending" && j["cloud_done"] != true
+                })
+            })
+            .and_then(|j| {
+                j["cloud_task_id"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(|task| (task.to_owned(), j["attempts"].clone()))
+            })
+    };
+    if let Some((task, attempts)) = pending {
+        poll_pending(shared, id, &task, &attempts, &cloud::ProxyCloud)
+            .map_err(|_| io::Error::other("poll commit failed"))?;
+    }
+    Ok(())
+}
+
+fn retry(shared: &Shared, id: &str, cloud: &impl Cloud) -> Result<Reply> {
+    let job = locked(shared, |s| {
+        let mut job = s.find(id)?;
+        let attempts = job["attempts"].as_u64().ok_or_else(conflict)?;
+        if job["status"] != "failed" || attempts >= s.max_attempts {
+            return Err(conflict());
+        }
+        verify::landing(&job, &s.roots).map_err(|_| forbidden())?;
+        job["attempts"] = json!(attempts + 1);
+        job["last_error"] = json!("");
+        job["can_retry"] = json!(false);
+        job["files"] = json!([]);
+        if job["cloud_done"] == true {
+            job["status"] = json!("cloud_done");
+            job["quarantine_dir"] = json!("");
+            verify::reconcile(&mut job, &s.roots, s.stability_seconds, SystemTime::now())?;
+            if job["status"] == "local_done" {
+                job["completed_at"] = now();
+            }
+        } else {
+            job["status"] = json!("cloud_pending");
+        }
+        s.save(job.clone())?;
+        Ok(job)
+    })?;
+    let view = if job["cloud_done"] == true {
+        public_job(&job)
+    } else {
+        submit(shared, &job, cloud)?
+    };
+    Ok((200, json!({"job":view})))
+}
+
+fn cancel(store: &mut JobStore, id: &str) -> Result<Reply> {
+    let mut job = store.find(id)?;
+    if job["status"] == "local_done" {
+        return Err(conflict());
+    }
+    if job["status"] == "cancelled" {
+        return Ok((200, json!({"job":public_job(&job)})));
+    }
+    let landing = verify::landing(&job, &store.roots)
+        .map_err(|_| forbidden())?
+        .to_owned();
+    let mut moved = None;
+    if landing.try_exists()? {
+        let base = fs::canonicalize(
+            job["base_dir"]
+                .as_str()
+                .or_else(|| job["target_dir"].as_str())
+                .ok_or_else(forbidden)?,
+        )?;
+        if !fs::canonicalize(&landing)?.starts_with(&base)
+            || !store
+                .roots
+                .iter()
+                .any(|r| fs::canonicalize(r).is_ok_and(|r| base.starts_with(r)))
+        {
+            return Err(forbidden());
+        }
+        let root = base.join(".guangyapan-incomplete");
+        if !root.try_exists()? {
+            fs::create_dir(&root)?;
+        }
+        if !fs::symlink_metadata(&root)?.is_dir() || fs::canonicalize(&root)? != root {
+            return Err(forbidden());
+        }
+        let dest = root.join(format!("{id}-{:016x}", random()?));
+        if dest.try_exists()? {
+            return Err(conflict());
+        }
+        for file in job["files"].as_array_mut().into_iter().flatten() {
+            if !file.is_object() {
+                return Err(invalid());
+            }
+            file["state"] = json!("quarantined");
+            file["path"] = Value::Null;
+        }
+        fs::rename(&landing, &dest)?;
+        job["quarantine_dir"] = json!(slash(&dest));
+        moved = Some(dest);
+    }
+    job["status"] = json!("cancelled");
+    job["last_error"] = json!("");
+    job["can_retry"] = json!(false);
+    match store.save(job) {
+        Ok(view) => Ok((200, json!({"job":view}))),
+        Err(e) => {
+            if let Some(dest) = moved
+                && !landing.try_exists()?
+            {
+                fs::rename(dest, landing)?;
+            }
+            Err(e)
+        }
+    }
+}
+
+pub fn execute(
+    shared: &Mutex<Option<JobStore>>,
+    action: Action,
+    body: Value,
+    query: std::collections::HashMap<String, String>,
+) -> (u16, Value) {
+    let result = match action {
+        Action::Create => create(shared, &body, &cloud::ProxyCloud),
+        Action::Cancel(id) => locked(shared, |s| cancel(s, &id)),
+        Action::Retry(id) => retry(shared, &id, &cloud::ProxyCloud),
+        Action::List => locked(shared, |s| {
+            let status = query.get("status").map(|s| s.trim()).unwrap_or_default();
+            let limit = query
+                .get("limit")
+                .and_then(|s| s.parse::<i64>().ok())
+                .unwrap_or(100)
+                .clamp(1, 500) as usize;
+            let mut jobs: Vec<_> = s
+                .jobs()
+                .iter()
+                .filter(|j| status.is_empty() || j["status"] == status)
+                .collect();
+            jobs.sort_by(|a, b| {
+                b["updated_at"]
+                    .as_f64()
+                    .unwrap_or_default()
+                    .total_cmp(&a["updated_at"].as_f64().unwrap_or_default())
+            });
+            Ok((
+                200,
+                json!({"jobs":jobs.into_iter().take(limit).map(public_job).collect::<Vec<_>>()}),
+            ))
+        }),
+    };
+    result.unwrap_or_else(|Failure(status, code, message)| {
+        (status, json!({"code":code,"error":message}))
+    })
+}

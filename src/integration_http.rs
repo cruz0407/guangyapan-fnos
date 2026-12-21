@@ -1,6 +1,5 @@
-// Integration HTTP boundary: config reload, token authentication and the
-// public health probe. Job state-machine handlers are intentionally not faked
-// here; the host wires authenticated GET /jobs/{id} to the local JobStore.
+// Resolve actions only after shared token authentication.
+use crate::integration::Action;
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -24,6 +23,7 @@ pub struct RequestInput<'a> {
 pub enum Route {
     Respond(StatusCode, Value),
     GetJob(String),
+    Command(Action),
 }
 
 struct IntegrationConfig {
@@ -204,11 +204,21 @@ pub fn resolve(input: &RequestInput<'_>, data: &Map<String, Value>) -> Route {
     {
         return Route::GetJob(percent_decode(job_segment));
     }
-    if relative == "/jobs" || relative.starts_with("/jobs/") {
-        return respond(
-            StatusCode::NOT_IMPLEMENTED,
-            json!({"error": "联动作业状态机尚未接入", "code": "not_implemented"}),
-        );
+    match (method.as_str(), relative) {
+        ("GET", "/jobs") => return Route::Command(Action::List),
+        ("POST", "/jobs") => return Route::Command(Action::Create),
+        ("POST", path) => {
+            if let Some((id, op)) = path.strip_prefix("/jobs/").and_then(|p| p.split_once('/'))
+                && !id.is_empty()
+            {
+                match op {
+                    "retry" => return Route::Command(Action::Retry(percent_decode(id))),
+                    "cancel" => return Route::Command(Action::Cancel(percent_decode(id))),
+                    _ => (),
+                }
+            }
+        }
+        _ => (),
     }
     respond(
         StatusCode::NOT_FOUND,
@@ -246,7 +256,7 @@ mod tests {
     fn respond(route: Route) -> (StatusCode, Value) {
         match route {
             Route::Respond(status, body) => (status, body),
-            Route::GetJob(id) => panic!("unexpected job route: {id}"),
+            _ => panic!("unexpected job route"),
         }
     }
 
@@ -355,14 +365,14 @@ mod tests {
     }
 
     #[test]
-    fn authenticated_get_job_route_is_extracted_and_mutations_stay_closed() {
+    fn authenticated_job_routes_and_unauthorized_mutations() {
         let data = enabled_config(json!(TEST_HASH), json!([]));
         match resolve(
             &request("GET", "/api/integration/jobs/gy%2Done", TEST_TOKEN),
             &data,
         ) {
             Route::GetJob(id) => assert_eq!(id, "gy-one"),
-            Route::Respond(_, body) => panic!("expected job route, got {body}"),
+            _ => panic!("expected job route"),
         }
         // Unauthorized requests never resolve to a state-mutating or query handler.
         match resolve(
@@ -373,23 +383,25 @@ mod tests {
                 assert_eq!(status, StatusCode::UNAUTHORIZED);
                 assert_eq!(body["code"], json!("unauthorized"));
             }
-            Route::GetJob(_) => panic!("unauthorized job query must not reach the store"),
+            _ => panic!("unauthorized job query must not reach the store"),
         }
-        let (status, body) = respond(resolve(
-            &request("GET", "/api/integration/jobs", TEST_TOKEN),
-            &data,
+        assert!(matches!(
+            resolve(&request("GET", "/api/integration/jobs", TEST_TOKEN), &data),
+            Route::Command(Action::List)
         ));
-        assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
-        assert_eq!(body["code"], json!("not_implemented"));
-        assert!(body.get("job").is_none());
-        assert!(body.get("jobs").is_none());
-
-        let (status, body) = respond(resolve(
-            &request("POST", "/api/integration/jobs/gy-one/retry", TEST_TOKEN),
-            &data,
-        ));
-        assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
-        assert_eq!(body["code"], json!("not_implemented"));
+        assert!(
+            matches!(resolve(&request("POST", "/api/integration/jobs/gy-one/retry", TEST_TOKEN), &data), Route::Command(Action::Retry(id)) if id == "gy-one")
+        );
+        for path in [
+            "/api/integration/jobs",
+            "/api/integration/jobs/gy-one/retry",
+            "/api/integration/jobs/gy-one/cancel",
+        ] {
+            assert_eq!(
+                respond(resolve(&request("POST", path, ""), &data)).0,
+                StatusCode::UNAUTHORIZED
+            );
+        }
 
         let (status, body) = respond(resolve(
             &request("GET", "/api/integration/unknown", TEST_TOKEN),

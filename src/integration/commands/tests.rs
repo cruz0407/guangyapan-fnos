@@ -1,0 +1,213 @@
+use super::*;
+use std::sync::{
+    Barrier,
+    atomic::{AtomicUsize, Ordering},
+};
+
+#[test]
+fn default_key_matches_python_non_ascii_selection() {
+    let chosen = json!({"file_indexes":[],"file_names":["视频.mp4"]});
+    assert_eq!(
+        legacy_key(&"A".repeat(40), &chosen, "/tmp/out"),
+        "8d438bf0235398f5e49319e9d1ef7d3eed35df636c11553def1220e42a6a5e62"
+    );
+}
+
+struct Fixture {
+    dir: PathBuf,
+    shared: Shared,
+    body: Value,
+}
+impl Fixture {
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(format!("gy-command-{:016x}", random().unwrap()));
+        fs::create_dir(&dir).unwrap();
+        let body = json!({"magnet":format!("magnet:?xt=urn:btih:{}","A".repeat(40)),"target_dir":dir,"auto_download":false});
+        let shared = Mutex::new(Self::open(&dir));
+        Self { dir, shared, body }
+    }
+    fn open(dir: &Path) -> Option<JobStore> {
+        JobStore::open(
+            &dir.join("config.json"),
+            &json!({"enabled":true,"allowed_roots":[dir],"max_attempts":1,"stability_seconds":0}),
+        )
+        .unwrap()
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[test]
+fn cancellation_during_poll_cannot_be_undone_by_late_cloud_success() {
+    struct Cancelling<'a>(&'a Shared);
+    impl Cloud for Cancelling<'_> {
+        fn post(&self, endpoint: &str, _: Value) -> std::result::Result<Value, String> {
+            match endpoint {
+                "v1/resolve_res" => Ok(json!({})),
+                "v1/create_task" => Ok(json!({"taskId":"task"})),
+                "v1/list_task" => {
+                    let mut guard = self.0.try_lock().expect("poll held the store lock");
+                    let store = guard.as_mut().unwrap();
+                    let id = store.jobs()[0]["job_id"].as_str().unwrap().to_owned();
+                    cancel(store, &id).unwrap();
+                    Ok(
+                        json!({"list":[{"taskId":"task","status":2,"fileId":"f1","fileName":"video.mp4","fileSize":4}]}),
+                    )
+                }
+                _ => panic!("unexpected endpoint"),
+            }
+        }
+    }
+    let f = Fixture::new();
+    let (_, payload) = create(&f.shared, &f.body, &Cancelling(&f.shared)).unwrap();
+    assert_eq!(payload["job"]["status"], "cancelled");
+    assert_eq!(
+        Fixture::open(&f.dir).unwrap().jobs()[0]["status"],
+        "cancelled"
+    );
+}
+
+#[test]
+fn unsafe_cloud_leaf_never_poisoned_the_store() {
+    let f = Fixture::new();
+    let mut job = prepare(&f.body, std::slice::from_ref(&f.dir)).unwrap();
+    job["auto_download"] = json!(true);
+    cloud::apply_task(
+        &mut job,
+        &json!({"status":2,"fileId":"bad","fileName":"../outside","fileSize":10}),
+    );
+    assert_eq!(job["status"], "failed");
+    assert_eq!(job["cloud_done"], false);
+    locked(&f.shared, |s| s.save(job)).unwrap();
+    assert_eq!(Fixture::open(&f.dir).unwrap().jobs()[0]["status"], "failed");
+}
+
+struct Fake<'a> {
+    shared: &'a Shared,
+    rendezvous: Option<Barrier>,
+    submissions: AtomicUsize,
+    fail: bool,
+}
+impl<'a> Fake<'a> {
+    fn new(shared: &'a Shared) -> Self {
+        Self {
+            shared,
+            rendezvous: None,
+            submissions: AtomicUsize::new(0),
+            fail: false,
+        }
+    }
+}
+impl Cloud for Fake<'_> {
+    fn post(&self, endpoint: &str, _body: Value) -> std::result::Result<Value, String> {
+        match endpoint {
+            "v1/resolve_res" => {
+                if let Some(barrier) = &self.rendezvous {
+                    barrier.wait();
+                }
+                Ok(json!({}))
+            }
+            "v1/create_task" => {
+                self.submissions.fetch_add(1, Ordering::SeqCst);
+                if self.rendezvous.is_none() {
+                    assert!(
+                        self.shared.try_lock().is_ok(),
+                        "network ran under store lock"
+                    );
+                }
+                if self.fail {
+                    return Err("quota".into());
+                }
+                Ok(json!({"taskId":"cloud-one"}))
+            }
+            "v1/list_task" => Ok(
+                json!({"list":[{"taskId":"cloud-one","status":2,"fileId":"file-one","fileName":"video.mp4","fileSize":4}]}),
+            ),
+            _ => panic!("unexpected cloud command {endpoint}"),
+        }
+    }
+}
+
+#[test]
+fn concurrent_creates_reserve_before_submit_and_survive_restart() {
+    let f = Fixture::new();
+    let mut cloud = Fake::new(&f.shared);
+    cloud.rendezvous = Some(Barrier::new(2));
+    let (one, two) = std::thread::scope(|scope| {
+        let a = scope.spawn(|| create(&f.shared, &f.body, &cloud).unwrap());
+        let b = scope.spawn(|| create(&f.shared, &f.body, &cloud).unwrap());
+        (a.join().unwrap(), b.join().unwrap())
+    });
+    assert_eq!(one.0 + two.0, 401);
+    assert_eq!(one.1["job"]["job_id"], two.1["job"]["job_id"]);
+    assert_eq!(cloud.submissions.load(Ordering::SeqCst), 1);
+    let restarted = Mutex::new(Fixture::open(&f.dir));
+    let second = Fake::new(&restarted);
+    let duplicate = create(&restarted, &f.body, &second).unwrap();
+    assert_eq!(duplicate.0, 200);
+    assert_eq!(duplicate.1["job"]["status"], "cloud_done");
+    assert_eq!(second.submissions.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn retry_failure_consumes_budget_and_remains_failed_on_disk() {
+    let f = Fixture::new();
+    let mut cloud = Fake::new(&f.shared);
+    cloud.fail = true;
+    assert_eq!(create(&f.shared, &f.body, &cloud).unwrap_err().0, 502);
+    let id = locked(&f.shared, |s| {
+        Ok(s.jobs()[0]["job_id"].as_str().unwrap().to_owned())
+    })
+    .unwrap();
+    assert_eq!(retry(&f.shared, &id, &cloud).unwrap_err().0, 502);
+    let restarted = Mutex::new(Fixture::open(&f.dir));
+    assert_eq!(retry(&restarted, &id, &cloud).unwrap_err().0, 409);
+    assert_eq!(cloud.submissions.load(Ordering::SeqCst), 2);
+    let job = locked(&restarted, |s| s.find(&id)).unwrap();
+    assert_eq!(job["attempts"], 1);
+    assert_eq!(job["status"], "failed");
+}
+
+#[test]
+fn failed_cancel_persistence_rolls_back_landing() {
+    let f = Fixture::new();
+    let cloud = Fake::new(&f.shared);
+    let (_, payload) = create(&f.shared, &f.body, &cloud).unwrap();
+    let job = &payload["job"];
+    let path = Path::new(job["landing_dir"].as_str().unwrap());
+    fs::create_dir(path).unwrap();
+    fs::write(path.join("file.part"), b"partial").unwrap();
+    fs::write(f.dir.join("integration_jobs.json"), b"modified externally").unwrap();
+    let id = job["job_id"].as_str().unwrap();
+    assert_eq!(locked(&f.shared, |s| cancel(s, id)).unwrap_err().0, 500);
+    assert_eq!(fs::read(path.join("file.part")).unwrap(), b"partial");
+    assert_eq!(
+        locked(&f.shared, |s| s.find(id)).unwrap()["status"],
+        "cloud_done"
+    );
+}
+
+#[test]
+fn malformed_input_fails_before_resolve() {
+    struct NoCloud;
+    impl Cloud for NoCloud {
+        fn post(&self, _: &str, _: Value) -> std::result::Result<Value, String> {
+            panic!("cloud called")
+        }
+    }
+    let f = Fixture::new();
+    for (key, value) in [
+        ("magnet", json!("bad")),
+        ("selection", json!({"file_indexes":[false]})),
+        ("idempotency_key", json!(" ")),
+        ("target_dir", json!(f.dir.join(".."))),
+    ] {
+        let mut body = f.body.clone();
+        body[key] = value;
+        assert!(create(&f.shared, &body, &NoCloud).is_err());
+    }
+    assert!(!f.dir.join("integration_jobs.json").exists());
+}
