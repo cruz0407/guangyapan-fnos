@@ -12,7 +12,13 @@ tempfile = "3"
 serde_json = "1" # 仅探针
 ```
 
-`download` 默认不覆盖；`run` 提供 Options。调用 gosh-dl 的 HttpDownloader 单流接口，关闭内部重试及无效证书接受，HTTP feature 使用 reqwest/rustls。引擎负责探测、Range、流读取、限速与长度验证。目标同目录私有暂存，成功后再核对引擎长度及可选外部长度，最后 persist；未知/零长度不产生百分比。进度在发布前最多 99%，不把带签名 URL 的引擎错误直接传给 UI。不要在生产开启含 URL 的上游 trace。超时/取消丢弃传输 future，临时目录析构清理；异常断电后的残留清理由宿主补充，当前启动扫描不保证覆盖随机暂存目录。
+`download` 默认不覆盖；`run` 提供 Options。新下载使用 gosh-dl 0.7.0 的 ConnectionPool 客户端和 acquire_download，直接 GET，不探测或主动重试。仅接受无 Content-Range 的 200，按块写入并核对长度；未知长度仍需正常 EOF。只有已验证的非空前缀续传使用 HttpDownloader（保留其 HEAD/Range 探测行为，关闭内部重试）。两条路径都使用 reqwest/rustls 并校验证书。目标同目录私有暂存，成功后再核对引擎长度及可选外部长度，最后 persist；未知/零长度不产生百分比。进度在发布前最多 99%，不把带签名 URL 的引擎错误直接传给 UI。不要在生产开启含 URL 的上游 trace。超时/取消丢弃传输 future，临时目录析构清理；异常断电后的残留清理由宿主补充，当前启动扫描不保证覆盖随机暂存目录。
+
+## C13 回环复测（b1c39cb）
+
+- 无 HEAD/Range 源，原版记录 HEAD 405 → GET bytes=0-0 → 普通 GET。修复后完整响应、500、短流、意外 206 均仅一次普通 GET，后三者失败不发布。已有 524288 字节可信前缀时，支持 Range 的源仅一次 GET 从 524288 开始取后半，最终 1 MiB 逐字节一致。
+- 临时复制 B11 回环宿主（核对 transfer_exec 源码同 23eb802），替换下载模块；`cargo test --offline --lib download` 10/10，`cargo clippy --offline --lib -- -D warnings` 通过。依 B11.md 选 Rust 运行 QC04、QC07，分别记录 `/flaky` 三轮共 3 GET、`/file` 重复入队共 1 GET，均无 Range，2/2 通过。
+- 原样复跑 17bae8c E/R 共 11 项，原始三处失败与下方 C7 记录相同：E04/E07 启动前 cwd 不存在，按原独立启动器补目录后 2/2 通过；E-R2 仅 legacy-builtin 失败，Rust 子项无失败。自签 HTTPS 拒绝及旧文件保护通过。未跑全量 Rust 队列或可信 TLS 正例。
 
 ## 宿主边界
 

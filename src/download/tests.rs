@@ -14,6 +14,7 @@ fn bytes() -> Vec<u8> {
 #[derive(Clone, Copy)]
 enum Reply {
     Full,
+    Range,
     Slow,
     Short,
     Unknown,
@@ -49,6 +50,28 @@ async fn source(kind: Reply) -> Source {
             }
             let request = String::from_utf8(request).unwrap();
             log.lock().unwrap().push(request.clone());
+            if request.starts_with("HEAD ") && !matches!(kind, Reply::Range) {
+                let _ = stream
+                    .write_all(b"HTTP/1.1 405 Nope\r\nConnection: close\r\n\r\n")
+                    .await;
+                continue;
+            }
+            if matches!(kind, Reply::Range)
+                && request
+                    .to_lowercase()
+                    .contains(&format!("\r\nrange: bytes={}-", SIZE / 2))
+            {
+                let header = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {}-{}/{SIZE}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    SIZE / 2,
+                    SIZE - 1,
+                    SIZE / 2
+                );
+                if stream.write_all(header.as_bytes()).await.is_ok() {
+                    let _ = stream.write_all(&bytes()[SIZE / 2..]).await;
+                }
+                continue;
+            }
             let status = match kind {
                 Reply::Status(n) => n,
                 _ => 200,
@@ -59,9 +82,13 @@ async fn source(kind: Reply) -> Source {
                 Reply::BrokenChunk => "Transfer-Encoding: chunked\r\n".to_owned(),
                 _ => format!("Content-Length: {SIZE}\r\n"),
             };
-            let header = format!(
-                "HTTP/1.1 {status} Test\r\n{length}Accept-Ranges: bytes\r\nConnection: close\r\n\r\n"
-            );
+            let ranges = if matches!(kind, Reply::Range) {
+                "Accept-Ranges: bytes\r\n"
+            } else {
+                ""
+            };
+            let header =
+                format!("HTTP/1.1 {status} Test\r\n{length}{ranges}Connection: close\r\n\r\n");
             if stream.write_all(header.as_bytes()).await.is_err() || request.starts_with("HEAD ") {
                 continue;
             }
@@ -92,6 +119,92 @@ async fn source(kind: Reply) -> Source {
         requests,
         task,
     }
+}
+#[tokio::test]
+async fn single_get_without_head_or_range_support() {
+    for kind in [
+        Reply::Full,
+        Reply::Status(500),
+        Reply::Short,
+        Reply::Status(206),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("out");
+        let src = source(kind).await;
+        let mut complete = false;
+        let result = download(
+            &src.url,
+            &path,
+            None,
+            CancellationToken::new(),
+            LIMIT,
+            |p| complete |= p.percent == Some(100),
+        )
+        .await;
+        let log = src.requests.lock().unwrap();
+        assert_eq!(log.len(), 1, "{log:?}");
+        assert!(log[0].starts_with("GET ") && !log[0].to_lowercase().contains("\r\nrange:"));
+        if matches!(kind, Reply::Full) {
+            assert_eq!(result.unwrap(), SIZE as u64);
+            assert_eq!(std::fs::read(path).unwrap(), bytes());
+        } else {
+            assert!(result.is_err() && !complete);
+            clean(tmp.path());
+        }
+    }
+}
+#[tokio::test]
+async fn fresh_get_obeys_rate_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("out");
+    let src = source(Reply::Full).await;
+    let start = std::time::Instant::now();
+    run(
+        &src.url,
+        &path,
+        Options {
+            rate_bps: Some(SIZE as u64 / 2),
+            ..Default::default()
+        },
+        CancellationToken::new(),
+        LIMIT,
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert!(start.elapsed() >= Duration::from_millis(800));
+    assert_eq!(std::fs::read(path).unwrap(), bytes());
+}
+#[tokio::test]
+async fn verified_prefix_gets_only_suffix() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("out");
+    std::fs::write(&path, &bytes()[..SIZE / 2]).unwrap();
+    let src = source(Reply::Range).await;
+    run(
+        &src.url,
+        &path,
+        Options {
+            replace: true,
+            resume_verified_prefix: true,
+            ..Default::default()
+        },
+        CancellationToken::new(),
+        LIMIT,
+        |_| {},
+    )
+    .await
+    .unwrap();
+    let log = src.requests.lock().unwrap();
+    let gets: Vec<_> = log.iter().filter(|r| r.starts_with("GET ")).collect();
+    assert_eq!(gets.len(), 1, "{log:?}");
+    assert!(
+        gets[0]
+            .to_lowercase()
+            .contains(&format!("\r\nrange: bytes={}-", SIZE / 2))
+    );
+    assert_eq!(std::fs::read(path).unwrap(), bytes());
+    assert_eq!(tmp.path().read_dir().unwrap().count(), 1);
 }
 fn clean(dir: &Path) {
     assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);

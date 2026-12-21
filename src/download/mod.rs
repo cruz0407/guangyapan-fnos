@@ -1,6 +1,10 @@
 //! Single-attempt HTTP adapter. Queue owns retries and destination reservations.
-use gosh_dl::{EngineConfig, EngineError, NetworkErrorKind, http::HttpDownloader};
+use gosh_dl::{
+    EngineConfig, EngineError, NetworkErrorKind,
+    http::{ConnectionPool, HttpDownloader},
+};
 use std::{path::Path, time::Duration};
+use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
 #[cfg(test)]
 mod tests;
@@ -68,6 +72,56 @@ pub async fn download(
     )
     .await
 }
+// HttpDownloader probes with a second GET when HEAD is rejected. Without a
+// prefix, the response to the actual GET is all the metadata we need.
+async fn fresh_get(
+    config: &EngineConfig,
+    url: &str,
+    stage: &Path,
+    tx: tokio::sync::mpsc::UnboundedSender<(u64, Option<u64>)>,
+) -> Result<std::path::PathBuf, DownloadError> {
+    let pool = ConnectionPool::with_limits(&config.http, config.global_download_limit, None)?;
+    let mut response = pool
+        .client()
+        .get(url)
+        .header("User-Agent", "GuangShanYun/1.0.0")
+        .header("Accept-Encoding", "identity")
+        .send()
+        .await
+        .map_err(|_| DownloadError::Transfer)?;
+    if response.status().as_u16() != 200 {
+        return Err(DownloadError::Status(response.status().as_u16()));
+    }
+    if response.headers().contains_key("content-range") {
+        return Err(DownloadError::Transfer);
+    }
+    let total = response.content_length();
+    let path = stage.join("payload");
+    let mut file = tokio::fs::File::create(&path).await?;
+    let mut received = 0;
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| DownloadError::Transfer)?
+    {
+        let n = chunk.len() as u64;
+        pool.acquire_download(n).await;
+        file.write_all(&chunk).await?;
+        received += n;
+        let _ = tx.send((received, total));
+    }
+    file.flush().await?;
+    if let Some(expected) = total
+        && received != expected
+    {
+        return Err(DownloadError::Length {
+            expected,
+            actual: received,
+        });
+    }
+    Ok(path)
+}
+
 pub async fn run(
     url: &str,
     path: &Path,
@@ -89,12 +143,17 @@ pub async fn run(
     config.http.max_retries = 0;
     config.http.accept_invalid_certs = false;
     config.global_download_limit = opt.rate_bps.filter(|n| *n > 0);
-    let engine = HttpDownloader::new(&config)?;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let transfer = async {
-        if opt.replace && opt.resume_verified_prefix && path.try_exists()? {
-            tokio::fs::copy(path, stage.path().join("payload.part")).await?;
+        if !(opt.replace
+            && opt.resume_verified_prefix
+            && path.try_exists()?
+            && path.metadata()?.len() > 0)
+        {
+            return fresh_get(&config, url, stage.path(), tx).await;
         }
+        let engine = HttpDownloader::new(&config)?;
+        tokio::fs::copy(path, stage.path().join("payload.part")).await?;
         engine
             .download(
                 url,
