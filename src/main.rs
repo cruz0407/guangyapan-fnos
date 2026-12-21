@@ -3,6 +3,7 @@ mod config;
 mod crypto;
 mod integration;
 mod static_assets;
+mod transfer_host;
 mod transfers;
 mod web;
 
@@ -47,11 +48,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     for dir in transfers::cleanup_dirs(&download_dir) {
         let _ = transfers::cleanup_stale_upload_temps(&dir, now);
     }
+    let config = Arc::new(Mutex::new(store));
+    let transfers = transfer_host::scheduler(config.clone());
     let state = Arc::new(web::AppState {
-        config: Mutex::new(store),
+        config,
         auth: Mutex::new(web::AuthRuntime::new()),
         integration: web::IntegrationRuntime::new(),
-        transfers: transfers::TransferQueue::new(),
+        transfers,
     });
     web::initialize_integration(state.clone()).await;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port(value.as_deref())?)).await?;
@@ -80,6 +83,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn missing_account_fails_without_network_or_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = config::ConfigStore::initialize(dir.path().join("config.json")).unwrap();
+        let scheduler = transfer_host::scheduler(Arc::new(Mutex::new(store)));
+        let id = scheduler.enqueue("file", "out.bin", dir.path().to_str().unwrap(), 1);
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                let snapshot = scheduler.snapshot();
+                if snapshot[&id]["status"] == "failed" {
+                    assert_eq!(snapshot[&id]["error"], "未配置云端下载客户端");
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(!dir.path().join("out.bin").exists());
+    }
 
     #[test]
     fn default_port_without_binding() {

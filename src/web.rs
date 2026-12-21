@@ -17,7 +17,9 @@ use serde_json::{Map, Value, json};
 use crate::auth;
 use crate::config::ConfigStore;
 use crate::integration::JobStore;
-use crate::transfers::TransferQueue;
+use crate::transfers::exec::Scheduler;
+#[path = "transfer_routes.rs"]
+mod transfer_routes;
 
 #[path = "integration_http.rs"]
 mod integration_http;
@@ -164,10 +166,10 @@ pub async fn initialize_integration(state: Arc<AppState>) {
 }
 
 pub struct AppState {
-    pub config: Mutex<ConfigStore>,
+    pub config: Arc<Mutex<ConfigStore>>,
     pub auth: Mutex<AuthRuntime>,
     pub integration: IntegrationRuntime,
-    pub transfers: TransferQueue,
+    pub transfers: Scheduler,
 }
 
 pub fn routes(state: Arc<AppState>) -> Router {
@@ -190,6 +192,7 @@ pub fn routes(state: Arc<AppState>) -> Router {
         .route("/api/web-auth/logout", post(web_auth_logout))
         .route("/api/web-auth/password", post(web_auth_password))
         .route("/api/settings", get(get_settings).post(post_settings))
+        .merge(transfer_routes::routes())
         .route("/api/transfers", get(get_transfers))
         .route("/api/download-task", post(post_download_task))
         .fallback(not_found)
