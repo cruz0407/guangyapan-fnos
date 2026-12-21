@@ -1,0 +1,43 @@
+# Native cloud port (isolated transport)
+
+Review of the recovered WIP on 6d97a71: checked a422a06 CLI's eight commands and client calls against a163bcd, B6/B8 and B9 (f616ca2). The original session was immutable, with no expiry, profile validation, rotation, persistence, logout or usable STS grant. Signature-only tests cannot establish B9 compatibility. The B9 Python oss2 import and byte-transfer assertions require a separate transfer adapter.
+
+Wiring for the integrator, not a change to the executable: add `pub mod cloud;` to `src/lib.rs` and `reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }` to dependencies. `serde_json`, `thiserror`, `getrandom` and Tokio already exist on 6d97a71. Regenerate the lockfile in the integrating tree. No Python/curl subprocess in the Rust client.
+
+`guangyapan_hash::cloud::CloudClient::from_env(&config)` takes a full `serde_json::Value`, not a path. Load a snapshot under the config lock, release the lock, then construct/await the client. For this gate only `HTTPS_PROXY=http://<loopback IP>:<port>` plus `SSL_CERT_FILE=<private test CA PEM>` are accepted. The client sets the normal Bearer header on API requests. No redirects, automatic request retries, arbitrary URL methods, direct fallback, system trust modification, or certificate-verification bypass. Do not use real accounts. Client methods return `Result<Value, CloudError>` unless otherwise stated.
+
+| Legacy entry | Async calls | Result and caller responsibilities |
+|---|---|---|
+| server | reuse the client from Web state | host handles routing, authorization and config lifecycle |
+| list | `list_files(parent, 0, 100, 3, 1)` | data; one page, not `list_all_files` |
+| tasks | `list_cloud_tasks(0, 20, 0)` | data; Web can request another page |
+| download | `get_download_url(file_id)` | **internal only**, data contains `signedURL` or is empty; do not print/serialize it. Transfer layer handles bytes, path and cancellation |
+| magnet | `cloud_add_magnet(url, parent, None, name)` | envelope; inspect `data.taskId` or safe message, do not print raw JSON. `resolve_res` is separate for selection callers |
+| torrent | `cloud_add_torrent(bytes, filename, parent, None, None)` | multipart resolution, then creation; envelope. Caller reads the file first |
+| upload | `upload_token(name, parent, size, md5)` → `check_flash(task, gcid, cid)` → `uploaded_file(task)` | projected envelopes; caller supplies hashes, checks business codes and polls only after flash hit or real upload. Each poll is one request. Never treat preflight as delivery |
+| mkdir | `create_folder(name, parent)` | envelope, inspect `code`, `msg`, `data.fileId` |
+
+## Auth and transfer integration
+
+- Construct once per account: `CloudClient::from_env(&snapshot)?.with_persistence(save)` then clone into Web/CLI tasks. `save: Fn(&Value) -> Result<(), CloudError> + Send + Sync + 'static` must merge the private patch into current config atomically under its own lock. Never hold that lock over an await. Without this callback changes are memory-only. No real OAuth client secrets are included: refresh uses synthetic application fields for the isolated proxy only.
+- `login_with_tokens(access, refresh).await?` validates before publishing and returns the legacy success/failed JSON; `get_user_profile().await` returns the user or logged-out JSON; `logout().await?` clears tokens, sub and expiry. The client handles pre-expiry and one 401 retry. Account changes prevent replay across identities. For explicit invalidation use `contracts::AccountPort::refresh` with an observed `session_version().await`. Failed refresh emits a fixed, non-sensitive stdout diagnostic.
+- Prefer `prepare_upload(name, parent, size, md5, gcid, cid).await?` over the projected preflight calls for non-instant transfer. Match `UploadPlan::Instant {file_id}`, `Flash {task_id}` or `Transfer(pending)`. Only `pending.transfer(&adapter, path).await?` releases the task ID after successful `StsPort::upload`; poll `uploaded_file(task_id)` after Flash or successful transfer. The host owns scheduling, cancellation and completion checks. Never print the private grant, config patch, raw provider data or download URL.
+- Not covered: production transport, OAuth/OTP, OSS bytes over the network, transfer lifecycle, full command formatting, selected magnet subfile caching, late logout vs in-flight response races, restart recovery, integrated Web/CLI binaries or final independent review.
+
+## Reproduce client checks
+
+In a disposable copy wired as above, export unmodified `tests/parity` from 6e7ca09, `tests/cli_parity` from be5b5e1 and `tests/cloud_parity` from f616ca2 into the same tree. The example adapters are **test only**, never add them to a shipping target. In Git Bash:
+
+```sh
+mkdir -p examples && cp src/cloud/*probe.rs examples/
+cargo test --offline --lib cloud::
+cargo clippy --offline --lib --tests --examples -- -D warnings
+cargo build --offline --examples
+export PYTHONDONTWRITEBYTECODE=1
+python src/cloud/tls_probe.py target/debug/examples/probe.exe
+export CLOUD_CLI_EXE="$(pwd -W)/target/debug/examples/b9_probe.exe"
+export CLOUD_SERVER_EXE="$CLOUD_CLI_EXE"
+python -m unittest discover -s tests/cloud_parity -v
+```
+
+On Unix omit `.exe` and replace `pwd -W` with `pwd`. Windows isolated verification: recovered WIP failed CLOUD-REFRESH-01 at the list exit-code assertion (1 instead of 0). After implementation, the unchanged B9 suite passed 9/9 via the temporary Rust CLI/Axum adapter (LOGIN-01/02, REFRESH-01..05, UPLOAD-01/02). Only the test `StsPort` bridge runs Python in isolated mode with the two frozen B9 stub sources hash-checked; no production SDK or OSS calls. The separate B6/B8 module probe checked 11 success calls, 5 error calls, wrong CA rejection, plus B9 concurrent stale-401 rotation and failed persistence rollback. These are not full product or B6/B8 executable judge results. B9 negative controls are prior judge evidence, not rerun here.

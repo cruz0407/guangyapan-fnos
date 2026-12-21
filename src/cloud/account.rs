@@ -1,0 +1,263 @@
+use super::*;
+use contracts::{AccountPort, Login, RefreshCause, SessionVersion};
+use std::time::{SystemTime, UNIX_EPOCH};
+const ACCOUNT: &str = "https://account.guangyapan.com";
+const PROFILE: &str = "/v1/user/me";
+pub(super) type Persistence = dyn Fn(&Value) -> Result<()> + Send + Sync;
+
+pub(super) struct Session {
+    authorization: HeaderValue,
+    pub(super) access: String,
+    pub(super) refresh: String,
+    expiry: f64,
+    version: u64,
+    // Rotation stays in one account epoch; login/logout change it. Never replay
+    // a prior account's request under another identity after a late 401.
+    epoch: u64,
+}
+fn now() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs_f64()
+}
+fn expires(exp: f64, clock: f64) -> bool {
+    let seconds = if exp > 1e10 { exp / 1000. } else { exp };
+    clock >= seconds - 300.
+}
+impl Session {
+    pub(super) fn new(
+        access: String,
+        refresh: String,
+        expiry: f64,
+        version: u64,
+        epoch: u64,
+    ) -> Result<Self> {
+        let mut authorization = HeaderValue::from_str(&format!("Bearer {access}"))
+            .map_err(|_| CloudError::Unauthorized)?;
+        authorization.set_sensitive(true);
+        Ok(Self {
+            access,
+            refresh,
+            expiry,
+            authorization,
+            version,
+            epoch,
+        })
+    }
+    fn expired(&self) -> bool {
+        self.access.is_empty() || expires(self.expiry, now())
+    }
+}
+impl CloudClient {
+    /// Install before cloning. Callback merges the private patch atomically;
+    /// never log it or re-enter this client from inside the callback.
+    pub fn with_persistence(
+        mut self,
+        save: impl Fn(&Value) -> Result<()> + Send + Sync + 'static,
+    ) -> Self {
+        self.persist = Arc::new(save);
+        self
+    }
+    fn commit(&self, slot: &mut Arc<Session>, next: Session, logout: bool) -> Result<()> {
+        let mut patch = json!({"access_token":next.access,"refresh_token":next.refresh,"expires_at":next.expiry});
+        if logout {
+            patch["sub"] = json!("");
+            patch["expires_at"] = json!(0);
+        }
+        (self.persist)(&patch)?;
+        *slot = Arc::new(next);
+        Ok(())
+    }
+    async fn rotated(&self, old: &Session) -> Result<Session> {
+        if old.refresh.is_empty() {
+            return Err(CloudError::Unauthorized);
+        }
+        // This transport accepts only the private loopback fixture. No real OAuth application credentials.
+        let body = json!({"client_id":"loopback-fixture","client_secret":"synthetic-only","grant_type":"refresh_token","refresh_token":old.refresh});
+        let data = Self::receive(
+            self.http
+                .post(format!("{ACCOUNT}/v1/auth/token"))
+                .timeout(Duration::from_secs(10))
+                .header(CONTENT_TYPE, "application/json")
+                .body(body.to_string()),
+        )
+        .await?;
+        let access = data["access_token"]
+            .as_str()
+            .filter(|v| !v.trim().is_empty())
+            .ok_or(CloudError::InvalidResponse)?;
+        let refresh = data["refresh_token"]
+            .as_str()
+            .filter(|v| !v.is_empty())
+            .unwrap_or(&old.refresh);
+        let ttl = data["expires_in"].as_f64().unwrap_or(7200.);
+        Session::new(
+            access.into(),
+            refresh.into(),
+            now() + ttl,
+            old.version + 1,
+            old.epoch,
+        )
+    }
+    async fn rotate(&self, slot: &mut Arc<Session>) -> Result<()> {
+        match self.rotated(slot).await {
+            Ok(next) => self.commit(slot, next, false),
+            Err(err) => {
+                println!("Failed to refresh token: cloud authentication failed");
+                Err(err)
+            }
+        }
+    }
+    fn request(
+        &self,
+        s: &Session,
+        path: &'static str,
+        content_type: &str,
+        body: Vec<u8>,
+    ) -> reqwest::RequestBuilder {
+        let req = if path == PROFILE {
+            self.http.get(format!("{ACCOUNT}{PROFILE}"))
+        } else {
+            self.http.post(format!("{API}{path}")).body(body)
+        };
+        req.header(AUTHORIZATION, s.authorization.clone())
+            .header(CONTENT_TYPE, content_type)
+            .header("av", "1.1.0")
+            .header("vc", "1008")
+            .header("dt", "5")
+    }
+    pub(super) async fn authorized(
+        &self,
+        path: &'static str,
+        content_type: &str,
+        body: Vec<u8>,
+    ) -> Result<(Value, Arc<Session>)> {
+        let mut slot = self.session.lock().await;
+        if slot.expired() && !slot.refresh.is_empty() {
+            // Like the legacy client, a failed proactive refresh still tries the current bearer.
+            if let Err(CloudError::Persistence) = self.rotate(&mut slot).await {
+                return Err(CloudError::Persistence);
+            }
+        }
+        let used = slot.clone();
+        drop(slot);
+        let req = self.request(&used, path, content_type, body);
+        let retry = req.try_clone().ok_or(CloudError::Transport)?;
+        match Self::receive(req).await {
+            Err(CloudError::Unauthorized) if !used.refresh.is_empty() => {
+                let mut slot = self.session.lock().await;
+                if slot.epoch != used.epoch {
+                    return Err(CloudError::Unauthorized);
+                }
+                if slot.version == used.version && self.rotate(&mut slot).await.is_err() {
+                    return Err(CloudError::Unauthorized);
+                }
+                let fresh = slot.clone();
+                drop(slot);
+                // Build with a replacement header rather than appending a second Bearer.
+                let mut request = retry.build().map_err(|_| CloudError::Transport)?;
+                request
+                    .headers_mut()
+                    .insert(AUTHORIZATION, fresh.authorization.clone());
+                let retry = reqwest::RequestBuilder::from_parts(self.http.clone(), request);
+                Ok((Self::receive(retry).await?, fresh))
+            }
+            other => Ok((other?, used)),
+        }
+    }
+    async fn validate(&self, candidate: &Session) -> Result<Value> {
+        let mut profile =
+            Self::receive(self.request(candidate, PROFILE, "application/json", vec![])).await?;
+        if !["name", "nickname", "sub"]
+            .iter()
+            .any(|key| profile[*key].as_str().is_some_and(|s| !s.is_empty()))
+        {
+            return Err(CloudError::InvalidResponse);
+        }
+        profile["is_logged_in"] = json!(true);
+        Ok(clean(
+            profile,
+            &[&candidate.access, &candidate.refresh],
+            false,
+        ))
+    }
+    async fn accept(&self, access: &str, refresh: &str) -> Result<(Value, SessionVersion)> {
+        let mut slot = self.session.lock().await;
+        let mut next = Session::new(
+            access.trim().into(),
+            refresh.trim().into(),
+            now() + 7200.,
+            slot.version + 1,
+            slot.epoch + 1,
+        )?;
+        let user = match self.validate(&next).await {
+            Err(CloudError::Unauthorized) if !next.refresh.is_empty() => {
+                next = self.rotated(&next).await?;
+                self.validate(&next).await?
+            }
+            other => other?,
+        };
+        self.commit(&mut slot, next, false)?;
+        Ok((user, SessionVersion(slot.version)))
+    }
+    pub async fn login_with_tokens(&self, access: &str, refresh: &str) -> Result<Value> {
+        match self.accept(access, refresh).await {
+            Ok((user, _)) => Ok(json!({"status":"success","user":user})),
+            Err(CloudError::Persistence) => Err(CloudError::Persistence),
+            Err(_) => Ok(json!({"status":"failed","error":"Token 验证失败"})),
+        }
+    }
+    pub async fn get_user_profile(&self) -> Value {
+        if !self.session.lock().await.access.is_empty()
+            && let Ok(mut user) = self.send(PROFILE, "application/json", vec![]).await
+        {
+            user["is_logged_in"] = json!(true);
+            return user;
+        }
+        json!({"is_logged_in":false,"name":"未登录","nickname":"未登录"})
+    }
+    pub async fn logout(&self) -> Result<()> {
+        let mut slot = self.session.lock().await;
+        let next = Session::new(
+            String::new(),
+            String::new(),
+            0.,
+            slot.version + 1,
+            slot.epoch + 1,
+        )?;
+        self.commit(&mut slot, next, true)
+    }
+    pub async fn session_version(&self) -> SessionVersion {
+        SessionVersion(self.session.lock().await.version)
+    }
+}
+impl AccountPort for CloudClient {
+    async fn login(&self, candidate: Login<'_>) -> Result<SessionVersion> {
+        self.accept(candidate.access_token, candidate.refresh_token)
+            .await
+            .map(|(_, v)| v)
+    }
+    async fn refresh(
+        &self,
+        observed: SessionVersion,
+        cause: RefreshCause,
+    ) -> Result<SessionVersion> {
+        let mut slot = self.session.lock().await;
+        if slot.version == observed.0 && (cause == RefreshCause::Unauthorized || slot.expired()) {
+            self.rotate(&mut slot).await?;
+        }
+        Ok(SessionVersion(slot.version))
+    }
+    async fn logout(&self) -> Result<()> {
+        CloudClient::logout(self).await
+    }
+}
+#[test]
+fn boundary() {
+    for unit in [1., 1000.] {
+        let t = 1_700_000_000.;
+        assert!(expires((t + 300.) * unit, t));
+        assert!(!expires((t + 301.) * unit, t));
+    }
+}
