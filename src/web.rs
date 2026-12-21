@@ -14,6 +14,9 @@ use serde_json::{Map, Value, json};
 
 use crate::auth;
 use crate::config::ConfigStore;
+
+#[path = "integration_http.rs"]
+mod integration_http;
 use crate::crypto::{hex_encode, random_bytes};
 use crate::static_assets;
 
@@ -51,6 +54,10 @@ pub fn routes(state: Arc<AppState>) -> Router {
         .route("/icon.png", get(icon_png))
         .route("/icon-256.png", get(icon_png))
         .route("/favicon.ico", get(favicon_ico))
+        .route(
+            "/api/integration/{*rest}",
+            get(integration_get).post(integration_post),
+        )
         .route("/api/web-auth/status", get(web_auth_status))
         .route("/api/web-auth/login", post(web_auth_login))
         .route("/api/web-auth/logout", post(web_auth_logout))
@@ -187,6 +194,49 @@ fn revoke_token(state: &AppState, token: &str) {
         }
         runtime.revoked.insert(nonce);
     }
+}
+
+fn integration_response(
+    state: &AppState,
+    method: &str,
+    uri: &axum::http::Uri,
+    headers: &HeaderMap,
+    env_token: Option<String>,
+) -> Response {
+    let token = headers
+        .get("x-integration-token")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("");
+    let store = lock_config(state);
+    let input = integration_http::RequestInput {
+        method,
+        path: uri.path(),
+        token,
+        env_token: env_token.as_deref(),
+        app_version: APP_VERSION,
+    };
+    let (status, payload) = integration_http::handle(&input, store.data());
+    drop(store);
+    json_response(status, payload, None)
+}
+
+async fn integration_get(
+    State(state): State<Arc<AppState>>,
+    uri: axum::http::Uri,
+    headers: HeaderMap,
+) -> Response {
+    let env_token = std::env::var("GUANGYAPAN_INTEGRATION_TOKEN").ok();
+    integration_response(&state, "GET", &uri, &headers, env_token)
+}
+
+async fn integration_post(
+    State(state): State<Arc<AppState>>,
+    uri: axum::http::Uri,
+    headers: HeaderMap,
+    _body: Bytes,
+) -> Response {
+    let env_token = std::env::var("GUANGYAPAN_INTEGRATION_TOKEN").ok();
+    integration_response(&state, "POST", &uri, &headers, env_token)
 }
 
 async fn index() -> Response {
