@@ -1,4 +1,4 @@
-//! Flash upload only. The physical transfer contract is not an active fallback.
+//! Confirmed flash uploads and injectable physical transport. No implicit SDK.
 use crate::hash::{CancelToken, calculate_all_hashes_with_progress_and_cancel};
 use serde_json::Value;
 use std::{future::Future, io, path::Path, time::Duration};
@@ -10,6 +10,9 @@ mod tests;
 /// Implement on the authenticated client. Return full envelopes; never log token data.
 pub trait UploadCloud: Sync {
     type Error: Send;
+    fn wait_before_poll(&self) -> impl Future<Output = ()> + Send {
+        tokio::time::sleep(Duration::from_secs(1))
+    }
     fn upload_token(
         &self,
         name: &str,
@@ -34,8 +37,40 @@ pub enum Progress {
         percent: u8,
     },
     HashReady,
-    /// Legacy CLI prints this before lookup. Not proof of successful verification.
+    Uploading {
+        uploaded: u64,
+        total: u64,
+        percent: u8,
+    },
+    Verifying,
+    /// Confirmed instant upload only (including a valid 156 response).
     FlashHit,
+}
+
+impl Progress {
+    /// Wire shape consumed by legacy web/CLI progress listeners. Never includes STS.
+    pub fn event(&self, file: &str) -> Value {
+        use serde_json::json;
+        match self {
+            Self::Hashing {
+                hashed,
+                total,
+                percent,
+            } => {
+                json!({"stage":"hashing","file":file,"hashed":hashed,"total":total,"percent":percent})
+            }
+            Self::HashReady => json!({"stage":"hash_ready","file":file,"percent":15}),
+            Self::Uploading {
+                uploaded,
+                total,
+                percent,
+            } => {
+                json!({"stage":"uploading","file":file,"uploaded":uploaded,"total":total,"percent":percent})
+            }
+            Self::Verifying => json!({"stage":"verifying","file":file,"percent":99}),
+            Self::FlashHit => json!({"stage":"completed","file":file,"percent":100,"instant":true}),
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -44,18 +79,24 @@ pub enum UploadError {
     Local(io::Error),
     #[error("上传任务已取消")]
     Cancelled,
-    #[error("hash worker stopped")]
+    #[error("upload worker stopped")]
     Worker,
     #[error("upload request failed at {0}")]
     Request(&'static str),
     #[error("invalid response at {0}")]
     Invalid(&'static str),
-    #[error("direct token hit not supported yet")]
-    DirectHitUnsupported,
-    #[error("physical upload not supported yet")]
+    #[error("physical transport not configured")]
     PhysicalUnsupported,
-    #[error("file not confirmed on first lookup")]
-    Unconfirmed,
+    #[error("Unsupported storage provider: {0}")]
+    Provider(i64),
+    #[error("storage operation failed at {0}")]
+    Storage(&'static str),
+    #[error("uploaded data does not match source")]
+    Integrity,
+    #[error("Upload verification failed with code {0}")]
+    Verification(i64),
+    #[error("Timed out polling upload completion for task {0}")]
+    Timeout(String),
 }
 
 fn check(cancel: &CancelToken) -> Result<(), UploadError> {
@@ -74,6 +115,19 @@ pub async fn upload_flash<C: UploadCloud>(
     parent: &str,
     custom_name: Option<&str>,
     cancel: &CancelToken,
+    progress: impl FnMut(Progress) + Send + 'static,
+) -> Result<Value, UploadError> {
+    upload_file(cloud, path, parent, custom_name, cancel, None, progress).await
+}
+
+/// Physical transfers are opt-in. Await cancellation to allow multipart cleanup.
+pub async fn upload_file<C: UploadCloud>(
+    cloud: &C,
+    path: &Path,
+    parent: &str,
+    custom_name: Option<&str>,
+    cancel: &CancelToken,
+    physical: Option<oss::Physical>,
     mut progress: impl FnMut(Progress) + Send + 'static,
 ) -> Result<Value, UploadError> {
     check(cancel)?;
@@ -108,7 +162,9 @@ pub async fn upload_flash<C: UploadCloud>(
         .map_err(|_| UploadError::Request("token"))?;
     check(cancel)?;
     if token["code"] == 156 {
-        return Err(UploadError::DirectHitUnsupported);
+        let id = file_id(&token).ok_or(UploadError::Invalid("156 fileId"))?;
+        progress(Progress::FlashHit);
+        return Ok(serde_json::json!({"fileId":id,"instant":true}));
     }
     if token["code"] != 0 {
         return Err(UploadError::Invalid("token"));
@@ -118,30 +174,81 @@ pub async fn upload_flash<C: UploadCloud>(
         .filter(|s| !s.is_empty())
         .ok_or(UploadError::Invalid("token"))?
         .to_owned();
-    drop(token);
     let flash = cloud
         .check_flash(&task, &hash.gcid, &hash.cid)
         .await
         .map_err(|_| UploadError::Request("flash"))?;
     check(cancel)?;
-    if flash["code"] != 0 {
-        return Err(UploadError::Invalid("flash"));
-    }
-    match flash["data"]["canFlashUpload"].as_bool() {
-        Some(true) => progress(Progress::FlashHit),
-        Some(false) => return Err(UploadError::PhysicalUnsupported),
+    // OSS-12: a failed flash optimization can still use the valid STS token.
+    // Do not silently treat a malformed success envelope as a physical request.
+    let hit = match flash["code"].as_i64() {
+        Some(0) => flash["data"]["canFlashUpload"]
+            .as_bool()
+            .ok_or(UploadError::Invalid("flash"))?,
+        Some(_) => false,
         None => return Err(UploadError::Invalid("flash")),
-    }
-    check(cancel)?;
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    check(cancel)?;
-    let mut reply = cloud
-        .uploaded_file(&task)
+    };
+    if !hit {
+        let provider = token["data"]["provider"]
+            .as_i64()
+            .ok_or(UploadError::Invalid("provider"))?;
+        if provider != 1 {
+            return Err(UploadError::Provider(provider));
+        }
+        let physical = physical.ok_or(UploadError::PhysicalUnsupported)?;
+        let source = path.to_owned();
+        let flag = cancel.clone();
+        progress = tokio::task::spawn_blocking(move || {
+            physical.send(
+                &token["data"],
+                &source,
+                hash.file_size,
+                &flag,
+                &mut progress,
+            )?;
+            Ok::<_, UploadError>(progress)
+        })
         .await
-        .map_err(|_| UploadError::Request("lookup"))?;
-    check(cancel)?;
-    if reply["code"] != 0 || reply["data"]["fileId"].as_str().is_none_or(str::is_empty) {
-        return Err(UploadError::Unconfirmed);
+        .map_err(|_| UploadError::Worker)??;
+        check(cancel)?;
+        progress(Progress::Verifying);
     }
-    Ok(reply["data"].take())
+    let data = poll(cloud, task, cancel).await?;
+    if hit {
+        progress(Progress::FlashHit);
+    }
+    Ok(data)
+}
+
+async fn poll(
+    cloud: &impl UploadCloud,
+    task: String,
+    cancel: &CancelToken,
+) -> Result<Value, UploadError> {
+    for _ in 0..30 {
+        check(cancel)?;
+        cloud.wait_before_poll().await;
+        check(cancel)?;
+        let mut reply = cloud
+            .uploaded_file(&task)
+            .await
+            .map_err(|_| UploadError::Request("lookup"))?;
+        check(cancel)?;
+        match reply["code"].as_i64() {
+            Some(147) => continue,
+            Some(0) => {}
+            Some(code) => return Err(UploadError::Verification(code)),
+            None => return Err(UploadError::Invalid("lookup")),
+        }
+        if file_id(&reply).is_some() {
+            return Ok(reply["data"].take());
+        }
+    }
+    Err(UploadError::Timeout(task))
+}
+
+fn file_id(reply: &Value) -> Option<&str> {
+    reply["data"]["fileId"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
 }

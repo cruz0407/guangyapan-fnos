@@ -1,6 +1,77 @@
 use super::*;
 use serde_json::json;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+
+#[path = "physical_tests.rs"]
+mod physical;
+
+struct Pending(Mutex<usize>);
+impl UploadCloud for Pending {
+    type Error = ();
+    async fn wait_before_poll(&self) {}
+    async fn upload_token(&self, _: &str, _: &str, _: u64, _: &str) -> Result<Value, ()> {
+        Ok(json!({"code":0,"data":{"taskId":"pending"}}))
+    }
+    async fn check_flash(&self, _: &str, _: &str, _: &str) -> Result<Value, ()> {
+        Ok(json!({"code":0,"data":{"canFlashUpload":true}}))
+    }
+    async fn uploaded_file(&self, _: &str) -> Result<Value, ()> {
+        let mut n = self.0.lock().unwrap();
+        *n += 1;
+        Ok(match *n {
+            1 => json!({"code":147,"data":{"fileId":"not-final"}}),
+            2 => json!({"code":0,"data":{"fileId":""}}),
+            _ => json!({"code":0,"data":{}}),
+        })
+    }
+}
+#[tokio::test]
+async fn pending_never_completes_before_timeout() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let cloud = Pending(Mutex::new(0));
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let record = events.clone();
+    let result = upload_flash(
+        &cloud,
+        file.path(),
+        "",
+        None,
+        &CancelToken::new(),
+        move |e| record.lock().unwrap().push(e),
+    )
+    .await;
+    assert!(matches!(result, Err(UploadError::Timeout(_))));
+    assert_eq!(*cloud.0.lock().unwrap(), 30);
+    assert_eq!(*events.lock().unwrap(), [Progress::HashReady]);
+}
+
+struct Direct(bool);
+impl UploadCloud for Direct {
+    type Error = ();
+    async fn upload_token(&self, _: &str, _: &str, _: u64, _: &str) -> Result<Value, ()> {
+        Ok(json!({"code":156,"data":{"fileId":self.0.then_some("confirmed")}}))
+    }
+    async fn check_flash(&self, _: &str, _: &str, _: &str) -> Result<Value, ()> {
+        panic!("156 must not check flash")
+    }
+    async fn uploaded_file(&self, _: &str) -> Result<Value, ()> {
+        panic!("156 must not poll")
+    }
+}
+#[tokio::test]
+async fn direct_requires_id_before_success() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let cancel = CancelToken::new();
+    let missing = upload_flash(&Direct(false), file.path(), "", None, &cancel, |e| {
+        assert_ne!(e, Progress::FlashHit)
+    })
+    .await;
+    assert!(missing.is_err());
+    let data = upload_flash(&Direct(true), file.path(), "", None, &cancel, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(data, json!({"fileId":"confirmed","instant":true}));
+}
 
 #[derive(Default)]
 struct Fake(Mutex<Vec<&'static str>>);
