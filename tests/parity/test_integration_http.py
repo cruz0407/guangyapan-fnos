@@ -1,0 +1,761 @@
+"""Integration write-operation public HTTP contract checks (behavior group INT-*).
+
+All cloud traffic is served by the local TLS fake cloud (`mock_cloud.FakeCloud`)
+via HTTPS_PROXY + a throwaway CA; no real cloud, NAS or external workspace is
+contacted.  Jobs/landings live in per-test temp directories.
+"""
+
+# ruff: noqa: S104, S110, SIM105, SIM117, BLE001, S105
+
+import json
+import os
+import sys
+import time
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from harness import (  # noqa: E402
+    StartupError,
+    TargetServer,
+    base_config,
+    make_temp_dir,
+    pbkdf2_hash,
+)
+from mock_cloud import FakeCloud  # noqa: E402
+
+TOKEN = "parity-int-http-token-501"
+MAGNET = "magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567"
+TASK_DONE = {
+    "taskId": "ct-1",
+    "status": 2,
+    "fileId": "f1",
+    "fileName": "ABC-123.mp4",
+    "fileSize": 10,
+}
+
+
+class IntegrationHttpParityTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = make_temp_dir(self)
+        self.cloud = FakeCloud()
+        self.addCleanup(self.cloud.stop)
+        self.out_dir = os.path.join(self.tmp, "out").replace("\\", "/")
+        os.makedirs(self.out_dir, exist_ok=True)
+
+    def config(self, **integration):
+        base = {
+            "enabled": True,
+            "token_hash": pbkdf2_hash(TOKEN),
+            "allowed_roots": [self.out_dir],
+            "stability_seconds": 0,
+            "max_attempts": 3,
+            "reconcile_interval_seconds": 60,
+        }
+        base.update(integration)
+        return base_config(self.tmp, integration=base)
+
+    def start(self, **kwargs):
+        kwargs.setdefault("cloud", self.cloud)
+        server = TargetServer(self.tmp, **kwargs)
+        try:
+            server.start()
+        except StartupError:
+            server.cleanup()
+            raise
+        self.addCleanup(server.cleanup)
+        return server
+
+    def _headers(self):
+        return {"X-Integration-Token": TOKEN}
+
+    def _body(self, **overrides):
+        body = {
+            "magnet": MAGNET,
+            "target_dir": self.out_dir,
+            "name": "ABC-123",
+            "auto_download": False,
+        }
+        body.update(overrides)
+        return body
+
+    def _jobs_file(self):
+        return os.path.join(self.tmp, "data", "integration_jobs.json")
+
+    def _write_job(self, job):
+        path = self._jobs_file()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        try:
+            with open(path, encoding="utf-8") as handle:
+                data = json.load(handle)
+        except Exception:
+            data = {"version": 1, "updated_at": time.time(), "jobs": []}
+        jobs = data.setdefault("jobs", [])
+        jobs[:] = [item for item in jobs if item.get("job_id") != job["job_id"]]
+        jobs.append(job)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, ensure_ascii=False)
+
+    def _job(self, job_id, status="downloading", **extra):
+        landing = os.path.join(self.out_dir, job_id).replace("\\", "/")
+        now = time.time() - 3600
+        job = {
+            "job_id": job_id,
+            "idempotency_key": f"idem-{job_id}",
+            "name": "Parity Movie",
+            "btih": "0123456789ABCDEF0123456789ABCDEF01234567",
+            "magnet": MAGNET,
+            "magnet_hash": "0" * 64,
+            "selection": {"file_indexes": [], "file_names": []},
+            "target_dir": self.out_dir,
+            "base_dir": self.out_dir,
+            "landing_dir": landing,
+            "cloud_parent_id": "",
+            "cloud_task_id": "ct-1",
+            "cloud_status": 2,
+            "cloud_done": True,
+            "delivered_files": [
+                {"file_id": "f1", "file_name": "movie.mp4", "size": 10, "res_type": 1}
+            ],
+            "expected_files": [
+                {"file_index": 0, "file_name": "movie.mp4", "size": 10}
+            ],
+            "auto_download": False,
+            "status": status,
+            "files": [
+                {
+                    "file_id": "f1",
+                    "file_name": "movie.mp4",
+                    "safe_name": "movie.mp4",
+                    "size": 10,
+                    "path": None,
+                    "state": "pending",
+                    "transfer_task_id": "",
+                    "requeues": 0,
+                    "verified_size": 0,
+                    "error": "",
+                }
+            ],
+            "attempts": 0,
+            "last_error": "",
+            "can_retry": status == "failed",
+            "quarantine_dir": "",
+            "created_at": now,
+            "updated_at": now,
+        }
+        job.update(extra)
+        return job
+
+    def test_INT_01_create_idempotent_cloud_not_local_done(self):
+        """INT-01: create calls fake cloud once, duplicate dedups, cloud_done is not local_done."""
+        self.cloud.tasks = [dict(TASK_DONE)]
+        server = self.start(config=self.config())
+        self.assertEqual(self.cloud.snapshot(), [],
+                         "INT-01: startup must not call cloud before any job")
+        created = server.request("POST", "/api/integration/jobs",
+                                 body=self._body(), headers=self._headers())
+        self.assertEqual(created.status, 201,
+                         "INT-01: first creation must return 201")
+        payload = created.json or {}
+        self.assertFalse(payload.get("deduplicated"),
+                         "INT-01: first creation deduplicated must be false")
+        job = payload.get("job") or {}
+        job_id = str(job.get("job_id") or "")
+        self.assertNotEqual(job_id, "", "INT-01: created job must have job_id")
+        self.assertEqual(job.get("status"), "cloud_done",
+                         "INT-01: cloud completion must be reported as cloud_done, not local_done")
+        self.assertNotEqual(job.get("status"), "local_done",
+                            "INT-01: cloud completion must never be local_done")
+        self.assertEqual(job.get("progress", {}).get("verified_files"), 0,
+                         "INT-01: cloud_done must not verify files")
+        self.assertFalse(os.path.exists(job.get("landing_dir", "")),
+                         "INT-01: auto_download=false must not create landing directory")
+        self.assertEqual(job.get("files"), [],
+                         "INT-01: auto_download=false must not expose delivered files")
+        self.assertEqual(self.cloud.count("/cloudcollection/v1/resolve_res"), 1,
+                         "INT-01: create must resolve the magnet exactly once")
+        self.assertEqual(self.cloud.count("/cloudcollection/v1/create_task"), 1,
+                         "INT-01: create must submit the cloud task exactly once")
+        self.assertEqual(self.cloud.count("/cloudcollection/v1/list_task"), 1,
+                         "INT-01: reconcile must query the fake cloud list once")
+        blob = created.text
+        self.assertNotIn("magnet:", blob, "INT-01: public job response must not expose magnet")
+        self.assertNotIn(TOKEN, blob, "INT-01: public job response must not expose token")
+        self.assertNotIn(TOKEN, server.output(), "INT-01: logs must not expose token")
+
+        dup = server.request("POST", "/api/integration/jobs",
+                             body=self._body(), headers=self._headers())
+        self.assertEqual(dup.status, 200,
+                         "INT-01: duplicate idempotency key must return 200 deduplicated")
+        dup_payload = dup.json or {}
+        self.assertTrue(dup_payload.get("deduplicated"),
+                        "INT-01: duplicate submission must be deduplicated")
+        self.assertEqual((dup_payload.get("job") or {}).get("job_id"), job_id,
+                         "INT-01: duplicate submission must reuse the same job_id")
+        self.assertEqual(self.cloud.count("/cloudcollection/v1/resolve_res"), 1,
+                         "INT-01: duplicate must not resolve cloud again")
+        self.assertEqual(self.cloud.count("/cloudcollection/v1/create_task"), 1,
+                         "INT-01: duplicate must not submit cloud task again")
+        self.assertEqual(self.cloud.count("/cloudcollection/v1/list_task"), 1,
+                         "INT-01: duplicate must not query cloud list again")
+        listing = server.request("GET", "/api/integration/jobs", headers=self._headers())
+        self.assertEqual(listing.status, 200, "INT-01: job list must return 200")
+        self.assertIsInstance(listing.json, dict, "INT-01: job list must be a JSON object")
+        self.assertEqual(len(listing.json.get("jobs") or []), 1,
+                         "INT-01: duplicate must not create a second job")
+
+    def test_INT_02_target_dir_protection_zero_cloud_calls(self):
+        """INT-02: forbidden target_dir returns 403/400 before any cloud request or dir creation."""
+        server = self.start(config=self.config())
+        outside = os.path.join(self.tmp, "outside").replace("\\", "/")
+        cases = [
+            (outside, 403, "forbidden"),
+            (self.out_dir + "/../escape", 403, "forbidden"),
+            (self.out_dir + "/.guangyapan-incomplete/x", 403, "forbidden"),
+            ("relative/path", 400, "bad_request"),
+        ]
+        for target, expected_status, expected_code in cases:
+            resp = server.request("POST", "/api/integration/jobs",
+                                  body=self._body(target_dir=target),
+                                  headers=self._headers())
+            self.assertEqual(resp.status, expected_status,
+                             f"INT-02: target_dir {target!r} must return {expected_status}")
+            self.assertEqual((resp.json or {}).get("code"), expected_code,
+                             f"INT-02: target_dir {target!r} code must be {expected_code}")
+        self.assertFalse(os.path.exists(outside),
+                         "INT-02: rejected outside target_dir must not be created")
+        self.assertFalse(os.path.exists(os.path.join(self.out_dir, "escape")),
+                         "INT-02: traversal target must not create directory")
+        self.assertEqual(self.cloud.snapshot(), [],
+                         "INT-02: rejected target_dir must make zero cloud requests")
+        listing = server.request("GET", "/api/integration/jobs", headers=self._headers())
+        self.assertEqual(listing.json.get("jobs"), [],
+                         "INT-02: rejected creations must not persist jobs")
+
+    def test_INT_03_cloud_submit_failure_persists_and_retry_resubmits(self):
+        """INT-03: cloud submit failure persists failed/can_retry; retry resubmits and recovers."""
+        self.cloud.create_error = "quota exceeded"
+        server = self.start(config=self.config())
+        resp = server.request("POST", "/api/integration/jobs",
+                              body=self._body(), headers=self._headers())
+        self.assertEqual(resp.status, 502,
+                         "INT-03: cloud submit failure must return 502")
+        self.assertEqual((resp.json or {}).get("code"), "upstream",
+                         "INT-03: cloud submit failure code must be upstream")
+        listing = server.request("GET", "/api/integration/jobs", headers=self._headers())
+        jobs = listing.json.get("jobs") or []
+        self.assertEqual(len(jobs), 1, "INT-03: failed submission must persist one job")
+        job = jobs[0]
+        job_id = job.get("job_id")
+        self.assertEqual(job.get("status"), "failed",
+                         "INT-03: persisted job must be failed")
+        self.assertTrue(job.get("can_retry"),
+                        "INT-03: failed submission must be retryable")
+        self.assertIn("quota exceeded", str(job.get("last_error")),
+                      "INT-03: failed job must retain upstream error")
+        self.assertEqual(self.cloud.count("/cloudcollection/v1/resolve_res"), 1,
+                         "INT-03: failed submit resolves once")
+        self.assertEqual(self.cloud.count("/cloudcollection/v1/create_task"), 1,
+                         "INT-03: failed submit calls create_task once")
+        with open(self._jobs_file(), encoding="utf-8") as handle:
+            persisted = json.load(handle)
+        self.assertEqual(persisted["jobs"][0]["status"], "failed",
+                         "INT-03: failed job must be persisted to disk before retry")
+
+        self.cloud.create_error = None
+        self.cloud.tasks = [dict(TASK_DONE)]
+        retried = server.request("POST", f"/api/integration/jobs/{job_id}/retry",
+                                 body={}, headers=self._headers())
+        self.assertEqual(retried.status, 200, "INT-03: retry must return 200")
+        retried_job = (retried.json or {}).get("job") or {}
+        self.assertEqual(retried_job.get("attempts"), 1,
+                         "INT-03: retry must increment attempts to 1")
+        self.assertNotEqual(retried_job.get("status"), "failed",
+                            "INT-03: retry must clear failed status")
+        self.assertEqual(retried_job.get("status"), "cloud_done",
+                         "INT-03: successful resubmit must reconcile to cloud_done")
+        self.assertEqual(self.cloud.count("/cloudcollection/v1/create_task"), 2,
+                         "INT-03: retry must resubmit cloud create_task")
+        self.assertEqual(self.cloud.count("/cloudcollection/v1/resolve_res"), 1,
+                         "INT-03: retry must not re-resolve when magnet already known")
+        listing2 = server.request("GET", "/api/integration/jobs", headers=self._headers())
+        self.assertEqual(len(listing2.json.get("jobs") or []), 1,
+                         "INT-03: retry must not create a second job")
+
+    def test_INT_04_cancel_quarantines_idempotent_and_local_done_409(self):
+        """INT-04: cancel quarantines partial landing, is idempotent, and rejects local_done."""
+        server = TargetServer(self.tmp, cloud=self.cloud, config=self.config(),
+                              prepare_config=False)
+        landing = os.path.join(self.out_dir, "gy-parity-cancel")
+        os.makedirs(landing, exist_ok=True)
+        with open(os.path.join(landing, "movie.mp4"), "wb") as handle:
+            handle.write(b"0123")
+        with open(os.path.join(landing, "movie.mp4.aria2"), "wb") as handle:
+            handle.write(b"ctrl")
+        self._write_job(self._job("gy-parity-cancel", status="downloading",
+                                  auto_download=False))
+        done_landing = os.path.join(self.out_dir, "gy-parity-done")
+        os.makedirs(done_landing, exist_ok=True)
+        done_file = os.path.join(done_landing, "movie.mp4")
+        with open(done_file, "wb") as handle:
+            handle.write(b"0123456789")
+        done_job = self._job(
+            "gy-parity-done", status="local_done", auto_download=True,
+            files=[{
+                "file_id": "f1", "file_name": "movie.mp4", "safe_name": "movie.mp4",
+                "size": 10, "path": done_file.replace("\\", "/"), "state": "verified",
+                "transfer_task_id": "", "requeues": 0, "verified_size": 10, "error": "",
+            }],
+        )
+        self._write_job(done_job)
+        server.start()
+        self.addCleanup(server.cleanup)
+        self.assertEqual(self.cloud.snapshot(), [],
+                         "INT-04: seeded cancellation checks must not call cloud")
+
+        cancelled = server.request("POST", "/api/integration/jobs/gy-parity-cancel/cancel",
+                                   body={}, headers=self._headers())
+        self.assertEqual(cancelled.status, 200, "INT-04: cancel must return 200")
+        job = (cancelled.json or {}).get("job") or {}
+        self.assertEqual(job.get("status"), "cancelled",
+                         "INT-04: cancel must set status=cancelled")
+        self.assertFalse(job.get("can_retry"), "INT-04: cancelled job can_retry=false")
+        quarantine = str(job.get("quarantine_dir") or "")
+        self.assertIn(".guangyapan-incomplete", quarantine,
+                      "INT-04: cancel must quarantine the landing directory")
+        self.assertTrue(os.path.isdir(quarantine),
+                        "INT-04: quarantine directory must exist on disk")
+        self.assertFalse(os.path.exists(landing),
+                         "INT-04: cancelled landing directory must be moved away")
+        files = job.get("files") or []
+        self.assertTrue(files, "INT-04: cancelled job must retain file manifest entries")
+        self.assertEqual(files[0].get("state"), "quarantined",
+                         "INT-04: cancelled file state must be quarantined")
+        self.assertIsNone(files[0].get("path"),
+                          "INT-04: cancelled half-finished file must not expose a delivered path")
+
+        again = server.request("POST", "/api/integration/jobs/gy-parity-cancel/cancel",
+                               body={}, headers=self._headers())
+        self.assertEqual(again.status, 200, "INT-04: repeated cancel must be idempotent 200")
+        again_job = (again.json or {}).get("job") or {}
+        self.assertEqual(again_job.get("status"), "cancelled",
+                         "INT-04: repeated cancel must stay cancelled")
+        self.assertEqual(again_job.get("quarantine_dir"), quarantine,
+                         "INT-04: repeated cancel must not re-quarantine")
+
+        done_cancel = server.request("POST", "/api/integration/jobs/gy-parity-done/cancel",
+                                     body={}, headers=self._headers())
+        self.assertEqual(done_cancel.status, 409,
+                         "INT-04: cancelling local_done job must return 409")
+        self.assertEqual((done_cancel.json or {}).get("code"), "conflict",
+                         "INT-04: local_done cancel code must be conflict")
+        self.assertTrue(os.path.isfile(done_file),
+                        "INT-04: local_done cancel must not remove delivered file")
+        done_view = server.request("GET", "/api/integration/jobs/gy-parity-done",
+                                   headers=self._headers())
+        self.assertEqual((done_view.json or {}).get("job", {}).get("status"), "local_done",
+                         "INT-04: local_done job must stay local_done")
+        self.assertEqual(self.cloud.snapshot(), [],
+                         "INT-04: cancel flow must not call cloud")
+
+    def test_INT_05_retry_verifies_complete_and_limits(self):
+        """INT-05: retry re-verifies complete file, increments attempts, rejects non-failed/maxed."""
+        landing = os.path.join(self.out_dir, "gy-parity-retry")
+        os.makedirs(landing, exist_ok=True)
+        file_path = os.path.join(landing, "movie.mp4")
+        with open(file_path, "wb") as handle:
+            handle.write(b"0123456789")
+        past = time.time() - 3600
+        os.utime(file_path, (past, past))
+        self._write_job(self._job("gy-parity-retry", status="failed",
+                                  auto_download=True,
+                                  landing_dir=landing.replace("\\", "/"),
+                                  files=[], attempts=0, can_retry=True))
+        self._write_job(self._job("gy-parity-maxed", status="failed",
+                                  files=[], attempts=3, can_retry=True))
+        self._write_job(self._job("gy-parity-pending", status="cloud_pending",
+                                  files=[], attempts=0, can_retry=False))
+        server = self.start(config=self.config(), prepare_config=False)
+        self.assertEqual(self.cloud.snapshot(), [],
+                         "INT-05: local retry checks must not call cloud")
+
+        retried = server.request("POST", "/api/integration/jobs/gy-parity-retry/retry",
+                                 body={}, headers=self._headers())
+        self.assertEqual(retried.status, 200, "INT-05: retry failed job must return 200")
+        job = (retried.json or {}).get("job") or {}
+        self.assertEqual(job.get("attempts"), 1,
+                         "INT-05: retry must increment attempts")
+        self.assertEqual(job.get("status"), "local_done",
+                         "INT-05: retry must verify complete existing file to local_done")
+        files = job.get("files") or []
+        self.assertEqual(files[0].get("state"), "verified",
+                         "INT-05: retried complete file must be verified")
+        self.assertEqual(
+            os.path.normcase(os.path.realpath(files[0].get("path") or "")),
+            os.path.normcase(os.path.realpath(file_path)),
+            "INT-05: retried file path must point to the complete landing file",
+        )
+        self.assertFalse(job.get("can_retry"),
+                         "INT-05: successful retry must clear can_retry")
+
+        maxed = server.request("POST", "/api/integration/jobs/gy-parity-maxed/retry",
+                               body={}, headers=self._headers())
+        self.assertEqual(maxed.status, 409,
+                         "INT-05: retry at max_attempts must return 409")
+        self.assertEqual((maxed.json or {}).get("code"), "conflict",
+                         "INT-05: max_attempts conflict code must be conflict")
+        pending = server.request("POST", "/api/integration/jobs/gy-parity-pending/retry",
+                                 body={}, headers=self._headers())
+        self.assertEqual(pending.status, 409,
+                         "INT-05: retry non-failed job must return 409")
+        self.assertEqual(self.cloud.snapshot(), [],
+                         "INT-05: retry verification must make zero cloud requests")
+
+    def _get_job(self, server, job_id):
+        resp = server.request("GET", f"/api/integration/jobs/{job_id}",
+                              headers=self._headers())
+        self.assertEqual(resp.status, 200, "INT: job query must return 200")
+        return (resp.json or {}).get("job") or {}
+
+    def _wait_job(self, server, job_id, predicate, timeout=20.0, label="INT"):
+        deadline = time.time() + timeout
+        last = {}
+        while time.time() < deadline:
+            last = self._get_job(server, job_id)
+            if predicate(last):
+                return last
+            time.sleep(0.05)
+        self.fail(
+            f"{label}: job state did not satisfy condition within {timeout}s: "
+            + json.dumps(last, ensure_ascii=False)[:800]
+        )
+
+    def _wait_transfer_completed(self, server, timeout=20.0):
+        deadline = time.time() + timeout
+        last = {}
+        while time.time() < deadline:
+            resp = server.request("GET", "/api/transfers")
+            self.assertEqual(resp.status, 200, "INT: /api/transfers must return 200")
+            self.assertIsInstance(resp.json, dict, "INT: /api/transfers must be a JSON object")
+            last = resp.json
+            if any(str(task.get("status")) == "completed" for task in last.values()):
+                return last
+            time.sleep(0.05)
+        self.fail(f"INT: no completed transfer within {timeout}s: {last}")
+
+    def test_INT_06_multi_file_manifest_and_name_selection(self):
+        """INT-06: folder expansion yields full manifest; file_names selection sends fileIndexes."""
+        self.cloud.resolve_data = {
+            "btResInfo": {
+                "fileName": "Pack",
+                "subfilesNum": 2,
+                "subfiles": [
+                    {"fileIndex": 0, "fileName": "A-001.mp4", "fileSize": 5},
+                    {"fileIndex": 1, "fileName": "B-002.mp4", "fileSize": 7},
+                ],
+            }
+        }
+        self.cloud.tasks = [
+            {"taskId": "ct-1", "status": 2, "resType": 2,
+             "fileId": "folder-1", "fileName": "Pack"},
+            {"taskId": "ct-2", "status": 2, "resType": 2,
+             "fileId": "folder-1", "fileName": "Pack"},
+        ]
+        self.cloud.folders = {
+            "folder-1": [
+                {"fileId": "fa", "fileName": "A-001.mp4", "resType": 1, "fileSize": 5},
+                {"fileId": "fb", "fileName": "B-002.mp4", "resType": 1, "fileSize": 7},
+            ]
+        }
+        self.cloud.download_files = {"fa": b"AAAAA", "fb": b"BBBBBBB"}
+        server = self.start(config=self.config())
+
+        created = server.request("POST", "/api/integration/jobs",
+                                 body=self._body(auto_download=True, name="Pack"),
+                                 headers=self._headers())
+        self.assertEqual(created.status, 201, "INT-06: multi-file job creation must return 201")
+        job_id = str(((created.json or {}).get("job") or {}).get("job_id") or "")
+        done = self._wait_job(
+            server, job_id, lambda j: j.get("status") in ("local_done", "failed"),
+            label="INT-06",
+        )
+        self.assertEqual(done.get("status"), "local_done",
+                         "INT-06: multi-file job must reach local_done after synthetic downloads")
+        files = done.get("files") or []
+        self.assertEqual([f.get("file_name") for f in files], ["A-001.mp4", "B-002.mp4"],
+                         "INT-06: folder expansion must preserve manifest names/order")
+        self.assertEqual([f.get("verified_size") for f in files], [5, 7],
+                         "INT-06: verified sizes must match expanded folder children")
+        for item in files:
+            self.assertEqual(item.get("state"), "verified",
+                             "INT-06: every expanded child must be verified")
+            path = str(item.get("path") or "")
+            self.assertTrue(os.path.isfile(path), "INT-06: verified file must exist on disk")
+            expected = b"AAAAA" if item.get("file_name") == "A-001.mp4" else b"BBBBBBB"
+            with open(path, "rb") as handle:
+                self.assertEqual(handle.read(), expected,
+                                 "INT-06: landing bytes must match synthetic download")
+
+        create_calls = [r for r in self.cloud.snapshot()
+                        if r["path"].endswith("/cloudcollection/v1/create_task")]
+        self.assertEqual(len(create_calls), 1, "INT-06: one create_task call for first job")
+        self.assertNotIn("fileIndexes", create_calls[0]["body"],
+                         "INT-06: no selection must not send fileIndexes")
+        paths = self.cloud.paths()
+        idx = {name: [i for i, p in enumerate(paths) if p.endswith(name)]
+               for name in ("/cloudcollection/v1/resolve_res",
+                            "/cloudcollection/v1/create_task",
+                            "/cloudcollection/v1/list_task",
+                            "/userres/v1/file/get_file_list",
+                            "/userres/v1/get_res_download_url")}
+        self.assertLess(idx["/cloudcollection/v1/resolve_res"][0],
+                        idx["/cloudcollection/v1/create_task"][0],
+                        "INT-06: resolve_res must precede create_task")
+        self.assertLess(idx["/cloudcollection/v1/create_task"][0],
+                        idx["/cloudcollection/v1/list_task"][0],
+                        "INT-06: create_task must precede list_task reconcile")
+        self.assertLess(idx["/cloudcollection/v1/list_task"][0],
+                        idx["/userres/v1/file/get_file_list"][0],
+                        "INT-06: list_task completion must precede folder expansion")
+        url_calls = [r for r in self.cloud.snapshot()
+                     if r["path"].endswith("/userres/v1/get_res_download_url")]
+        self.assertEqual({r["body"].get("fileId") for r in url_calls}, {"fa", "fb"},
+                         "INT-06: download URL must be requested once per expanded child")
+
+        created2 = server.request(
+            "POST", "/api/integration/jobs",
+            body=self._body(
+                auto_download=True,
+                name="Pack",
+                magnet="magnet:?xt=urn:btih:FEDCBA9876543210FEDCBA9876543210FEDCBA98",
+                selection={"file_names": ["B-002.mp4"]},
+            ),
+            headers=self._headers(),
+        )
+        self.assertEqual(created2.status, 201,
+                         "INT-06: selection job creation must return 201")
+        job2_id = str(((created2.json or {}).get("job") or {}).get("job_id") or "")
+        done2 = self._wait_job(
+            server, job2_id, lambda j: j.get("status") in ("local_done", "failed"),
+            label="INT-06-selection",
+        )
+        self.assertEqual(done2.get("status"), "local_done",
+                         "INT-06: selected-file job must reach local_done")
+        files2 = done2.get("files") or []
+        self.assertEqual([f.get("file_name") for f in files2], ["B-002.mp4"],
+                         "INT-06: file_names selection must restrict manifest to B-002.mp4")
+        self.assertEqual(files2[0].get("verified_size"), 7,
+                         "INT-06: selected file verified size must match child")
+        create_calls = [r for r in self.cloud.snapshot()
+                        if r["path"].endswith("/cloudcollection/v1/create_task")]
+        self.assertEqual(len(create_calls), 2, "INT-06: second job must call create_task once")
+        self.assertEqual(create_calls[1]["body"].get("fileIndexes"), [1],
+                         "INT-06: selection by file_names must send fileIndexes=[1]")
+
+    def test_INT_07_cloud_disconnected_keeps_job_retryable_by_poll(self):
+        """INT-07: list_task failure keeps cloud_pending; later poll recovers to cloud_done."""
+        self.cloud.tasks = [dict(TASK_DONE)]
+        self.cloud.list_error = "network unreachable"
+        server = self.start(config=self.config())
+        created = server.request("POST", "/api/integration/jobs",
+                                 body=self._body(), headers=self._headers())
+        self.assertEqual(created.status, 201,
+                         "INT-07: create must still return 201 when reconcile list fails")
+        job = (created.json or {}).get("job") or {}
+        job_id = str(job.get("job_id") or "")
+        self.assertEqual(job.get("status"), "cloud_pending",
+                         "INT-07: cloud disconnect must keep job cloud_pending retryable")
+        self.assertEqual(job.get("last_error"), "",
+                         "INT-07: transient list failure must not set terminal last_error")
+        self.assertFalse(os.path.exists(job.get("landing_dir", "")),
+                         "INT-07: disconnected cloud must not create landing directory")
+        self.assertEqual(self.cloud.count("/cloudcollection/v1/resolve_res"), 1,
+                         "INT-07: one resolve before disconnect")
+        self.assertEqual(self.cloud.count("/cloudcollection/v1/create_task"), 1,
+                         "INT-07: one create_task before disconnect")
+        self.assertEqual(self.cloud.count("/cloudcollection/v1/list_task"), 1,
+                         "INT-07: one failed list_task during create reconcile")
+
+        self.cloud.list_error = None
+        recovered = self._get_job(server, job_id)
+        self.assertEqual(recovered.get("status"), "cloud_done",
+                         "INT-07: later poll must recover to cloud_done")
+        self.assertEqual(recovered.get("progress", {}).get("verified_files"), 0,
+                         "INT-07: cloud_done recovery must not verify files")
+        self.assertEqual(recovered.get("files"), [],
+                         "INT-07: auto_download=false must not expose files after recovery")
+        self.assertEqual(self.cloud.count("/cloudcollection/v1/resolve_res"), 1,
+                         "INT-07: recovery poll must not resolve again")
+        self.assertEqual(self.cloud.count("/cloudcollection/v1/create_task"), 1,
+                         "INT-07: recovery poll must not submit again")
+        self.assertEqual(self.cloud.count("/cloudcollection/v1/list_task"), 2,
+                         "INT-07: recovery poll must query list_task once")
+        self._get_job(server, job_id)
+        self.assertEqual(self.cloud.count("/cloudcollection/v1/list_task"), 2,
+                         "INT-07: terminal cloud_done must not keep polling list_task")
+
+    def test_INT_08_half_finished_quarantine_then_retry_succeeds(self):
+        """INT-08: failed download quarantines landing; retry with fixed synthetic file succeeds."""
+        self.cloud.tasks = [dict(TASK_DONE)]
+        self.cloud.download_files = {}
+        server = self.start(config=self.config(max_attempts=3))
+        created = server.request("POST", "/api/integration/jobs",
+                                 body=self._body(auto_download=True),
+                                 headers=self._headers())
+        self.assertEqual(created.status, 201,
+                         "INT-08: job creation with auto_download must return 201")
+        job_id = str(((created.json or {}).get("job") or {}).get("job_id") or "")
+        failed = self._wait_job(server, job_id, lambda j: j.get("status") == "failed",
+                                label="INT-08")
+        self.assertTrue(failed.get("can_retry"),
+                        "INT-08: failed synthetic download must be retryable")
+        quarantine = str(failed.get("quarantine_dir") or "")
+        self.assertIn(".guangyapan-incomplete", quarantine,
+                      "INT-08: failed half-finished job must quarantine landing")
+        self.assertTrue(os.path.isdir(quarantine),
+                        "INT-08: quarantine directory must exist on disk")
+        self.assertFalse(os.path.exists(failed.get("landing_dir", "")),
+                         "INT-08: failed landing directory must be moved away")
+        failed_files = failed.get("files") or []
+        if failed_files:
+            self.assertNotEqual(failed_files[0].get("state"), "verified",
+                                "INT-08: failed half-finished file must not be verified")
+            self.assertIsNone(failed_files[0].get("path"),
+                              "INT-08: failed half-finished file must not expose path")
+        self.assertEqual(self.cloud.count("/userres/v1/get_res_download_url"), 1,
+                         "INT-08: first failing attempt requests URL once")
+        self.assertEqual(self.cloud.count("/cloudcollection/v1/create_task"), 1,
+                         "INT-08: failed local download must not resubmit cloud task")
+
+        self.cloud.download_files = {"f1": b"0123456789"}
+        retried = server.request("POST", f"/api/integration/jobs/{job_id}/retry",
+                                 body={}, headers=self._headers())
+        self.assertEqual(retried.status, 200, "INT-08: retry must return 200")
+        retried_job = (retried.json or {}).get("job") or {}
+        self.assertEqual(retried_job.get("attempts"), 1,
+                         "INT-08: retry must increment attempts")
+        done = self._wait_job(server, job_id, lambda j: j.get("status") == "local_done",
+                              label="INT-08-retry")
+        self.assertEqual(done.get("quarantine_dir"), "",
+                         "INT-08: successful retry must clear quarantine_dir field")
+        files = done.get("files") or []
+        self.assertEqual(len(files), 1, "INT-08: retried manifest must contain one file")
+        self.assertEqual(files[0].get("state"), "verified",
+                         "INT-08: retried complete file must be verified")
+        path = str(files[0].get("path") or "")
+        with open(path, "rb") as handle:
+            self.assertEqual(handle.read(), b"0123456789",
+                             "INT-08: retried file bytes must match synthetic cloud")
+        self.assertEqual(self.cloud.count("/userres/v1/get_res_download_url"), 2,
+                         "INT-08: retry must request download URL a second time")
+        self.assertEqual(self.cloud.count("/cloudcollection/v1/create_task"), 1,
+                         "INT-08: local retry with cloud_done must not resubmit cloud task")
+        self.assertEqual(self.cloud.count("/cloudcollection/v1/resolve_res"), 1,
+                         "INT-08: local retry must not resolve again")
+
+    def test_INT_09_stability_window_blocks_local_done(self):
+        """INT-09: fresh mtime blocks local_done until mtime is older than stability window."""
+        self.cloud.tasks = [dict(TASK_DONE)]
+        self.cloud.download_files = {"f1": b"0123456789"}
+        server = self.start(config=self.config(stability_seconds=3600))
+        created = server.request("POST", "/api/integration/jobs",
+                                 body=self._body(auto_download=True),
+                                 headers=self._headers())
+        self.assertEqual(created.status, 201, "INT-09: job creation must return 201")
+        job_id = str(((created.json or {}).get("job") or {}).get("job_id") or "")
+        self._wait_transfer_completed(server)
+        inside = self._get_job(server, job_id)
+        self.assertEqual(inside.get("status"), "downloading",
+                         "INT-09: file inside stability window must keep status downloading")
+        self.assertNotEqual(inside.get("status"), "local_done",
+                            "INT-09: file inside stability window must not be local_done")
+        self.assertEqual(inside.get("progress", {}).get("verified_files"), 0,
+                         "INT-09: file inside stability window must not be verified")
+        files = inside.get("files") or []
+        self.assertEqual(len(files), 1, "INT-09: manifest must contain one file")
+        self.assertEqual(files[0].get("state"), "downloading",
+                         "INT-09: file inside stability window must stay downloading")
+        self.assertIsNone(files[0].get("path"),
+                          "INT-09: file inside stability window must not expose a path")
+        self.assertEqual(self.cloud.count("/userres/v1/get_res_download_url"), 1,
+                         "INT-09: completed task must not trigger another URL request")
+        transfers = server.request("GET", "/api/transfers")
+        self.assertEqual(len(transfers.json or {}), 1,
+                         "INT-09: stability check must not enqueue extra transfer")
+
+        landing = str(inside.get("landing_dir") or "")
+        file_path = os.path.join(landing, str(files[0].get("file_name") or ""))
+        self.assertTrue(os.path.isfile(file_path),
+                        "INT-09: synthetic download must have produced the landing file")
+        past = time.time() - 7200
+        os.utime(file_path, (past, past))
+        done = self._get_job(server, job_id)
+        self.assertEqual(done.get("status"), "local_done",
+                         "INT-09: file older than stability window must become local_done")
+        self.assertEqual(done.get("progress", {}).get("percent"), 100,
+                         "INT-09: stable file job must reach 100%")
+        done_files = done.get("files") or []
+        self.assertEqual(done_files[0].get("state"), "verified",
+                         "INT-09: stable file must be verified after window")
+        expected_name = str(done_files[0].get("file_name") or "")
+        self.assertTrue(str(done_files[0].get("path") or "").endswith(expected_name),
+                        "INT-09: stable file must expose its landing path")
+        self.assertEqual(self.cloud.count("/userres/v1/get_res_download_url"), 1,
+                         "INT-09: becoming stable must not trigger another download URL")
+        transfers_after = server.request("GET", "/api/transfers")
+        self.assertEqual(len(transfers_after.json or {}), 1,
+                         "INT-09: stability release must not enqueue extra transfer")
+
+    def test_INT_10_local_transfer_failure_and_retry_limit(self):
+        """INT-10: repeated local failures hit max_attempts and further retry returns 409."""
+        self.cloud.tasks = [dict(TASK_DONE)]
+        self.cloud.download_files = {}
+        server = self.start(config=self.config(max_attempts=1))
+        created = server.request("POST", "/api/integration/jobs",
+                                 body=self._body(auto_download=True),
+                                 headers=self._headers())
+        self.assertEqual(created.status, 201, "INT-10: job creation must return 201")
+        job_id = str(((created.json or {}).get("job") or {}).get("job_id") or "")
+        failed = self._wait_job(server, job_id, lambda j: j.get("status") == "failed",
+                                label="INT-10-first-failure")
+        self.assertEqual(failed.get("attempts"), 0,
+                         "INT-10: first failure must keep attempts at 0")
+        self.assertTrue(failed.get("can_retry"),
+                        "INT-10: first failure must be retryable")
+        self.assertIn(".guangyapan-incomplete", str(failed.get("quarantine_dir") or ""),
+                      "INT-10: first local failure must quarantine landing")
+        self.assertEqual(self.cloud.count("/userres/v1/get_res_download_url"), 1,
+                         "INT-10: first failure requests URL once")
+
+        retried = server.request("POST", f"/api/integration/jobs/{job_id}/retry",
+                                 body={}, headers=self._headers())
+        self.assertEqual(retried.status, 200, "INT-10: retry within max_attempts must return 200")
+        self.assertEqual(((retried.json or {}).get("job") or {}).get("attempts"), 1,
+                         "INT-10: retry must set attempts to 1")
+        failed2 = self._wait_job(server, job_id, lambda j: j.get("status") == "failed",
+                                 label="INT-10-second-failure")
+        self.assertEqual(failed2.get("attempts"), 1,
+                         "INT-10: second failure must keep attempts at max_attempts=1")
+        self.assertTrue(failed2.get("can_retry"),
+                        "INT-10: maxed failure still exposes can_retry until retry attempt")
+        self.assertEqual(self.cloud.count("/userres/v1/get_res_download_url"), 2,
+                         "INT-10: retry must attempt download URL again")
+
+        denied = server.request("POST", f"/api/integration/jobs/{job_id}/retry",
+                                body={}, headers=self._headers())
+        self.assertEqual(denied.status, 409,
+                         "INT-10: retry beyond max_attempts must return 409")
+        self.assertEqual((denied.json or {}).get("code"), "conflict",
+                         "INT-10: maxed retry code must be conflict")
+        self.assertEqual(self.cloud.count("/userres/v1/get_res_download_url"), 2,
+                         "INT-10: rejected retry must not request another download URL")
+        final = self._get_job(server, job_id)
+        self.assertEqual(final.get("status"), "failed",
+                         "INT-10: rejected retry must leave job failed")
+        for item in final.get("files") or []:
+            self.assertIsNone(item.get("path"),
+                              "INT-10: failed local transfer must not expose a delivered path")
+
+
+if __name__ == "__main__":
+    unittest.main()

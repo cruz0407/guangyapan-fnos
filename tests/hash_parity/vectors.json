@@ -1,0 +1,684 @@
+{
+  "ruleVersion": "B7-hash-rules-1",
+  "generatedBy": "tests/hash_parity/generate_vectors.py",
+  "legacyBaseline": "a422a06",
+  "verifyLegacy": true,
+  "verifyTargetCmd": false,
+  "vectorCount": 26,
+  "vectors": [
+    {
+      "id": "V01",
+      "kind": "pattern",
+      "size": 0,
+      "seed": "v01",
+      "note": "empty file",
+      "fileSize": 0,
+      "gcidBlockSize": 262144,
+      "cidRanges": [
+        [
+          0,
+          0
+        ]
+      ],
+      "md5": "d41d8cd98f00b204e9800998ecf8427e",
+      "gcid": "DA39A3EE5E6B4B0D3255BFEF95601890AFD80709",
+      "cid": "DA39A3EE5E6B4B0D3255BFEF95601890AFD80709",
+      "legacyVerified": true,
+      "commandVerified": false
+    },
+    {
+      "id": "V02",
+      "kind": "pattern",
+      "size": 1,
+      "seed": "v02",
+      "note": "single byte",
+      "fileSize": 1,
+      "gcidBlockSize": 262144,
+      "cidRanges": [
+        [
+          0,
+          1
+        ]
+      ],
+      "md5": "815417267f76f6f460a4a61f9db75fdb",
+      "gcid": "BEBEB3F194B08F27C8AB6948542393BD86D3BA8F",
+      "cid": "1E5C2F367F02E47A8C160CDA1CD9D91DECBAC441",
+      "legacyVerified": true,
+      "commandVerified": false
+    },
+    {
+      "id": "V03",
+      "kind": "pattern",
+      "size": 100,
+      "seed": "v03",
+      "note": "tiny file",
+      "fileSize": 100,
+      "gcidBlockSize": 262144,
+      "cidRanges": [
+        [
+          0,
+          100
+        ]
+      ],
+      "md5": "65c8e51010fd010db3e090d05ebc0f97",
+      "gcid": "2DA3738058514F7C2BB5A9EE1856C7F5A7FED790",
+      "cid": "4C781BE262C2ACCC398016B5A5E676BEE9F3BC09",
+      "legacyVerified": true,
+      "commandVerified": false
+    },
+    {
+      "id": "V04",
+      "kind": "pattern",
+      "size": 20480,
+      "seed": "v04",
+      "note": "one CID segment (20 KiB)",
+      "fileSize": 20480,
+      "gcidBlockSize": 262144,
+      "cidRanges": [
+        [
+          0,
+          20480
+        ]
+      ],
+      "md5": "1e10db769be7653296597cd997605565",
+      "gcid": "57ABACD5E9F075E7232D9928175223B825C0D775",
+      "cid": "2196BE4256D912A56366F38CD825C74A6AED38FC",
+      "legacyVerified": true,
+      "commandVerified": false
+    },
+    {
+      "id": "V05",
+      "kind": "pattern",
+      "size": 40960,
+      "seed": "v05",
+      "note": "two CID segments (40 KiB)",
+      "fileSize": 40960,
+      "gcidBlockSize": 262144,
+      "cidRanges": [
+        [
+          0,
+          40960
+        ]
+      ],
+      "md5": "a3e4a9c3d6d71db8d12c14216cb9f7c5",
+      "gcid": "124A6225E17514D2E376243CF9269D0D42454A72",
+      "cid": "3DD24B232590501FF1EE63EDFAF09683E237D6DC",
+      "legacyVerified": true,
+      "commandVerified": false
+    },
+    {
+      "id": "V06",
+      "kind": "pattern",
+      "size": 61439,
+      "seed": "v06",
+      "note": "CID single-range just below 61440",
+      "fileSize": 61439,
+      "gcidBlockSize": 262144,
+      "cidRanges": [
+        [
+          0,
+          61439
+        ]
+      ],
+      "md5": "7fba5ea825990d1eeda6a65e1177475e",
+      "gcid": "ACDF0F88D8CC21D1199F81606B10C5E1CF09C426",
+      "cid": "6D50FB0AFDFBFA728D14BD363CCDF73F1DE0D856",
+      "legacyVerified": true,
+      "commandVerified": false
+    },
+    {
+      "id": "V07",
+      "kind": "pattern",
+      "size": 61440,
+      "seed": "v07",
+      "note": "CID three-range at exactly 61440",
+      "fileSize": 61440,
+      "gcidBlockSize": 262144,
+      "cidRanges": [
+        [
+          0,
+          20480
+        ],
+        [
+          20480,
+          40960
+        ],
+        [
+          40960,
+          61440
+        ]
+      ],
+      "md5": "fd89bba1319d9f4c23d6d0b91dc50e1c",
+      "gcid": "11D1B7548DC19CEEA31DC4FA3F7045CA2B1952C4",
+      "cid": "AF5EAF95E4BF331046CE8CB04235957E200EE7B1",
+      "legacyVerified": true,
+      "commandVerified": false
+    },
+    {
+      "id": "V08",
+      "kind": "pattern",
+      "size": 61441,
+      "seed": "v08",
+      "note": "CID three-range, 1-byte gap at 40960",
+      "fileSize": 61441,
+      "gcidBlockSize": 262144,
+      "cidRanges": [
+        [
+          0,
+          20480
+        ],
+        [
+          20480,
+          40960
+        ],
+        [
+          40961,
+          61441
+        ]
+      ],
+      "md5": "79900e1474ae2470d84c8403b8897ed4",
+      "gcid": "AB09F83D036DFFA740C115AEDA079081485374AD",
+      "cid": "304C8F5C8EBB51027BADA504B2DDEA4D43111C03",
+      "legacyVerified": true,
+      "commandVerified": false
+    },
+    {
+      "id": "V09",
+      "kind": "pattern",
+      "size": 100000,
+      "seed": "v09",
+      "note": "CID segments inside first 256 KiB block",
+      "fileSize": 100000,
+      "gcidBlockSize": 262144,
+      "cidRanges": [
+        [
+          0,
+          20480
+        ],
+        [
+          33333,
+          53813
+        ],
+        [
+          79520,
+          100000
+        ]
+      ],
+      "md5": "61d28a21dd30827d5e8c8678b5e7e435",
+      "gcid": "3B0713373A30EB8AB9C16F8F0B890BF06C8B7CCD",
+      "cid": "243F77BB05BABBDA351135E23B7EC3372A56B9C1",
+      "legacyVerified": true,
+      "commandVerified": false
+    },
+    {
+      "id": "V10",
+      "kind": "pattern",
+      "size": 262143,
+      "seed": "v10",
+      "note": "GCID just below 256 KiB block",
+      "fileSize": 262143,
+      "gcidBlockSize": 262144,
+      "cidRanges": [
+        [
+          0,
+          20480
+        ],
+        [
+          87381,
+          107861
+        ],
+        [
+          241663,
+          262143
+        ]
+      ],
+      "md5": "e9955d1a0c2454ff05ec43399c3dead0",
+      "gcid": "F540F439EAB84C0E788162FF46BAB478951FC290",
+      "cid": "856854781EE7E6B1E2EA383AF00BD445EE22739E",
+      "legacyVerified": true,
+      "commandVerified": false
+    },
+    {
+      "id": "V11",
+      "kind": "pattern",
+      "size": 262144,
+      "seed": "v11",
+      "note": "GCID exactly one 256 KiB block",
+      "fileSize": 262144,
+      "gcidBlockSize": 262144,
+      "cidRanges": [
+        [
+          0,
+          20480
+        ],
+        [
+          87381,
+          107861
+        ],
+        [
+          241664,
+          262144
+        ]
+      ],
+      "md5": "29dfcac43a1ccf7d1882046553fba8e3",
+      "gcid": "53BF5905266D46898EA49C7640DF258B600C0A83",
+      "cid": "AF4E5444B15ABB7CF5BC6FD23629FD5B105B5053",
+      "legacyVerified": true,
+      "commandVerified": false
+    },
+    {
+      "id": "V12",
+      "kind": "pattern",
+      "size": 262145,
+      "seed": "v12",
+      "note": "GCID 256 KiB + 1 byte",
+      "fileSize": 262145,
+      "gcidBlockSize": 262144,
+      "cidRanges": [
+        [
+          0,
+          20480
+        ],
+        [
+          87381,
+          107861
+        ],
+        [
+          241665,
+          262145
+        ]
+      ],
+      "md5": "549056b6f6aa6950b02341dc5faa9a7b",
+      "gcid": "5AD28A8EA30002054D19AE751A5AF841C06F7077",
+      "cid": "01274ADFD0C8CC3F33F01C25D1F11BE43791530C",
+      "legacyVerified": true,
+      "commandVerified": false
+    },
+    {
+      "id": "V13",
+      "kind": "pattern",
+      "size": 300000,
+      "seed": "v13",
+      "note": "CID head/mid in block 0, tail in block 1",
+      "fileSize": 300000,
+      "gcidBlockSize": 262144,
+      "cidRanges": [
+        [
+          0,
+          20480
+        ],
+        [
+          100000,
+          120480
+        ],
+        [
+          279520,
+          300000
+        ]
+      ],
+      "md5": "6f7c3840411b30684d7312ad41ca61da",
+      "gcid": "938579C71A15F29A6F29BF2DD389AF3F85A88419",
+      "cid": "F1A4DC53E5D239E7E337C3A7F0F1CC83E02C51E4",
+      "legacyVerified": true,
+      "commandVerified": false
+    },
+    {
+      "id": "V14",
+      "kind": "pattern",
+      "size": 524288,
+      "seed": "v14",
+      "note": "GCID exactly two 256 KiB blocks",
+      "fileSize": 524288,
+      "gcidBlockSize": 262144,
+      "cidRanges": [
+        [
+          0,
+          20480
+        ],
+        [
+          174762,
+          195242
+        ],
+        [
+          503808,
+          524288
+        ]
+      ],
+      "md5": "3194d4e7c494fb7bf7e9f96d405a7125",
+      "gcid": "6B38F32D9C6BE06D9076823AE01833E5544C5310",
+      "cid": "3CB4A78B458D3369A97C0840D02500A1735E4D10",
+      "legacyVerified": true,
+      "commandVerified": false
+    },
+    {
+      "id": "V15",
+      "kind": "pattern",
+      "size": 524289,
+      "seed": "v15",
+      "note": "GCID two blocks + 1 byte",
+      "fileSize": 524289,
+      "gcidBlockSize": 262144,
+      "cidRanges": [
+        [
+          0,
+          20480
+        ],
+        [
+          174763,
+          195243
+        ],
+        [
+          503809,
+          524289
+        ]
+      ],
+      "md5": "6b7e9c3354c396a3a7d9a1e6874c379e",
+      "gcid": "6FC6CBEBE5E65C61B48AE890822AF7C882F8545A",
+      "cid": "6B2FA9ED518F8FF5369BBFDBA87D7C201EF35F95",
+      "legacyVerified": true,
+      "commandVerified": false
+    },
+    {
+      "id": "V16",
+      "kind": "pattern",
+      "size": 750000,
+      "seed": "v16",
+      "note": "CID mid range crosses block boundary 262144",
+      "fileSize": 750000,
+      "gcidBlockSize": 262144,
+      "cidRanges": [
+        [
+          0,
+          20480
+        ],
+        [
+          250000,
+          270480
+        ],
+        [
+          729520,
+          750000
+        ]
+      ],
+      "md5": "7481b425fddc4ff667aaa75ab0c0aa6b",
+      "gcid": "04BF7DDEE20CADAB3E23783E1FE9F40721E586F7",
+      "cid": "8E7EF717FFF7EEF651C830AEC8EF7F73715E508F",
+      "legacyVerified": true,
+      "commandVerified": false
+    },
+    {
+      "id": "V17",
+      "kind": "pattern",
+      "size": 1000000,
+      "seed": "v17",
+      "note": "multi-block with non-aligned tail",
+      "fileSize": 1000000,
+      "gcidBlockSize": 262144,
+      "cidRanges": [
+        [
+          0,
+          20480
+        ],
+        [
+          333333,
+          353813
+        ],
+        [
+          979520,
+          1000000
+        ]
+      ],
+      "md5": "65c76d733b2c25ff9159904dacaa71f6",
+      "gcid": "9D487C7EC7BB8DA081068BF701542E61A8068DA2",
+      "cid": "A542C962B79E032A2FCC1F301E23DD6DA78B7896",
+      "legacyVerified": true,
+      "commandVerified": false
+    },
+    {
+      "id": "V18",
+      "kind": "pattern",
+      "size": 1048583,
+      "seed": "v18",
+      "note": "1 MiB + 7 bytes",
+      "fileSize": 1048583,
+      "gcidBlockSize": 262144,
+      "cidRanges": [
+        [
+          0,
+          20480
+        ],
+        [
+          349527,
+          370007
+        ],
+        [
+          1028103,
+          1048583
+        ]
+      ],
+      "md5": "9fd4a7adee93f9e9cd46f024747be06e",
+      "gcid": "99778ABA957213513F732D84F0F7B141578A26D7",
+      "cid": "9C75FFC75132DC3B647144FA4A3846C30A013AF3",
+      "legacyVerified": true,
+      "commandVerified": false
+    },
+    {
+      "id": "V19",
+      "kind": "pattern",
+      "size": 5243003,
+      "seed": "v19",
+      "note": "5 MiB + 123 (21 blocks)",
+      "fileSize": 5243003,
+      "gcidBlockSize": 262144,
+      "cidRanges": [
+        [
+          0,
+          20480
+        ],
+        [
+          1747667,
+          1768147
+        ],
+        [
+          5222523,
+          5243003
+        ]
+      ],
+      "md5": "7360f887c4a3ea94e955e1e04cd8b3d8",
+      "gcid": "2D5D0CE0CA1FEC6C263F2361E3C7D0AE1FD8F0C3",
+      "cid": "DD61EDF27DD30D3CAA725E451FF2D1259935793C",
+      "legacyVerified": true,
+      "commandVerified": false
+    },
+    {
+      "id": "V20",
+      "kind": "pattern",
+      "size": 16777217,
+      "seed": "v20",
+      "note": "streaming >16 MiB progress window",
+      "fileSize": 16777217,
+      "gcidBlockSize": 262144,
+      "cidRanges": [
+        [
+          0,
+          20480
+        ],
+        [
+          5592405,
+          5612885
+        ],
+        [
+          16756737,
+          16777217
+        ]
+      ],
+      "md5": "e73986fa18a563f87fcfef37793cc090",
+      "gcid": "6DF99731FEE6FA58BA82F229528817BA7E183C64",
+      "cid": "F158D425526AC87151698D6DDB4878A4674DC1E4",
+      "legacyVerified": true,
+      "commandVerified": false
+    },
+    {
+      "id": "Z01",
+      "kind": "zeros",
+      "size": 134217728,
+      "note": "GCID tier limit 128 MiB -> 256 KiB blocks",
+      "fileSize": 134217728,
+      "gcidBlockSize": 262144,
+      "cidRanges": [
+        [
+          0,
+          20480
+        ],
+        [
+          44739242,
+          44759722
+        ],
+        [
+          134197248,
+          134217728
+        ]
+      ],
+      "md5": "fde9e0818281836e4fc0edfede2b8762",
+      "gcid": "239FE6CB403FF3498686FC3172EF958499B161F2",
+      "cid": "D2258CFECEFDE0E3AD67DD5B9883A2BBC60890E8",
+      "legacyVerified": true,
+      "commandVerified": false
+    },
+    {
+      "id": "Z02",
+      "kind": "zeros",
+      "size": 134217729,
+      "note": "GCID crosses into 512 KiB blocks",
+      "fileSize": 134217729,
+      "gcidBlockSize": 524288,
+      "cidRanges": [
+        [
+          0,
+          20480
+        ],
+        [
+          44739243,
+          44759723
+        ],
+        [
+          134197249,
+          134217729
+        ]
+      ],
+      "md5": "5f690ef42abb96cadfdaef8d15d72148",
+      "gcid": "07A062B60C0BCCDEBA1F220FD6D1B28326AFF01B",
+      "cid": "D2258CFECEFDE0E3AD67DD5B9883A2BBC60890E8",
+      "legacyVerified": true,
+      "commandVerified": false
+    },
+    {
+      "id": "Z03",
+      "kind": "zeros",
+      "size": 268435456,
+      "note": "GCID tier limit 256 MiB -> 512 KiB blocks",
+      "fileSize": 268435456,
+      "gcidBlockSize": 524288,
+      "cidRanges": [
+        [
+          0,
+          20480
+        ],
+        [
+          89478485,
+          89498965
+        ],
+        [
+          268414976,
+          268435456
+        ]
+      ],
+      "md5": "1f5039e50bd66b290c56684d8550c6c2",
+      "gcid": "C72B8E76397AEBF6DB043FE5E72F2E77E4890A08",
+      "cid": "D2258CFECEFDE0E3AD67DD5B9883A2BBC60890E8",
+      "legacyVerified": true,
+      "commandVerified": false
+    },
+    {
+      "id": "Z04",
+      "kind": "zeros",
+      "size": 268435457,
+      "note": "GCID crosses into 1 MiB blocks",
+      "fileSize": 268435457,
+      "gcidBlockSize": 1048576,
+      "cidRanges": [
+        [
+          0,
+          20480
+        ],
+        [
+          89478485,
+          89498965
+        ],
+        [
+          268414977,
+          268435457
+        ]
+      ],
+      "md5": "db1f21c16a6188c59dd465b377432c1a",
+      "gcid": "BF90FC6E1B6AB6B85D73B0A7E0ADB4593CDBFDDE",
+      "cid": "D2258CFECEFDE0E3AD67DD5B9883A2BBC60890E8",
+      "legacyVerified": true,
+      "commandVerified": false
+    },
+    {
+      "id": "Z05",
+      "kind": "zeros",
+      "size": 536870912,
+      "note": "GCID tier limit 512 MiB -> 1 MiB blocks",
+      "fileSize": 536870912,
+      "gcidBlockSize": 1048576,
+      "cidRanges": [
+        [
+          0,
+          20480
+        ],
+        [
+          178956970,
+          178977450
+        ],
+        [
+          536850432,
+          536870912
+        ]
+      ],
+      "md5": "aa559b4e3523a6c931f08f4df52d58f2",
+      "gcid": "78D861590C06C6A32849A7B4212EC0FF00F0A8C0",
+      "cid": "D2258CFECEFDE0E3AD67DD5B9883A2BBC60890E8",
+      "legacyVerified": true,
+      "commandVerified": false
+    },
+    {
+      "id": "Z06",
+      "kind": "zeros",
+      "size": 536870913,
+      "note": "GCID crosses into 2 MiB blocks",
+      "fileSize": 536870913,
+      "gcidBlockSize": 2097152,
+      "cidRanges": [
+        [
+          0,
+          20480
+        ],
+        [
+          178956971,
+          178977451
+        ],
+        [
+          536850433,
+          536870913
+        ]
+      ],
+      "md5": "ea3b62c6b93cb3625a1fd76777985f5a",
+      "gcid": "52F22B76949074BB049C1EA0A105EA13BA85BF43",
+      "cid": "D2258CFECEFDE0E3AD67DD5B9883A2BBC60890E8",
+      "legacyVerified": true,
+      "commandVerified": false
+    }
+  ]
+}

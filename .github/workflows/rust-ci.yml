@@ -20,7 +20,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.97.1
         with:
           components: rustfmt
       - run: cargo fmt --all -- --check
@@ -31,7 +31,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.97.1
         with:
           components: clippy
       - run: cargo clippy --locked --all-targets -- -D warnings
@@ -42,7 +42,7 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.97.1
       - run: cargo test --locked
 
   release-build:
@@ -51,5 +51,112 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.97.1
       - run: cargo build --locked --release
+
+  linux-build:
+    name: linux build (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - x86_64-unknown-linux-gnu
+          - aarch64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install arm64 cross toolchain
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-aarch64-linux-gnu cmake
+      - uses: dtolnay/rust-toolchain@1.97.1
+        with:
+          targets: ${{ matrix.target }}
+      - name: Build release binary
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+          AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-ar
+        run: |
+          cargo build --locked --release --target "${{ matrix.target }}"
+          ls -l "target/${{ matrix.target }}/release/guangyapan-rs"
+
+  posix-parity:
+    name: POSIX/auth/transfer parity (Rust)
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.1
+      - name: Build Rust server
+        run: cargo build --locked --release --bin guangyapan-rs
+      - name: Run POSIX/auth/transfer parity tests
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+          PYTHONIOENCODING: utf-8
+        run: |
+          export PARITY_TARGET_EXE="$PWD/target/release/guangyapan-rs"
+          export PARITY_TARGET_ARGS=""
+          export PARITY_OTHER_EXE="$PWD/target/release/guangyapan-rs"
+          export PARITY_OTHER_ARGS=""
+          python3 -m unittest -v \
+            tests.parity.test_startup_config \
+            tests.parity.test_auth_advanced \
+            tests.parity.test_recovery \
+            tests.parity.test_transfers
+
+  integration-parity:
+    name: integration HTTP parity (Rust)
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.1
+      - name: Install Python cryptography
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq python3-cryptography
+      - name: Build Rust server
+        run: cargo build --locked --release --bin guangyapan-rs
+      - name: Run integration HTTP parity tests
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+          PYTHONIOENCODING: utf-8
+        run: |
+          export PARITY_TARGET_EXE="$PWD/target/release/guangyapan-rs"
+          export PARITY_TARGET_ARGS=""
+          python3 -m unittest -v tests.parity.test_integration_http
+
+  download-parity:
+    name: download parity (actual Rust gosh-dl)
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.1
+      - name: Run C7 isolated judge
+        run: |
+          PYTHONDONTWRITEBYTECODE=1 python3 \
+            tests/download_parity/run_c7_isolated.py \
+            --repo . --commit HEAD \
+            --out /tmp/c7_verification.out \
+            --json-out /tmp/c7_summary.json
+          tail -n 40 /tmp/c7_verification.out
+
+  hash-parity:
+    name: hash parity (actual Rust hash kernel)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.1
+      - name: Run C8 isolated judge
+        run: |
+          PYTHONDONTWRITEBYTECODE=1 python3 \
+            tests/hash_parity/run_c8_isolated.py \
+            --repo . --commit HEAD \
+            --out /tmp/hash_verification.out \
+            --json-out /tmp/hash_summary.json
+          tail -n 40 /tmp/hash_verification.out
