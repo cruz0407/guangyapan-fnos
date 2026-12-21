@@ -1,0 +1,254 @@
+//! Single-file FIFO executor; construct one scheduler per queue inside a Tokio runtime.
+use super::*;
+use guangyapan_hash::download;
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::{Arc, MutexGuard},
+    time::Instant,
+};
+use tokio_util::sync::CancellationToken;
+#[cfg(test)]
+mod tests;
+
+type Resolution = Pin<Box<dyn Future<Output = Option<String>> + Send>>;
+#[derive(Clone)]
+pub struct Scheduler {
+    queue: Arc<TransferQueue>,
+    slots: usize,
+    resolve: Arc<dyn Fn(String) -> Resolution + Send + Sync>,
+}
+impl Scheduler {
+    /// Resolver receives fileId and returns signedURL, never exposed in snapshots.
+    pub fn new<F, Fut>(queue: Arc<TransferQueue>, slots: usize, resolve: F) -> Self
+    where
+        F: Fn(String) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Option<String>> + Send + 'static,
+    {
+        Self {
+            queue,
+            slots: slots.max(1),
+            resolve: Arc::new(move |id| Box::pin(resolve(id))),
+        }
+    }
+    fn lock(&self) -> MutexGuard<'_, QueueState> {
+        self.queue.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    pub fn enqueue(&self, file_id: &str, name: &str, dir: &str, size: i64) -> String {
+        let id = self.queue.enqueue(file_id, name, dir, size);
+        self.schedule();
+        id
+    }
+    pub fn cancel(&self, id: &str) -> bool {
+        self.cancel_matching(Some(id)) != 0
+    }
+    pub fn cancel_all(&self) -> usize {
+        self.cancel_matching(None)
+    }
+    fn cancel_matching(&self, id: Option<&str>) -> usize {
+        let mut state = self.lock();
+        let QueueState { tasks, active, .. } = &mut *state;
+        let mut count = 0;
+        for (key, t) in tasks.iter_mut() {
+            if id.is_some_and(|id| key != id)
+                || !matches!(
+                    t["status"].as_str(),
+                    Some("pending" | "getting_url" | "downloading")
+                )
+            {
+                continue;
+            }
+            t["status"] = json!("cancelled");
+            t["speed"] = json!("已取消");
+            t["speedBytes"] = json!(0.0);
+            t["eta"] = json!("--");
+            count += 1;
+            if let Some(token) = active.get(key) {
+                token.cancel()
+            }
+        }
+        count
+    }
+    pub fn retry(&self, id: &str) -> bool {
+        {
+            let mut s = self.lock();
+            if !matches!(
+                s.tasks.get(id).and_then(|t| t["status"].as_str()),
+                Some("failed" | "cancelled")
+            ) {
+                return false;
+            }
+            s.seq += 1;
+            let seq = s.seq;
+            let t = &mut s.tasks[id];
+            t["seq"] = json!(seq);
+            t["status"] = json!("pending");
+            t["speed"] = json!("排队等待中");
+            t["speedBytes"] = json!(0.0);
+            t["eta"] = json!("--");
+            t["error"] = Value::Null;
+            t["finishTime"] = Value::Null;
+            t["percent"] = json!(0);
+            t["downloaded"] = json!("--");
+        }
+        self.schedule();
+        true
+    }
+    /// Also drains pending tasks inserted by TransferQueue::enqueue before startup.
+    pub fn schedule(&self) {
+        loop {
+            let (task, token) = {
+                let mut s = self.lock();
+                if s.active.len() >= self.slots {
+                    return;
+                }
+                let Some(id) = s
+                    .tasks
+                    .iter()
+                    .filter(|(_, t)| t["status"] == "pending")
+                    .min_by_key(|(_, t)| t["seq"].as_u64())
+                    .map(|(id, _)| id.clone())
+                else {
+                    return;
+                };
+                // Keep the old slot reserved until a cancelled attempt has dropped its staging file.
+                if s.active
+                    .keys()
+                    .any(|k| s.tasks[k]["path"] == s.tasks[&id]["path"])
+                {
+                    return;
+                }
+                let token = CancellationToken::new();
+                s.active.insert(id.clone(), token.clone());
+                let t = &mut s.tasks[&id];
+                t["status"] = json!("getting_url");
+                t["speed"] = json!("获取直链中...");
+                (t.clone(), token)
+            };
+            let worker = self.clone();
+            tokio::spawn(async move {
+                worker.execute(task, token).await;
+            });
+        }
+    }
+    async fn execute(&self, task: Value, token: CancellationToken) {
+        let id = task["taskId"].as_str().unwrap();
+        let path = Path::new(task["path"].as_str().unwrap());
+        let result = self.stage(&task, id, path, &token).await;
+        {
+            let mut state = self.lock();
+            state.active.remove(id);
+            let t = &mut state.tasks[id];
+            // Cancellation and the final rename share one linearization point. A retry
+            // queued while this attempt unwinds must not inherit its terminal state.
+            if !token.is_cancelled() {
+                let published = result.and_then(|(dir, n)| {
+                    fs::rename(dir.path().join("payload"), path)
+                        .map_err(|_| "发布文件失败".to_owned())?;
+                    Ok(n)
+                });
+                t["speedBytes"] = json!(0.0);
+                match published {
+                    Ok(n) => {
+                        t["status"] = json!("completed");
+                        t["percent"] = json!(100);
+                        t["speed"] = json!("完成");
+                        t["eta"] = json!("0s");
+                        t["downloaded"] = json!(format_size(n as i64));
+                        t["total"] = t["downloaded"].clone();
+                        t["finishTime"] = json!(
+                            SystemTime::now()
+                                .duration_since(UNIX_EPOCH)
+                                .unwrap_or_default()
+                                .as_secs_f64()
+                        );
+                        t["error"] = Value::Null;
+                    }
+                    Err(error) => {
+                        t["status"] = json!("failed");
+                        t["error"] = json!(error);
+                    }
+                }
+            } else {
+                drop(result)
+            }
+        }
+        self.schedule();
+    }
+    async fn stage(
+        &self,
+        task: &Value,
+        id: &str,
+        path: &Path,
+        token: &CancellationToken,
+    ) -> Result<(tempfile::TempDir, u64), String> {
+        let resolve = async { (self.resolve)(task["fileId"].as_str().unwrap().to_owned()).await };
+        let url = tokio::select! {
+            biased;
+            _ = token.cancelled() => return Err("已取消".into()),
+            r = tokio::time::timeout(Duration::from_secs(60), resolve) =>
+                r.ok().flatten().filter(|s| !s.is_empty())
+                    .ok_or("未能获取到下载直链 (请检查网盘账号或文件是否存在)")?,
+        };
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        fs::create_dir_all(parent).map_err(|_| "创建下载目录失败")?;
+        let dir = tempfile::tempdir_in(parent).map_err(|_| "创建暂存目录失败")?;
+        {
+            let mut state = self.lock();
+            if token.is_cancelled() {
+                return Err("已取消".into());
+            }
+            let t = &mut state.tasks[id];
+            t["status"] = json!("downloading");
+            t["speed"] = json!("连接中...");
+        }
+        let start = Instant::now();
+        let expected = task["fileSize"].as_u64().filter(|s| *s > 0);
+        let result = download::run(
+            &url,
+            &dir.path().join("payload"),
+            download::Options {
+                expected,
+                ..Default::default()
+            },
+            token.clone(),
+            Duration::from_secs(86400),
+            |p| {
+                let mut state = self.lock();
+                if token.is_cancelled() {
+                    return;
+                }
+                let t = &mut state.tasks[id];
+                if let Some(percent) = p.percent {
+                    t["percent"] = json!(percent.min(99));
+                }
+                let speed = p.downloaded as f64 / start.elapsed().as_secs_f64().max(0.001);
+                t["speedBytes"] = json!(speed);
+                t["speed"] = json!(format!("{}/s", format_size(speed as i64)));
+                t["downloaded"] = json!(format_size(p.downloaded as i64));
+            },
+        )
+        .await;
+        match result {
+            Ok(n) => Ok((dir, n)),
+            Err(error) => {
+                // Dropping a Tokio fs future does not stop its blocking mkdir/write.
+                // Keep the private parent alive while outstanding operations drain;
+                // otherwise a late mkdir can recreate an already removed tree.
+                if token.is_cancelled() || matches!(error, download::DownloadError::Timeout) {
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                }
+                for _ in 0..20 {
+                    if fs::remove_dir_all(dir.path()).is_ok() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+                Err(error.to_string())
+            }
+        }
+    }
+}

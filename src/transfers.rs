@@ -10,6 +10,9 @@ pub const UPLOAD_TMP_PREFIX: &str = ".upload_tmp_";
 pub const STALE_TMP_SECS: u64 = 60;
 const TERMINAL_STATUSES: [&str; 3] = ["completed", "failed", "cancelled"];
 
+#[path = "transfer_exec/mod.rs"]
+pub mod exec;
+
 pub struct TransferQueue {
     state: Mutex<QueueState>,
 }
@@ -17,6 +20,13 @@ pub struct TransferQueue {
 struct QueueState {
     seq: u64,
     tasks: Map<String, Value>,
+    active: std::collections::HashMap<String, tokio_util::sync::CancellationToken>,
+}
+
+impl Default for TransferQueue {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl TransferQueue {
@@ -25,6 +35,7 @@ impl TransferQueue {
             state: Mutex::new(QueueState {
                 seq: 0,
                 tasks: Map::new(),
+                active: Default::default(),
             }),
         }
     }
