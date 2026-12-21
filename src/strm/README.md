@@ -1,0 +1,221 @@
+# D2 STRM 本地辅助逻辑（`src/strm`）
+
+基线：`origin/main=d031a8f`；只读封存 `a422a06`
+（`guangyapan/web_server.py`、根 `cli.py` 八命令、`docs/部署说明.md`、`README.md`）。
+本模块只包含纯本地、纯函数逻辑，**尚未接线**：未修改 `src/lib.rs`、`src/main.rs`、
+`src/web.rs`、`Cargo.toml`/`Cargo.lock`、旧版 Python 业务、CI 或其他工作区；
+不包含网络/云端请求、文件读写、权限修复、线程/取消；不臆造云字段。
+
+## 1. 公开接口与调用清单
+
+### 文件名与目录名清洗
+
+| 旧版位置（`a422a06:guangyapan/web_server.py`） | 新纯函数 |
+| --- | --- |
+| `sanitize_fs_name()` L72（STRM 子目录、`.strm`、字幕/元数据、下载落地） | `sanitize_fs_name(name) -> String` |
+| `_sanitize_cloud_folder_name()` L1667（云添加包装目录） | `sanitize_cloud_folder_name(name) -> String` |
+| `is_ignored_entry()` L41（仅本地上传目录扫描，STRM 扫描未调用） | `is_ignored_entry(name) -> bool` |
+
+规则：
+
+- `sanitize_fs_name`：`/ \ : NUL` → `_`，Python `strip()` 后空串回退 `unnamed`；
+  不替换 `* ? " < > |`、控制字符、Windows 保留名，也不特殊处理 `.`/`..`（见 §3）。
+- `sanitize_cloud_folder_name`：连续的 `\ / : * ? " < > | CR LF TAB` 合并为一个 `_`，
+  两端仅去 ASCII 空格和 `.`，按 Unicode 码点截断 120，空回退 `云添加任务`；
+  `None` 以 `""` 表示。
+- `is_ignored_entry`：空串忽略；Python strip 后匹配 `IGNORED_PATTERNS`
+  （`@eaDir`、`.DS_Store`、`Thumbs.db`、`desktop.ini`、`.git`、`.svn`、`.hg`、
+  `__MACOSX`、`.upload_tmp_`、`.stversions`、`.debris`），或以 `._` / `.upload_tmp_` 开头。
+  纯空白 `" "` 旧版返回 `false`，已按原样保留。
+
+### 后缀、忽略与扫描分类
+
+| 旧版位置 | 新纯函数/常量 |
+| --- | --- |
+| `STRM_VIDEO_EXTS` / `STRM_SUB_EXTS` / `STRM_META_EXTS` L29-34 | 同名 `pub const` 切片 |
+| `IGNORED_PATTERNS` L36 | `IGNORED_PATTERNS` |
+| `scan_folder` 的 `fname.rsplit(".",1)[-1].lower()` | `lower_extension(name)` |
+| `write_strm_file` 的 `os.path.splitext(safe_name)` | `split_extension(name)`（POSIX 语义） |
+| `scan_folder` 的 `if/elif` 分发及 30 MiB / 20 MiB 上限 | `classify_strm_entry(raw_name, file_size, download_subtitles, download_metadata) -> StrmEntryKind` |
+| `fname == "保险箱"` / `res_type == 2` | `is_skipped_cloud_folder(name)` / `is_folder_res_type(res_type)` |
+| `f.lower().endswith(".strm")`（清理与孤儿） | `is_strm_file_name(name)` |
+| Python `.strip()` 语义 | `python_strip(value)` |
+
+优先级保持旧版：视频后缀（无大小上限）→ 字幕（`download_subtitles` 且
+`file_size <= 30*1024*1024`）→ 元数据（`download_metadata` 且
+`file_size <= 20*1024*1024`）→ 忽略。`classify_strm_entry` 内部先对
+`raw_file_name` 做 `python_strip`，对应旧版 `fname = (fileName or "").strip()`。
+
+### 输出目录与目录相对路径映射
+
+| 旧版位置 | 新纯函数 |
+| --- | --- |
+| `"" / "STRM影视库"` 默认目录 L376 | `default_output_dir(download_dir)`、`DEFAULT_STRM_DIR_NAME` |
+| `save_strm_config` L1185 目录规范化 | `normalize_output_dir(raw)` |
+| `start_strm_sync_task` L1353 目录规范化 | `normalize_task_output_dir(raw)` |
+| 配置初始化 L381 | `resolve_config_output_dir(saved, download_dir)`、`slashify(path)` |
+| `target_cloud_path or "全部文件"` L1485 | `initial_rel_display(cloud_folder_path)`、`DEFAULT_CLOUD_FOLDER_PATH` |
+| `next_rel = f"{rel_display}/{fname}" if rel_display else fname` | `next_rel_display(rel_display, folder_name)` |
+| `os.path.join(current_local_dir, sanitize_fs_name(fname)).replace("\\","/")` | `next_local_dir(current, folder_name)` |
+| `keep_root_folder` 起始目录 L1509-1512 | `resolve_start_local_dir(base_out_dir, keep_root_folder, cloud_folder_path)` |
+| `os.path.join(base, name).replace("\\","/")` | `join_local_path(base, name)` |
+
+安全防护接口（旧版缺失，供新宿主选用）：
+
+- `lexical_normpath(path)`：POSIX `normpath` 等价词法规范化。
+- `normalize_path_key(path, case_insensitive)`：`normcase(abspath(path))` 比较键；
+  NAS/Linux 用 `false`（区分大小写），Windows 主机传 `true`（`/`、`\` 等价并小写）。
+- `is_within_root(root, candidate)`：纯词法包含检查（不解析符号链接）。
+- `checked_local_component(name)`：清洗后拒绝 `.` / `..`。
+- `checked_local_join(root, component)`、`checked_child_dir(root, current_local_dir, folder_name)`、
+  `checked_start_local_dir(base_out_dir, keep_root_folder, cloud_folder_path)`：
+  与旧版映射对正常名称结果一致，但对 `.`/`..` 和越界返回 `Result<_, StrmError>`。
+- `validate_strm_output_dir(output_dir) -> Result<String, StrmError>`：
+  复刻 `clear_generated_strm_files` L1249-1255 的 `/volN/...` 卷保护
+  （至少 3 段、首段 `vol` 前缀且后全数字、去空白后非空），返回规范化的绝对目录。
+- `StrmError`：`EmptyOutputDir`、`NotStorageVolume`、`IllegalPathComponent`、
+  `EscapesOutputRoot`、`MissingFileId`（`Display` 中文文案沿用旧版两处错误）。
+
+### `.strm` 内容、URL 与冲突规划
+
+| 旧版位置 | 新纯函数/类型 |
+| --- | --- |
+| `base_url` 默认与 `rstrip("/")` L380/L1358 | `default_base_url(local_ip)`、`normalize_base_url(raw)`、`resolve_base_url(saved, local_ip)` |
+| `urllib.parse.quote(v, safe="")` L1385-1386 | `percent_encode_url_component(value)` |
+| `urllib.parse.unquote`（流请求解析）L11972 | `percent_decode_url_component(value)` |
+| `stream_url = f"{base}/strm/{enc_fid}/{enc_name}{proxy_q}"` L1387 | `build_stream_url(base_url, file_id, file_name, use_proxy)` |
+| 路由 `parts[2]` + query `fileId` 回退 L11964-11978 | `file_id_from_strm_request(path, query_file_id)` |
+| `proxy in ("1","true") or use_proxy` L11977 | `resolve_use_proxy(query_proxy, config_use_proxy)` |
+| 写入内容 `stream_url + "\n"` L1404 | `strm_content(stream_url)` |
+| `old_content == stream_url` / `overwrite` 分支 L1394-1415 | `decide_strm_write(existing, stream_url, overwrite) -> StrmWriteAction` |
+| `strm_path_owners` + `expected_strm_set` L1369-1382/L1523 | `StrmPathPlanner::{plan, owners, expected_keys, is_expected}`、`PlannedStrm` |
+
+`StrmPathPlanner` 保留旧版冲突规则：先 `sanitize_fs_name(file_name)`，
+`splitext` 取 `stem`，生成 `stem.strm`；若该路径已归其他 `fileId`，只重试一次
+`stem_<ext>.strm`（`ext` 为 raw 扩展名去前导点并小写，空则 `alt`）。
+`build_stream_url` 对 `file_id` 和**原始** `file_name` 做 quote；
+目录扫描时旧版先 `.strip()` 文件名再传入，`single_file` 分支不 strip（调用方决定）。
+
+### 后续接入调用顺序（建议）
+
+1. 配置加载/保存：`resolve_config_output_dir` / `default_output_dir`、
+   `normalize_output_dir`、`resolve_base_url`。
+2. 同步入口：`normalize_task_output_dir`、`resolve_start_local_dir`（或 `checked_start_local_dir`）、
+   `initial_rel_display`；批量删除前 `validate_strm_output_dir`。
+3. 递归扫描：对每个条目先 `python_strip(fileName)`，跳过空 `fileName`/`fileId`；
+   `is_folder_res_type` 判目录，`is_skipped_cloud_folder` 跳过 `保险箱`；
+   子目录用 `next_rel_display` + `next_local_dir`（或 `checked_child_dir`）。
+4. 文件分发：`classify_strm_entry` 判 `Video`/`Subtitle`/`Metadata`/`Ignore`。
+   - Video：`planner.plan(...)` 得 `PlannedStrm`，读旧内容（失败按 `Some("")`）后
+     `decide_strm_write` 决定创建/更新/跳过；写 `strm_content(&stream_url)`；
+     调用方负责 `makedirs`/`fix_permissions`/计数与日志。
+   - Subtitle/Metadata：调用方用清洗后的名字做已存在非空检查、下载直链、写文件和 30/20 MiB 上限判定
+     （上限常量与分类已提供；下载/网络不在本模块）。
+5. 孤儿清理：仅当非 `single_file`、未 `keep_root_folder`、扫描无错误时，遍历输出目录，
+   对 `is_strm_file_name` 文件用 `planner.is_expected(path)` 判断是否删除
+   （`path_key` 与平台大小写配置保持一致）。
+6. 302/代理网关：`file_id_from_strm_request` + `resolve_use_proxy`；随后取直链、302/代理转发留在宿主。
+7. 本地上传扫描忽略规则：`is_ignored_entry`；云添加包装目录：`sanitize_cloud_folder_name`。
+
+### CLI 基线核对
+
+封存 `a422a06:cli.py` 八命令为：无命令或 `server`（Web 宿主）、`list`、`download`、
+`magnet`、`torrent`、`tasks`、`upload`、`mkdir`。**旧 CLI 没有 STRM 命令**，
+因此本次不新增/臆造任何 CLI 参数或行为；未来 CLI 若暴露 STRM 同步，应复用上表纯函数，
+网络、登录上下文、任务取消与退出码映射仍由宿主层补齐。
+
+## 2. 旧版不确定行为与差异记录
+
+1. `sanitize_fs_name` 文档称“Windows 安全”，实际只替换 `/ \ : NUL`，
+   保留 `* ? " < > |`、控制字符、`CON` 等保留名和精确的 `.`/`..`。
+2. `sanitize_fs_name` 的 `.strip()` 是 Python Unicode 空白（含 `\u3000`、`\x1c-\x1f`、`\x85`），
+   不含 BOM `\ufeff` 与零宽空格 `\u200b`；`sanitize_cloud_folder_name` 只去 ASCII 空格/点。
+3. `sanitize_cloud_folder_name` 不替换 NUL，且 120 码点截断在去两端空格/点之后，
+   截断后可能留下新的尾部 `.`（如第 120 位恰为 `.`）或代理对边界由宿主语言处理。
+4. `is_ignored_entry(" ")` 为 `false`（`strip` 后空串不在集合），而 `""` 为 `true`；
+   旧版只在本地 NAS 文件夹上传扫描调用忽略规则，**STRM 云盘扫描不调用**，
+   所以云端的 `@eaDir`、`.DS_Store` 等仍会被扫描（仅跳过 `保险箱` 与空名/空 id）。
+5. 目录扫描对 `fileName` 做 `.strip()`；`single_file` 分支不做，导致 `.strm` 内 URL
+   可能编码首尾空格（parity 场景 `single-file-untrimmed` 已记录）。
+6. 旧版路径映射无越界保护：`sanitize_fs_name("..") == ".."`，目录名 `..` 会让
+   `next_local_dir("/vol1/1000/strm", "..")` 得到 `/vol1/1000/strm/..` 并可能写到输出根之外；
+   `.` 同理。旧版仅批量删除有 `/volN` 校验。本模块保留旧函数语义并另提供 `checked_*` 防护。
+7. 批量删除卷保护 `parts[0][3:].isdigit()` 为 Python `str.isdigit()`：
+   接受 `/vol١/...` 等 Unicode 数字，拒绝大写 `Vol1`，接受 `//vol2/...` 与反斜杠在 abspath 后转换
+   （`/vol1\1000\a` 在 Linux 下通过），且 `abspath` 依赖进程 cwd：相对路径可能因 cwd 深潜到 `/volN`
+   而意外通过；纯函数 `validate_strm_output_dir` 因此只接受以 `/` 开头的绝对路径，相对路径一律拒绝
+   （`NotStorageVolume`，错误详情不再带未知 cwd 前缀）。Unicode 方面 Rust `char::is_numeric()`
+   还接受罗马数字/分数类（Python `isdigit()` 拒绝），属已知轻微差异。
+8. `os.path.splitext` / `normcase` 依赖宿主：旧版部署在 Linux NAS（POSIX、区分大小写）；
+   若在 Windows 运行旧代码，`normcase` 会小写并转换分隔符，同名异大小写视频会被判定冲突。
+   本模块默认 POSIX 键，`StrmPathPlanner::with_case_insensitive_keys(true)` /
+   `normalize_path_key(path, true)` 可复现 Windows 行为。`split_extension` 固定 POSIX 语义，
+   反斜杠视为普通字符（清洗后本就不应存在）。
+9. 冲突重命名只重试一次：同目录第三个同 stem 文件会复用 `stem_<ext>.strm` 并覆盖
+   owners 映射，可能覆盖第二个文件（parity 场景 `nested-conflicts-sanitize` 中
+   `Dup.mkv`/`Dup.MKV`/`Dup.Mkv` 最终只留 `Dup.strm` 与内容属于 `g3` 的 `Dup_mkv.strm`，
+   状态 `created=6 updated=1`）。
+10. `clean_orphans` 在 `single_file` 或 `keep_root_folder` 时被强制关闭；扫描任意目录
+    `list_all_files` 失败时整次跳过孤儿清理。`keep_root_folder` 取
+    `cloud_folder_path.split("/")[-1].strip()`，尾斜杠会得到空段而回退到基础目录；
+    `"全部文件"` 不建根目录。
+11. `base_out_dir = (...).rstrip("/\\").replace("\\","/")` 会把 `"/"` 变成 `""`，
+    旧版随后 `os.makedirs("")` 失败；本模块 `normalize_task_output_dir("/") == ""` 保持该结果，
+    `checked_*` 对空根返回 `EmptyOutputDir`。
+12. URL：`quote(safe="")` 仅保留 `A-Za-z0-9_.-~`，UTF-8 百分号大写；`base_url` 只
+    `rstrip("/")` 不去空白（配置 `base_url` 为 `" "` 时旧版也保留 `" "`）。路由仅对
+    以 `/strm/` 开头的路径取 `split("/")[2]`，`unquote` 后 strip，否则/为空时回退 query `fileId`；
+    `proxy=1` 仅精确匹配 `"1"`/`"true"`（小写）或配置开启。
+13. `.strm` 旧内容比较用 `read().strip()`，因此尾部空白/换行差异会被忽略；读取异常按 `""` 处理：
+    `overwrite=true` 时判 `Updated`，否则 `Skipped`；新建/更新内容均带单个结尾 `\n`。
+    文件权限 `fix_permissions`、原子写入、并发写保护不本模块范围。
+14. `default_output_dir` 使用 POSIX join 再 `replace("\\","/")`；Windows 旧版
+    `os.path.join` 对尾反斜杠输入可能与 POSIX join 不同（本模块按 NAS Linux 语义）。
+15. 词法越界检查不解析符号链接；真实符号链接逃逸需宿主在写入前 `canonicalize` 复核。
+
+## 3. 验证记录（隔离临时目录，未访问真实云/NAS）
+
+复现命令（仓库根）：
+
+```sh
+python src/strm/legacy_parity.py
+python src/strm/legacy_parity.py --negative-controls
+```
+
+临时 crate 方式与 C7/C8 相同：新建零依赖 edition 2024 crate，`src/lib.rs` 写
+`pub mod strm;`，复制 `src/strm/mod.rs` 与 `tests.rs` 到 `src/strm/` 后执行
+`cargo fmt --check`、`cargo clippy --offline --all-targets -- -D warnings`、
+`cargo test --offline`。
+
+- 模块自测：`cargo test` **17/17 通过**；`clippy -D warnings` 通过；`cargo fmt` 通过。
+  覆盖空路径、特殊字符、Unicode 空白/全角空格/零宽字符、BOM、emoji 截断、
+  POSIX/Windows 路径形态、`.`/`..` 越界、大小写冲突、URL 编解码、
+  `.strm` 写/跳过/更新、冲突三次覆盖、词法 normpath、`/volN` 卷保护。
+- 旧版对照：直接从 git 提取 `a422a06:guangyapan/web_server.py` 的真实
+  `sanitize_fs_name`、`is_ignored_entry`、`_sanitize_cloud_folder_name`、
+  `start_strm_sync_task` 及 `clear_generated_strm_files` 校验段；假客户端在临时目录
+  执行真实扫描/写入逻辑，与 Rust 纯函数模拟逐行比对：
+  - `PURE_CASES OK=205/205`
+  - 8 个同步场景全部一致：`nested-conflicts-sanitize`（含同名异后缀、第三次覆盖、
+    `剧集:2024` 清洗、跳过保险箱）、`overwrite-skip-clean`、`overwrite-true-and-clean`、
+    `keep-root-folder`、`single-file-untrimmed`（proxy URL 与首尾空格）、
+    `aux-size-caps`（30 MiB / 20 MiB 边界及 `.strm`/保险箱忽略）、
+    `ignore-rules-not-applied-to-cloud-scan`、`empty-folder-and-missing-fields`。
+  - `PARITY OK`
+- 注错验证（临时副本改坏实现后要求 `cargo test` 失败）：
+  - `sanitize_replaces_less`（漏替换 `\`/`:`/NUL）被捕获；
+  - `subtitle_cap_off_by_one`（字幕上限减 1 字节）被捕获；
+  - `url_drops_proxy`（丢弃 `?proxy=1`）被捕获；
+  - `planner_no_collision_retry`（禁用冲突重命名）被捕获；
+  - `volume_guard_skips_digit_check`（去掉 `/volN` 数字校验）被捕获；
+  - `NEGATIVE_CONTROLS OK`。
+- 旧版路径穿越实证：`next_local_dir("/vol1/1000/strm", "..")` 旧版与兼容函数均返回
+  `/vol1/1000/strm/..`（`is_within_root` 判定越界）；`checked_child_dir` 返回
+  `IllegalPathComponent`，正常目录名映射结果与旧版一致。
+- 未验项：
+  - 未接入 `src/lib.rs`/`web.rs`/CLI/FPK，仓库根 `cargo test` 不会编译本模块；
+  - 未验证真实 NAS 权限（`fix_permissions`）、磁盘满/IO 异常、并发同路径写入、
+    符号链接与挂载点逃逸、真实云字段缺失/异常类型（`fileSize` 非整数字符串等旧版会抛异常）；
+  - 旧版在 Windows 宿主上的实际运行行为未复现（对照基于 POSIX 参考实现 + 显式 Windows 键测试）；
+  - Python `isdigit()` 与 Rust `is_numeric()` 对罗马数字/分数的差异未逐码点穷举；
+  - 网络直链缓存 TTL、302/代理转发、`detect_local_ip` 探测与云端 API 均不在本模块且未验证。
