@@ -8,15 +8,18 @@ use std::{
     time::Instant,
 };
 use tokio_util::sync::CancellationToken;
+mod operations;
+pub(super) use operations::Receipt;
 #[cfg(test)]
 mod tests;
 
 type Resolution = Pin<Box<dyn Future<Output = Option<String>> + Send>>;
+type Resolver = Arc<dyn Fn(String) -> Resolution + Send + Sync>;
 #[derive(Clone)]
 pub struct Scheduler {
     queue: Arc<TransferQueue>,
     slots: usize,
-    resolve: Arc<dyn Fn(String) -> Resolution + Send + Sync>,
+    resolve: Option<Resolver>,
 }
 impl Scheduler {
     /// Resolver receives fileId and returns signedURL, never exposed in snapshots.
@@ -28,7 +31,15 @@ impl Scheduler {
         Self {
             queue,
             slots: slots.max(1),
-            resolve: Arc::new(move |id| Box::pin(resolve(id))),
+            resolve: Some(Arc::new(move |id| Box::pin(resolve(id)))),
+        }
+    }
+    /// Host without a cloud adapter: fail explicitly, never interpret a fileId as a URL.
+    pub fn unavailable(queue: Arc<TransferQueue>, slots: usize) -> Self {
+        Self {
+            queue,
+            slots: slots.max(1),
+            resolve: None,
         }
     }
     fn lock(&self) -> MutexGuard<'_, QueueState> {
@@ -76,6 +87,13 @@ impl Scheduler {
                 s.tasks.get(id).and_then(|t| t["status"].as_str()),
                 Some("failed" | "cancelled")
             ) {
+                return false;
+            }
+            if s.tasks.values().any(|other| {
+                other["path"] == s.tasks[id]["path"]
+                    && other["fileId"] == s.tasks[id]["fileId"]
+                    && !TERMINAL_STATUSES.contains(&other["status"].as_str().unwrap_or_default())
+            }) {
                 return false;
             }
             s.seq += 1;
@@ -138,15 +156,25 @@ impl Scheduler {
         {
             let mut state = self.lock();
             state.active.remove(id);
-            let t = &mut state.tasks[id];
             // Cancellation and the final rename share one linearization point. A retry
             // queued while this attempt unwinds must not inherit its terminal state.
             if !token.is_cancelled() {
                 let published = result.and_then(|(dir, n)| {
-                    fs::rename(dir.path().join("payload"), path)
-                        .map_err(|_| "发布文件失败".to_owned())?;
+                    let payload = dir.path().join("payload");
+                    let receipt = Receipt::capture(&payload);
+                    if state.protected.contains(id) {
+                        // Atomic create-if-absent; never fall back to replace on unsupported volumes.
+                        fs::hard_link(&payload, path)
+                    } else {
+                        fs::rename(&payload, path)
+                    }
+                    .map_err(|_| "发布文件失败".to_owned())?;
+                    if let Some(receipt) = receipt {
+                        state.delivered.insert(id.to_owned(), receipt);
+                    }
                     Ok(n)
                 });
+                let t = &mut state.tasks[id];
                 t["speedBytes"] = json!(0.0);
                 match published {
                     Ok(n) => {
@@ -182,7 +210,8 @@ impl Scheduler {
         path: &Path,
         token: &CancellationToken,
     ) -> Result<(tempfile::TempDir, u64), String> {
-        let resolve = async { (self.resolve)(task["fileId"].as_str().unwrap().to_owned()).await };
+        let resolver = self.resolve.as_ref().ok_or("未配置云端下载客户端")?;
+        let resolve = async { resolver(task["fileId"].as_str().unwrap().to_owned()).await };
         let url = tokio::select! {
             biased;
             _ = token.cancelled() => return Err("已取消".into()),

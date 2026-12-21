@@ -19,6 +19,8 @@ pub struct TransferQueue {
 
 struct QueueState {
     seq: u64,
+    protected: std::collections::HashSet<String>,
+    delivered: std::collections::HashMap<String, exec::Receipt>,
     tasks: Map<String, Value>,
     active: std::collections::HashMap<String, tokio_util::sync::CancellationToken>,
 }
@@ -34,6 +36,8 @@ impl TransferQueue {
         Self {
             state: Mutex::new(QueueState {
                 seq: 0,
+                protected: Default::default(),
+                delivered: Default::default(),
                 tasks: Map::new(),
                 active: Default::default(),
             }),
@@ -47,16 +51,29 @@ impl TransferQueue {
         target_dir: &str,
         file_size: i64,
     ) -> String {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        Self::insert(&mut state, file_id, file_name, target_dir, file_size)
+    }
+
+    fn insert(
+        state: &mut QueueState,
+        file_id: &str,
+        file_name: &str,
+        target_dir: &str,
+        file_size: i64,
+    ) -> String {
         let safe_name = sanitize_fs_name(file_name);
+        let target_dir_root = target_dir.starts_with(['/', '\\']);
         let target_dir = target_dir
             .replace('\\', "/")
             .trim_end_matches('/')
             .to_string();
+        let target_dir = if target_dir.is_empty() && target_dir_root {
+            "/".to_owned()
+        } else {
+            target_dir
+        };
         let out_path = join_path(&target_dir, &safe_name);
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(existing) = state.tasks.values().find(|task| {
             task.get("fileId").and_then(Value::as_str) == Some(file_id)
                 && task.get("fileName").and_then(Value::as_str) == Some(&safe_name)
@@ -123,7 +140,7 @@ pub fn sanitize_fs_name(name: &str) -> String {
         })
         .collect();
     let trimmed = cleaned.trim();
-    if trimmed.is_empty() {
+    if matches!(trimmed, "" | "." | "..") {
         "unnamed".to_string()
     } else {
         trimmed.to_string()
