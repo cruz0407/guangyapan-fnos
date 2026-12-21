@@ -134,7 +134,11 @@ DECOY_VERIFIER=$!
 if [ -n "$SLEEP_BIN" ]; then
     cp "$SLEEP_BIN" "$DECOY_DIR/guangyapan-rs"
     chmod +x "$DECOY_DIR/guangyapan-rs"
-    "$DECOY_DIR/guangyapan-rs" 120 >/dev/null 2>&1 &
+    # Ubuntu 26.04 ships uutils coreutils as a multi-call binary whose applet
+    # dispatch uses argv[0]; keep argv[0]=sleep while /proc/<pid>/exe is the
+    # copied decoy path.
+    bash -c 'exec -a sleep "$1" 120' _ "$DECOY_DIR/guangyapan-rs" \
+        >/dev/null 2>&1 &
     DECOY_SAMENAME=$!
 else
     printf '#!/bin/bash\nsleep 120\n' > "$DECOY_DIR/guangyapan-rs"
@@ -142,8 +146,11 @@ else
     "$DECOY_DIR/guangyapan-rs" >/dev/null 2>&1 &
     DECOY_SAMENAME=$!
 fi
-# 3. spoofed argv[0] equal to the service path (executable is sleep).
-bash -c 'exec -a "$1" sleep 120' _ "$SERVICE_BIN" >/dev/null 2>&1 &
+# 3. spoofed argv[0] equal to the service path (executable is not the service).
+#    Use Python, not sleep: Ubuntu 26.04 uutils coreutils dispatches on
+#    argv[0], so a sleep invoked with argv[0]=guangyapan-rs would exit at once.
+bash -c 'exec -a "$1" "$2" -c "import time; time.sleep(120)"' \
+    _ "$SERVICE_BIN" "$PYTHON_BIN" >/dev/null 2>&1 &
 DECOY_ARGV0=$!
 # 4. unrelated python process carrying no matching legacy path.
 MSYS2_ARG_CONV_EXCL='*' "$PYTHON_BIN" -c 'import time; time.sleep(120)' unrelated \
@@ -248,7 +255,10 @@ decoys_alive "orphan stop"
 if [ -n "$SLEEP_BIN" ]; then
     cp "$SLEEP_BIN" "$TARGET_EXE/guangyapan-rs"
     chmod +x "$TARGET_EXE/guangyapan-rs"
-    "$TARGET_EXE/guangyapan-rs" 120 >/dev/null 2>&1 &
+    # argv[0]=sleep keeps uutils coreutils multi-call dispatch working when
+    # the copied binary is renamed to guangyapan-rs.
+    bash -c 'exec -a sleep "$1" 120' _ "$TARGET_EXE/guangyapan-rs" \
+        >/dev/null 2>&1 &
     EXE_PID=$!
     SERVICE_PIDS="$SERVICE_PIDS $EXE_PID"
     sleep 0.3
