@@ -1,0 +1,12 @@
+[package]
+name = "fpk-packager"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Zero-dependency fnOS FPK packager replacing the legacy Python build_fpk.py core"
+
+[[bin]]
+name = "fpk-packager"
+path = "src/main.rs"
+
+[dependencies]
