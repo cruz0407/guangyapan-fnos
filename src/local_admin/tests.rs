@@ -28,34 +28,36 @@ impl HttpResponse {
 }
 
 fn test_auth() -> AdminAuth {
-    AdminAuth::new(|headers: &HeaderMap, query: Option<&HashMap<String, String>>| {
-        let header_token = headers
-            .get("x-web-session")
-            .and_then(|value| value.to_str().ok())
-            .map(str::trim)
-            .filter(|token| !token.is_empty())
-            .map(str::to_string);
-        let cookie_token = headers
-            .get("cookie")
-            .and_then(|value| value.to_str().ok())
-            .and_then(|text| {
-                text.split(';').find_map(|part| {
-                    let (name, value) = part.trim().split_once('=')?;
-                    (name.trim() == "gyp_web_session")
-                        .then(|| value.trim().trim_matches('"').to_string())
+    AdminAuth::new(
+        |headers: &HeaderMap, query: Option<&HashMap<String, String>>| {
+            let header_token = headers
+                .get("x-web-session")
+                .and_then(|value| value.to_str().ok())
+                .map(str::trim)
+                .filter(|token| !token.is_empty())
+                .map(str::to_string);
+            let cookie_token = headers
+                .get("cookie")
+                .and_then(|value| value.to_str().ok())
+                .and_then(|text| {
+                    text.split(';').find_map(|part| {
+                        let (name, value) = part.trim().split_once('=')?;
+                        (name.trim() == "gyp_web_session")
+                            .then(|| value.trim().trim_matches('"').to_string())
+                    })
                 })
-            })
-            .filter(|token| !token.is_empty());
-        let query_token = query
-            .and_then(|params| params.get("web_session"))
-            .map(|token| token.trim().to_string())
-            .filter(|token| !token.is_empty());
-        let token = header_token
-            .or(cookie_token)
-            .or(query_token)
-            .unwrap_or_default();
-        token == "test-session-token"
-    })
+                .filter(|token| !token.is_empty());
+            let query_token = query
+                .and_then(|params| params.get("web_session"))
+                .map(|token| token.trim().to_string())
+                .filter(|token| !token.is_empty());
+            let token = header_token
+                .or(cookie_token)
+                .or(query_token)
+                .unwrap_or_default();
+            token == "test-session-token"
+        },
+    )
 }
 
 fn state(logs: LogStore, download_dir: &str, roots: FsRoots) -> Arc<LocalAdmin> {
@@ -144,10 +146,22 @@ async fn unauthorized_all_management_endpoints_use_legacy_error_and_auth_forms_w
         ("GET", "/api/logs".to_string(), None),
         ("GET", "/api/logs/export".to_string(), None),
         ("POST", "/api/logs/clear".to_string(), None),
-        ("POST", "/api/logs/report".to_string(), Some("{}".to_string())),
+        (
+            "POST",
+            "/api/logs/report".to_string(),
+            Some("{}".to_string()),
+        ),
         ("GET", format!("/api/fs/browse?path={target}"), None),
-        ("GET", format!("/api/fs/check-file?targetDir={target}&fileName=x"), None),
-        ("POST", "/api/fs/mkdir".to_string(), Some(format!("{{\"path\":\"{mkdir_path}\"}}"))),
+        (
+            "GET",
+            format!("/api/fs/check-file?targetDir={target}&fileName=x"),
+            None,
+        ),
+        (
+            "POST",
+            "/api/fs/mkdir".to_string(),
+            Some(format!("{{\"path\":\"{mkdir_path}\"}}")),
+        ),
     ];
     for (method, path, body) in &cases {
         let response = request(addr, method, path, &[], body.as_deref()).await;
@@ -166,7 +180,10 @@ async fn unauthorized_all_management_endpoints_use_legacy_error_and_auth_forms_w
             "{method} {path}"
         );
     }
-    assert!(!Path::new(&mkdir_path).exists(), "unauthorized mkdir must not create");
+    assert!(
+        !Path::new(&mkdir_path).exists(),
+        "unauthorized mkdir must not create"
+    );
 
     let wrong = request(
         addr,
@@ -324,7 +341,12 @@ async fn logs_report_filter_export_and_clear_contract() {
     )
     .await;
     assert_eq!(bad_json.status, 400);
-    assert!(bad_json.json()["error"].as_str().unwrap().starts_with("请求格式无效"));
+    assert!(
+        bad_json.json()["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("请求格式无效")
+    );
     let array_body = request(
         addr,
         "POST",

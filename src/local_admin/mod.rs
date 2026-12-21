@@ -38,8 +38,7 @@ pub use logs::LogStore;
 /// by the rest of the management API (`web.rs::is_authenticated`), including
 /// `X-Web-Session`, `gyp_web_session` cookie and `?web_session=` extraction, and
 /// returns `true` unconditionally when the web password is disabled.
-pub type AuthPredicate =
-    dyn Fn(&HeaderMap, Option<&HashMap<String, String>>) -> bool + Send + Sync;
+pub type AuthPredicate = dyn Fn(&HeaderMap, Option<&HashMap<String, String>>) -> bool + Send + Sync;
 
 pub struct AdminAuth {
     check: Arc<AuthPredicate>,
@@ -80,11 +79,7 @@ pub fn routes(state: Arc<LocalAdmin>) -> Router {
         .with_state(state)
 }
 
-fn authorized(
-    state: &LocalAdmin,
-    headers: &HeaderMap,
-    query: &HashMap<String, String>,
-) -> bool {
+fn authorized(state: &LocalAdmin, headers: &HeaderMap, query: &HashMap<String, String>) -> bool {
     (state.auth.check)(headers, Some(query))
 }
 
@@ -250,12 +245,7 @@ async fn fs_browse(
     }
     let include_files = query
         .get("includeFiles")
-        .map(|value| {
-            matches!(
-                value.trim().to_lowercase().as_str(),
-                "1" | "true" | "yes"
-            )
-        })
+        .map(|value| matches!(value.trim().to_lowercase().as_str(), "1" | "true" | "yes"))
         .unwrap_or(false);
     match fs::browse_path(&target_path, include_files) {
         Ok(payload) => json_response(StatusCode::OK, payload),
@@ -283,10 +273,7 @@ async fn fs_check_file(
         .get("fileName")
         .map(|value| value.trim().to_string())
         .unwrap_or_default();
-    json_response(
-        StatusCode::OK,
-        fs::check_file(&target_dir, &file_name),
-    )
+    json_response(StatusCode::OK, fs::check_file(&target_dir, &file_name))
 }
 
 async fn fs_mkdir(

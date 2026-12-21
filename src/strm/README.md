@@ -2,9 +2,11 @@
 
 基线：`origin/main=d031a8f`；只读封存 `a422a06`
 （`guangyapan/web_server.py`、根 `cli.py` 八命令、`docs/部署说明.md`、`README.md`）。
-本模块只包含纯本地、纯函数逻辑，**尚未接线**：未修改 `src/lib.rs`、`src/main.rs`、
-`src/web.rs`、`Cargo.toml`/`Cargo.lock`、旧版 Python 业务、CI 或其他工作区；
-不包含网络/云端请求、文件读写、权限修复、线程/取消；不臆造云字段。
+本模块只包含纯本地、纯函数逻辑；D2 交付时未接线，**D6 已接入库宿主**：
+`src/lib.rs` 声明 `pub mod strm;`，`guangyapan_hash::strm::*`（含 `checked_*`、
+`is_within_root` 路径越界保护）可被 Web/CLI/宿主复用，模块自测随根 `cargo test` 执行。
+仍不包含网络/云端请求、文件读写、权限修复、线程/取消；不臆造云字段；未新增
+`/api/strm/*` 或 `/strm/*` 路由（303/302 网关、云扫描与调度属于后续宿主接线）。
 
 ## 1. 公开接口与调用清单
 
@@ -187,7 +189,7 @@ python src/strm/legacy_parity.py --negative-controls
 `cargo fmt --check`、`cargo clippy --offline --all-targets -- -D warnings`、
 `cargo test --offline`。
 
-- 模块自测：`cargo test` **17/17 通过**；`clippy -D warnings` 通过；`cargo fmt` 通过。
+- 模块自测：`cargo test` **17/17 通过**；`clippy -D warnings` 通过；`cargo fmt` 通过。D6 接入根 `src/lib.rs` 后，根 `cargo test` 会编译并执行这 17 项（库测试合计 62 项）。
   覆盖空路径、特殊字符、Unicode 空白/全角空格/零宽字符、BOM、emoji 截断、
   POSIX/Windows 路径形态、`.`/`..` 越界、大小写冲突、URL 编解码、
   `.strm` 写/跳过/更新、冲突三次覆盖、词法 normpath、`/volN` 卷保护。
@@ -213,7 +215,7 @@ python src/strm/legacy_parity.py --negative-controls
   `/vol1/1000/strm/..`（`is_within_root` 判定越界）；`checked_child_dir` 返回
   `IllegalPathComponent`，正常目录名映射结果与旧版一致。
 - 未验项：
-  - 未接入 `src/lib.rs`/`web.rs`/CLI/FPK，仓库根 `cargo test` 不会编译本模块；
+  - 已接入 `src/lib.rs`（库宿主），但仍未接入 `/api/strm/*`、`/strm/*` 网关、CLI 或 FPK；
   - 未验证真实 NAS 权限（`fix_permissions`）、磁盘满/IO 异常、并发同路径写入、
     符号链接与挂载点逃逸、真实云字段缺失/异常类型（`fileSize` 非整数字符串等旧版会抛异常）；
   - 旧版在 Windows 宿主上的实际运行行为未复现（对照基于 POSIX 参考实现 + 显式 Windows 键测试）；

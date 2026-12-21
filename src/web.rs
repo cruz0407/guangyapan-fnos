@@ -17,6 +17,7 @@ use crate::auth;
 use crate::config::ConfigStore;
 use crate::integration::JobStore;
 use crate::transfers::exec::Scheduler;
+use guangyapan_hash::local_admin;
 #[path = "transfer_routes.rs"]
 mod transfer_routes;
 
@@ -188,6 +189,7 @@ pub struct AppState {
 }
 
 pub fn routes(state: Arc<AppState>) -> Router {
+    let admin = local_admin_state(&state);
     Router::<Arc<AppState>>::new()
         .route("/", get(index).head(index_head))
         .route("/index.html", get(index).head(index_head))
@@ -212,6 +214,43 @@ pub fn routes(state: Arc<AppState>) -> Router {
         .route("/api/download-task", post(post_download_task))
         .fallback(not_found)
         .with_state(state)
+        .merge(local_admin::routes(admin))
+}
+
+fn local_admin_state(state: &Arc<AppState>) -> Arc<local_admin::LocalAdmin> {
+    let (download_dir, log_dir, config_path) = {
+        let store = lock_config(state);
+        let download_dir = effective_download_dir(store.data());
+        let log_dir = store
+            .path()
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map(std::path::Path::to_path_buf);
+        (download_dir, log_dir, store.path().display().to_string())
+    };
+    let logs = match log_dir {
+        Some(dir) => local_admin::LogStore::with_log_dir(&dir),
+        None => local_admin::LogStore::new(),
+    };
+    // Host startup lines mirror the legacy AppLogger initialization.
+    logs.log(
+        "INFO",
+        "system",
+        &format!("🚀 光鸭网盘客户端核心引擎初始化 (版本: {APP_VERSION})"),
+        "",
+    );
+    logs.log(
+        "INFO",
+        "system",
+        &format!("⚙️ 配置文件持久化保护生效: {config_path}"),
+        "",
+    );
+    let fs = local_admin::FsState::new(local_admin::FsRoots::discover(), &download_dir);
+    let auth_state = state.clone();
+    let admin_auth = local_admin::AdminAuth::new(move |headers, query| {
+        is_authenticated(&auth_state, headers, query)
+    });
+    Arc::new(local_admin::LocalAdmin::new(admin_auth, logs, fs))
 }
 
 fn lock_config(state: &AppState) -> MutexGuard<'_, ConfigStore> {
@@ -316,7 +355,7 @@ fn extract_token(headers: &HeaderMap, query: Option<&HashMap<String, String>>) -
     String::new()
 }
 
-fn is_authenticated(
+pub(crate) fn is_authenticated(
     state: &AppState,
     headers: &HeaderMap,
     query: Option<&HashMap<String, String>>,
@@ -996,9 +1035,101 @@ async fn not_found() -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
+    use std::net::SocketAddr;
     use std::sync::atomic::{AtomicU64, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
 
     static SEQ: AtomicU64 = AtomicU64::new(0);
+
+    struct HttpResponse {
+        status: u16,
+        headers: HashMap<String, String>,
+        body: Vec<u8>,
+    }
+
+    impl HttpResponse {
+        fn json(&self) -> Value {
+            serde_json::from_slice(&self.body).unwrap_or(Value::Null)
+        }
+
+        fn text(&self) -> String {
+            String::from_utf8_lossy(&self.body).to_string()
+        }
+    }
+
+    fn test_state(store: ConfigStore) -> Arc<AppState> {
+        let config = Arc::new(Mutex::new(store));
+        let transfers = crate::transfer_host::scheduler(config.clone());
+        Arc::new(AppState {
+            config,
+            auth: Mutex::new(AuthRuntime::new()),
+            integration: IntegrationRuntime::new(),
+            transfers,
+        })
+    }
+
+    async fn spawn_routes(state: Arc<AppState>) -> SocketAddr {
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, routes(state)).await;
+        });
+        addr
+    }
+
+    async fn request(
+        addr: SocketAddr,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Option<&str>,
+    ) -> HttpResponse {
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let payload = body.unwrap_or("");
+        let mut raw = format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n");
+        for (name, value) in headers {
+            raw.push_str(&format!("{name}: {value}\r\n"));
+        }
+        if body.is_some() {
+            raw.push_str(&format!(
+                "Content-Type: application/json\r\nContent-Length: {}\r\n",
+                payload.len()
+            ));
+        }
+        raw.push_str("\r\n");
+        raw.push_str(payload);
+        stream.write_all(raw.as_bytes()).await.unwrap();
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).await.unwrap();
+        let split = response
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .expect("HTTP response must contain header separator");
+        let head = String::from_utf8_lossy(&response[..split]).to_string();
+        let mut lines = head.split("\r\n");
+        let status = lines
+            .next()
+            .unwrap_or("")
+            .split_whitespace()
+            .nth(1)
+            .and_then(|code| code.parse::<u16>().ok())
+            .unwrap_or(0);
+        let mut parsed_headers = HashMap::new();
+        for line in lines {
+            if let Some((name, value)) = line.split_once(':') {
+                parsed_headers.insert(name.trim().to_lowercase(), value.trim().to_string());
+            }
+        }
+        HttpResponse {
+            status,
+            headers: parsed_headers,
+            body: response[split + 4..].to_vec(),
+        }
+    }
 
     fn temp_config(name: &str, data: Option<Value>) -> (std::path::PathBuf, ConfigStore) {
         let dir = std::env::temp_dir().join(format!(
@@ -1084,6 +1215,230 @@ mod tests {
         assert_eq!(saved["upload_limit_kbps"], json!(4096));
         assert_eq!(saved["unknown_key"], json!({"keep": true}));
         assert!(std::path::Path::new(&new_dir).is_dir());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn host_wires_local_admin_routes_with_main_auth_and_legacy_errors() {
+        let (dir, store) = temp_config(
+            "host-local-admin",
+            Some(json!({
+                "web_password_hash": auth::hash_password("parity-pass-123"),
+                "web_session_secret": "s".repeat(64)
+            })),
+        );
+        let root = dir.to_string_lossy().replace('\\', "/");
+        let mkdir_path = format!("{root}/denied");
+        let state = test_state(store);
+        let addr = spawn_routes(state).await;
+
+        let cases: Vec<(&str, String, Option<String>)> = vec![
+            ("GET", "/api/logs".to_string(), None),
+            ("GET", "/api/logs/export".to_string(), None),
+            ("POST", "/api/logs/clear".to_string(), None),
+            (
+                "POST",
+                "/api/logs/report".to_string(),
+                Some("{}".to_string()),
+            ),
+            ("GET", format!("/api/fs/browse?path={root}"), None),
+            (
+                "GET",
+                format!("/api/fs/check-file?targetDir={root}&fileName=x"),
+                None,
+            ),
+            (
+                "POST",
+                "/api/fs/mkdir".to_string(),
+                Some(json!({"path": mkdir_path}).to_string()),
+            ),
+        ];
+        for (method, path, body) in &cases {
+            let response = request(addr, method, path, &[], body.as_deref()).await;
+            assert_eq!(response.status, 401, "{method} {path}");
+            assert_eq!(
+                response.headers.get("content-type").map(String::as_str),
+                Some("application/json")
+            );
+            assert_eq!(
+                response.headers.get("cache-control").map(String::as_str),
+                Some("no-store")
+            );
+            assert_eq!(
+                response.json(),
+                json!({"error": "需要验证 Web 访问密码", "web_auth_required": true}),
+                "{method} {path}"
+            );
+        }
+        assert!(!std::path::Path::new(&mkdir_path).exists());
+
+        let login = request(
+            addr,
+            "POST",
+            "/api/web-auth/login",
+            &[],
+            Some(r#"{"password":"parity-pass-123"}"#),
+        )
+        .await;
+        assert_eq!(login.status, 200);
+        let token = login.json()["session_token"].as_str().unwrap().to_string();
+        // All seven local management routes are served by the main host router.
+        let report = request(
+            addr,
+            "POST",
+            "/api/logs/report",
+            &[("X-Web-Session", &token)],
+            Some(r#"{"category":"system","level":"info","message":"host-wired"}"#),
+        )
+        .await;
+        assert_eq!(report.status, 200);
+        assert_eq!(report.json(), json!({"ok": true}));
+
+        let logs = request(addr, "GET", "/api/logs", &[("X-Web-Session", &token)], None).await;
+        assert_eq!(logs.status, 200);
+        assert_eq!(logs.json()["total"], 3);
+        assert!(
+            logs.json()["logs"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("核心引擎初始化")
+        );
+        assert_eq!(
+            logs.json()["logs"][2]["message"],
+            "🌐 [Web 前端] host-wired"
+        );
+
+        // Reuse the existing session forms: cookie and ?web_session=.
+        let cookie = request(
+            addr,
+            "GET",
+            "/api/logs",
+            &[("Cookie", &format!("gyp_web_session={token}"))],
+            None,
+        )
+        .await;
+        assert_eq!(cookie.status, 200);
+        let query = request(
+            addr,
+            "GET",
+            &format!("/api/logs?web_session={token}"),
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(query.status, 200);
+
+        let export = request(
+            addr,
+            "GET",
+            "/api/logs/export",
+            &[("X-Web-Session", &token)],
+            None,
+        )
+        .await;
+        assert_eq!(export.status, 200);
+        assert!(
+            export
+                .headers
+                .get("content-disposition")
+                .unwrap()
+                .starts_with("attachment; filename=\"guangyapan_logs_")
+        );
+        assert!(export.text().contains("🌐 [Web 前端] host-wired"));
+
+        let checked = request(
+            addr,
+            "GET",
+            &format!("/api/fs/check-file?targetDir={root}&fileName=..%2Fescape.txt"),
+            &[("X-Web-Session", &token)],
+            None,
+        )
+        .await;
+        assert_eq!(checked.status, 200);
+        let checked_path = checked.json()["path"].as_str().unwrap().to_string();
+        assert!(checked_path.starts_with(&format!("{root}/")));
+        assert!(!checked_path.contains("/../"));
+
+        let browse = request(
+            addr,
+            "GET",
+            &format!("/api/fs/browse?path={root}"),
+            &[("X-Web-Session", &token)],
+            None,
+        )
+        .await;
+        assert_eq!(browse.status, 200);
+        assert_eq!(browse.json()["currentPath"], root);
+
+        let created = format!("{root}/wired-dir");
+        let mkdir = request(
+            addr,
+            "POST",
+            "/api/fs/mkdir",
+            &[("X-Web-Session", &token)],
+            Some(&json!({"path": created}).to_string()),
+        )
+        .await;
+        assert_eq!(mkdir.status, 200);
+        assert_eq!(mkdir.json(), json!({"success": true, "path": created}));
+        assert!(std::path::Path::new(&created).is_dir());
+
+        let empty = request(
+            addr,
+            "POST",
+            "/api/fs/mkdir",
+            &[("X-Web-Session", &token)],
+            Some(r#"{"path":"   "}"#),
+        )
+        .await;
+        assert_eq!(empty.status, 400);
+        assert_eq!(empty.json(), json!({"error": "Empty path"}));
+
+        let clear = request(
+            addr,
+            "POST",
+            "/api/logs/clear",
+            &[("X-Web-Session", &token)],
+            None,
+        )
+        .await;
+        assert_eq!(clear.status, 200);
+        assert_eq!(clear.json(), json!({"success": true}));
+        let after_clear =
+            request(addr, "GET", "/api/logs", &[("X-Web-Session", &token)], None).await;
+        assert_eq!(after_clear.json()["total"], 1);
+
+        // Existing routes and fallback remain intact.
+        let settings = request(
+            addr,
+            "GET",
+            "/api/settings",
+            &[("X-Web-Session", &token)],
+            None,
+        )
+        .await;
+        assert_eq!(settings.status, 200);
+        assert_eq!(settings.json()["version"], json!(APP_VERSION));
+        let transfers = request(
+            addr,
+            "GET",
+            "/api/transfers",
+            &[("X-Web-Session", &token)],
+            None,
+        )
+        .await;
+        assert_eq!(transfers.status, 200);
+        let missing = request(
+            addr,
+            "GET",
+            "/api/not-a-route",
+            &[("X-Web-Session", &token)],
+            None,
+        )
+        .await;
+        assert_eq!(missing.status, 404);
+        assert_eq!(missing.json(), json!({"error": "Not Found"}));
+
         fs::remove_dir_all(&dir).unwrap();
     }
 }

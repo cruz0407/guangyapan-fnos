@@ -1,6 +1,6 @@
 # D3 剩余非云端 Web 管理接口（local_admin）
 
-基线 `origin/main=d031a8f`，对照封存 `a422a06` 根 `cli.py`（八命令：`server/list/download/magnet/torrent/tasks/upload/mkdir`）、旧 `guangyapan/web_server.py` 与 A 矩阵/裁判口径。本模块只落地**不需要云登录、不发起云/外网请求、且当前 `src/web.rs` 尚未实现**的本地管理端点；不改 `web.rs`/`main.rs`/`auth`/`settings`/`integration`/`transfers`/旧版/CI/其他工作区，不推送、不触碰真实云或 NAS。
+基线 `origin/main=11c9b2a`（原 D3 基线 `d031a8f`、封存 `a422a06`），对照封存 `a422a06` 根 `cli.py`（八命令：`server/list/download/magnet/torrent/tasks/upload/mkdir`）、旧 `guangyapan/web_server.py` 与 A 矩阵/裁判口径。本模块只落地**不需要云登录、不发起云/外网请求、且现有 `src/web.rs` 尚未实现**的本地管理端点；D3 交付模块代码，D6 已把 7 个端点正式接入宿主 `src/lib.rs` + `src/web.rs`（见下节“宿主接线状态”），不触碰真实云或 NAS。
 
 ## 已实现（7 个端点）
 
@@ -40,9 +40,16 @@
 | `POST /api/web-auth/*`、`GET/POST /api/settings`、`GET /api/transfers`、`POST /api/download-task`、`/api/integration/*` | 当前主线 `web.rs` 已实现，不重复。 |
 | 静态资源 `/`、`/index.html`、图标、`/qrcode.min.js` | 当前主线 `web.rs` + `static_assets.rs` 已实现。 |
 
-## 接线说明（宿主 integrator）
+## 宿主接线状态（D6）
 
-1. 在 `src/lib.rs`（或二进制 crate 的模块清单）加入 `pub mod local_admin;`（本次提交故意不改共享文件）。
+- `src/lib.rs` 已声明 `pub mod local_admin;`，库宿主可直接使用 `guangyapan_hash::local_admin`，模块自测随 `cargo test` 全量执行。
+- `src/web.rs::routes` 在保留原有全部路由与 `not_found` fallback 的前提下，`with_state(state)` 后合并 `local_admin::routes(admin)`；宿主用 `web::effective_download_dir` 生成 `FsState`，用配置目录（与旧版 `AppLogger` 的 `log_dir` 一致）创建 `LogStore::with_log_dir`，并把 `web::is_authenticated(&state, headers, query)` 注入 `AdminAuth`，因此未授权 401、`Cache-Control: no-store`、`{"error":...}` 错误格式与 `X-Web-Session`/Cookie/`?web_session=` 三种鉴权形式均与主站一致。
+- 本服务仍由 `main.rs` 绑定 `127.0.0.1` 回环地址；`/api/strm/*`、云端与调度类接口未伪造，继续按旧版返回 404。
+- 集成测试位于 `src/web.rs::tests::host_wires_local_admin_routes_with_main_auth_and_legacy_errors`（先红：未接线时 404 vs 401；接线后绿），库宿主暴露与 STRM 路径越界保护断言位于 `src/lib.rs::wiring_tests`。
+
+### 原始接线说明（宿主 integrator，D3 记录）
+
+1. 在 `src/lib.rs`（或二进制 crate 的模块清单）加入 `pub mod local_admin;`。
 2. 在 `web.rs::routes` 构建完成后合并：
    ```rust
    let logs = local_admin::LogStore::with_log_dir(log_dir.as_deref()); // 或 LogStore::new()
@@ -67,4 +74,5 @@
 - **绿测**：实现 `mod.rs` 处理器后重跑：`cargo test --offline` → **6 passed; 0 failed**（覆盖逐端点未授权 401 + `X-Web-Session`/Cookie/query 三种鉴权形式、日志上报/默认值/过滤/`since_id`/坏参数回退/导出头与文本/清空语义、`check-file` 清洗与冲突建议名、`mkdir` 成功与空/缺失/非字符串/坏 JSON 负例、`browse` 根/目录/隐藏过滤/用户空间命名/文件开关/不存在 400/非目录 500、回退根、日志文件持久化轮转与清空、`sanitize_fs_name`）。
 - **静态检查**：临时 crate `cargo clippy --offline --all-targets -- -D warnings` 通过。
 - **旧版对照**：`PYTHONDONTWRITEBYTECODE=1 python src/local_admin/legacy_probe.py` 在回环端口启动封存 `a422a06` `RequestHandler`（`FakeApp` 合成配置，无云登录/无 NAS），对照返回：`/api/logs` 三分类计数 `all=3/download=1/system=2`、`report` 默认值与 `WARNING/download` 大写归一、`since_id`/`limit`、导出头文本、`clear` 后 `total=1,max_id=4`、`check-file` 清洗/冲突 `a_b_c (2).txt`、`mkdir` 成功/空路径 `400 {"error":"Empty path"}`、`browse` 文件列表与 `用户空间 (1000)` 命名，均与 Rust 测试断言一致（旧版探测脚本归一化了时间与磁盘容量字段；报告见提交说明）。
-- **说明**：根项目 `cargo test` 在本机因既有 `gosh-dl` 依赖 `aws-lc-sys` 的 MSVC/NASM 环境无法完成编译，与本模块无关；按仓库 C7/C8 惯例，本模块测试在仅含其所需依赖的临时 crate 中复现（将 `src/local_admin` 复制到临时 crate 并在 `src/lib.rs` 声明 `pub mod local_admin;`）。未修改旧版、共享文件、CI、其他工作区，未推送。
+- **说明**：D3 交付时根项目 `cargo test` 在本机因既有 `gosh-dl` 依赖 `aws-lc-sys` 的 MSVC/NASM 环境无法完成编译，与本模块无关；按仓库 C7/C8 惯例，本模块测试在仅含其所需依赖的临时 crate 中复现（将 `src/local_admin` 复制到临时 crate 并在 `src/lib.rs` 声明 `pub mod local_admin;`）。未修改旧版、CI、其他工作区，未推送。
+- **D6 接线复验**：根项目 `cargo test` 在本机可完整构建；接线后库测试 62 项、二进制测试 58 项全部通过（含本模块 6 项、STRM 17 项、宿主接线 1 项、库暴露 1 项），`cargo fmt --check` 与 `cargo clippy --all-targets -- -D warnings` 通过；未访问真实云/NAS，未改旧版/归档与 CI。

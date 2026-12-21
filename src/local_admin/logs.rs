@@ -92,11 +92,7 @@ impl LogStore {
         Self::with_limits(DEFAULT_MAX_IN_MEMORY, DEFAULT_MAX_FILE_BYTES, Some(dir))
     }
 
-    pub fn with_limits(
-        max_in_memory: usize,
-        max_file_bytes: u64,
-        log_dir: Option<&Path>,
-    ) -> Self {
+    pub fn with_limits(max_in_memory: usize, max_file_bytes: u64, log_dir: Option<&Path>) -> Self {
         let log_file = log_dir.and_then(setup_log_file);
         Self {
             state: Mutex::new(LogState {
@@ -257,7 +253,8 @@ impl LogStore {
             state.items.clear();
             (state.log_file.clone(), state.log_file.is_some())
         };
-        if had_file && let Some(path) = log_file
+        if had_file
+            && let Some(path) = log_file
             && path.exists()
             && let Err(_err) = fs::write(&path, b"")
         {
