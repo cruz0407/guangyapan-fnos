@@ -26,12 +26,23 @@ jobs:
       - run: cargo fmt --all -- --check
 
   clippy:
-    name: cargo clippy (strict)
+    name: cargo clippy (1.97.1 strict)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.1
+        with:
+          components: clippy
+      - run: cargo clippy --locked --all-targets -- -D warnings
+
+  clippy-stable:
+    name: cargo clippy (stable strict)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
       - run: cargo clippy --locked --all-targets -- -D warnings
