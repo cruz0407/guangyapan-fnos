@@ -33,10 +33,30 @@ mod tests {
             "c541ef06327885a8415bca8df6071e14189b4855336def4f36db54bde8484f36"
         );
         assert_eq!(EMPTY_PNG.len(), 26_330);
+        assert_eq!(
+            sha(EMPTY_PNG),
+            "3a113841ef3143e5a0124074e2cda1a5c11e822b1eac9939c107ed5e228a6a75"
+        );
         assert_eq!(BRAND_SVG.len(), 6_898);
+        assert_eq!(
+            sha(BRAND_SVG),
+            "7d994a52ca898b50fbc7c7d892ba08ab9bfd997e5b475a284a40f1df1665a4c9"
+        );
         assert_eq!(BRAND_PNG.len(), 68_829);
+        assert_eq!(
+            sha(BRAND_PNG),
+            "c45954a05d3969c6b63b36da59c07c741370a7efdb1fddc25f4bf3cc0fd84d56"
+        );
         assert_eq!(ICON_256_PNG.len(), 22_086);
+        assert_eq!(
+            sha(ICON_256_PNG),
+            "86208e7c1b3749c3c0c2c7f10d8f69cf5c44d36bcc2adff649710debd9d60595"
+        );
         assert_eq!(FAVICON_ICO.len(), 41_962);
+        assert_eq!(
+            sha(FAVICON_ICO),
+            "e05d4aaa5f6d66bbcaadb998aba61089eb4336681298327492d26205f3db4b15"
+        );
     }
 
     #[test]

@@ -1,0 +1,3 @@
+# Response bytes are part of the legacy HTTP contract: never apply EOL
+# conversion during checkout, commit, git archive or packaging.
+assets/web/** -text
