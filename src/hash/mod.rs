@@ -5,9 +5,19 @@
 //! digests, and CID is SHA1 over selected 20 KiB slices (or the whole file
 //! below 60 KiB). All offsets use integer arithmetic.
 
-#![forbid(unsafe_code)]
+// The scalar kernels in this module are safe Rust. The only exception is the
+// optional `md5_accel` FFI shim to the already-linked AWS-LC `MD5_*` symbols,
+// which is `#[allow(unsafe_code)]` below; every other item stays checked.
+#![deny(unsafe_code)]
 
+// In-tree scalar MD5: the safe default when `hash-accel` is off (including the
+// bare `rustc` build used by `tests/hash_parity`) and the reference
+// implementation for the accelerated backend's cross-checks in `tests.rs`.
+#[cfg_attr(feature = "hash-accel", allow(dead_code))]
 mod md5;
+#[cfg(feature = "hash-accel")]
+#[allow(unsafe_code)]
+mod md5_accel;
 // In-tree scalar SHA-1: the dependency-free default when `hash-accel` is off
 // (including the bare `rustc` build of this directory used by
 // `tests/hash_parity`) and the reference implementation for the accelerated
@@ -22,8 +32,13 @@ use std::io::{self, Read};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::thread;
 
+#[cfg(not(feature = "hash-accel"))]
 pub use md5::Md5;
+#[cfg(feature = "hash-accel")]
+pub use md5_accel::Md5;
 #[cfg(not(feature = "hash-accel"))]
 pub use sha1::Sha1;
 #[cfg(feature = "hash-accel")]
@@ -214,16 +229,65 @@ pub fn calculate_gcid_cid<P: AsRef<Path>>(path: P) -> io::Result<GcidCid> {
     })
 }
 
+/// File-level MD5 matching legacy `calculate_file_md5` (1 MiB chunk reads).
+///
+/// D24: for files larger than one chunk the remaining reads are pipelined with
+/// a scoped reader thread that refills two 1 MiB buffers while this thread runs
+/// MD5, hiding the page-cache copy. Total buffer memory is 2 × 1 MiB = 2 MiB,
+/// the same cap as the streaming kernel's largest block; files up to one chunk
+/// never spawn a thread. Output is unchanged.
 pub fn calculate_file_md5<P: AsRef<Path>>(path: P) -> io::Result<String> {
     let mut file = File::open(path)?;
     let mut hasher = Md5::new();
-    let mut buffer = vec![0u8; MD5_CHUNK_SIZE];
-    loop {
-        let read = read_exact_up_to(&mut file, &mut buffer)?;
-        if read == 0 {
-            break;
+    let mut first = vec![0u8; MD5_CHUNK_SIZE];
+    let read = read_exact_up_to(&mut file, &mut first)?;
+    if read == 0 {
+        return Ok(hex_lower(&hasher.finalize()));
+    }
+    hasher.update(&first[..read]);
+    if read < MD5_CHUNK_SIZE {
+        // EOF inside the first chunk: small file, no reader thread needed.
+        return Ok(hex_lower(&hasher.finalize()));
+    }
+
+    let spare = vec![0u8; MD5_CHUNK_SIZE];
+    let (to_reader_tx, to_reader_rx) = mpsc::sync_channel::<Vec<u8>>(2);
+    let (to_hash_tx, to_hash_rx) = mpsc::sync_channel::<(Vec<u8>, usize)>(1);
+    let mut read_error: Option<io::Error> = None;
+    thread::scope(|scope| {
+        let reader = scope.spawn(move || -> io::Result<()> {
+            let mut file = file;
+            while let Ok(mut buffer) = to_reader_rx.recv() {
+                let read = read_exact_up_to(&mut file, &mut buffer)?;
+                if read == 0 {
+                    break;
+                }
+                if to_hash_tx.send((buffer, read)).is_err() {
+                    break;
+                }
+            }
+            Ok(())
+        });
+        // Both buffers start with the reader; one is refilled while the other
+        // one is being hashed on this thread.
+        let _ = to_reader_tx.send(first);
+        let _ = to_reader_tx.send(spare);
+        while let Ok((buffer, read)) = to_hash_rx.recv() {
+            hasher.update(&buffer[..read]);
+            // Recycling fails once the reader has exited at EOF; the buffer is
+            // then simply dropped.
+            let _ = to_reader_tx.send(buffer);
         }
-        hasher.update(&buffer[..read]);
+        drop(to_reader_tx);
+        if let Err(err) = reader
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        {
+            read_error = Some(err);
+        }
+    });
+    if let Some(err) = read_error {
+        return Err(err);
     }
     Ok(hex_lower(&hasher.finalize()))
 }

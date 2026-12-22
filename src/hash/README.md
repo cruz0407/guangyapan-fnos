@@ -201,3 +201,98 @@ MD5 is inherently serial and legacy already uses OpenSSL assembly for it.
   should widen the SHA-1 gain), aarch64 build of the `hash-accel` path (no
   cross target installed locally; `aws-lc-rs` is already compiled for both
   architectures in the existing release matrix), and >2 GiB real payloads.
+
+## D24 continuation: MD5 acceleration + fine-grained profile
+
+The first D24 pass left `md5` at ~0.98x of legacy OpenSSL locally (the user's
+question: why is MD5 still slower than OpenSSL). Breakdown on the same box
+(`target/d24work/profile.rs`-style timing against the public API, 64 MiB, warm
+page cache):
+
+| Stage | Time | Notes |
+| --- | ---: | --- |
+| MD5, preloaded buffer only (scalar) | 80.4 ms (796 MiB/s) | in-tree scalar ceiling; OpenSSL asm is ~4.2-4.4 c/byte |
+| read only, 1 MiB chunks | 7.2 ms (8.9 GiB/s) | page-cache copy, fully serialized before hashing |
+| read + MD5 (old `calculate_file_md5`) | 88.2 ms | = 80.4 + 7.8, no overlap |
+| SHA-1 (AWS-LC, one-shot / 256 KiB inner blocks) | 27.4 ms (2335 MiB/s) | per-block `Context`/`digest` call overhead is below noise |
+| `calculate_gcid_cid` | 116.8 ms | = MD5 88 + SHA-1 27 + 1 (legacy `calculate_gcid_cid` also runs MD5) |
+| `calculate_all_hashes` | 115.9 ms | same single pass |
+| legacy Python `md5` / `all` | 84.3 / 148.6 ms | OpenSSL MD5 + SHA-NI, plus Python chunk loop |
+
+So `hash-accel` was already active in the benchmark build (SHA-1 at 2335 MiB/s
+= SHA-NI speed), and the remaining gap was **MD5**: the scalar kernel was at
+parity with OpenSSL's assembly, and the serialized 7-8 ms read copy plus the
+~17% higher cycle count pushed `md5` below 1.0x.
+
+### Changes in this pass
+
+1. **MD5 via the already-linked AWS-LC (`md5_accel.rs`, Cargo feature
+   `hash-accel`, default on).** `aws-lc-rs` has no MD5 wrapper, but the
+   `aws-lc-sys` 0.48 static library it builds **does** ship MD5 (`MD5_Init` /
+   `MD5_Update` / `MD5_Final` plus the `md5-x86_64.pl` / `md5-armv8.pl`
+   assembly backends) for x86_64 and aarch64 on Linux and Windows.
+   - **Dependency/license/build impact:** `aws-lc-sys = "0.48"` is added as a
+     direct dependency, but it was already in `Cargo.lock` as `aws-lc-rs`'s
+     dependency (one line added to the root package's dependency list in
+     `Cargo.lock`); no new crate, license (ISC/Apache-2.0/OpenSSL, same as
+     `aws-lc-rs`) or build input, and it is statically linked exactly as before,
+     so the FPK still needs no system `libssl` on fnOS and both architectures
+     and Windows keep building.
+   - This is the only `unsafe` in `src/hash`: `mod.rs` changed from
+     `#![forbid(unsafe_code)]` to `#![deny(unsafe_code)]` with
+     `#[allow(unsafe_code)]` on the FFI shim alone (five pointer calls into
+     `MD5_*`; `MD5_CTX` is a POD struct, `Clone` is a bitwise copy of it). The
+     scalar kernels remain safe Rust.
+   - Measured: MD5 hash-only 80.4 ms -> ~66 ms (1008 MiB/s), i.e. ~17% faster
+     than the system OpenSSL MD5 on the same machine (`masm` scheduling).
+2. **`calculate_file_md5` read/hash pipelining.** A scoped reader thread
+   refills two 1 MiB buffers while the calling thread hashes, hiding the 7-8 ms
+   page-cache copy: 88.2 ms -> 66.6 ms for `md5` (which is now hash-bound).
+   Memory for this entry point is 2 x 1 MiB = 2 MiB (the same cap as the
+   largest streaming block); files up to one 1 MiB chunk stay on the
+   thread-free path. No progress/cancel/reader contract exists for
+   `calculate_file_md5`, and the streaming kernel's reader/cancel/progress
+   semantics and single-buffer bound are untouched.
+3. **Cross-checks (`tests.rs`).** `accelerated_md5_matches_scalar_backend_across_boundaries`
+   (plus the existing SHA-1 one) compares the AWS-LC and in-tree scalar
+   backends byte for byte at block/padding boundaries and streamed in 7-byte
+   pieces; `pipelined_file_md5_matches_scalar_over_multiple_chunks` covers
+   0/1/1 MiB-1/1 MiB/1 MiB+1/3 MiB+7 byte files.
+
+### Rejected alternatives (with reasons)
+
+- **RustCrypto `md-5` soft backend:** portable scalar, no faster than the
+  in-tree scalar (measured 730-796 MiB/s family); adds a dependency for no gain.
+- **`md5-asm` 0.5.2 (MIT, RustCrypto `asm-hashes`):** x86/x86_64 only and
+  contains `compile_error!("crate does not support Windows targets")`; its
+  `build.rs` invokes `cc` on a GNU `.S` file, so the Windows release build and
+  aarch64 would fall back to scalar, and the crate cannot be built or measured
+  on this Windows host (gain unverifiable, and it only matches OpenSSL asm).
+- **`openssl` crate (vendored):** requires either a system `libssl` (breaks the
+  fnOS package's independence) or a full vendored OpenSSL cross-build for Linux
+  x86_64/arm64 + Windows (large build/compile-time cost) - while AWS-LC already
+  provides the same OpenSSL-derived assembly statically with no new inputs.
+- **Threading inside `calculate_all_hashes`:** would violate the documented
+  "cancellation checked before each chunk read" ordering and the
+  single-block-buffer bound, so it was left out; `all`/`gcid_cid` are already
+  1.38x/1.52x.
+
+### Results (same D23 runner, 64 MiB, repeats 5, local Windows Ryzen 5 5600)
+
+| Op | legacy a422a06 | D24 first pass | D24 continuation | vs legacy |
+| --- | ---: | ---: | ---: | ---: |
+| `all` | 148.6 ms / 430.6 MiB/s | 118.8 ms (1.220x) | 107.4 ms / 596.0 MiB/s | 1.384x |
+| `gcid_cid` | 153.6 ms / 416.6 MiB/s | 118.0 ms (1.264x) | 101.0 ms / 633.8 MiB/s | 1.522x |
+| `md5` | 84.3 ms / 759.5 MiB/s | 88.6 ms (0.976x) | 66.6 ms / 961.3 MiB/s | 1.266x |
+
+All three ops match legacy hashes exactly; benchmark data, thresholds, legacy
+code and CI files are unchanged. Verification: `cargo fmt --all -- --check`,
+`cargo clippy --locked --all-targets -- -D warnings` (default and
+`--no-default-features`), `cargo test --locked` (91 lib + 88 bin),
+`cargo test --locked --lib --no-default-features hash` (14 scalar-path tests),
+and the bare-`rustc` isolated `tests/hash_parity` judge (10/10 audit + 11/11
+discover) still pass. Still unverified: GitHub Actions Linux numbers (AWS-LC
+MD5/SHA-1 assembly there should be at least as good), an aarch64 compile of the
+`hash-accel` FFI path (the `aws-lc-sys` symbols exist for
+`aarch64-unknown-linux-gnu` in the vendored bindings and the existing release
+matrix already builds `aws-lc-sys` for it), and >2 GiB payloads.

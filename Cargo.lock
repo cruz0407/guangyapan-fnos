@@ -614,6 +614,7 @@ name = "guangyapan-rs"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
+ "aws-lc-sys",
  "axum",
  "base64",
  "clap",

@@ -147,6 +147,75 @@ fn accelerated_sha1_matches_scalar_backend_across_boundaries() {
     assert_eq!(accel.finalize(), sha1::Sha1::digest(b"guangyapan-accel"));
 }
 
+// D24: when `hash-accel` is enabled the public `Md5` is the AWS-LC FFI backend
+// (`md5_accel.rs`); the in-tree scalar kernel must agree byte for byte across
+// block/padding boundaries so the two backends stay interchangeable.
+#[cfg(feature = "hash-accel")]
+#[test]
+fn accelerated_md5_matches_scalar_backend_across_boundaries() {
+    let sizes = [
+        0usize, 1, 55, 56, 57, 63, 64, 65, 119, 120, 127, 128, 129, 1000, 20_480, 61_440, 100_000,
+        262_144, 262_145,
+    ];
+    for len in sizes {
+        let data = sample(len);
+        assert_eq!(
+            Md5::digest(&data),
+            md5::Md5::digest(&data),
+            "one-shot mismatch at len {len}"
+        );
+        let mut accel = Md5::new();
+        let mut scalar = md5::Md5::new();
+        for piece in data.chunks(7) {
+            accel.update(piece);
+            scalar.update(piece);
+        }
+        assert_eq!(
+            accel.finalize(),
+            scalar.finalize(),
+            "stream mismatch at len {len}"
+        );
+    }
+    let mut accel = Md5::new();
+    accel.update(b"guangyapan");
+    let mut cloned = accel.clone();
+    accel.update(b"-accel");
+    cloned.update(b"-accel");
+    assert_eq!(accel.clone().finalize(), cloned.finalize());
+    assert_eq!(accel.finalize(), md5::Md5::digest(b"guangyapan-accel"));
+}
+
+#[test]
+fn pipelined_file_md5_matches_scalar_over_multiple_chunks() {
+    // Spans chunk boundaries for the two-buffer reader pipeline: empty, partial
+    // chunk, exact chunk, chunk + 1, and several full chunks plus a tail.
+    for len in [
+        0usize,
+        1,
+        1000,
+        MD5_CHUNK_SIZE - 1,
+        MD5_CHUNK_SIZE,
+        MD5_CHUNK_SIZE + 1,
+    ] {
+        let path = temp_file(&format!("md5-pipe-{len}.bin"), len as u64, false);
+        let expected = hex_lower(&md5::Md5::digest(&sample(len)));
+        assert_eq!(
+            calculate_file_md5(&path).unwrap(),
+            expected,
+            "mismatch at len {len}"
+        );
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+    // Multi-chunk file on disk (3 × 1 MiB + 7 bytes).
+    let len = 3 * MD5_CHUNK_SIZE + 7;
+    let path = temp_file("md5-pipe-multi.bin", len as u64, true);
+    let expected = hex_lower(&md5::Md5::digest(&vec![0u8; len]));
+    assert_eq!(calculate_file_md5(&path).unwrap(), expected);
+    std::fs::remove_file(&path).unwrap();
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
 #[test]
 fn all_legacy_vectors_match_streaming_and_chunk_boundaries() {
     for &(len, md5, gcid, cid) in LEGACY_VECTORS {
