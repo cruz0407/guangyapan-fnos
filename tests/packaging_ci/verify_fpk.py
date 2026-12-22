@@ -1037,6 +1037,40 @@ def verify(
             "app.tgz ui/images: entry count expected "
             f"{len(UI_IMAGE_NAMES)}, got {len(ui_image_entries)}"
         )
+    # D28: the Rust payload must ship the same multi-resolution icons as the
+    # installed Python package (16/32/48/64/128/256/512), not a flattened copy
+    # of the 256px icon.png. Special `{0}` aliases stay the official icon.png.
+    for size in (16, 32, 48, 64, 128, 256, 512):
+        expected_sized = icon_bytes
+        for candidate in (
+            repo / f"icon-{size}.png",
+            repo / "guangyapan" / f"icon-{size}.png",
+            repo / "ui" / "images" / f"icon_{size}.png",
+            repo / "ui" / "images" / f"{size}.png",
+        ):
+            if candidate.is_file():
+                expected_sized = candidate.read_bytes()
+                break
+        for image_name in (f"{size}.png", f"icon_{size}.png", f"icon-{size}.png"):
+            entry = app_entries.get(f"ui/images/{image_name}")
+            if entry is not None and entry.data != expected_sized:
+                errors.append(
+                    f"app.tgz ui/images/{image_name}: bytes differ from canonical "
+                    f"{size}px icon"
+                )
+    for special in (
+        "icon_{0}.png",
+        "{0}.png",
+        "icon-{0}.png",
+        "0.png",
+        "icon_0.png",
+        "icon.png",
+    ):
+        entry = app_entries.get(f"ui/images/{special}")
+        if entry is not None and entry.data != icon_bytes:
+            errors.append(
+                f"app.tgz ui/images/{special}: bytes differ from repo icon.png"
+            )
 
     if smoke_start:
         try:

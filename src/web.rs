@@ -562,7 +562,9 @@ async fn brand_png() -> Response {
 }
 
 async fn icon_png() -> Response {
-    // Legacy serves guangyapan/icon-256.png for both /icon.png and /icon-256.png.
+    // D28: the installed legacy FPK serves guangyapan/icon.png's official
+    // 256x256 bytes (sha256 e22af...) for both /icon.png and /icon-256.png.
+    // Keep the same bytes instead of the source-tree icon-256.png encoding.
     static_response(
         static_assets::ICON_256_PNG,
         "image/png",

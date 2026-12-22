@@ -15,6 +15,12 @@ pub const QRCODE_JS: &[u8] = include_bytes!("../assets/web/qrcode.min.js");
 pub const EMPTY_PNG: &[u8] = include_bytes!("../assets/web/empty.png");
 pub const BRAND_SVG: &[u8] = include_bytes!("../assets/web/brand_guangya_txt.svg");
 pub const BRAND_PNG: &[u8] = include_bytes!("../assets/web/brand_logo_text.png");
+// D28: pinned to the official `icon.png` bytes (sha256 e22af...) that the
+// installed legacy FPK serves for `/icon.png` and `/icon-256.png`. The source
+// tree's `guangyapan/icon-256.png` is the same 256x256 picture but a differently
+// encoded PNG (sha256 86208...); the installed Python package only bundles
+// `guangyapan/icon.png`, so matching the official bytes keeps the Rust web icon
+// identical to the Python version at the byte level.
 pub const ICON_256_PNG: &[u8] = include_bytes!("../assets/web/icon-256.png");
 pub const FAVICON_ICO: &[u8] = include_bytes!("../assets/web/favicon.ico");
 
@@ -87,10 +93,10 @@ mod tests {
             sha(BRAND_PNG),
             "c45954a05d3969c6b63b36da59c07c741370a7efdb1fddc25f4bf3cc0fd84d56"
         );
-        assert_eq!(ICON_256_PNG.len(), 22_086);
+        assert_eq!(ICON_256_PNG.len(), 31_341);
         assert_eq!(
             sha(ICON_256_PNG),
-            "86208e7c1b3749c3c0c2c7f10d8f69cf5c44d36bcc2adff649710debd9d60595"
+            "e22af54e57756dd581760764f220a32fd3de3051a3f5a40586ef062fbfca8ffc"
         );
         assert_eq!(FAVICON_ICO.len(), 41_962);
         assert_eq!(

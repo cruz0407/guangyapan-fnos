@@ -105,7 +105,7 @@ packaging/fpk-packager/target/release/fpk-packager build --help
 
 ### 2.2 Rust profile 载荷布局
 
-`app.tgz`：`guangyapan-rs`(0755)、`config.example.json`、`ui/config`（来自 `packaging/rust/ui/config`，入口为 `guangyapan-rust.Application`，端口 8999）、`ui/images/*`（27 项）、`icon.png`、`favicon.ico`。不包含任何 `.py`、`cli.py`、`main.py`、`guangyapan/` Python 包、`config.json`。外层 `manifest` 来自 `packaging/rust/manifest`，`cmd/*` 来自 `packaging/rust/cmd/`（已切换到 `guangyapan-rust` appid、默认 `APP_PORT=8999`，支持 `APP_PORT` 环境变量覆盖）；不打包旧版 `cmd/`、`config/` 之外的脚本。
+`app.tgz`：`guangyapan-rs`(0755)、`config.example.json`、`ui/config`（来自 `packaging/rust/ui/config`，入口为 `guangyapan-rust.Application`，端口 8999）、`ui/images/*`（27 项；D28 起 Rust profile 的 16/32/48/64/128/256/512 使用仓库多分辨率图标 `guangyapan/icon-{size}.png`/`ui/images/*`，6 个 `{0}` 特殊别名仍用官方 `icon.png`，与已安装 Python 版一致）、`icon.png`、`favicon.ico`。不包含任何 `.py`、`cli.py`、`main.py`、`guangyapan/` Python 包、`config.json`。外层 `manifest` 来自 `packaging/rust/manifest`，`cmd/*` 来自 `packaging/rust/cmd/`（已切换到 `guangyapan-rust` appid、默认 `APP_PORT=8999`，支持 `APP_PORT` 环境变量覆盖）；不打包旧版 `cmd/`、`config/` 之外的脚本。
 
 ### 2.3 已知实现取舍
 

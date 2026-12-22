@@ -284,6 +284,38 @@ class VerifyFpkTests(unittest.TestCase):
         errors, _ = self.verify_case(fpk=wrong)
         self.assert_error(errors, "FPK filename mismatch")
 
+    def test_rejects_flattened_rust_ui_icon(self) -> None:
+        icon_bytes = (REPO_ROOT / "icon.png").read_bytes()
+
+        def mutate_ui(app: dict[str, reference.RawEntry]) -> None:
+            entry = app["ui/images/16.png"]
+            app["ui/images/16.png"] = replace(entry, data=icon_bytes)
+
+        mutated = mutate_fpk(
+            self.fpks["x86_64"],
+            self.work / "flattened-icon" / self.fpks["x86_64"].name,
+            app_mutator=mutate_ui,
+        )
+        errors, _ = self.verify_case(fpk=mutated)
+        self.assert_error(errors, "ui/images/16.png: bytes differ from canonical 16px icon")
+
+    def test_rejects_non_official_special_ui_icon(self) -> None:
+        sized_16 = (REPO_ROOT / "guangyapan" / "icon-16.png").read_bytes()
+
+        def mutate_ui(app: dict[str, reference.RawEntry]) -> None:
+            entry = app["ui/images/icon_{0}.png"]
+            app["ui/images/icon_{0}.png"] = replace(entry, data=sized_16)
+
+        mutated = mutate_fpk(
+            self.fpks["x86_64"],
+            self.work / "special-icon" / self.fpks["x86_64"].name,
+            app_mutator=mutate_ui,
+        )
+        errors, _ = self.verify_case(fpk=mutated)
+        self.assert_error(
+            errors, "ui/images/icon_{0}.png: bytes differ from repo icon.png"
+        )
+
     def test_rejects_legacy_appid_in_rust_manifest(self) -> None:
         mutated = mutate_fpk(
             self.fpks["x86_64"],

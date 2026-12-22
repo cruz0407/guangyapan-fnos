@@ -42,6 +42,11 @@ LEGACY_REPO_FILES = [
     "guangyapan/empty.png",
 ]
 
+# D28: canonical multi-resolution icons used by the Rust profile's ui/images.
+RUST_SIZED_ICON_FILES = [
+    f"guangyapan/icon-{size}.png" for size in (16, 32, 48, 64, 128, 256, 512)
+]
+
 LEGACY_CMD_FILES = [
     "config_callback",
     "config_init",
@@ -65,7 +70,11 @@ def make_fixture(dest: str | Path) -> Path:
     """Create an isolated repository copy with every input legacy build_fpk.py reads."""
     dest = Path(dest)
     dest.mkdir(parents=True, exist_ok=True)
-    rel_files = LEGACY_REPO_FILES + [f"cmd/{name}" for name in LEGACY_CMD_FILES]
+    rel_files = (
+        LEGACY_REPO_FILES
+        + RUST_SIZED_ICON_FILES
+        + [f"cmd/{name}" for name in LEGACY_CMD_FILES]
+    )
     for rel in rel_files:
         source = REPO_ROOT / rel
         target = dest / rel

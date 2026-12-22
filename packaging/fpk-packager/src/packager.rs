@@ -262,19 +262,47 @@ fn add_payload(map: &mut PayloadMap, path: &str, mode: u32, data: Vec<u8>) -> Re
     Ok(())
 }
 
+fn sized_icon_bytes(
+    repo: &Path,
+    size: u32,
+    icon: &[u8],
+    prefer_repo_sized_icons: bool,
+) -> Result<Vec<u8>, String> {
+    // D28: the Rust test package must carry the same multi-resolution
+    // `ui/images` icons as the installed Python package (16/32/48/64/128/256/
+    // 512). The sealed `a422a06` `build_fpk.py` only looked for root
+    // `icon-{size}.png` files (which never existed) and flattened every size to
+    // the 256px `icon.png`; the canonical per-size PNGs live under
+    // `guangyapan/icon-{size}.png` and `ui/images/`. Keep the legacy-python
+    // profile byte-identical to that sealed builder (fallback/root only) and
+    // opt the Rust profile into the canonical repo icons.
+    let mut candidates = vec![repo.join(format!("icon-{size}.png"))];
+    if prefer_repo_sized_icons {
+        candidates.push(repo.join("guangyapan").join(format!("icon-{size}.png")));
+        candidates.push(
+            repo.join("ui")
+                .join("images")
+                .join(format!("icon_{size}.png")),
+        );
+        candidates.push(repo.join("ui").join("images").join(format!("{size}.png")));
+    }
+    for candidate in candidates {
+        if candidate.is_file() {
+            return read_bytes(&candidate);
+        }
+    }
+    Ok(icon.to_vec())
+}
+
 fn add_ui_config_and_images(
     map: &mut PayloadMap,
     repo: &Path,
     ui_config_source: &Path,
     icon: &[u8],
+    prefer_repo_sized_icons: bool,
 ) -> Result<(), String> {
     for size in [16u32, 32, 48, 64, 128, 256, 512] {
-        let candidate = repo.join(format!("icon-{size}.png"));
-        let bytes = if candidate.is_file() {
-            read_bytes(&candidate)?
-        } else {
-            icon.to_vec()
-        };
+        let bytes = sized_icon_bytes(repo, size, icon, prefer_repo_sized_icons)?;
         for name in [
             format!("{size}.png"),
             format!("icon_{size}.png"),
@@ -400,7 +428,7 @@ fn legacy_payload(repo: &Path) -> Result<PayloadMap, String> {
     }
 
     let ui_config = repo.join("ui").join("config");
-    add_ui_config_and_images(&mut map, repo, &ui_config, &icon)?;
+    add_ui_config_and_images(&mut map, repo, &ui_config, &icon, false)?;
     Ok(map)
 }
 
@@ -439,7 +467,7 @@ fn rust_payload(repo: &Path, binary: &Path) -> Result<PayloadMap, String> {
         .join("rust")
         .join("ui")
         .join("config");
-    add_ui_config_and_images(&mut map, repo, &ui_config, &icon)?;
+    add_ui_config_and_images(&mut map, repo, &ui_config, &icon, true)?;
     Ok(map)
 }
 
@@ -623,6 +651,84 @@ mod tests {
             manifest_path(root, Profile::Rust),
             root.join("packaging").join("rust").join("manifest")
         );
+    }
+
+    #[test]
+    fn rust_profile_uses_canonical_multi_resolution_ui_icons() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock after epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "gyp_fpk_packager_sized_{}_{}",
+            std::process::id(),
+            stamp
+        ));
+        fs::create_dir_all(root.join("guangyapan")).expect("create fixture guangyapan dir");
+        fs::create_dir_all(root.join("ui").join("images")).expect("create fixture ui images dir");
+        fs::create_dir_all(root.join("packaging").join("rust").join("ui"))
+            .expect("create fixture rust ui dir");
+        fs::write(root.join("icon.png"), b"official").expect("write official icon");
+        fs::write(root.join("guangyapan").join("icon-16.png"), b"size16").expect("write 16px icon");
+        fs::write(root.join("guangyapan").join("icon-32.png"), b"size32").expect("write 32px icon");
+        fs::write(
+            root.join("ui").join("images").join("icon_48.png"),
+            b"size48",
+        )
+        .expect("write 48px icon");
+        fs::write(root.join("ui").join("images").join("64.png"), b"size64")
+            .expect("write 64px icon");
+        let ui_config = root
+            .join("packaging")
+            .join("rust")
+            .join("ui")
+            .join("config");
+        fs::write(&ui_config, b"{\"fixture\": true}\n").expect("write ui config");
+
+        let mut rust_map = PayloadMap::new();
+        add_ui_config_and_images(&mut rust_map, &root, &ui_config, b"official", true)
+            .expect("build rust ui payload");
+        assert_eq!(rust_map.len(), 28);
+        for name in ["16.png", "icon_16.png", "icon-16.png"] {
+            assert_eq!(rust_map[&format!("ui/images/{name}")].data, b"size16");
+        }
+        for name in ["32.png", "icon_32.png", "icon-32.png"] {
+            assert_eq!(rust_map[&format!("ui/images/{name}")].data, b"size32");
+        }
+        for name in ["48.png", "icon_48.png", "icon-48.png"] {
+            assert_eq!(rust_map[&format!("ui/images/{name}")].data, b"size48");
+        }
+        for name in ["64.png", "icon_64.png", "icon-64.png"] {
+            assert_eq!(rust_map[&format!("ui/images/{name}")].data, b"size64");
+        }
+        for size in [128, 256, 512] {
+            for name in [
+                format!("{size}.png"),
+                format!("icon_{size}.png"),
+                format!("icon-{size}.png"),
+            ] {
+                assert_eq!(rust_map[&format!("ui/images/{name}")].data, b"official");
+            }
+        }
+        for special in [
+            "icon_{0}.png",
+            "{0}.png",
+            "icon-{0}.png",
+            "0.png",
+            "icon_0.png",
+            "icon.png",
+        ] {
+            assert_eq!(rust_map[&format!("ui/images/{special}")].data, b"official");
+        }
+
+        // Legacy parity keeps the sealed builder's behavior: no sized repos.
+        let mut legacy_map = PayloadMap::new();
+        add_ui_config_and_images(&mut legacy_map, &root, &ui_config, b"official", false)
+            .expect("build legacy ui payload");
+        assert_eq!(legacy_map["ui/images/16.png"].data, b"official");
+        assert_eq!(legacy_map["ui/images/icon_64.png"].data, b"official");
+
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

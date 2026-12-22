@@ -464,6 +464,37 @@ def check_rust_profile(
     ui_images = [name for name in app if name.startswith("ui/images/")]
     if len(ui_images) != 27:
         errors.append(f"rust ui/images entry count expected 27, got {len(ui_images)}")
+    # D28: match the installed Python package's multi-resolution ui/images
+    # icons (16/32/48/64/128/256/512); `{0}` aliases stay the official icon.png.
+    fixture_icon = (fixture / "icon.png").read_bytes()
+    for size in (16, 32, 48, 64, 128, 256, 512):
+        expected_sized = fixture_icon
+        for candidate in (
+            fixture / f"icon-{size}.png",
+            fixture / "guangyapan" / f"icon-{size}.png",
+            fixture / "ui" / "images" / f"icon_{size}.png",
+            fixture / "ui" / "images" / f"{size}.png",
+        ):
+            if candidate.is_file():
+                expected_sized = candidate.read_bytes()
+                break
+        for image_name in (f"{size}.png", f"icon_{size}.png", f"icon-{size}.png"):
+            key = f"ui/images/{image_name}"
+            if app_blobs.get(key) != expected_sized:
+                errors.append(
+                    f"rust {key} bytes do not match canonical {size}px repo icon"
+                )
+    for special in (
+        "icon_{0}.png",
+        "{0}.png",
+        "icon-{0}.png",
+        "0.png",
+        "icon_0.png",
+        "icon.png",
+    ):
+        key = f"ui/images/{special}"
+        if app_blobs.get(key) != fixture_icon:
+            errors.append(f"rust {key} bytes do not match repo icon.png")
 
     expected_cmd = sorted(
         path.name for path in harness.RUST_CMD_DIR.iterdir() if path.is_file()

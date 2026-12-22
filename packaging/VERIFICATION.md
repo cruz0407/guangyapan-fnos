@@ -106,3 +106,31 @@
   1. `package-verify` 各架构 `check_glibc.py --max 2.36 --binary ... --fpk ...`：在 GitHub `ubuntu-22.04` 上需 `binutils`（workflow 已安装）；预期 x86_64/arm64 最大依赖为 `GLIBC_2.35`（arm64 交叉 libc 同代），任何 `GLIBC_2.38/2.39` 将失败。
   2. `debian12:12` 容器冒烟：x86_64 原生 Docker，arm64 经 `docker/setup-qemu-action@v3` 在 QEMU binfmt 下执行 `debian:12`；运行 `debian12_smoke.sh` 检查 `guangyapan-rs --help`、FPK 解包、`cmd/main start/status/stop`、`/proc/net/tcp` 的 `0.0.0.0` 监听、容器非回环 IPv4 `/dev/tcp` 连接、`BIND_ADDR=127.0.0.1` 回环绑定及旧 `@appdata/guangyapan` 哨兵。
   3. 真实 fnOS 的并存安装/升级/卸载、桌面微应用（`guangyapan-rust.Application` / 8999）与多网卡防火墙行为仍未本地验证；未推送 GitHub、未发布 Release、未触碰 NAS。
+
+## 6. D28 图标统一（Rust 与 Python 版一致）
+
+- 对照基线：用户真机 Python 版包 `ui/images/*`（官方 v1.2.8 多分辨率图标，与仓库 `ui/images/*`、`guangyapan/icon-{size}.png` 字节一致）以及封存 `a422a06` 的 Web/静态图标。
+- 不一致项与原因：
+  1. 旧 Rust FPK（以及 `build_fpk.py` 的 legacy-python 输出）把 27 项 `ui/images/*` 全部写成 256px `icon.png`（`e22af…`，31341 字节）。原因是 `add_ui_config_and_images` 只查找仓库根 `icon-{size}.png`（仓库从未提供）后回退官方 `icon.png`，未读取仓库内现成的多分辨率图标；fnOS 桌面/应用中心按 `{0}` 取 16/32/48/64/128/512 时会得到缩小/放大的同一 256px 图，与 Python 版清晰的多分辨率图标观感不同。
+  2. Rust Web `/icon.png`、`/icon-256.png` 原先返回源码树 `guangyapan/icon-256.png` 编码（22086 字节，`86208e…`），而安装后的 Python FPK 实际返回官方 `icon.png`（31341 字节，`e22af5…`）；两者均为 256×256 同一图但 PNG 编码不同（后者含 sRGB/eXIf 元数据）。
+- 修复：仅 Rust profile 启用多分辨率来源：`icon-{size}.png`（仓库根）→ `guangyapan/icon-{size}.png` → `ui/images/icon_{size}.png` → `ui/images/{size}.png` → 官方 `icon.png`；6 个特殊别名（`icon_{0}.png`、`{0}.png`、`icon-{0}.png`、`0.png`、`icon_0.png`、`icon.png`）保持官方 `icon.png`。legacy-python profile 保持原逻辑，以维持封存 `a422a06` 差分字节一致。`assets/web/icon-256.png` 同步改为官方 `icon.png` 字节，`src/static_assets.rs` 断言更新。
+- 未改：`assets/web/index.html`（D27 正在修改）、`brand_guangya_txt.svg`（`7d994a…`，与 Python 版一致）、`empty.png`、`brand_logo_text.png`、`favicon.ico`、`qrcode.min.js`、外包装 `ICON.PNG`/`ICON_256.PNG`/`icon.png` 与 `app.tgz/icon.png`（`e22af…`，不变）。
+
+### 图标哈希对照（D28）
+
+| 载荷/路径 | 尺寸 | 旧 Rust | 新 Rust = Python |
+| --- | --- | --- | --- |
+| `ui/images/{16,icon_16,icon-16}.png` | 16×16 | `e22af5…` (31341, 256px) | `52940da736cce44da15e93b975735005827b82c4d695561c8beb473d680235d7` (665) |
+| `ui/images/{32,icon_32,icon-32}.png` | 32×32 | 同上 | `ff8b84fd00960d1429a0a91b7ab22cc740a7a1b71ae1bb6ec628c007d628265d` (1678) |
+| `ui/images/{48,icon_48,icon-48}.png` | 48×48 | 同上 | `873cebd61a68d641dd02b13e6b7c0a57fd79f3583fc5f879a705c533d61cb985` (2831) |
+| `ui/images/{64,icon_64,icon-64}.png` | 64×64 | 同上 | `91d2f84d5d696da1a4b48ce7c9430baf004591e03d2c23bf0680f80498c9748a` (4027) |
+| `ui/images/{128,icon_128,icon-128}.png` | 128×128 | 同上 | `5b4a668acdf3d0cf2414c3b03f711c4d2d08c57a3515c69ed7a13cb21fad6d70` (10573) |
+| `ui/images/{256,icon_256,icon-256}.png` | 256×256 | 同上 | `86208e7c1b3749c3c0c2c7f10d8f69cf5c44d36bcc2adff649710debd9d60595` (22086) |
+| `ui/images/{512,icon_512,icon-512}.png` | 512×512 | 同上 | `680cc059c4ce8724f6dea2b4dc24a91899560c7cbf224b70fd472e3a994a3aff` (67616) |
+| `ui/images/{icon_{0}, {0}, icon-{0}, 0, icon_0, icon}.png` | 256×256 | `e22af54e57756dd581760764f220a32fd3de3051a3f5a40586ef062fbfca8ffc` (31341) | 不变 |
+| Web `/icon.png`, `/icon-256.png` (`assets/web/icon-256.png`) | 256×256 | `86208e7c1b3749c3c0c2c7f10d8f69cf5c44d36bcc2adff649710debd9d60595` (22086) | `e22af54e57756dd581760764f220a32fd3de3051a3f5a40586ef062fbfca8ffc` (31341) |
+| 外层 `ICON.PNG`/`ICON_256.PNG`/`icon.png`、`app.tgz/icon.png` | 256×256 | `e22af54e…` | 不变 |
+| `empty.png` / `brand_logo_text.png` / `favicon.ico` | — | `3a113841…` (26330) / `c45954a0…` (68829) / `e05d4aaa…` (41962) | 不变（与 Python 一致） |
+
+- 本地验证：`cargo fmt --all -- --check`、`cargo clippy --locked --all-targets -- -D warnings`、`cargo test --locked --bin guangyapan-rs`、`cargo test --offline --manifest-path packaging/fpk-packager/Cargo.toml`（14 passed，新增多分辨率单测）；`tests.packaging_ci.test_verify_fpk`+`test_deploy_compat`（30 passed，新增 2 项图标负对照）、`tests.packaging_parity.test_packaging_parity`+`test_lifecycle_stop`（17 passed, 1 Windows 跳过）、`tests.packaging_parity.run_parity`（ok=true）、`tests.packaging_audit.test_packaging_audit`（1 passed，B12 独立审计）。
+- 未验真机：未在真实 fnOS 安装确认桌面/应用中心各尺寸图标刷新（可能存在 fnOS 图标缓存，需用户实机确认应用中心图标是否更新）；未推送、未发布、未触碰 NAS。
