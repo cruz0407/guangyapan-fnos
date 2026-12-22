@@ -1,0 +1,72 @@
+name: Benchmark CI
+
+# Independent read-only benchmark workflow comparing the sealed legacy Python
+# v1.2.19 (a422a06, read-only git archive export) with Rust main on the same
+# runner. It adds only benchmarks/ scripts and this workflow; it does not
+# modify rust-ci.yml, packaging-ci.yml, offline-parity-ci.yml or release.yml,
+# uses no secrets, has read-only permissions, and never touches a real cloud,
+# OSS, NAS, system service or GitHub Release.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: benchmark-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+  PYTHONIOENCODING: utf-8
+
+jobs:
+  sequential-benchmark:
+    name: legacy a422a06 vs Rust main (same runner)
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout (full history for sealed a422a06 export)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Setup Rust 1.97.1
+        uses:
+          dtolnay/rust-toolchain@da2b554c362a8fbda0a607a8a294b84449b1f5a4
+      - name: Build Rust release binary and hash library
+        run: cargo build --locked --release --bin guangyapan-rs --lib
+      - name: Build benchmark-only Rust hash helper
+        run: |
+          test -f target/release/libguangyapan_hash.rlib
+          rustc --edition 2024 -O benchmarks/hash_bench.rs \
+            --extern guangyapan_hash=target/release/libguangyapan_hash.rlib \
+            -L dependency=target/release/deps \
+            -o target/release/hash_bench
+          test -x target/release/hash_bench
+      - name: Run sequential benchmark (legacy a422a06 vs Rust main)
+        run: |
+          python3 benchmarks/run_benchmarks.py \
+            --repo . \
+            --legacy-commit a422a06 \
+            --rust-bin target/release/guangyapan-rs \
+            --rust-hash-bench target/release/hash_bench \
+            --output-dir benchmark-results \
+            --hash-mib 64 \
+            --hash-repeats 5 \
+            --cold-start-repeats 5 \
+            --load-repeats 3 \
+            --cli-repeats 5
+      - name: Upload benchmark JSON/Markdown artifacts (not a release)
+        if: always()
+        uses:
+          actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: benchmark-results
+          path: benchmark-results/
+          if-no-files-found: warn
+          retention-days: 14
