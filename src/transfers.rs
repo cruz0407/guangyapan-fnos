@@ -693,6 +693,272 @@ pub fn format_size(bytes: i64) -> String {
     }
 }
 
+/// Legacy `format_speed` (`guangyapan/downloader.py` in a422a06).
+pub fn format_speed(speed_bytes_sec: f64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+    if speed_bytes_sec.is_nan() || speed_bytes_sec <= 0.0 {
+        return "0 KB/s".to_owned();
+    }
+    if speed_bytes_sec >= GB {
+        format!("{:.2} GB/s", speed_bytes_sec / GB)
+    } else if speed_bytes_sec >= MB {
+        format!("{:.1} MB/s", speed_bytes_sec / MB)
+    } else if speed_bytes_sec >= KB {
+        format!("{:.1} KB/s", speed_bytes_sec / KB)
+    } else {
+        format!("{} B/s", speed_bytes_sec as i64)
+    }
+}
+
+/// Legacy `GuangyapanApp._format_eta` (a422a06 `web_server.py`).
+pub fn format_eta(seconds: f64) -> String {
+    let total = seconds.max(0.0) as i64;
+    if total < 60 {
+        return format!("{} 秒", total.max(1));
+    }
+    let minutes = total / 60;
+    let secs = total % 60;
+    if minutes < 60 {
+        return if secs > 0 {
+            format!("{minutes} 分 {secs} 秒")
+        } else {
+            format!("{minutes} 分钟")
+        };
+    }
+    let hours = minutes / 60;
+    let minutes = minutes % 60;
+    if minutes > 0 {
+        format!("{hours} 小时 {minutes} 分")
+    } else {
+        format!("{hours} 小时")
+    }
+}
+
+/// Python `f"{value}"` for the ranges reachable from byte sizes (< 1024).
+fn py_float_display(value: f64) -> String {
+    if value == 0.0 {
+        return if value.is_sign_negative() {
+            "-0.0".to_owned()
+        } else {
+            "0.0".to_owned()
+        };
+    }
+    let abs = value.abs();
+    if (1e-4..1e16).contains(&abs) {
+        if value.fract() == 0.0 {
+            return format!("{value:.1}");
+        }
+        return format!("{value}");
+    }
+    // Python switches to scientific notation with a signed, two-digit exponent.
+    let raw = format!("{value:e}");
+    let (mantissa, exponent) = raw.split_once('e').unwrap_or((raw.as_str(), "0"));
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    let sign = if exponent < 0 { '-' } else { '+' };
+    let digits = exponent.unsigned_abs();
+    if digits < 10 {
+        format!("{mantissa}e{sign}0{digits}")
+    } else {
+        format!("{mantissa}e{sign}{digits}")
+    }
+}
+
+fn format_size_f64(bytes: f64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+    if bytes.is_nan() || bytes <= 0.0 {
+        return "--".to_owned();
+    }
+    if bytes >= GB {
+        format!("{:.2} GB", bytes / GB)
+    } else if bytes >= MB {
+        format!("{:.1} MB", bytes / MB)
+    } else if bytes >= KB {
+        format!("{:.1} KB", bytes / KB)
+    } else {
+        format!("{} B", py_float_display(bytes))
+    }
+}
+
+/// Aggregate-speed EMA shared by every `/api/transfers/summary` poll.
+#[derive(Debug, Clone)]
+pub struct EtaState {
+    total: f64,
+    ts: f64,
+    primed: bool,
+}
+
+impl Default for EtaState {
+    fn default() -> Self {
+        Self {
+            total: 0.0,
+            ts: -10.0,
+            primed: false,
+        }
+    }
+}
+
+/// Python truthiness-aware numeric field read used by the legacy aggregation.
+fn task_float(task: &Value, key: &str) -> Option<f64> {
+    match task.get(key)? {
+        Value::Null | Value::Bool(false) => None,
+        Value::Bool(true) => Some(1.0),
+        Value::Number(number) => number
+            .as_f64()
+            .filter(|value| value.is_finite() && *value != 0.0),
+        Value::String(text) => {
+            if text.is_empty() {
+                None
+            } else {
+                text.trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|value| value.is_finite())
+            }
+        }
+        _ => None,
+    }
+}
+
+fn task_status(task: &Value, expected: &[&str]) -> bool {
+    task.get("status")
+        .and_then(Value::as_str)
+        .is_some_and(|status| expected.contains(&status))
+}
+
+/// Field-for-field replica of legacy `get_global_speeds` + `get_transfer_eta`
+/// evaluated in one pass (4 s aggregate-speed EMA, shared `ema` state).
+pub fn compute_transfer_summary(
+    downloads: &Map<String, Value>,
+    upload_tasks: &Map<String, Value>,
+    folder_tasks: &Map<String, Value>,
+    ema: &mut EtaState,
+    now: f64,
+) -> Value {
+    let mut down = 0.0_f64;
+    for task in downloads.values() {
+        if task_status(task, &["downloading"])
+            && let Some(speed) = task_float(task, "speedBytes")
+        {
+            down += speed;
+        }
+    }
+    let mut up = 0.0_f64;
+    for task in upload_tasks.values() {
+        if task_status(task, &["running", "pending"])
+            && let Some(speed) = task_float(task, "speedBytes")
+        {
+            up += speed;
+        }
+    }
+    for task in folder_tasks.values() {
+        if task_status(task, &["running"])
+            && let Some(speed) = task_float(task, "speedBytes")
+        {
+            up += speed;
+        }
+    }
+    let down_bps = down.max(0.0);
+    let up_bps = up.max(0.0);
+
+    let mut remaining = 0.0_f64;
+    for task in downloads.values() {
+        let status = task.get("status").and_then(Value::as_str);
+        if !matches!(status, Some("downloading" | "pending" | "getting_url")) {
+            continue;
+        }
+        let size = task_float(task, "fileSize").unwrap_or(0.0);
+        if size <= 0.0 {
+            continue;
+        }
+        if status == Some("downloading") {
+            let pct = task_float(task, "percent").unwrap_or(0.0);
+            remaining += (size * (1.0 - pct / 100.0)).max(0.0);
+        } else {
+            remaining += size;
+        }
+    }
+    for task in upload_tasks.values() {
+        if !task_status(task, &["running", "pending"]) {
+            continue;
+        }
+        let total = task_float(task, "totalBytes")
+            .or_else(|| task_float(task, "fileSize"))
+            .unwrap_or(0.0);
+        if total <= 0.0 {
+            continue;
+        }
+        let uploaded = task_float(task, "uploadedBytes").unwrap_or(0.0);
+        remaining += (total - uploaded).max(0.0);
+    }
+    for task in folder_tasks.values() {
+        if !task_status(task, &["running"]) {
+            continue;
+        }
+        let total = task_float(task, "totalBytes").unwrap_or(0.0);
+        if total <= 0.0 {
+            continue;
+        }
+        let done = task_float(task, "finishedBytes").unwrap_or(0.0)
+            + task_float(task, "currentFileUploaded").unwrap_or(0.0);
+        remaining += (total - done).max(0.0);
+    }
+
+    let instantaneous = down_bps + up_bps;
+    let dt = (now - ema.ts).max(0.0);
+    if dt >= 0.5 {
+        let alpha = 1.0 - (-dt / 4.0).exp();
+        if !ema.primed {
+            ema.total = instantaneous;
+            ema.primed = true;
+        } else {
+            ema.total += alpha * (instantaneous - ema.total);
+        }
+        ema.ts = now;
+    }
+    let mut smoothed = ema.total;
+    if smoothed < 1.0 {
+        smoothed = 0.0;
+    }
+
+    let eta_seconds = if remaining > 0.0 && smoothed > 0.0 {
+        Some(remaining / smoothed)
+    } else {
+        None
+    };
+    let remaining_text = if remaining > 0.0 {
+        format_size_f64(remaining)
+    } else {
+        String::new()
+    };
+    let eta_text = if remaining <= 0.0 {
+        "当前无进行中的任务".to_owned()
+    } else if let Some(eta) = eta_seconds {
+        if eta > 86400.0 * 7.0 {
+            format!("剩余 {remaining_text} · 预计时间过长")
+        } else {
+            format!("剩余 {remaining_text} · 预计 {}", format_eta(eta))
+        }
+    } else {
+        format!("剩余 {remaining_text} · 预计计算中…")
+    };
+
+    json!({
+        "downloadBytes": down_bps as i64,
+        "uploadBytes": up_bps as i64,
+        "downloadSpeed": format_speed(down_bps),
+        "uploadSpeed": format_speed(up_bps),
+        "remainingBytes": remaining as i64,
+        "remainingText": remaining_text,
+        "etaSeconds": eta_seconds.map(|eta| eta as i64),
+        "etaText": eta_text,
+        "smoothedSpeedBytes": smoothed as i64,
+    })
+}
+
 /// Remove only stale, direct child `.upload_tmp_*` regular files from a real
 /// directory. Symlinked directories, symlinks, directories and unrelated files
 /// are never followed or deleted.
@@ -753,6 +1019,7 @@ pub fn cleanup_dirs(download_dir: &str) -> Vec<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use super::exec::Scheduler;
     use super::*;
     use std::fs::File;
     use std::sync::Arc;
@@ -874,5 +1141,282 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
         fs::remove_dir_all(&outside_dir).unwrap();
         fs::remove_dir_all(linked_root.parent().unwrap()).unwrap();
+    }
+
+    fn object_map(value: Value) -> Map<String, Value> {
+        value.as_object().cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn legacy_speed_eta_and_size_formatting_boundaries() {
+        // Values captured from a422a06 downloader.py / web_server.py.
+        for (speed, text) in [
+            (0.0, "0 KB/s"),
+            (-5.0, "0 KB/s"),
+            (1.0, "1 B/s"),
+            (999.9, "999 B/s"),
+            (1023.9, "1023 B/s"),
+            (1024.0, "1.0 KB/s"),
+            (1536.0, "1.5 KB/s"),
+            (1024.0 * 1024.0, "1.0 MB/s"),
+            (1.5 * 1024.0 * 1024.0, "1.5 MB/s"),
+            (1024.0 * 1024.0 * 1024.0, "1.00 GB/s"),
+            (1.25 * 1024.0 * 1024.0 * 1024.0, "1.25 GB/s"),
+        ] {
+            assert_eq!(format_speed(speed), text, "speed {speed}");
+        }
+        for (seconds, text) in [
+            (0.0, "1 秒"),
+            (0.4, "1 秒"),
+            (1.0, "1 秒"),
+            (45.0, "45 秒"),
+            (59.9, "59 秒"),
+            (60.0, "1 分钟"),
+            (90.0, "1 分 30 秒"),
+            (3599.0, "59 分 59 秒"),
+            (3600.0, "1 小时"),
+            (3661.0, "1 小时 1 分"),
+            (86400.0, "24 小时"),
+            (604800.0, "168 小时"),
+        ] {
+            assert_eq!(format_eta(seconds), text, "eta {seconds}");
+        }
+        for (bytes, text) in [
+            (0.0, "--"),
+            (0.4, "0.4 B"),
+            (3.5, "3.5 B"),
+            (500.0, "500.0 B"),
+            (1023.999, "1023.999 B"),
+            (1024.0, "1.0 KB"),
+            (1024.0 * 1024.0, "1.0 MB"),
+            (1024.0 * 1024.0 * 1024.0, "1.00 GB"),
+            (1000.0 / 3.0, "333.3333333333333 B"),
+            (0.0001, "0.0001 B"),
+            (0.00001, "1e-05 B"),
+            (0.000015, "1.5e-05 B"),
+        ] {
+            assert_eq!(format_size_f64(bytes), text, "size {bytes}");
+        }
+    }
+
+    #[test]
+    fn summary_empty_and_idle_never_fabricates_speed_or_eta() {
+        let mut ema = EtaState::default();
+        let summary =
+            compute_transfer_summary(&Map::new(), &Map::new(), &Map::new(), &mut ema, 1000.0);
+        assert_eq!(
+            summary,
+            json!({
+                "downloadBytes": 0,
+                "uploadBytes": 0,
+                "downloadSpeed": "0 KB/s",
+                "uploadSpeed": "0 KB/s",
+                "remainingBytes": 0,
+                "remainingText": "",
+                "etaSeconds": null,
+                "etaText": "当前无进行中的任务",
+                "smoothedSpeedBytes": 0,
+            })
+        );
+        // Unknown size/speed cannot produce an ETA.
+        let downloads = object_map(json!({
+            "a": {"status": "downloading", "fileSize": 1000, "percent": 50, "speedBytes": 0.0}
+        }));
+        let summary = compute_transfer_summary(
+            &downloads,
+            &Map::new(),
+            &Map::new(),
+            &mut EtaState::default(),
+            1000.0,
+        );
+        assert_eq!(summary["remainingBytes"], json!(500));
+        assert_eq!(summary["remainingText"], json!("500.0 B"));
+        assert_eq!(summary["etaSeconds"], Value::Null);
+        assert_eq!(summary["etaText"], json!("剩余 500.0 B · 预计计算中…"));
+        assert_eq!(summary["smoothedSpeedBytes"], json!(0));
+    }
+
+    #[test]
+    fn summary_matches_legacy_mixed_downloads_uploads_and_folder_partial() {
+        let downloads = object_map(json!({
+            "a": {"status": "downloading", "fileSize": 1000, "percent": 50, "speedBytes": 100.0},
+            "b": {"status": "pending", "fileSize": 2000, "percent": 0},
+            "c": {"status": "completed", "fileSize": 999, "percent": 100, "speedBytes": 999.0},
+            "d": {"status": "cancelled", "fileSize": 888, "speedBytes": 888.0},
+            "e": {"status": "failed", "fileSize": 777, "speedBytes": 777.0},
+            "f": {"status": "getting_url", "fileSize": 500, "speedBytes": 12.0}
+        }));
+        let uploads = object_map(json!({
+            "u": {"status": "running", "totalBytes": 1000, "uploadedBytes": 400, "speedBytes": 50.0},
+            "up": {"status": "pending", "totalBytes": 300, "uploadedBytes": 0},
+            "uc": {"status": "completed", "totalBytes": 999, "uploadedBytes": 0, "speedBytes": 500.0},
+            "uf": {"status": "failed", "totalBytes": 999, "uploadedBytes": 0, "speedBytes": 500.0}
+        }));
+        let folders = object_map(json!({
+            "f": {"status": "running", "totalBytes": 1000, "finishedBytes": 200, "currentFileUploaded": 300, "speedBytes": 100.0},
+            "g": {"status": "completed", "totalBytes": 500, "finishedBytes": 0, "speedBytes": 700.0},
+            "h": {"status": "scanning", "totalBytes": 500, "finishedBytes": 0, "speedBytes": 700.0}
+        }));
+        let summary = compute_transfer_summary(
+            &downloads,
+            &uploads,
+            &folders,
+            &mut EtaState::default(),
+            1000.0,
+        );
+        assert_eq!(
+            summary,
+            json!({
+                "downloadBytes": 100,
+                "uploadBytes": 150,
+                "downloadSpeed": "100 B/s",
+                "uploadSpeed": "150 B/s",
+                "remainingBytes": 4400,
+                "remainingText": "4.3 KB",
+                "etaSeconds": 17,
+                "etaText": "剩余 4.3 KB · 预计 17 秒",
+                "smoothedSpeedBytes": 250,
+            })
+        );
+    }
+
+    #[test]
+    fn summary_ema_follows_legacy_four_second_constant_and_eta_text_branches() {
+        let mut ema = EtaState::default();
+        let mut downloads = object_map(json!({
+            "a": {"status": "downloading", "fileSize": 100000, "percent": 0, "speedBytes": 100.0}
+        }));
+        let snap = |downloads: &Map<String, Value>, ema: &mut EtaState, now: f64| {
+            compute_transfer_summary(downloads, &Map::new(), &Map::new(), ema, now)
+        };
+        let first = snap(&downloads, &mut ema, 1000.0);
+        assert_eq!(first["smoothedSpeedBytes"], json!(100));
+        assert_eq!(first["etaSeconds"], json!(1000));
+        assert_eq!(first["etaText"], json!("剩余 97.7 KB · 预计 16 分 40 秒"));
+
+        downloads["a"]["speedBytes"] = json!(300.0);
+        let second = snap(&downloads, &mut ema, 1001.0);
+        assert_eq!(second["downloadBytes"], json!(300));
+        assert_eq!(second["smoothedSpeedBytes"], json!(144));
+        assert_eq!(second["etaSeconds"], json!(693));
+        assert_eq!(second["etaText"], json!("剩余 97.7 KB · 预计 11 分 33 秒"));
+
+        // Polls faster than 0.5 s reuse the previous estimate unchanged.
+        downloads["a"]["speedBytes"] = json!(0.0);
+        let rapid = snap(&downloads, &mut ema, 1001.2);
+        assert_eq!(rapid["downloadBytes"], json!(0));
+        assert_eq!(rapid["smoothedSpeedBytes"], json!(144));
+        assert_eq!(rapid["etaSeconds"], json!(693));
+
+        let decayed = snap(&downloads, &mut ema, 1002.2);
+        assert_eq!(decayed["smoothedSpeedBytes"], json!(106));
+        assert_eq!(decayed["etaSeconds"], json!(935));
+
+        let mut zero = None;
+        for step in 0..20 {
+            let now = 1002.2 + 4.0 * (step + 1) as f64;
+            let result = snap(&downloads, &mut ema, now);
+            if result["smoothedSpeedBytes"] == json!(0) {
+                assert_eq!(result["etaSeconds"], Value::Null);
+                assert_eq!(result["etaText"], json!("剩余 97.7 KB · 预计计算中…"));
+                zero = Some(now);
+                break;
+            }
+        }
+        assert!(zero.is_some(), "EMA must decay to zero below 1 B/s");
+    }
+
+    #[test]
+    fn summary_reports_overlong_eta_boundary_like_legacy() {
+        let downloads = object_map(json!({
+            "a": {"status": "downloading", "fileSize": 60480000, "percent": 0, "speedBytes": 100.0}
+        }));
+        let exact = compute_transfer_summary(
+            &downloads,
+            &Map::new(),
+            &Map::new(),
+            &mut EtaState::default(),
+            1000.0,
+        );
+        assert_eq!(exact["etaSeconds"], json!(604800));
+        assert_eq!(exact["etaText"], json!("剩余 57.7 MB · 预计 168 小时"));
+
+        let downloads = object_map(json!({
+            "a": {"status": "downloading", "fileSize": 1000000000000_i64, "percent": 0, "speedBytes": 100.0}
+        }));
+        let over = compute_transfer_summary(
+            &downloads,
+            &Map::new(),
+            &Map::new(),
+            &mut EtaState::default(),
+            1000.0,
+        );
+        assert_eq!(over["remainingText"], json!("931.32 GB"));
+        assert_eq!(over["etaText"], json!("剩余 931.32 GB · 预计时间过长"));
+    }
+
+    #[test]
+    fn summary_ignores_terminal_tasks_after_restart_recovery() {
+        let dir = temp_dir("summary-restart");
+        let store = dir.join("transfer_queue.json");
+        let out = dir.join("out");
+        fs::create_dir_all(&out).unwrap();
+        let out_dir = out.to_str().unwrap().replace('\\', "/");
+        let persisted = json!({
+            "version": QUEUE_STORE_VERSION,
+            "seq": 1,
+            "protected": [],
+            "managed": [],
+            "delivered": {},
+            "publishing": {},
+            "tasks": {
+                "t_down": {
+                    "taskId": "t_down",
+                    "seq": 1,
+                    "fileId": "f-down",
+                    "fileName": "down.bin",
+                    "status": "downloading",
+                    "percent": 40,
+                    "fileSize": 1024,
+                    "downloaded": "--",
+                    "total": "1.0 KB",
+                    "path": format!("{out_dir}/down.bin"),
+                    "targetDir": out_dir,
+                    "startTime": 1700000000.0,
+                    "finishTime": null,
+                    "hasError": false
+                }
+            }
+        });
+        fs::write(&store, serde_json::to_vec_pretty(&persisted).unwrap()).unwrap();
+        let queue = Arc::new(TransferQueue::open(store));
+        assert_eq!(queue.snapshot()["t_down"]["status"], json!("failed"));
+        let exec = Scheduler::unavailable(queue, 1);
+        let summary = exec.transfer_summary(&Map::new(), &Map::new(), 1000.0);
+        assert_eq!(summary["remainingBytes"], json!(0));
+        assert_eq!(summary["etaSeconds"], Value::Null);
+        assert_eq!(summary["etaText"], json!("当前无进行中的任务"));
+        assert_eq!(summary["downloadBytes"], json!(0));
+        assert_eq!(summary["smoothedSpeedBytes"], json!(0));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn summary_counts_queued_download_and_cancel_clears_it() {
+        let dir = temp_dir("summary-queue");
+        let target = dir.to_string_lossy().replace('\\', "/");
+        let queue = Arc::new(TransferQueue::new());
+        let id = queue.enqueue("f-q", "queued.bin", &target, 4096);
+        let exec = Scheduler::unavailable(queue, 1);
+        let pending = exec.transfer_summary(&Map::new(), &Map::new(), 1000.0);
+        assert_eq!(pending["remainingBytes"], json!(4096));
+        assert_eq!(pending["remainingText"], json!("4.0 KB"));
+        assert_eq!(pending["etaSeconds"], Value::Null);
+        assert_eq!(pending["etaText"], json!("剩余 4.0 KB · 预计计算中…"));
+        assert!(exec.cancel(&id));
+        let cancelled = exec.transfer_summary(&Map::new(), &Map::new(), 1000.0);
+        assert_eq!(cancelled["remainingBytes"], json!(0));
+        assert_eq!(cancelled["etaText"], json!("当前无进行中的任务"));
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

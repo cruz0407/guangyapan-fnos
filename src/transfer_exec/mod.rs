@@ -23,6 +23,7 @@ pub struct Scheduler {
     slots: usize,
     resolve: Option<Resolver>,
     pub(crate) integration_cloud: Option<guangyapan_hash::cloud::CloudClient>,
+    summary_ema: Arc<Mutex<EtaState>>,
 }
 impl Scheduler {
     /// Resolver receives fileId and returns signedURL, never exposed in snapshots.
@@ -36,6 +37,7 @@ impl Scheduler {
             slots: slots.max(1),
             resolve: Some(Arc::new(move |id| Box::pin(resolve(id)))),
             integration_cloud: None,
+            summary_ema: Arc::new(Mutex::new(EtaState::default())),
         }
     }
     /// Host without a cloud adapter: fail explicitly, never interpret a fileId as a URL.
@@ -45,7 +47,23 @@ impl Scheduler {
             slots: slots.max(1),
             resolve: None,
             integration_cloud: None,
+            summary_ema: Arc::new(Mutex::new(EtaState::default())),
         }
+    }
+    /// Legacy `/api/transfers/summary`: download queue + upload/folder snapshots
+    /// aggregated with the shared 4 s EMA. Pure reads, never invents progress.
+    pub fn transfer_summary(
+        &self,
+        upload_tasks: &Map<String, Value>,
+        folder_tasks: &Map<String, Value>,
+        now: f64,
+    ) -> Value {
+        let downloads = self.lock().tasks.clone();
+        let mut ema = self
+            .summary_ema
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        compute_transfer_summary(&downloads, upload_tasks, folder_tasks, &mut ema, now)
     }
     fn lock(&self) -> MutexGuard<'_, QueueState> {
         self.queue.state.lock().unwrap_or_else(|e| e.into_inner())

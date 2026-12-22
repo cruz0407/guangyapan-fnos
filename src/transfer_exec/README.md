@@ -52,3 +52,11 @@ Windows 临时导出基线 Cargo.toml、Cargo.lock、assets 和 src，复制本�
 - 既有契约回归（Rust 目标）：`tests/parity/test_transfers.py`、`test_recovery.py`、`test_startup_config.py` 23 项通过（3 项 Windows 平台跳过）；`tests.test_integration_jobs` 14 项通过；默认旧版目标 `tests.parity.test_integration_http` 10 项通过。
 
 **未验**：真实断电/掉盘（仅做进程终止与落盘文件模拟）、真实云/CDN/NAS、HTTPS 生产链路、Windows 以外的权限位实测；Rust 目标直跑 `tests/queue_exec_parity` 裁判仍需其隔离云夹具（B11-C13 同款启动器），本模块未内置生产 mock 或后门。
+
+## D29 · `GET /api/transfers/summary`（顶栏速度 / ETA）
+
+- 旧版基线 `a422a06`：`guangyapan/web_server.py::get_global_speeds`（1625-1651）、`_format_eta`（1653-1667）、`get_transfer_eta`（1722-1806）、路由（12241-12250）与 `guangyapan/downloader.py::format_speed/format_size`；前端轮询见 `assets/web/index.html::updateGlobalSpeed`（每 1200ms 读取 `downloadSpeed` / `uploadSpeed` / `etaText`，三字段均由本接口提供）。
+- 响应逐字段复刻：`downloadBytes`、`uploadBytes`、`downloadSpeed`、`uploadSpeed`、`remainingBytes`、`remainingText`、`etaSeconds`、`etaText`、`smoothedSpeedBytes`（共 9 字段）；沿用 `is_authenticated`（`X-Web-Session` / Cookie / `?web_session=`）与 `401 {"error":"需要验证 Web 访问密码","web_auth_required":true}`，成功响应 `Cache-Control: no-store`。
+- 汇总口径：下载 `downloading` 计速度、`downloading/pending/getting_url` 计剩余；单文件上传 `running/pending` 计速度与剩余（`totalBytes` 缺失时回退 `fileSize`）；文件夹上传仅 `running` 计入（NAS 与浏览器文件夹），剩余 = `totalBytes - finishedBytes - currentFileUploaded`；终态（completed/failed/cancelled/partially_failed）与非 running 的 scanning 不参与。下载/上传/文件夹速度采样补充旧版阈值（文件/浏览器文件夹 0.8s、NAS 文件夹 1.0s；完成时单文件清零）。
+- EMA 与 ETA：合计瞬时速度按旧版约 4s 时间常数 `alpha = 1 - exp(-dt/4)`（`dt >= 0.5s` 才更新，首次调用直接置位）平滑，`< 1` 归零；仅当 `remaining > 0 && smoothed > 0` 才给 `etaSeconds`，否则 `null` 并显示「预计计算中…」；`> 7 天` 显示「预计时间过长」；空/终态队列显示「当前无进行中的任务」且不伪造速度或 ETA。重启后中断任务由队列恢复为 `failed`，EMA 随宿主重建为 0，不会携带上次进程速度。
+- 自测（`cargo test --offline`）：`transfers::tests` 覆盖空队列、下载中、排队/上传/文件夹部分进度混合、完成/取消/失败/scanning 排除、重启恢复后归零、EMA 4s 序列与 `<0.5s` 快照复用、衰减到 0、`>7天` 边界、`format_speed/format_eta/format_size` 边界（期望值取自旧版真实运行）；`web::cloud_routes::tests` 覆盖上传/文件夹速度采样阈值与内部字段过滤；`web::tests::transfers_summary_route_matches_legacy_shape_auth_and_queue_state` 覆盖 HTTP 鉴权、`no-store`、9 字段、排队任务与取消后空队列。`cargo fmt --check`、`cargo clippy --offline --all-targets -- -D warnings` 通过。

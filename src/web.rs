@@ -1457,4 +1457,107 @@ mod tests {
 
         fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[tokio::test]
+    async fn transfers_summary_route_matches_legacy_shape_auth_and_queue_state() {
+        let (dir, store) = temp_config(
+            "summary-route",
+            Some(json!({
+                "web_password_hash": auth::hash_password("parity-summary-pass"),
+                "web_session_secret": "s".repeat(64)
+            })),
+        );
+        let config = Arc::new(Mutex::new(store));
+        let target = dir.to_string_lossy().replace('\\', "/");
+        // Pending tasks are counted without scheduling: unavailable scheduler
+        // matches a host that has no cloud account yet.
+        let queue = Arc::new(crate::transfers::TransferQueue::new());
+        let task_id = queue.enqueue("f-summary", "summary.bin", &target, 4096);
+        let transfers = Scheduler::unavailable(queue, 1);
+        let state = Arc::new(AppState {
+            config,
+            auth: Mutex::new(AuthRuntime::new()),
+            integration: IntegrationRuntime::new(),
+            transfers,
+        });
+        let addr = spawn_routes(state).await;
+
+        let denied = request(addr, "GET", "/api/transfers/summary", &[], None).await;
+        assert_eq!(denied.status, 401);
+        assert_eq!(
+            denied.headers.get("cache-control").map(String::as_str),
+            Some("no-store")
+        );
+        assert_eq!(
+            denied.json(),
+            json!({"error": "需要验证 Web 访问密码", "web_auth_required": true})
+        );
+
+        let login = request(
+            addr,
+            "POST",
+            "/api/web-auth/login",
+            &[],
+            Some(r#"{"password":"parity-summary-pass"}"#),
+        )
+        .await;
+        assert_eq!(login.status, 200);
+        let token = login.json()["session_token"].as_str().unwrap().to_string();
+
+        let pending = request(
+            addr,
+            "GET",
+            "/api/transfers/summary",
+            &[("X-Web-Session", &token)],
+            None,
+        )
+        .await;
+        assert_eq!(pending.status, 200);
+        assert_eq!(
+            pending.headers.get("content-type").map(String::as_str),
+            Some("application/json")
+        );
+        assert_eq!(
+            pending.headers.get("cache-control").map(String::as_str),
+            Some("no-store")
+        );
+        let body = pending.json();
+        assert_eq!(body.as_object().unwrap().len(), 9);
+        assert_eq!(body["downloadBytes"], json!(0));
+        assert_eq!(body["uploadBytes"], json!(0));
+        assert_eq!(body["downloadSpeed"], json!("0 KB/s"));
+        assert_eq!(body["uploadSpeed"], json!("0 KB/s"));
+        assert_eq!(body["remainingBytes"], json!(4096));
+        assert_eq!(body["remainingText"], json!("4.0 KB"));
+        assert_eq!(body["etaSeconds"], Value::Null);
+        assert_eq!(body["etaText"], json!("剩余 4.0 KB · 预计计算中…"));
+        assert_eq!(body["smoothedSpeedBytes"], json!(0));
+
+        // Cookie auth works too, and cancelling clears the summary.
+        let cancel = request(
+            addr,
+            "POST",
+            "/api/transfers/cancel",
+            &[("X-Web-Session", &token)],
+            Some(&json!({"taskId": task_id}).to_string()),
+        )
+        .await;
+        assert_eq!(cancel.status, 200);
+        assert_eq!(cancel.json(), json!({"success": true}));
+        let idle = request(
+            addr,
+            "GET",
+            "/api/transfers/summary",
+            &[("X-Web-Session", &token)],
+            None,
+        )
+        .await;
+        assert_eq!(idle.status, 200);
+        assert_eq!(idle.json()["remainingBytes"], json!(0));
+        assert_eq!(idle.json()["remainingText"], json!(""));
+        assert_eq!(idle.json()["etaSeconds"], Value::Null);
+        assert_eq!(idle.json()["etaText"], json!("当前无进行中的任务"));
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

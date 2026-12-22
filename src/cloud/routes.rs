@@ -50,6 +50,7 @@ pub(super) fn routes(runtime: Arc<super::strm_routes::StrmRuntime>) -> Router<Ar
         .route("/api/upload", post(post_upload))
         .route("/api/upload/status", get(get_upload_status))
         .route("/api/upload/folder/status", get(get_upload_status))
+        .route("/api/transfers/summary", get(get_transfers_summary))
         .route("/api/transfers/uploads", get(get_upload_tasks))
         .route("/api/upload/tasks", get(get_upload_tasks))
         .route("/api/upload/cancel", post(post_upload_cancel))
@@ -1277,6 +1278,22 @@ impl UploadRuntime {
             .map(filter_internal)
     }
 
+    /// Unfiltered clones for the summary aggregator (internal speed-check keys
+    /// are ignored by the field reads and never serialized).
+    fn summary_tasks(&self) -> (Map<String, Value>, Map<String, Value>) {
+        let files = self
+            .file_tasks
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone();
+        let folders = self
+            .folder_tasks
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone();
+        (files.into_iter().collect(), folders.into_iter().collect())
+    }
+
     fn all_tasks(&self) -> Value {
         let mut result = Map::new();
         for (id, task) in self
@@ -1409,6 +1426,35 @@ fn now_secs() -> f64 {
         .unwrap_or(0.0)
 }
 
+/// Legacy incremental speed sampling: first progress only seeds the baseline,
+/// later samples update `speedBytes` once `min_dt` has elapsed.
+fn update_progress_speed(task: &mut Value, done_bytes: f64, min_dt: f64, now: f64) {
+    let prev = task
+        .get("_last_speed_check")
+        .and_then(Value::as_array)
+        .and_then(|pair| {
+            if pair.len() == 2 {
+                Some((pair[0].as_f64()?, pair[1].as_f64()?))
+            } else {
+                None
+            }
+        });
+    match prev {
+        None => {
+            task["_last_speed_check"] = json!([now, done_bytes]);
+        }
+        Some((last_ts, last_bytes)) => {
+            let dt = now - last_ts;
+            if dt >= min_dt {
+                let speed = ((done_bytes - last_bytes) / dt).max(0.0);
+                task["speedBytes"] = json!(speed);
+                task["speed"] = json!(crate::transfers::format_speed(speed));
+                task["_last_speed_check"] = json!([now, done_bytes]);
+            }
+        }
+    }
+}
+
 fn start_file_upload(
     runtime: &Arc<UploadRuntime>,
     state: &Arc<AppState>,
@@ -1529,6 +1575,7 @@ async fn run_file_upload(
                     task["uploadedBytes"] = json!(uploaded);
                     task["totalBytes"] = json!(total);
                     task["stageText"] = json!(format!("正在上传至阿里云 OSS: {percent}%"));
+                    update_progress_speed(task, uploaded as f64, 0.8, now_secs());
                 }
                 Progress::Verifying => {
                     task["stage"] = json!("verifying");
@@ -1570,6 +1617,7 @@ async fn run_file_upload(
                 task["status"] = json!("completed");
                 task["percent"] = json!(100);
                 task["uploadedBytes"] = json!(file_size);
+                task["speedBytes"] = json!(0.0);
                 task["speed"] = json!("完成");
                 task["finishTime"] = json!(now_secs());
                 task["result"] = value;
@@ -1852,6 +1900,8 @@ async fn run_folder_upload(
         task["status"] = json!("running");
         task["stage"] = json!("uploading");
         task["stageText"] = json!("文件夹层级同步就绪，正在传输文件...");
+        task["_last_speed_check"] =
+            json!([now_secs(), task["finishedBytes"].as_f64().unwrap_or(0.0)]);
     });
     let mut finished_files = 0usize;
     let mut finished_bytes = 0u64;
@@ -1888,6 +1938,8 @@ async fn run_folder_upload(
                         task["currentFilePercent"] = json!(percent);
                         task["currentFileUploaded"] = json!(uploaded);
                         task["currentFileSize"] = json!(total);
+                        let finished = task["finishedBytes"].as_f64().unwrap_or(0.0);
+                        update_progress_speed(task, finished + uploaded as f64, 1.0, now_secs());
                     }
                     Progress::Hashing { percent, .. } => {
                         task["currentFilePercent"] = json!(percent);
@@ -1916,6 +1968,7 @@ async fn run_folder_upload(
                 runtime.update_folder(&id, |task| {
                     task["finishedFiles"] = json!(finished_files);
                     task["finishedBytes"] = json!(finished_bytes);
+                    task["currentFileUploaded"] = json!(0);
                     let total = task["totalBytes"].as_f64().unwrap_or(0.0);
                     let percent = if total > 0.0 {
                         ((finished_bytes as f64 / total) * 100.0).min(100.0) as i64
@@ -2016,6 +2069,22 @@ async fn get_upload_tasks(
         return response;
     }
     json_response(StatusCode::OK, runtime.all_tasks(), None)
+}
+
+async fn get_transfers_summary(
+    State(state): State<Arc<AppState>>,
+    Extension(runtime): Extension<Arc<UploadRuntime>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers, &query) {
+        return response;
+    }
+    let (upload_tasks, folder_tasks) = runtime.summary_tasks();
+    let summary = state
+        .transfers
+        .transfer_summary(&upload_tasks, &folder_tasks, now_secs());
+    json_response(StatusCode::OK, summary, None)
 }
 
 async fn post_upload_cancel(
@@ -2447,7 +2516,8 @@ async fn post_upload_browser_init(
         "startTime": now_secs(),
         "finishTime": null,
         "errors": [],
-        "_dir_map": dir_map.clone()
+        "_dir_map": dir_map.clone(),
+        "_last_speed_check": [now_secs(), 0]
     });
     runtime.insert_folder(&id, task, cancel);
     json_response(
@@ -2638,6 +2708,8 @@ async fn post_upload_browser_file(
                     task["currentFilePercent"] = json!(percent);
                     task["currentFileUploaded"] = json!(uploaded);
                     task["currentFileSize"] = json!(total);
+                    let finished = task["finishedBytes"].as_f64().unwrap_or(0.0);
+                    update_progress_speed(task, finished + uploaded as f64, 0.8, now_secs());
                 }
                 Progress::Hashing { percent, .. } => {
                     task["currentFilePercent"] = json!(percent);
@@ -2682,6 +2754,19 @@ async fn post_upload_browser_file(
                     format_size(finished_bytes as f64),
                     format_size(total)
                 ));
+                let now = now_secs();
+                if let Some(pair) = task.get("_last_speed_check").and_then(Value::as_array)
+                    && pair.len() == 2
+                    && let (Some(last_ts), Some(last_bytes)) = (pair[0].as_f64(), pair[1].as_f64())
+                {
+                    let dt = now - last_ts;
+                    if dt >= 1.0 {
+                        let speed = ((finished_bytes as f64 - last_bytes) / dt).max(0.0);
+                        task["speed"] = json!(crate::transfers::format_speed(speed));
+                        task["speedBytes"] = json!(speed);
+                        task["_last_speed_check"] = json!([now, finished_bytes as f64]);
+                    }
+                }
             });
             json_response(
                 StatusCode::OK,
@@ -2854,5 +2939,48 @@ mod tests {
         let generic = json_url_payload(&json!({}), "http://example.invalid/plain");
         assert_eq!(generic["type"], "generic");
         assert_eq!(generic["formattedTotalSize"], "未知大小");
+    }
+
+    #[test]
+    fn upload_progress_speed_sampling_matches_legacy() {
+        let mut task = json!({"speed": "0 KB/s", "speedBytes": 0});
+        update_progress_speed(&mut task, 100.0, 0.8, 1000.0);
+        assert_eq!(task["speedBytes"], json!(0));
+        assert_eq!(task["_last_speed_check"], json!([1000.0, 100.0]));
+
+        update_progress_speed(&mut task, 150.0, 0.8, 1000.5);
+        assert_eq!(task["speedBytes"], json!(0));
+        assert_eq!(task["_last_speed_check"], json!([1000.0, 100.0]));
+
+        update_progress_speed(&mut task, 200.0, 0.8, 1001.0);
+        assert_eq!(task["speedBytes"], json!(100.0));
+        assert_eq!(task["speed"], json!("100 B/s"));
+        assert_eq!(task["_last_speed_check"], json!([1001.0, 200.0]));
+
+        update_progress_speed(&mut task, 150.0, 0.8, 1002.0);
+        assert_eq!(task["speedBytes"], json!(0.0));
+        assert_eq!(task["speed"], json!("0 KB/s"));
+        assert_eq!(task["_last_speed_check"], json!([1002.0, 150.0]));
+    }
+
+    #[test]
+    fn summary_snapshot_exposes_upload_and_folder_tasks_without_internal_keys() {
+        let runtime = UploadRuntime::new();
+        runtime.insert_file(
+            "u1",
+            json!({"status": "running", "speedBytes": 50.0, "_private": true}),
+            CancelToken::new(),
+        );
+        runtime.insert_folder(
+            "f1",
+            json!({"status": "running", "speedBytes": 100.0, "_last_speed_check": [1.0, 2.0]}),
+            CancelToken::new(),
+        );
+        let (files, folders) = runtime.summary_tasks();
+        assert_eq!(files["u1"]["speedBytes"], json!(50.0));
+        assert_eq!(folders["f1"]["speedBytes"], json!(100.0));
+        let all = runtime.all_tasks();
+        assert!(all["u1"].get("_private").is_none());
+        assert!(all["f1"].get("_last_speed_check").is_none());
     }
 }
