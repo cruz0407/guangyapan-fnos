@@ -297,3 +297,132 @@ LOCAL_WEB_TARGET_EXE="$PWD/target/debug/guangyapan-rs.exe" LOCAL_WEB_TARGET_ARGS
    `check_offline_tasks_for_strm` 未接入；仅手动 `/api/strm/sync` 与取消）。
 5. POSIX 原生符号链接越界（Windows 本机以目录联接/词法用例与 `canonicalize` 检查覆盖，
    未在 Linux 实机建符号链接复测）、并发同步/取消竞态、大目录压力。
+
+---
+
+## 5. D22 STRM/离线任务后台定时调度接线（`src/strm_routes.rs`、`src/web.rs`、`src/cloud/routes.rs`）
+
+基线 `origin/main=606d9a5`，只读封存 `a422a06`。本次只改 STRM/后台调度相关源码与
+自测/文档（`src/strm_routes.rs`、`src/web.rs`、`src/cloud/routes.rs`、本 README），
+未改旧版/归档/其他分支/CI/既有裁判断言，未推送、未访问真实云或 NAS。
+
+### 旧版自动调度语义核对（`a422a06:guangyapan/web_server.py`）
+
+旧版确实存在后台自动调度，不是本次臆造：
+
+- `__init__` L375-437：`strm_config` 含 `auto_sync_offline`（默认 true）、
+  `schedule_interval_min`（默认 0）；保存 `strm_sync_lock`、`strm_cancel_flag`；
+  初始化 `_seen_completed_offline_ids = None`、`_last_scheduled_sync_ts = time.time()`、
+  `_last_offline_poll_ts = 0.0`、`_recent_offline_submit_ts = 0.0`，并启动守护线程
+  `_strm_background_scheduler`（L437）。
+- `_strm_background_scheduler` L1580-1606：每 30 秒醒来；STRM 关闭时直接 continue；
+  - 有账号（旧版判 `self.client.access_token`）且 `auto_sync_offline` 为真时轮询云任务：
+    最近 1200 秒内有离线提交则间隔 30 秒，否则 90 秒；`list_cloud_tasks(page=0, page_size=50)`；
+    异常整体 `except: pass`。
+  - `schedule_interval_min > 0` 且无运行中同步时，若
+    `now - _last_scheduled_sync_ts >= interval_min * 60`，先更新 `_last_scheduled_sync_ts`
+    再调用 `start_strm_sync_task(reason="定时自动同步 (每 N 分钟)")`。
+- `check_offline_tasks_for_strm` L1553-1578：STRM 关闭直接返回；遍历任务，凡
+  `taskId` 非空且 `status == 2` 或 `fileId` 为真视为完成；`_seen_completed_offline_ids`
+  为 `None` 时首次只建立基线不触发；之后只对新增完成项触发，若
+  `auto_sync_offline` 且未运行且有账号，则以 `reason="离线下载完成联动 (<首个完成文件名>)"`
+  启动整库同步（旧的基线/已见集合只在内存中，重启即重新基线）。
+- `start_strm_sync_task` L1313-1550：关闭时返回 `started:false` 与关闭错误；`strm_sync_lock`
+  下若已 `running` 则拒绝并返回运行中错误；接受后清零取消标记、重置计数与日志并开线程；
+  线程 `finally` L1545-1549 将 `running=false`、写 `finishTime` 并更新 `_last_scheduled_sync_ts`
+  （任何原因的手动/定时同步结束都会重置定时器）。
+- `save_strm_config` L1195-1200：关闭 STRM 时调用 `cancel_strm_sync()`；
+  `schedule_interval_min` 取 `max(0, int(...))`。
+- 手动触发联动：`/api/cloud-add/tasks` L12220-12231 取到列表后更新
+  `_last_offline_poll_ts` 并调用 `check_offline_tasks_for_strm`；磁链提交（L12926）、
+  种子提交（L13011）、重试（L13048）成功时更新 `_recent_offline_submit_ts`。
+
+### 新实现
+
+- `StrmRuntime` 增加可注入时间源 `Clock`（生产默认 `SystemTime` epoch 秒）与
+  `Mutex<SchedulerState>`；`StrmRuntime::new` 行为不变，`with_clock` 供隔离测试。
+- 调度状态（`SchedulerState`）纯粹、可单测：`last_scheduled_sync_at`（构造时=now，重启等满
+  一个间隔）、`last_offline_poll_at=0`（首个 tick 立即轮询）、`recent_offline_submit_at=0`、
+  `seen_completed_offline_ids=None`（首个成功轮询只建立基线）、`last_offline_poll_error`（日志去重）。
+- `plan_tick` 复刻旧版判定：关闭时不改变任何状态；轮询间隔 30 秒（20 分钟内提交）/90 秒；
+  定时到期条件 `interval_min > 0 && 有账号 && !running && now - last_scheduled >= interval*60`。
+  运行中不消耗定时槽位（旧版条件同样不更新 `_last_scheduled_sync_ts`）。
+- `start_strm_sync_task` 的互斥/校验被提取为 `try_start_sync`，手动 `POST /api/strm/sync`
+  与后台定时/离线联动共用同一把状态锁，返回 `Started`/`Disabled`/`AlreadyRunning`；
+  接受启动时清零 `cancelled`；响应 JSON 形状保持 D19 契约不变。
+- `run_sync` 结束（成功/取消/失败）统一写 `running=false`、`finishTime` 并调用
+  `note_sync_finished`，定时器从结束时刻重新计时（与旧版 `finally` 一致）。
+- 后台循环 `spawn_scheduler` 由 `web::routes` 在创建 `StrmRuntime` 后以弱引用启动，每 30 秒
+  调用 `scheduler_tick`；`/api/cloud-add/tasks` 与磁链/种子/重试路由通过
+  `on_manual_cloud_tasks` / `note_offline_submit` 接入同一运行时。
+- 定时/联动启动均调用同一个 `try_start_sync`，因此手动与自动、定时与离线联动之间
+  天然互斥、同一间隔/同一完成项不重复触发（幂等）。
+- 诚实的失败：未配置账号时调度器不轮询、不启动（旧版语义）；有账号但缺
+  `HTTPS_PROXY`/`SSL_CERT_FILE` 或云端失败时，轮询记录 `WARN` 日志、不建立基线、
+  不伪造状态；定时同步真正启动后走 `CloudClient`，失败时状态落 `failed` 并带非空
+  `error` 与 ERROR 日志，不会误标 `completed`。
+- 取消：`POST /api/strm/cancel` / 关闭配置仍通过 `cancelled` 标记取消运行中的同步；
+  取消运行期间调度 tick 不会另起并发同步，取消结束后下一次定时从整间隔重新等待。
+
+### 与旧版的已知差异
+
+1. 账号判定沿用 D17 `cloud_routes::has_account`（`access_token` 或 `refresh_token` 任一非空）；
+   旧版只判 `access_token`。仅剩 refresh 令牌的会话也会轮询/定时。
+2. 旧版调度器 `except: pass` 吞掉轮询异常；新版对轮询错误写去重后的 `WARN`（`strm` 日志），
+   仍不改变同步状态、不建立基线；成功轮询后清除错误记忆。
+3. 旧版在提交磁力时仅当返回 `data.taskId` 为真才记录提交时间，种子/重试成功即记录；
+   新版一致。`/api/cloud-add/tasks` 无论开关是否开启都记录轮询时间，关闭时 `observe` 不更新
+   （旧版 `check_offline_tasks_for_strm` 首行即返回），`auto_sync_offline=false` 时仍建立
+   基线但不触发（与旧版一致）。
+4. 轮询 `page_size=50` 与旧版一致；手动 `/api/cloud-add/tasks` 保留原 D17 的 `page_size=100`。
+5. 调度器状态仍在内存中，不持久化（旧版亦无持久化）：重启后重新建立离线基线、定时器从
+   启动时刻等满间隔。测试通过 `with_clock` 注入临时时钟，不依赖真实睡眠。
+
+### 自测与结果（本地隔离，未访问真实云/NAS）
+
+新增 7 项 Rust 自测（`src/strm_routes.rs`，共 83 项二进制测试通过）：
+
+- `strm_scheduler_plan_matches_legacy_interval_poll_gap_and_disabled`：定时到期/未到期、
+  运行中不消耗槽位、30 秒/90 秒轮询间隔、关闭与无账号完全不动作。
+- `strm_scheduler_offline_completion_baseline_dedup_and_restart`：首次基线不触发、
+  `status==2` 与 `fileId` 完成判定、缺失 `fileName` 回退 `taskId`、去重、重启重新基线且等满间隔。
+- `strm_scheduler_tick_is_inert_without_account_and_fails_honestly_when_due`：空配置保持
+  `idle`；有账号到期后启动一次并在隔离传输下诚实落 `failed`/非空 `error`，同间隔不重触发。
+- `strm_scheduler_manual_and_timed_starts_share_one_mutex_slot`：运行中阻塞定时、
+  手动/定时共享互斥（第二次 `AlreadyRunning`）、取消标记不阻塞下次已接受启动。
+- `strm_scheduler_cancel_route_blocks_tick_and_waits_next_interval`：`/api/strm/cancel`
+  置 `cancelled`、运行中不允许并发 tick、结束后下一槽位等满整间隔。
+- `strm_scheduler_offline_poll_failure_is_reported_without_fake_completion`：无回环代理时
+  轮询失败被报告、不建立基线、不伪造完成、不推进 poll 时间为下次轮询抑制。
+- `strm_scheduler_manual_cloud_tasks_hook_baselines_then_triggers_linkage`：
+  `/api/cloud-add/tasks` 路径首次基线、新完成触发 `离线下载完成联动 (New.mkv)`、
+  重复列表不重复启动、`auto_sync_offline=false` 只记录不触发。
+
+回归与验证命令（仓库根）：
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --offline --all-targets -- -D warnings
+cargo test --offline
+cargo build --offline --bin guangyapan-rs
+REMAINING_TARGET_EXE="$PWD/target/debug/guangyapan-rs.exe" REMAINING_TARGET_ARGS="" \
+  python -m unittest -v tests.remaining_parity.test_strm_contract \
+  tests.remaining_parity.test_cloud_file_offline_contract
+LOCAL_WEB_TARGET_EXE="$PWD/target/debug/guangyapan-rs.exe" LOCAL_WEB_TARGET_ARGS="" \
+  python -m unittest -v tests.local_web_parity.test_strm_local.StrmLocalHttpParityTest
+```
+
+- `cargo fmt --check`、`cargo clippy --offline --all-targets -- -D warnings`、`cargo test --offline`
+  均通过（库测试 88 项、二进制测试 83 项）。
+- D5 回归：STRM 4 用例 + 云文件/离线任务 4 用例（含 `/api/cloud-add/tasks`）**8/8 通过**；
+  D19/D9 本地 STRM HTTP **2/2 通过**。
+- 注错验证（临时改坏实现后要求对应自测失败，已还原）：定时边界 `>=` 改 `>` 被
+  `strm_scheduler_plan_...` 捕获；删除首次基线（`None` 改 `Some(empty)`）被
+  `strm_scheduler_offline_completion_...` 捕获。
+
+### 实际未验
+
+1. 真实云账号下离线任务轮询、真实任务 `status`/`fileId` 字段与离线完成联动整链路。
+2. 真实 NAS 进程跨多分钟的 30 秒后台循环/定时自动同步实际执行、真实重启后的基线行为。
+3. 真实网络在途同步的取消竞态、并发手动/定时 HTTP 请求竞态、大影视库长时间同步。
+4. 真实云配置缺失时的用户侧日志展示效果（仅验证隔离传输失败与状态诚实）。

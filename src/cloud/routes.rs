@@ -26,7 +26,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const MAX_BODY_BYTES: usize = 60 * 1024 * 1024;
 const TORRENT_LIMIT: usize = 50 * 1024 * 1024;
 
-pub(super) fn routes() -> Router<Arc<AppState>> {
+pub(super) fn routes(runtime: Arc<super::strm_routes::StrmRuntime>) -> Router<Arc<AppState>> {
     let uploads = Arc::new(UploadRuntime::new());
     Router::new()
         .route("/api/user", get(get_user))
@@ -71,6 +71,7 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
         )
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(Extension(uploads))
+        .layer(Extension(runtime))
 }
 
 fn unauthorized(
@@ -106,7 +107,7 @@ pub(super) fn cloud_client(
     }))
 }
 
-fn has_account(state: &Arc<AppState>) -> bool {
+pub(super) fn has_account(state: &Arc<AppState>) -> bool {
     let store = lock_config(state);
     ["access_token", "refresh_token"].iter().any(|&key| {
         store
@@ -283,6 +284,7 @@ async fn get_download_url(
 
 async fn get_cloud_tasks(
     State(state): State<Arc<AppState>>,
+    Extension(runtime): Extension<Arc<super::strm_routes::StrmRuntime>>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
@@ -294,7 +296,15 @@ async fn get_cloud_tasks(
         Err(err) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
     };
     match client.list_cloud_tasks(0, 100, 0).await {
-        Ok(data) => json_response(StatusCode::OK, data, None),
+        Ok(data) => {
+            let tasks = data
+                .get("list")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            super::strm_routes::on_manual_cloud_tasks(&state, &runtime, &tasks);
+            json_response(StatusCode::OK, data, None)
+        }
         Err(err) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
     }
 }
@@ -658,6 +668,7 @@ async fn post_resolve(
 
 async fn post_magnet(
     State(state): State<Arc<AppState>>,
+    Extension(runtime): Extension<Arc<super::strm_routes::StrmRuntime>>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
     bytes: Bytes,
@@ -700,6 +711,19 @@ async fn post_magnet(
             {
                 object.insert("wrapFolderName".to_owned(), json!(wrap_name));
             }
+            let task_submitted = reply
+                .pointer("/data/taskId")
+                .is_some_and(|value| match value {
+                    Value::Null => false,
+                    Value::Bool(flag) => *flag,
+                    Value::Number(number) => number.as_f64().is_some_and(|v| v != 0.0),
+                    Value::String(text) => !text.is_empty(),
+                    Value::Array(items) => !items.is_empty(),
+                    Value::Object(map) => !map.is_empty(),
+                });
+            if task_submitted {
+                super::strm_routes::note_offline_submit(&runtime);
+            }
             json_response(StatusCode::OK, reply, None)
         }
         Err(err) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
@@ -708,6 +732,7 @@ async fn post_magnet(
 
 async fn post_torrent(
     State(state): State<Arc<AppState>>,
+    Extension(runtime): Extension<Arc<super::strm_routes::StrmRuntime>>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
     bytes: Bytes,
@@ -793,6 +818,7 @@ async fn post_torrent(
             {
                 object.insert("wrapFolderName".to_owned(), json!(wrap));
             }
+            super::strm_routes::note_offline_submit(&runtime);
             json_response(StatusCode::OK, reply, None)
         }
         Err(err) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
@@ -850,6 +876,7 @@ async fn post_cloud_delete(
 
 async fn post_cloud_retry(
     State(state): State<Arc<AppState>>,
+    Extension(runtime): Extension<Arc<super::strm_routes::StrmRuntime>>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
     bytes: Bytes,
@@ -870,7 +897,10 @@ async fn post_cloud_retry(
         Err(err) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
     };
     match client.retry_cloud_task(task_id.trim()).await {
-        Ok(reply) => json_response(StatusCode::OK, reply, None),
+        Ok(reply) => {
+            super::strm_routes::note_offline_submit(&runtime);
+            json_response(StatusCode::OK, reply, None)
+        }
         Err(err) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
     }
 }

@@ -199,6 +199,7 @@ pub struct AppState {
 pub fn routes(state: Arc<AppState>) -> Router {
     let admin = local_admin_state(&state);
     let strm_runtime = Arc::new(strm_routes::StrmRuntime::new(admin.logs.clone()));
+    strm_routes::spawn_scheduler(&state, &strm_runtime);
     Router::<Arc<AppState>>::new()
         .route("/", get(index).head(index_head))
         .route("/index.html", get(index).head(index_head))
@@ -219,9 +220,9 @@ pub fn routes(state: Arc<AppState>) -> Router {
         .route("/api/web-auth/password", post(web_auth_password))
         .route("/api/settings", get(get_settings).post(post_settings))
         .merge(transfer_routes::routes())
-        .merge(strm_routes::routes(strm_runtime))
+        .merge(strm_routes::routes(strm_runtime.clone()))
         .merge(version_routes::routes())
-        .merge(cloud_routes::routes())
+        .merge(cloud_routes::routes(strm_runtime))
         .merge(auth_routes::routes())
         .route("/api/transfers", get(get_transfers))
         .route("/api/download-task", post(post_download_task))

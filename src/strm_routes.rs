@@ -17,7 +17,7 @@ use guangyapan_hash::strm::{self, PlannedStrm, StrmEntryKind, StrmPathPlanner};
 use reqwest::Proxy;
 use reqwest::redirect::Policy;
 use serde_json::{Map, Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -28,8 +28,16 @@ const MAX_BODY_BYTES: usize = 1024 * 1024;
 const MAX_AUX_BYTES: usize = 30 * 1024 * 1024;
 const DISABLED_MESSAGE: &str = "STRM 影视库与 302 网关已关闭";
 const DISABLED_SYNC_ERROR: &str = "STRM 影视库与 302 网关已关闭，请先在 STRM 页面打开开关";
+const RUNNING_SYNC_ERROR: &str = "当前已有 STRM 同步任务正在运行中";
 const MISSING_SIGNED_URL: &str = "未能获取到光鸭网盘播放直链 (请检查账号登录状态或文件是否已删除)";
 const CORS_HEADER: &str = "access-control-allow-origin";
+const SCHEDULER_TICK_SECS: u64 = 30;
+const OFFLINE_POLL_RECENT_WINDOW_SECS: f64 = 1200.0;
+const OFFLINE_POLL_GAP_RECENT_SECS: f64 = 30.0;
+const OFFLINE_POLL_GAP_IDLE_SECS: f64 = 90.0;
+const OFFLINE_POLL_PAGE_SIZE: u32 = 50;
+const OFFLINE_SYNC_REASON_PREFIX: &str = "离线下载完成联动";
+const SCHEDULED_SYNC_REASON_PREFIX: &str = "定时自动同步";
 
 struct CacheEntry {
     url: String,
@@ -40,23 +48,54 @@ struct CacheEntry {
     hits: u64,
 }
 
+type Clock = Arc<dyn Fn() -> f64 + Send + Sync>;
+
 pub struct StrmRuntime {
     logs: LogStore,
     cache: Mutex<HashMap<String, CacheEntry>>,
     total_hits: AtomicU64,
     status: Mutex<Value>,
     cancelled: AtomicBool,
+    clock: Clock,
+    scheduler: Mutex<SchedulerState>,
 }
 
 impl StrmRuntime {
     pub fn new(logs: LogStore) -> Self {
+        Self::with_clock(logs, Arc::new(now_secs))
+    }
+
+    fn with_clock(logs: LogStore, clock: Clock) -> Self {
+        let now = clock();
         Self {
             logs,
             cache: Mutex::new(HashMap::new()),
             total_hits: AtomicU64::new(0),
             status: Mutex::new(initial_status()),
             cancelled: AtomicBool::new(false),
+            clock,
+            scheduler: Mutex::new(SchedulerState::new(now)),
         }
+    }
+
+    fn now(&self) -> f64 {
+        (self.clock)()
+    }
+
+    fn record_offline_submit(&self) {
+        let now = self.now();
+        self.scheduler
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .record_offline_submit(now);
+    }
+
+    fn note_sync_finished(&self) {
+        let now = self.now();
+        self.scheduler
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .note_sync_finished(now);
     }
 
     fn log(&self, level: &str, message: &str, details: &str) {
@@ -842,20 +881,85 @@ fn field_i64(runtime: &StrmRuntime, key: &str) -> i64 {
     status.get(key).and_then(Value::as_i64).unwrap_or(0)
 }
 
-async fn post_sync(
-    State(state): State<Arc<AppState>>,
-    Extension(runtime): Extension<Arc<StrmRuntime>>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
-    body: Bytes,
-) -> Response {
-    if let Some(response) = unauthorized(&state, &headers, &query) {
-        return response;
-    }
-    let Some(body) = parse_body(&body) else {
-        return error_json(StatusCode::BAD_REQUEST, "请求格式无效");
+enum SyncStart {
+    Started { task_id: String, status: Value },
+    Disabled(Value),
+    AlreadyRunning(Value),
+}
+
+fn sync_params_from(
+    config: &Map<String, Value>,
+    overrides: Option<&Map<String, Value>>,
+    reason: String,
+) -> SyncParams {
+    let cfg_string = |key: &str| -> String {
+        config
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
     };
-    let config = resolved_config(&state);
+    let cfg_bool =
+        |key: &str, default: bool| -> bool { config.get(key).map(truthy).unwrap_or(default) };
+    let parent_id = match overrides.and_then(|body| body.get("cloudParentId")) {
+        Some(value) if !value.is_null() => value_to_text(value),
+        _ => cfg_string("cloud_parent_id"),
+    };
+    let cloud_folder_path = match overrides.and_then(|body| body.get("cloudFolderPath")) {
+        Some(value) if !value.is_null() => value_to_text(value),
+        _ => cfg_string("cloud_folder_path"),
+    };
+    let output_raw = match overrides.and_then(|body| body.get("outputDir")) {
+        Some(value) if truthy(value) => value_to_text(value),
+        _ => cfg_string("output_dir"),
+    };
+    let output_dir = strm::normalize_task_output_dir(&output_raw);
+    let single_file = overrides
+        .and_then(|body| body.get("singleFile"))
+        .and_then(Value::as_object)
+        .filter(|map| !map.is_empty())
+        .map(|map| {
+            (
+                map.get("fileId").map(value_to_text).unwrap_or_default(),
+                map.get("fileName").map(value_to_text).unwrap_or_default(),
+            )
+        });
+    let keep_root_folder = overrides
+        .and_then(|body| body.get("keepRootFolder"))
+        .map(truthy)
+        .unwrap_or(false);
+    let download_subtitles = match overrides.and_then(|body| body.get("downloadSubtitles")) {
+        Some(value) if !value.is_null() => truthy(value),
+        _ => cfg_bool("download_subtitles", true),
+    };
+    let clean_orphans =
+        cfg_bool("clean_orphans", false) && single_file.is_none() && !keep_root_folder;
+    SyncParams {
+        parent_id,
+        cloud_folder_path,
+        output_dir,
+        single_file,
+        keep_root_folder,
+        download_subtitles,
+        download_metadata: cfg_bool("download_metadata", false),
+        overwrite: cfg_bool("overwrite", true),
+        clean_orphans,
+        base_url: strm::resolve_base_url(
+            config.get("base_url").and_then(Value::as_str),
+            strm::DEFAULT_LOCAL_IP,
+        ),
+        use_proxy: cfg_bool("use_proxy", false),
+        reason,
+    }
+}
+
+fn try_start_sync(
+    state: &Arc<AppState>,
+    runtime: &Arc<StrmRuntime>,
+    config: &Map<String, Value>,
+    overrides: Option<&Map<String, Value>>,
+    reason: String,
+) -> SyncStart {
     let enabled = config.get("enabled").map(truthy).unwrap_or(true);
     if !enabled {
         let status = runtime
@@ -863,37 +967,20 @@ async fn post_sync(
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        return json_response(
-            StatusCode::OK,
-            json!({"started": false, "error": DISABLED_SYNC_ERROR, "status": status}),
-            None,
-        );
+        return SyncStart::Disabled(status);
     }
     let task_id;
+    let response_status;
     {
         let mut status = runtime.status.lock().unwrap_or_else(|e| e.into_inner());
         let map = status
             .as_object_mut()
             .expect("strm status is always an object");
         if map.get("running").and_then(Value::as_bool) == Some(true) {
-            return json_response(
-                StatusCode::OK,
-                json!({
-                    "started": false,
-                    "error": "当前已有 STRM 同步任务正在运行中",
-                    "status": Value::Object(map.clone()),
-                }),
-                None,
-            );
+            return SyncStart::AlreadyRunning(Value::Object(map.clone()));
         }
         runtime.cancelled.store(false, Ordering::SeqCst);
         task_id = (now_secs() * 1000.0) as u64;
-        let reason = body
-            .get("reason")
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-            .unwrap_or("手动触发")
-            .to_string();
         map.insert("running".into(), json!(true));
         map.insert("taskId".into(), json!(task_id.to_string()));
         map.insert("status".into(), json!("running"));
@@ -916,88 +1003,57 @@ async fn post_sync(
         map.insert("finishTime".into(), Value::Null);
         map.insert("error".into(), Value::Null);
         map.insert("logs".into(), json!([]));
+        response_status = Value::Object(map.clone());
     }
-    let cfg_string = |key: &str| -> String {
-        config
-            .get(key)
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string()
+    let params = sync_params_from(config, overrides, reason);
+    let task_state = state.clone();
+    let task_runtime = runtime.clone();
+    tokio::spawn(async move {
+        run_sync(task_state, task_runtime, params).await;
+    });
+    SyncStart::Started {
+        task_id: task_id.to_string(),
+        status: response_status,
+    }
+}
+
+async fn post_sync(
+    State(state): State<Arc<AppState>>,
+    Extension(runtime): Extension<Arc<StrmRuntime>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers, &query) {
+        return response;
+    }
+    let Some(body) = parse_body(&body) else {
+        return error_json(StatusCode::BAD_REQUEST, "请求格式无效");
     };
-    let cfg_bool =
-        |key: &str, default: bool| -> bool { config.get(key).map(truthy).unwrap_or(default) };
-    let parent_id = match body.get("cloudParentId") {
-        Some(value) if !value.is_null() => value_to_text(value),
-        _ => cfg_string("cloud_parent_id"),
-    };
-    let cloud_folder_path = match body.get("cloudFolderPath") {
-        Some(value) if !value.is_null() => value_to_text(value),
-        _ => cfg_string("cloud_folder_path"),
-    };
-    let output_raw = match body.get("outputDir") {
-        Some(value) if truthy(value) => value_to_text(value),
-        _ => cfg_string("output_dir"),
-    };
-    let output_dir = strm::normalize_task_output_dir(&output_raw);
-    let single_file = body
-        .get("singleFile")
-        .and_then(Value::as_object)
-        .filter(|map| !map.is_empty())
-        .map(|map| {
-            (
-                map.get("fileId").map(value_to_text).unwrap_or_default(),
-                map.get("fileName").map(value_to_text).unwrap_or_default(),
-            )
-        });
-    let keep_root_folder = body.get("keepRootFolder").map(truthy).unwrap_or(false);
-    let download_subtitles = match body.get("downloadSubtitles") {
-        Some(value) if !value.is_null() => truthy(value),
-        _ => cfg_bool("download_subtitles", true),
-    };
+    let config = resolved_config(&state);
     let reason = body
         .get("reason")
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
         .unwrap_or("手动触发")
         .to_string();
-    let clean_orphans =
-        cfg_bool("clean_orphans", false) && single_file.is_none() && !keep_root_folder;
-    let params = SyncParams {
-        parent_id,
-        cloud_folder_path,
-        output_dir,
-        single_file,
-        keep_root_folder,
-        download_subtitles,
-        download_metadata: cfg_bool("download_metadata", false),
-        overwrite: cfg_bool("overwrite", true),
-        clean_orphans,
-        base_url: strm::resolve_base_url(
-            config.get("base_url").and_then(Value::as_str),
-            strm::DEFAULT_LOCAL_IP,
+    match try_start_sync(&state, &runtime, &config, Some(&body), reason) {
+        SyncStart::Started { task_id, status } => json_response(
+            StatusCode::OK,
+            json!({"started": true, "taskId": task_id, "status": status}),
+            None,
         ),
-        use_proxy: cfg_bool("use_proxy", false),
-        reason,
-    };
-    let response_status = runtime
-        .status
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    let task_state = state.clone();
-    let task_runtime = runtime.clone();
-    tokio::spawn(async move {
-        run_sync(task_state, task_runtime, params).await;
-    });
-    json_response(
-        StatusCode::OK,
-        json!({
-            "started": true,
-            "taskId": task_id.to_string(),
-            "status": response_status,
-        }),
-        None,
-    )
+        SyncStart::Disabled(status) => json_response(
+            StatusCode::OK,
+            json!({"started": false, "error": DISABLED_SYNC_ERROR, "status": status}),
+            None,
+        ),
+        SyncStart::AlreadyRunning(status) => json_response(
+            StatusCode::OK,
+            json!({"started": false, "error": RUNNING_SYNC_ERROR, "status": status}),
+            None,
+        ),
+    }
 }
 
 async fn run_sync(state: Arc<AppState>, runtime: Arc<StrmRuntime>, params: SyncParams) {
@@ -1009,6 +1065,7 @@ async fn run_sync(state: Arc<AppState>, runtime: Arc<StrmRuntime>, params: SyncP
     }
     set_field(&runtime, "running", json!(false));
     set_field(&runtime, "finishTime", json!(now_secs()));
+    runtime.note_sync_finished();
 }
 
 fn ensure_dir_inside(root: &Path, dir: &str) -> Result<(), String> {
@@ -1365,6 +1422,279 @@ fn clean_orphans(runtime: &StrmRuntime, planner: &StrmPathPlanner, start_local_d
     }
 }
 
+// ---------------------------------------------------------------------------
+// Background scheduler (legacy `_strm_background_scheduler` + offline linkage)
+// ---------------------------------------------------------------------------
+
+struct SchedulerState {
+    last_scheduled_sync_at: f64,
+    last_offline_poll_at: f64,
+    recent_offline_submit_at: f64,
+    seen_completed_offline_ids: Option<HashSet<String>>,
+    last_offline_poll_error: Option<String>,
+}
+
+impl SchedulerState {
+    fn new(now: f64) -> Self {
+        Self {
+            last_scheduled_sync_at: now,
+            last_offline_poll_at: 0.0,
+            recent_offline_submit_at: 0.0,
+            seen_completed_offline_ids: None,
+            last_offline_poll_error: None,
+        }
+    }
+
+    fn record_offline_submit(&mut self, now: f64) {
+        self.recent_offline_submit_at = now;
+    }
+
+    fn note_offline_poll(&mut self, now: f64) {
+        self.last_offline_poll_at = now;
+    }
+
+    fn note_sync_finished(&mut self, now: f64) {
+        self.last_scheduled_sync_at = now;
+    }
+
+    fn plan_tick(&mut self, now: f64, settings: &SchedulerSettings, running: bool) -> TickPlan {
+        let mut plan = TickPlan::default();
+        if !settings.enabled {
+            return plan;
+        }
+        if settings.has_account && settings.auto_sync_offline {
+            let gap = if now - self.recent_offline_submit_at < OFFLINE_POLL_RECENT_WINDOW_SECS {
+                OFFLINE_POLL_GAP_RECENT_SECS
+            } else {
+                OFFLINE_POLL_GAP_IDLE_SECS
+            };
+            if now - self.last_offline_poll_at >= gap {
+                self.last_offline_poll_at = now;
+                plan.poll_offline = true;
+            }
+        }
+        if settings.interval_min > 0 && settings.has_account && !running {
+            let interval_secs = settings.interval_min as f64 * 60.0;
+            if now - self.last_scheduled_sync_at >= interval_secs {
+                self.last_scheduled_sync_at = now;
+                plan.scheduled_reason = Some(format!(
+                    "{SCHEDULED_SYNC_REASON_PREFIX} (每 {} 分钟)",
+                    settings.interval_min
+                ));
+            }
+        }
+        plan
+    }
+
+    fn observe_offline_tasks(&mut self, tasks: &[Value]) -> Vec<String> {
+        let mut completed_ids = HashSet::new();
+        let mut newly_done = Vec::new();
+        for task in tasks {
+            let task_id = value_to_text(&task["taskId"]);
+            if task_id.is_empty() {
+                continue;
+            }
+            let completed = parse_int_value(&task["status"]) == Some(2) || truthy(&task["fileId"]);
+            if !completed {
+                continue;
+            }
+            completed_ids.insert(task_id.clone());
+            let is_new = self
+                .seen_completed_offline_ids
+                .as_ref()
+                .is_some_and(|seen| !seen.contains(&task_id));
+            if is_new {
+                let name = task
+                    .get("fileName")
+                    .map(value_to_text)
+                    .filter(|text| !text.is_empty())
+                    .unwrap_or_else(|| task_id.clone());
+                newly_done.push(name);
+            }
+        }
+        match &mut self.seen_completed_offline_ids {
+            None => self.seen_completed_offline_ids = Some(completed_ids),
+            Some(seen) => seen.extend(completed_ids),
+        }
+        newly_done
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SchedulerSettings {
+    enabled: bool,
+    auto_sync_offline: bool,
+    interval_min: i64,
+    has_account: bool,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct TickPlan {
+    poll_offline: bool,
+    scheduled_reason: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum SyncStartResult {
+    Started,
+    Disabled,
+    AlreadyRunning,
+}
+
+#[derive(Debug, Default)]
+struct TickReport {
+    polled: bool,
+    poll_error: Option<String>,
+    offline_reason: Option<String>,
+    scheduled_reason: Option<String>,
+    start: Option<SyncStartResult>,
+}
+
+fn is_running(runtime: &StrmRuntime) -> bool {
+    let status = runtime.status.lock().unwrap_or_else(|e| e.into_inner());
+    status.get("running").and_then(Value::as_bool) == Some(true)
+}
+
+fn scheduler_settings(state: &Arc<AppState>) -> (Map<String, Value>, SchedulerSettings) {
+    let config = resolved_config(state);
+    let settings = SchedulerSettings {
+        enabled: config.get("enabled").map(truthy).unwrap_or(true),
+        auto_sync_offline: config.get("auto_sync_offline").map(truthy).unwrap_or(true),
+        interval_min: config
+            .get("schedule_interval_min")
+            .and_then(parse_int_value)
+            .unwrap_or(0)
+            .max(0),
+        has_account: cloud_routes::has_account(state),
+    };
+    (config, settings)
+}
+
+async fn poll_offline_tasks(
+    state: &Arc<AppState>,
+    runtime: &Arc<StrmRuntime>,
+) -> Result<Vec<String>, String> {
+    let client = cloud_routes::cloud_client(state).map_err(|err| err.to_string())?;
+    let data = client
+        .list_cloud_tasks(0, OFFLINE_POLL_PAGE_SIZE, 0)
+        .await
+        .map_err(|err| err.to_string())?;
+    let tasks = data
+        .get("list")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut scheduler = runtime.scheduler.lock().unwrap_or_else(|e| e.into_inner());
+    Ok(scheduler.observe_offline_tasks(&tasks))
+}
+
+async fn scheduler_tick(state: &Arc<AppState>, runtime: &Arc<StrmRuntime>) -> TickReport {
+    let (config, settings) = scheduler_settings(state);
+    let mut report = TickReport::default();
+    if !settings.enabled {
+        return report;
+    }
+    let now = runtime.now();
+    let running = is_running(runtime);
+    let plan = {
+        let mut scheduler = runtime.scheduler.lock().unwrap_or_else(|e| e.into_inner());
+        scheduler.plan_tick(now, &settings, running)
+    };
+    let mut start_reason: Option<String> = None;
+    if plan.poll_offline {
+        report.polled = true;
+        match poll_offline_tasks(state, runtime).await {
+            Ok(newly_done) => {
+                {
+                    let mut scheduler = runtime.scheduler.lock().unwrap_or_else(|e| e.into_inner());
+                    scheduler.last_offline_poll_error = None;
+                }
+                if !newly_done.is_empty() && settings.auto_sync_offline && settings.has_account {
+                    let reason = format!("{OFFLINE_SYNC_REASON_PREFIX} ({})", newly_done[0]);
+                    report.offline_reason = Some(reason.clone());
+                    start_reason = Some(reason);
+                }
+            }
+            Err(err) => {
+                report.poll_error = Some(err.clone());
+                let mut scheduler = runtime.scheduler.lock().unwrap_or_else(|e| e.into_inner());
+                if scheduler.last_offline_poll_error.as_deref() != Some(err.as_str()) {
+                    scheduler.last_offline_poll_error = Some(err.clone());
+                    drop(scheduler);
+                    runtime.log("WARN", &format!("⚠️ 离线任务轮询失败: {err}"), "");
+                }
+            }
+        }
+    }
+    if start_reason.is_none()
+        && let Some(reason) = plan.scheduled_reason
+    {
+        report.scheduled_reason = Some(reason.clone());
+        start_reason = Some(reason);
+    }
+    if let Some(reason) = start_reason {
+        report.start = Some(
+            match try_start_sync(state, runtime, &config, None, reason) {
+                SyncStart::Started { .. } => SyncStartResult::Started,
+                SyncStart::Disabled(_) => SyncStartResult::Disabled,
+                SyncStart::AlreadyRunning(_) => SyncStartResult::AlreadyRunning,
+            },
+        );
+    }
+    report
+}
+
+/// Legacy `/api/cloud-add/tasks` records the poll time and checks completed
+/// offline tasks for STRM linkage on the same response.
+pub(super) fn on_manual_cloud_tasks(
+    state: &Arc<AppState>,
+    runtime: &Arc<StrmRuntime>,
+    tasks: &[Value],
+) {
+    let now = runtime.now();
+    {
+        let mut scheduler = runtime.scheduler.lock().unwrap_or_else(|e| e.into_inner());
+        scheduler.note_offline_poll(now);
+    }
+    let (config, settings) = scheduler_settings(state);
+    if !settings.enabled {
+        return;
+    }
+    let newly_done = {
+        let mut scheduler = runtime.scheduler.lock().unwrap_or_else(|e| e.into_inner());
+        scheduler.observe_offline_tasks(tasks)
+    };
+    if newly_done.is_empty() || !settings.auto_sync_offline || !settings.has_account {
+        return;
+    }
+    let reason = format!("{OFFLINE_SYNC_REASON_PREFIX} ({})", newly_done[0]);
+    let _ = try_start_sync(state, runtime, &config, None, reason);
+}
+
+/// Legacy magnet/torrent submit and retry handlers shorten the next offline
+/// task poll to 30 seconds for 20 minutes.
+pub(super) fn note_offline_submit(runtime: &StrmRuntime) {
+    runtime.record_offline_submit();
+}
+
+pub(super) fn spawn_scheduler(state: &Arc<AppState>, runtime: &Arc<StrmRuntime>) {
+    if tokio::runtime::Handle::try_current().is_err() {
+        return;
+    }
+    let weak_state = Arc::downgrade(state);
+    let weak_runtime = Arc::downgrade(runtime);
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(SCHEDULER_TICK_SECS)).await;
+            let (Some(state), Some(runtime)) = (weak_state.upgrade(), weak_runtime.upgrade())
+            else {
+                break;
+            };
+            scheduler_tick(&state, &runtime).await;
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1390,6 +1720,13 @@ mod tests {
     }
 
     fn temp_store(name: &str) -> (std::path::PathBuf, crate::config::ConfigStore) {
+        temp_store_with(name, |_| {})
+    }
+
+    fn temp_store_with(
+        name: &str,
+        mutate: impl FnOnce(&mut Value),
+    ) -> (std::path::PathBuf, crate::config::ConfigStore) {
         let dir = std::env::temp_dir().join(format!(
             "gyp-d19-{}-{}-{}",
             name,
@@ -1400,7 +1737,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let download = dir.join("downloads");
         fs::create_dir_all(&download).unwrap();
-        let cfg = json!({
+        let mut cfg = json!({
             "download_dir": download.to_string_lossy().replace('\\', "/"),
             "strm_config": {
                 "base_url": "",
@@ -1416,6 +1753,7 @@ mod tests {
                 "use_proxy": false
             }
         });
+        mutate(&mut cfg);
         let path = dir.join("config.json");
         fs::write(&path, serde_json::to_string_pretty(&cfg).unwrap()).unwrap();
         let store = crate::config::ConfigStore::initialize(path).unwrap();
@@ -1652,5 +1990,427 @@ mod tests {
             strm::decide_strm_write(None, "http://a/strm/f/x.mp4", false),
             strm::StrmWriteAction::Created
         );
+    }
+
+    const SCHED_BASE: f64 = 1_700_000_000.0;
+
+    fn fake_clock(start: f64) -> (Arc<Mutex<f64>>, Clock) {
+        let cell = Arc::new(Mutex::new(start));
+        let reader = cell.clone();
+        let clock: Clock = Arc::new(move || *reader.lock().unwrap_or_else(|e| e.into_inner()));
+        (cell, clock)
+    }
+
+    fn set_clock(cell: &Arc<Mutex<f64>>, value: f64) {
+        *cell.lock().unwrap_or_else(|e| e.into_inner()) = value;
+    }
+
+    async fn wait_for_sync_settle(runtime: &StrmRuntime) -> Value {
+        for _ in 0..600 {
+            let snapshot = runtime
+                .status
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if snapshot["running"] == json!(false) {
+                return snapshot;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("STRM sync did not settle");
+    }
+
+    fn test_token() -> String {
+        format!(
+            "test-access-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        )
+    }
+
+    fn account_config(cfg: &mut Value, token: &str) {
+        cfg["access_token"] = json!(token);
+        cfg["refresh_token"] = json!(format!("{token}-refresh"));
+        cfg["expires_at"] = json!(4_102_444_800_i64);
+    }
+
+    #[test]
+    fn strm_scheduler_plan_matches_legacy_interval_poll_gap_and_disabled() {
+        let settings = SchedulerSettings {
+            enabled: true,
+            auto_sync_offline: true,
+            interval_min: 5,
+            has_account: true,
+        };
+        let mut scheduler = SchedulerState::new(SCHED_BASE);
+        let first = scheduler.plan_tick(SCHED_BASE, &settings, false);
+        assert!(first.poll_offline);
+        assert_eq!(first.scheduled_reason, None);
+        assert_eq!(scheduler.last_offline_poll_at, SCHED_BASE);
+
+        let early = scheduler.plan_tick(SCHED_BASE + 30.0, &settings, false);
+        assert!(!early.poll_offline);
+        assert_eq!(early.scheduled_reason, None);
+
+        let idle_poll = scheduler.plan_tick(SCHED_BASE + 90.0, &settings, false);
+        assert!(idle_poll.poll_offline);
+        assert_eq!(idle_poll.scheduled_reason, None);
+
+        let due = scheduler.plan_tick(SCHED_BASE + 300.0, &settings, false);
+        assert!(due.poll_offline);
+        assert_eq!(
+            due.scheduled_reason.as_deref(),
+            Some("定时自动同步 (每 5 分钟)")
+        );
+        assert_eq!(scheduler.last_scheduled_sync_at, SCHED_BASE + 300.0);
+
+        // A running sync blocks the scheduled slot without consuming its timer.
+        let mut blocked_state = SchedulerState::new(SCHED_BASE);
+        let blocked = blocked_state.plan_tick(SCHED_BASE + 300.0, &settings, true);
+        assert!(blocked.poll_offline);
+        assert_eq!(blocked.scheduled_reason, None);
+        assert_eq!(blocked_state.last_scheduled_sync_at, SCHED_BASE);
+        let reopened = blocked_state.plan_tick(SCHED_BASE + 301.0, &settings, false);
+        assert_eq!(
+            reopened.scheduled_reason.as_deref(),
+            Some("定时自动同步 (每 5 分钟)")
+        );
+
+        // Recent offline submissions shorten the poll gap from 90s to 30s.
+        let mut recent = SchedulerState::new(SCHED_BASE);
+        let _ = recent.plan_tick(SCHED_BASE, &settings, false);
+        recent.record_offline_submit(SCHED_BASE + 1.0);
+        assert!(
+            !recent
+                .plan_tick(SCHED_BASE + 20.0, &settings, false)
+                .poll_offline
+        );
+        assert!(
+            recent
+                .plan_tick(SCHED_BASE + 30.0, &settings, false)
+                .poll_offline
+        );
+
+        // Disabled STRM updates nothing; no account never polls or schedules.
+        let mut disabled = SchedulerState::new(SCHED_BASE);
+        let off = SchedulerSettings {
+            enabled: false,
+            ..settings
+        };
+        assert_eq!(
+            disabled.plan_tick(SCHED_BASE + 1000.0, &off, false),
+            TickPlan::default()
+        );
+        assert_eq!(disabled.last_offline_poll_at, 0.0);
+        assert_eq!(disabled.last_scheduled_sync_at, SCHED_BASE);
+        let mut no_account = SchedulerState::new(SCHED_BASE);
+        let anonymous = SchedulerSettings {
+            has_account: false,
+            ..settings
+        };
+        assert_eq!(
+            no_account.plan_tick(SCHED_BASE + 1000.0, &anonymous, false),
+            TickPlan::default()
+        );
+    }
+
+    #[test]
+    fn strm_scheduler_offline_completion_baseline_dedup_and_restart() {
+        let mut scheduler = SchedulerState::new(SCHED_BASE);
+        let done = json!({"taskId": "t1", "status": 2, "fileName": "Movie.mkv"});
+        let running = json!({"taskId": "t2", "status": 1});
+        let with_file =
+            json!({"taskId": "t3", "status": 1, "fileId": "f3", "fileName": "Show.mkv"});
+        let no_id = json!({"status": 2, "fileName": "x"});
+
+        // First observation establishes the baseline only.
+        assert!(
+            scheduler
+                .observe_offline_tasks(std::slice::from_ref(&done))
+                .is_empty()
+        );
+        assert!(
+            scheduler
+                .observe_offline_tasks(std::slice::from_ref(&done))
+                .is_empty()
+        );
+        assert_eq!(
+            scheduler.observe_offline_tasks(&[
+                done.clone(),
+                json!({"taskId": "t4", "status": 2, "fileName": "New.mkv"})
+            ]),
+            vec!["New.mkv".to_string()]
+        );
+        assert_eq!(
+            scheduler.observe_offline_tasks(std::slice::from_ref(&with_file)),
+            vec!["Show.mkv".to_string()]
+        );
+        assert!(
+            scheduler
+                .observe_offline_tasks(&[with_file, done.clone(), running, no_id])
+                .is_empty()
+        );
+        assert_eq!(
+            scheduler.observe_offline_tasks(&[json!({"taskId": "t9", "status": 2})]),
+            vec!["t9".to_string()]
+        );
+
+        // Restart waits a full interval and re-baselines completed offline ids.
+        let settings = SchedulerSettings {
+            enabled: true,
+            auto_sync_offline: true,
+            interval_min: 2,
+            has_account: true,
+        };
+        let restarted_at = SCHED_BASE + 500.0;
+        let mut restarted = SchedulerState::new(restarted_at);
+        assert_eq!(restarted.last_scheduled_sync_at, restarted_at);
+        assert!(
+            restarted
+                .observe_offline_tasks(std::slice::from_ref(&done))
+                .is_empty()
+        );
+        assert!(restarted.observe_offline_tasks(&[done]).is_empty());
+        let soon = restarted.plan_tick(restarted_at + 119.0, &settings, false);
+        assert_eq!(soon.scheduled_reason, None);
+        let due = restarted.plan_tick(restarted_at + 120.0, &settings, false);
+        assert_eq!(
+            due.scheduled_reason.as_deref(),
+            Some("定时自动同步 (每 2 分钟)")
+        );
+    }
+
+    #[tokio::test]
+    async fn strm_scheduler_tick_is_inert_without_account_and_fails_honestly_when_due() {
+        let (dir, store) = temp_store_with("sched-inert", |cfg| {
+            cfg["strm_config"]["schedule_interval_min"] = json!(5);
+        });
+        let st = state(store);
+        let (cell, clock) = fake_clock(SCHED_BASE);
+        let runtime = Arc::new(StrmRuntime::with_clock(LogStore::new(), clock));
+        set_clock(&cell, SCHED_BASE + 300.0);
+        let inert = scheduler_tick(&st, &runtime).await;
+        assert!(!inert.polled);
+        assert_eq!(inert.start, None);
+        assert_eq!(inert.scheduled_reason, None);
+        assert_eq!(runtime.status.lock().unwrap()["status"], json!("idle"));
+        assert_eq!(runtime.status.lock().unwrap()["running"], json!(false));
+        let _ = fs::remove_dir_all(&dir);
+
+        let token = test_token();
+        let (dir, store) = temp_store_with("sched-due", |cfg| {
+            account_config(cfg, &token);
+            cfg["strm_config"]["schedule_interval_min"] = json!(5);
+            cfg["strm_config"]["auto_sync_offline"] = json!(false);
+        });
+        let st = state(store);
+        let (cell, clock) = fake_clock(SCHED_BASE);
+        let runtime = Arc::new(StrmRuntime::with_clock(LogStore::new(), clock));
+        let not_due = scheduler_tick(&st, &runtime).await;
+        assert_eq!(not_due.start, None);
+        assert_eq!(not_due.scheduled_reason, None);
+        set_clock(&cell, SCHED_BASE + 299.0);
+        assert_eq!(scheduler_tick(&st, &runtime).await.start, None);
+        set_clock(&cell, SCHED_BASE + 300.0);
+        let due = scheduler_tick(&st, &runtime).await;
+        assert_eq!(
+            due.scheduled_reason.as_deref(),
+            Some("定时自动同步 (每 5 分钟)")
+        );
+        assert_eq!(due.start, Some(SyncStartResult::Started));
+        let finished = wait_for_sync_settle(&runtime).await;
+        assert_eq!(finished["status"], json!("failed"));
+        assert!(finished["error"].as_str().is_some_and(|e| !e.is_empty()));
+        assert_eq!(finished["reason"], json!("定时自动同步 (每 5 分钟)"));
+        let again = scheduler_tick(&st, &runtime).await;
+        assert_eq!(again.start, None);
+        assert_eq!(again.scheduled_reason, None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn strm_scheduler_manual_and_timed_starts_share_one_mutex_slot() {
+        let token = test_token();
+        let (dir, store) = temp_store_with("sched-mutex", |cfg| {
+            account_config(cfg, &token);
+            cfg["strm_config"]["schedule_interval_min"] = json!(1);
+            cfg["strm_config"]["auto_sync_offline"] = json!(false);
+        });
+        let st = state(store);
+        let (cell, clock) = fake_clock(SCHED_BASE);
+        let runtime = Arc::new(StrmRuntime::with_clock(LogStore::new(), clock));
+
+        set_field(&runtime, "running", json!(true));
+        set_field(&runtime, "status", json!("running"));
+        set_clock(&cell, SCHED_BASE + 60.0);
+        let blocked = scheduler_tick(&st, &runtime).await;
+        assert!(!blocked.polled);
+        assert_eq!(blocked.scheduled_reason, None);
+        assert_eq!(blocked.start, None);
+        assert_eq!(runtime.status.lock().unwrap()["running"], json!(true));
+
+        set_field(&runtime, "running", json!(false));
+        set_field(&runtime, "status", json!("idle"));
+        let due = scheduler_tick(&st, &runtime).await;
+        assert_eq!(
+            due.scheduled_reason.as_deref(),
+            Some("定时自动同步 (每 1 分钟)")
+        );
+        assert_eq!(due.start, Some(SyncStartResult::Started));
+        assert_eq!(
+            runtime.status.lock().unwrap()["reason"],
+            json!("定时自动同步 (每 1 分钟)")
+        );
+
+        // While the spawned sync is still marked running a manual start is rejected.
+        let config = resolved_config(&st);
+        let again = try_start_sync(&st, &runtime, &config, None, "手动触发".to_string());
+        assert!(matches!(again, SyncStart::AlreadyRunning(_)));
+        let finished = wait_for_sync_settle(&runtime).await;
+        assert_eq!(finished["status"], json!("failed"));
+        assert!(finished["error"].as_str().is_some_and(|e| !e.is_empty()));
+
+        // A cancellation flag never blocks the next accepted start.
+        runtime.cancelled.store(true, Ordering::SeqCst);
+        let manual = try_start_sync(&st, &runtime, &config, None, "手动触发".to_string());
+        assert!(matches!(manual, SyncStart::Started { .. }));
+        assert!(!runtime.cancelled.load(Ordering::SeqCst));
+        assert_eq!(runtime.status.lock().unwrap()["reason"], json!("手动触发"));
+        let _ = wait_for_sync_settle(&runtime).await;
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn strm_scheduler_cancel_route_blocks_tick_and_waits_next_interval() {
+        let token = test_token();
+        let (dir, store) = temp_store_with("sched-cancel", |cfg| {
+            account_config(cfg, &token);
+            cfg["strm_config"]["schedule_interval_min"] = json!(1);
+            cfg["strm_config"]["auto_sync_offline"] = json!(false);
+        });
+        let st = state(store);
+        let (cell, clock) = fake_clock(SCHED_BASE);
+        let runtime = Arc::new(StrmRuntime::with_clock(LogStore::new(), clock));
+        set_field(&runtime, "running", json!(true));
+        set_field(&runtime, "status", json!("running"));
+        set_clock(&cell, SCHED_BASE + 60.0);
+
+        let cancelled = post_cancel(
+            State(st.clone()),
+            Extension(runtime.clone()),
+            HeaderMap::new(),
+            Query(HashMap::new()),
+        )
+        .await;
+        assert_eq!(cancelled.status(), StatusCode::OK);
+        assert!(runtime.cancelled.load(Ordering::SeqCst));
+        assert_eq!(runtime.status.lock().unwrap()["status"], json!("cancelled"));
+
+        let blocked = scheduler_tick(&st, &runtime).await;
+        assert_eq!(blocked.start, None);
+        assert_eq!(blocked.scheduled_reason, None);
+
+        // Once the cancelled worker finishes, the next slot waits a full interval.
+        set_field(&runtime, "running", json!(false));
+        runtime.note_sync_finished();
+        let after_cancel = scheduler_tick(&st, &runtime).await;
+        assert_eq!(after_cancel.start, None);
+        set_clock(&cell, SCHED_BASE + 120.0);
+        let next = scheduler_tick(&st, &runtime).await;
+        assert_eq!(
+            next.scheduled_reason.as_deref(),
+            Some("定时自动同步 (每 1 分钟)")
+        );
+        assert_eq!(next.start, Some(SyncStartResult::Started));
+        assert!(!runtime.cancelled.load(Ordering::SeqCst));
+        let _ = wait_for_sync_settle(&runtime).await;
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn strm_scheduler_offline_poll_failure_is_reported_without_fake_completion() {
+        let token = test_token();
+        let (dir, store) = temp_store_with("sched-poll-fail", |cfg| {
+            account_config(cfg, &token);
+            cfg["strm_config"]["auto_sync_offline"] = json!(true);
+            cfg["strm_config"]["schedule_interval_min"] = json!(0);
+        });
+        let st = state(store);
+        let (cell, clock) = fake_clock(SCHED_BASE);
+        let runtime = Arc::new(StrmRuntime::with_clock(LogStore::new(), clock));
+        let failed = scheduler_tick(&st, &runtime).await;
+        assert!(failed.polled);
+        assert!(failed.poll_error.as_deref().is_some_and(|e| !e.is_empty()));
+        assert_eq!(failed.start, None);
+        assert_eq!(runtime.status.lock().unwrap()["status"], json!("idle"));
+        {
+            let scheduler = runtime.scheduler.lock().unwrap_or_else(|e| e.into_inner());
+            assert!(scheduler.seen_completed_offline_ids.is_none());
+            assert!(scheduler.last_offline_poll_error.is_some());
+            assert_eq!(scheduler.last_offline_poll_at, SCHED_BASE);
+        }
+        set_clock(&cell, SCHED_BASE + 30.0);
+        let skipped = scheduler_tick(&st, &runtime).await;
+        assert!(!skipped.polled);
+        assert_eq!(skipped.poll_error, None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn strm_scheduler_manual_cloud_tasks_hook_baselines_then_triggers_linkage() {
+        let token = test_token();
+        let (dir, store) = temp_store_with("sched-manual-hook", |cfg| {
+            account_config(cfg, &token);
+            cfg["strm_config"]["auto_sync_offline"] = json!(true);
+            cfg["strm_config"]["schedule_interval_min"] = json!(0);
+        });
+        let st = state(store);
+        let (cell, clock) = fake_clock(SCHED_BASE);
+        let runtime = Arc::new(StrmRuntime::with_clock(LogStore::new(), clock));
+        let done = json!({"taskId": "t1", "status": 2, "fileName": "Old.mkv"});
+        on_manual_cloud_tasks(&st, &runtime, std::slice::from_ref(&done));
+        {
+            let scheduler = runtime.scheduler.lock().unwrap_or_else(|e| e.into_inner());
+            assert_eq!(scheduler.last_offline_poll_at, SCHED_BASE);
+        }
+        assert_eq!(runtime.status.lock().unwrap()["status"], json!("idle"));
+        set_clock(&cell, SCHED_BASE + 100.0);
+        let newly = json!({"taskId": "t2", "status": 2, "fileName": "New.mkv"});
+        on_manual_cloud_tasks(&st, &runtime, &[done.clone(), newly.clone()]);
+        assert_eq!(runtime.status.lock().unwrap()["running"], json!(true));
+        assert_eq!(
+            runtime.status.lock().unwrap()["reason"],
+            json!("离线下载完成联动 (New.mkv)")
+        );
+        let finished = wait_for_sync_settle(&runtime).await;
+        assert_eq!(finished["status"], json!("failed"));
+        let task_id = finished["taskId"].clone();
+        on_manual_cloud_tasks(&st, &runtime, &[done, newly]);
+        assert_eq!(runtime.status.lock().unwrap()["taskId"], task_id);
+        assert_eq!(runtime.status.lock().unwrap()["status"], json!("failed"));
+        let _ = fs::remove_dir_all(&dir);
+
+        let token = test_token();
+        let (dir, store) = temp_store_with("sched-manual-hook-off", |cfg| {
+            account_config(cfg, &token);
+            cfg["strm_config"]["auto_sync_offline"] = json!(false);
+            cfg["strm_config"]["schedule_interval_min"] = json!(0);
+        });
+        let st = state(store);
+        let (_cell, clock) = fake_clock(SCHED_BASE);
+        let runtime = Arc::new(StrmRuntime::with_clock(LogStore::new(), clock));
+        on_manual_cloud_tasks(
+            &st,
+            &runtime,
+            &[json!({"taskId": "a", "status": 2, "fileName": "A.mkv"})],
+        );
+        on_manual_cloud_tasks(
+            &st,
+            &runtime,
+            &[json!({"taskId": "b", "status": 2, "fileName": "B.mkv"})],
+        );
+        assert_eq!(runtime.status.lock().unwrap()["running"], json!(false));
+        assert_eq!(runtime.status.lock().unwrap()["status"], json!("idle"));
+        let _ = fs::remove_dir_all(&dir);
     }
 }
