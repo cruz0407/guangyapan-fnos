@@ -1381,3 +1381,189 @@ async fn d50_cancel_while_waiting_with_buffer_cap_provider_is_prompt() {
     assert_eq!(q.snapshot()[&id]["status"], "cancelled");
     assert_eq!(dir.path().read_dir().unwrap().count(), 0);
 }
+
+/// D52 helper: a resolver that only hands out a signed URL after one permit
+/// from `gate`, so tests can hold tasks in `getting_url` deterministically.
+fn d52_gated_scheduler(
+    q: Arc<TransferQueue>,
+    slots: usize,
+    url: String,
+) -> (
+    Scheduler,
+    Arc<tokio::sync::Semaphore>,
+    Arc<std::sync::atomic::AtomicUsize>,
+) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let resolve_gate = gate.clone();
+    let resolved = Arc::new(AtomicUsize::new(0));
+    let resolve_count = resolved.clone();
+    let exec = Scheduler::new(q, slots, move |_| {
+        let gate = resolve_gate.clone();
+        let url = url.clone();
+        let count = resolve_count.clone();
+        async move {
+            let permit = gate.acquire_owned().await.ok()?;
+            permit.forget();
+            count.fetch_add(1, Ordering::SeqCst);
+            Some(url.clone())
+        }
+    });
+    (exec, gate, resolved)
+}
+
+async fn d52_wait_counts(q: &TransferQueue, active: usize, pending: usize) {
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let snapshot = q.snapshot();
+            let rows = snapshot.as_object().unwrap();
+            let current_active = rows
+                .values()
+                .filter(|t| matches!(t["status"].as_str(), Some("getting_url" | "downloading")))
+                .count();
+            let current_pending = rows.values().filter(|t| t["status"] == "pending").count();
+            if current_active == active && current_pending == pending {
+                return;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "expected active={active} pending={pending}, snapshot={}",
+            q.snapshot()
+        )
+    });
+}
+
+#[test]
+fn d52_dynamic_slots_clamp_to_configured_range() {
+    let exec = Scheduler::unavailable(Arc::new(TransferQueue::new()), 0);
+    assert_eq!(exec.max_concurrent(), 1);
+    assert_eq!(exec.set_max_concurrent(999), 16);
+    assert_eq!(exec.max_concurrent(), 16);
+    assert_eq!(exec.set_max_concurrent(0), 1);
+    assert_eq!(exec.max_concurrent(), 1);
+}
+
+#[tokio::test]
+async fn d52_raise_slots_refills_fifo_immediately_and_repeated_updates_are_idempotent() {
+    use std::sync::atomic::Ordering;
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let url = fast_source(8).await;
+    let (exec, gate, resolved) = d52_gated_scheduler(q.clone(), 2, url);
+    assert_eq!(exec.max_concurrent(), 2);
+    let ids: Vec<_> = (0..5)
+        .map(|i| {
+            exec.enqueue(
+                &format!("f{i}"),
+                &format!("f{i}"),
+                dir.path().to_str().unwrap(),
+                8,
+            )
+        })
+        .collect();
+    d52_wait_counts(&q, 2, 3).await;
+    let snapshot = q.snapshot();
+    assert_eq!(snapshot[&ids[0]]["status"], json!("getting_url"));
+    assert_eq!(snapshot[&ids[1]]["status"], json!("getting_url"));
+    assert_eq!(snapshot[&ids[2]]["status"], json!("pending"));
+    assert_eq!(resolved.load(Ordering::SeqCst), 0);
+
+    // Screenshot scenario: settings raised 2 -> 5 while tasks wait in FIFO.
+    assert_eq!(exec.set_max_concurrent(5), 5);
+    d52_wait_counts(&q, 5, 0).await;
+    assert_eq!(q.snapshot().as_object().unwrap().len(), 5);
+
+    // Repeated updates and an explicit reschedule never duplicate tasks/starts.
+    exec.set_max_concurrent(5);
+    exec.reschedule();
+    exec.set_max_concurrent(5);
+    sleep(Duration::from_millis(80)).await;
+    assert_eq!(q.snapshot().as_object().unwrap().len(), 5);
+    assert_eq!(resolved.load(Ordering::SeqCst), 0);
+    d52_wait_counts(&q, 5, 0).await;
+
+    // Lowering the limit keeps every active task alive.
+    assert_eq!(exec.set_max_concurrent(2), 2);
+    sleep(Duration::from_millis(50)).await;
+    for id in &ids {
+        let status = q.snapshot()[id]["status"].as_str().unwrap().to_owned();
+        assert!(
+            matches!(status.as_str(), "getting_url" | "downloading"),
+            "lowering slots changed active task {id} to {status}"
+        );
+    }
+    d52_wait_counts(&q, 5, 0).await;
+
+    gate.add_permits(5);
+    for id in &ids {
+        wait(&q, id, "completed").await;
+    }
+    for i in 0..5 {
+        assert_eq!(
+            fs::read(dir.path().join(format!("f{i}"))).unwrap(),
+            vec![7; 8]
+        );
+    }
+}
+
+#[tokio::test]
+async fn d52_lower_slots_keeps_active_tasks_and_caps_followup_starts() {
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let url = fast_source(8).await;
+    let (exec, gate, _) = d52_gated_scheduler(q.clone(), 3, url);
+    let ids: Vec<_> = (0..6)
+        .map(|i| {
+            exec.enqueue(
+                &format!("f{i}"),
+                &format!("f{i}"),
+                dir.path().to_str().unwrap(),
+                8,
+            )
+        })
+        .collect();
+    d52_wait_counts(&q, 3, 3).await;
+
+    // Lower 3 -> 1: three active tasks stay untouched, three stay pending.
+    exec.set_max_concurrent(1);
+    sleep(Duration::from_millis(50)).await;
+    d52_wait_counts(&q, 3, 3).await;
+
+    // Let the first wave finish; only one pending task may take the new slot.
+    gate.add_permits(3);
+    d52_wait_counts(&q, 1, 2).await;
+    let snapshot = q.snapshot();
+    for id in &ids[..3] {
+        assert_eq!(snapshot[id]["status"], json!("completed"));
+    }
+    assert_eq!(snapshot[&ids[3]]["status"], json!("getting_url"));
+    assert_eq!(snapshot[&ids[4]]["status"], json!("pending"));
+    assert_eq!(snapshot[&ids[5]]["status"], json!("pending"));
+
+    // Every completion refills one slot, never exceeding the lowered limit.
+    gate.add_permits(1);
+    d52_wait_counts(&q, 1, 1).await;
+    assert_eq!(q.snapshot()[&ids[3]]["status"], json!("completed"));
+    assert_eq!(q.snapshot()[&ids[4]]["status"], json!("getting_url"));
+    assert_eq!(q.snapshot()[&ids[5]]["status"], json!("pending"));
+
+    gate.add_permits(1);
+    d52_wait_counts(&q, 1, 0).await;
+    assert_eq!(q.snapshot()[&ids[4]]["status"], json!("completed"));
+    assert_eq!(q.snapshot()[&ids[5]]["status"], json!("getting_url"));
+
+    gate.add_permits(1);
+    for id in &ids {
+        wait(&q, id, "completed").await;
+    }
+    for i in 0..6 {
+        assert_eq!(
+            fs::read(dir.path().join(format!("f{i}"))).unwrap(),
+            vec![7; 8]
+        );
+    }
+}

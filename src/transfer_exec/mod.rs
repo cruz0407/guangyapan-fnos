@@ -5,7 +5,10 @@ use guangyapan_hash::local_admin::LogStore;
 use std::{
     future::Future,
     pin::Pin,
-    sync::{Arc, MutexGuard},
+    sync::{
+        Arc, MutexGuard,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Instant,
 };
 use tokio_util::sync::CancellationToken;
@@ -84,10 +87,21 @@ impl Failure {
     }
 }
 
+/// D52: web settings clamp `max_concurrent_downloads` to 1..=16; the scheduler
+/// keeps the same bounds for every runtime update.
+pub const MIN_CONCURRENT_DOWNLOADS: usize = 1;
+pub const MAX_CONCURRENT_DOWNLOADS: usize = 16;
+
+fn clamp_concurrent(slots: usize) -> usize {
+    slots.clamp(MIN_CONCURRENT_DOWNLOADS, MAX_CONCURRENT_DOWNLOADS)
+}
+
 #[derive(Clone)]
 pub struct Scheduler {
     queue: Arc<TransferQueue>,
-    slots: usize,
+    /// D52: shared across every clone so a settings change also applies to
+    /// workers that call `schedule()` when a download finishes.
+    slots: Arc<AtomicUsize>,
     resolve: Option<Resolver>,
     folder_lister: Option<FolderLister>,
     pub(crate) integration_cloud: Option<guangyapan_hash::cloud::CloudClient>,
@@ -129,7 +143,7 @@ impl Scheduler {
     {
         Self {
             queue,
-            slots: slots.max(1),
+            slots: Arc::new(AtomicUsize::new(clamp_concurrent(slots))),
             resolve: Some(Arc::new(move |id, request_id| {
                 Box::pin(resolve(id, request_id))
             })),
@@ -167,7 +181,7 @@ impl Scheduler {
     pub fn unavailable(queue: Arc<TransferQueue>, slots: usize) -> Self {
         Self {
             queue,
-            slots: slots.max(1),
+            slots: Arc::new(AtomicUsize::new(clamp_concurrent(slots))),
             resolve: None,
             folder_lister: None,
             integration_cloud: None,
@@ -218,6 +232,27 @@ impl Scheduler {
     fn lock(&self) -> MutexGuard<'_, QueueState> {
         self.queue.state.lock().unwrap_or_else(|e| e.into_inner())
     }
+    /// D52: current download slot limit (shared by every Scheduler clone).
+    pub fn max_concurrent(&self) -> usize {
+        self.slots.load(Ordering::SeqCst)
+    }
+
+    /// D52: apply a live `max_concurrent_downloads` change. Raising the limit
+    /// immediately fills the new slots from the FIFO pending queue; lowering it
+    /// never kills active tasks and only limits subsequent starts.
+    pub fn set_max_concurrent(&self, slots: usize) -> usize {
+        let slots = clamp_concurrent(slots);
+        self.slots.store(slots, Ordering::SeqCst);
+        self.reschedule();
+        slots
+    }
+
+    /// D52: re-run the scheduler with the current slot limit (for settings
+    /// mutations that may have left pending tasks behind).
+    pub fn reschedule(&self) {
+        self.schedule();
+    }
+
     pub fn enqueue(&self, file_id: &str, name: &str, dir: &str, size: i64) -> String {
         let id = self.queue.enqueue(file_id, name, dir, size);
         self.schedule();
@@ -384,7 +419,8 @@ impl Scheduler {
         loop {
             let (task, token) = {
                 let mut s = self.lock();
-                if s.active.len() >= self.slots {
+                let limit = self.max_concurrent();
+                if s.active.len() >= limit {
                     return;
                 }
                 let Some(id) = s

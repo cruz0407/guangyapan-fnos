@@ -269,6 +269,45 @@ mod tests {
     }
 
     #[test]
+    fn d52_scheduler_slots_follow_latest_config_on_startup_and_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(&path, r#"{"max_concurrent_downloads":2}"#).unwrap();
+        let store = ConfigStore::initialize(path.clone()).unwrap();
+        let config = Arc::new(Mutex::new(store));
+        let first = scheduler(config.clone());
+        assert_eq!(first.max_concurrent(), 2);
+        drop(first);
+
+        // Simulate a saved settings change followed by a queue/host restart.
+        {
+            let mut store = config.lock().unwrap();
+            let mut updates = Map::new();
+            updates.insert("max_concurrent_downloads".into(), json!(7));
+            store.update(updates).unwrap();
+        }
+        let restarted = persistent_scheduler(config.clone());
+        assert_eq!(restarted.max_concurrent(), 7);
+        assert_eq!(
+            restarted.max_concurrent(),
+            web::settings_payload(&config.lock().unwrap())["max_concurrent_downloads"]
+                .as_u64()
+                .unwrap() as usize
+        );
+        drop(restarted);
+
+        // Persisted out-of-range values are clamped by the same settings path.
+        {
+            let mut store = config.lock().unwrap();
+            let mut updates = Map::new();
+            updates.insert("max_concurrent_downloads".into(), json!(99));
+            store.update(updates).unwrap();
+        }
+        let clamped = persistent_scheduler(config);
+        assert_eq!(clamped.max_concurrent(), 16);
+    }
+
+    #[test]
     fn download_limit_bps_reads_are_cheap_enough_for_per_chunk_refresh() {
         // D49: this provider runs for every transferred chunk (and on the
         // limiter's 250 ms refresh tick). Values that only read one config

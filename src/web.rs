@@ -1241,6 +1241,16 @@ async fn post_settings(
             "",
         );
     }
+    // D52: a saved concurrency change must reach the live scheduler, not just
+    // the config file. `set_max_concurrent` clamps and immediately refills the
+    // pending FIFO up to the new limit (lowering never kills active tasks).
+    if body.contains_key("max_concurrent_downloads")
+        || before["max_concurrent_downloads"] != after["max_concurrent_downloads"]
+    {
+        state
+            .transfers
+            .set_max_concurrent(after["max_concurrent_downloads"].as_u64().unwrap_or(3) as usize);
+    }
     if before["file_page_size"] != after["file_page_size"] {
         logs.log(
             "INFO",
@@ -2488,6 +2498,113 @@ mod tests {
             settings_payload(&store)["version"],
             json!(runtime_profile_version())
         );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    async fn d52_wait_transfer_counts(
+        queue: &crate::transfers::TransferQueue,
+        active: usize,
+        pending: usize,
+    ) {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let snapshot = queue.snapshot();
+                let rows = snapshot.as_object().unwrap();
+                let current_active = rows
+                    .values()
+                    .filter(|t| matches!(t["status"].as_str(), Some("getting_url" | "downloading")))
+                    .count();
+                let current_pending = rows.values().filter(|t| t["status"] == "pending").count();
+                if current_active == active && current_pending == pending {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "expected active={active} pending={pending}, snapshot={}",
+                queue.snapshot()
+            )
+        });
+    }
+
+    #[tokio::test]
+    async fn d52_settings_post_updates_live_scheduler_slots_and_refills_pending() {
+        use tokio::sync::Semaphore;
+        let (dir, store) = temp_config(
+            "d52-settings",
+            Some(json!({
+                "web_session_secret": "s".repeat(64),
+                "max_concurrent_downloads": 2
+            })),
+        );
+        let config = Arc::new(Mutex::new(store));
+        let queue = Arc::new(crate::transfers::TransferQueue::new());
+        let gate = Arc::new(Semaphore::new(0));
+        let resolve_gate = gate.clone();
+        let transfers = Scheduler::new(queue.clone(), 2, move |_| {
+            let gate = resolve_gate.clone();
+            async move {
+                let Ok(permit) = gate.acquire_owned().await else {
+                    return None;
+                };
+                permit.forget();
+                Some(String::new())
+            }
+        });
+        let logs = LogStore::with_log_dir(&dir);
+        let state = Arc::new(AppState {
+            config,
+            auth: Mutex::new(AuthRuntime::new()),
+            integration: IntegrationRuntime::new(),
+            transfers,
+            logs,
+        });
+        let addr = spawn_routes(state.clone()).await;
+        let target = dir.join("downloads");
+        fs::create_dir_all(&target).unwrap();
+        let target_text = target.to_string_lossy().replace('\\', "/");
+        for i in 0..5 {
+            state
+                .transfers
+                .enqueue(&format!("f{i}"), &format!("f{i}"), &target_text, 8);
+        }
+        d52_wait_transfer_counts(&queue, 2, 3).await;
+        assert_eq!(state.transfers.max_concurrent(), 2);
+
+        let saved = request(
+            addr,
+            "POST",
+            "/api/settings",
+            &[],
+            Some(r#"{"max_concurrent_downloads": 4}"#),
+        )
+        .await;
+        assert_eq!(saved.status, 200);
+        assert_eq!(saved.json()["max_concurrent_downloads"], json!(4));
+        assert_eq!(state.transfers.max_concurrent(), 4);
+        d52_wait_transfer_counts(&queue, 4, 1).await;
+
+        let persisted: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
+        assert_eq!(persisted["max_concurrent_downloads"], json!(4));
+
+        // Lowering through the same HTTP route never kills the 4 active tasks
+        // and keeps the last pending task waiting.
+        let lowered = request(
+            addr,
+            "POST",
+            "/api/settings",
+            &[],
+            Some(r#"{"max_concurrent_downloads": 1}"#),
+        )
+        .await;
+        assert_eq!(lowered.status, 200);
+        assert_eq!(lowered.json()["max_concurrent_downloads"], json!(1));
+        assert_eq!(state.transfers.max_concurrent(), 1);
+        d52_wait_transfer_counts(&queue, 4, 1).await;
         fs::remove_dir_all(&dir).unwrap();
     }
 }
