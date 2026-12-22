@@ -270,3 +270,155 @@ fn multipart_filename_cannot_inject_headers() {
     assert!(!body.contains("\r\nX-Injected"));
     assert!(body.ends_with(&format!("\0torrent\r\n--{boundary}--\r\n")));
 }
+
+fn spawn_token_capture_server() -> (SocketAddr, std::thread::JoinHandle<Option<String>>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind test listener");
+    let addr = listener.local_addr().expect("test listener addr");
+    let config = test_server_config();
+    let handle = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().ok()?;
+        let connection = rustls::ServerConnection::new(config).ok()?;
+        let mut tls = rustls::StreamOwned::new(connection, stream);
+        let mut request = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let mut expected_total = None;
+        loop {
+            match tls.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(read) => {
+                    request.extend_from_slice(&chunk[..read]);
+                    let text = String::from_utf8_lossy(&request);
+                    if let Some(end) = text.find("\r\n\r\n") {
+                        if expected_total.is_none() {
+                            let length = text[..end]
+                                .lines()
+                                .find_map(|line| {
+                                    let lower = line.to_ascii_lowercase();
+                                    lower
+                                        .strip_prefix("content-length:")
+                                        .and_then(|value| value.trim().parse::<usize>().ok())
+                                })
+                                .unwrap_or(0);
+                            expected_total = Some(end + 4 + length);
+                        }
+                        if request.len() >= expected_total.unwrap_or(0) {
+                            break;
+                        }
+                    }
+                }
+                Err(_) => return None,
+            }
+        }
+        if request.is_empty() {
+            return None;
+        }
+        let observed = String::from_utf8_lossy(&request).into_owned();
+        let body = r#"{"code":0,"msg":"success","data":{"taskId":"t-1"}}"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let _ = tls.write_all(response.as_bytes());
+        let _ = tls.flush();
+        Some(observed)
+    });
+    (addr, handle)
+}
+
+#[tokio::test]
+async fn upload_token_request_sends_resource_center_device_headers_and_body() {
+    let (addr, handle) = spawn_token_capture_server();
+    let ca = Certificate::from_pem(TEST_CA_PEM).expect("test root");
+    let http = http_builder()
+        .tls_certs_only([ca])
+        .resolve("api.guangyapan.com", addr)
+        .build()
+        .expect("client");
+    let device_id = "0123456789abcdef0123456789abcdef";
+    let client = CloudClient::from_http(
+        http,
+        &json!({"access_token":"synthetic-access","refresh_token":"","device_id":device_id,"smid":"captured-shumei-id"}),
+    )
+    .expect("session");
+    let envelope = client
+        .upload_transfer_token(
+            "probe.txt",
+            "parent-9",
+            11,
+            "900150983cd24fb0d6963f7d28e17f72",
+        )
+        .await
+        .expect("token envelope");
+    assert_eq!(envelope["data"]["taskId"], "t-1");
+
+    let observed = handle.join().expect("server thread").expect("request");
+    let lower = observed.to_ascii_lowercase();
+    assert!(
+        observed.starts_with("POST /userres/v2/get_res_center_token HTTP/1.1"),
+        "{observed}"
+    );
+    assert!(
+        lower.contains("authorization: bearer synthetic-access"),
+        "{observed}"
+    );
+    assert!(
+        lower.contains("content-type: application/json"),
+        "{observed}"
+    );
+    assert!(lower.contains("av: 1.1.0"), "{observed}");
+    assert!(lower.contains("vc: 1008"), "{observed}");
+    assert!(lower.contains("dt: 5"), "{observed}");
+    assert!(lower.contains(&format!("did: {device_id}")), "{observed}");
+    assert!(lower.contains("smid: captured-shumei-id"), "{observed}");
+    assert!(
+        lower.contains("accept: application/json, text/plain, */*"),
+        "{observed}"
+    );
+    let trace = lower
+        .lines()
+        .find_map(|line| line.strip_prefix("traceparent: "))
+        .expect("traceparent header");
+    let parts: Vec<&str> = trace.trim().split('-').collect();
+    assert_eq!(parts.len(), 4, "{trace}");
+    assert_eq!(parts[0], "00");
+    assert_eq!(parts[1].len(), 32);
+    assert_eq!(parts[2].len(), 16);
+    assert_eq!(parts[3], "01");
+    assert!(!lower.contains("client_secret"), "{observed}");
+
+    let (_, body) = observed.split_once("\r\n\r\n").expect("body separator");
+    let body: Value = serde_json::from_str(body.trim()).expect("json body");
+    assert_eq!(body["capacity"], 30);
+    assert_eq!(body["name"], "probe.txt");
+    assert_eq!(body["parentId"], "parent-9");
+    assert_eq!(body["res"]["fileSize"], 11);
+    assert_eq!(body["res"]["md5"], "900150983cd24fb0d6963f7d28e17f72");
+}
+
+#[test]
+fn device_fingerprint_headers_fall_back_safely() {
+    let http = production_http_client().expect("production client");
+    let device_id = "0123456789abcdef0123456789abcdef";
+    let base = json!({"access_token":"synthetic","refresh_token":"","device_id":device_id});
+    let derived = CloudClient::from_http(http.clone(), &base).expect("session");
+    assert_eq!(derived.smid, derive_smid(device_id));
+    assert!(valid_device_header(&derived.smid));
+    let long_value = "x".repeat(257);
+    for unsafe_value in [
+        "",
+        "   ",
+        "bad\r\nvalue",
+        "line\nbreak",
+        long_value.as_str(),
+    ] {
+        let mut config = base.clone();
+        config["smid"] = json!(unsafe_value);
+        let client = CloudClient::from_http(http.clone(), &config).expect("session");
+        assert_eq!(client.smid, derive_smid(device_id));
+    }
+    let mut config = base.clone();
+    config["smid"] = json!("captured-shumei-id");
+    let custom = CloudClient::from_http(http, &config).expect("session");
+    assert_eq!(custom.smid, "captured-shumei-id");
+}

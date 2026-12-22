@@ -74,6 +74,40 @@ pub struct CloudClient {
     persist: Arc<Persistence>,
     device_id: String,
     device_id_saved: Arc<std::sync::atomic::AtomicBool>,
+    /// Web resource-center device fingerprint id sent as the `smid` header.
+    /// Never logged or returned; the optional config value wins over the
+    /// stable per-device fallback derived from `device_id`.
+    smid: String,
+}
+
+/// `did`/`smid` are only accepted as header values: printable ASCII, bounded.
+fn valid_device_header(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 256 && value.bytes().all(|b| (0x21..=0x7e).contains(&b))
+}
+
+/// Stable per-installation fallback so the resource-center header is present
+/// even when the config (or a legacy login) has no captured `smid` value.
+fn derive_smid(device_id: &str) -> String {
+    format!("smid-{device_id}")
+}
+
+fn random_hex<const N: usize>() -> String {
+    let mut bytes = [0u8; N];
+    if getrandom::fill(&mut bytes).is_err() {
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|value| value.as_nanos() as u64)
+            .unwrap_or_default();
+        for (index, byte) in bytes.iter_mut().enumerate() {
+            *byte = (seed.rotate_left((index as u32) * 11) >> ((index % 8) * 8)) as u8;
+        }
+    }
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// W3C trace context sent by the official clients on every API request.
+fn traceparent() -> String {
+    format!("00-{}-{}-01", random_hex::<16>(), random_hex::<8>())
 }
 
 fn generate_device_id() -> String {
@@ -214,12 +248,19 @@ impl CloudClient {
             .map(str::to_owned);
         let device_id_saved = configured.is_some();
         let device_id = configured.unwrap_or_else(generate_device_id);
+        let smid = config["smid"]
+            .as_str()
+            .map(str::trim)
+            .filter(|value| valid_device_header(value))
+            .map(str::to_owned)
+            .unwrap_or_else(|| derive_smid(&device_id));
         Ok(Self {
             http,
             session: Arc::new(Mutex::new(Arc::new(session))),
             persist: Arc::new(|_| Ok(())),
             device_id,
             device_id_saved: Arc::new(std::sync::atomic::AtomicBool::new(device_id_saved)),
+            smid,
         })
     }
 

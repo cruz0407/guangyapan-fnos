@@ -27,6 +27,8 @@ Follow-up on `1bfbfc8`: OSS-07 and OSS-14 now keep the legacy error prefixes, nu
 
 | Suite | Result | Differences and B13 disposition |
 | --- | --- | --- |
+D33 follow-up: `token_error` now keeps a bounded ASCII business code (numeric, or a short string such as `"112"`) instead of collapsing string codes to `unknown`, and preserves the cloud's own safe business phrases (`参数错误`, `请求被拒绝`, `request rejected`, plus the existing `token denied`/`verify failed`). Any other text (unrecognized, control characters, URLs, secrets) still becomes `request rejected`, so no envelope or credential can leak. Example: `{"code":"112","msg":"参数错误"}` → `Failed to get upload token: code 112: 参数错误`; missing/unsafe code → `code unknown`. Covered by `token_rejections_keep_safe_code_and_cloud_message` in `src/upload/tests.rs`.
+
 | Legacy OSS | 35/39 passed; 3 failures, 1 error | OSS-07/14 now pass. OSS-04 missing ID rejected and 05/06 no premature completion are approved safety changes; 09 Python pip installation hint is environment-specific. |
 | SAFE-OSS | 3/4 passed (02–04), 1 error | SAFE-01 expects to call `.get` on a returned dictionary and cannot catch a rejection. Rust returns `Err(Invalid("156 fileId"))` with no completion. Self-test covers this approved safety change; the original judge still reports an error. |
 | Rust disposable negative controls against judge | 5/5 caught and restored | Part-byte flip (20), removed abort (22), 29 polls (15), premature completion (SAFE-02), verifying 100 (01). Not the judge author's 17 legacy mutations. |

@@ -107,19 +107,46 @@ pub enum UploadError {
 
 // An upstream message can echo credentials, even when it looks like plain text.
 // Keep only recognized public phrases; never retain the envelope in an error.
+// `参数错误`/`请求被拒绝` are the cloud's own safe business phrases (for example
+// code 112 when a request shape is rejected); anything unrecognized still
+// collapses to `request rejected`.
 fn public_message(reply: &Value) -> &'static str {
     match reply["msg"].as_str() {
         Some("token denied") => "token denied",
         Some("verify failed") => "verify failed",
+        Some("request rejected") => "request rejected",
+        Some("参数错误") => "参数错误",
+        Some("请求被拒绝") => "请求被拒绝",
         _ => "request rejected",
     }
 }
 
+/// Keep a bounded ASCII business code (numeric or short string) so a cloud
+/// rejection like code 112 is not reported as `unknown`; unsafe text drops to
+/// `unknown` instead of echoing the envelope.
+fn safe_code(reply: &Value) -> String {
+    match &reply["code"] {
+        Value::Number(number) => number
+            .as_i64()
+            .map_or_else(|| "unknown".to_owned(), |code| code.to_string()),
+        Value::String(text) => {
+            let safe = !text.is_empty()
+                && text.len() <= 32
+                && text
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+            if safe {
+                text.clone()
+            } else {
+                "unknown".to_owned()
+            }
+        }
+        _ => "unknown".to_owned(),
+    }
+}
+
 fn token_error(reply: &Value) -> UploadError {
-    let code = reply["code"]
-        .as_i64()
-        .map_or_else(|| "unknown".into(), |n| n.to_string());
-    UploadError::Token(code, public_message(reply))
+    UploadError::Token(safe_code(reply), public_message(reply))
 }
 
 fn check(cancel: &CancelToken) -> Result<(), UploadError> {

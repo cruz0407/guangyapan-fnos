@@ -133,7 +133,17 @@ impl CloudClient {
         let req = if path == PROFILE {
             self.http.get(url)
         } else {
-            self.http.post(url).body(body)
+            // The v2 resource-center endpoints reject requests that omit the
+            // web device fingerprint headers (`did`/`smid`) with a business
+            // parameter error. Send them with the legacy identity headers on
+            // every authenticated API call. Values stay private: never logged.
+            self.http
+                .post(url)
+                .body(body)
+                .header("accept", "application/json, text/plain, */*")
+                .header("did", self.device_id.as_str())
+                .header("smid", self.smid.as_str())
+                .header("traceparent", traceparent())
         };
         Ok(req
             .header(AUTHORIZATION, s.authorization.clone())

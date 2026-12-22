@@ -198,3 +198,50 @@ async fn flash_and_missing_file() {
             .ends_with(&[Progress::HashReady, Progress::FlashHit])
     );
 }
+
+#[tokio::test]
+async fn token_rejections_keep_safe_code_and_cloud_message() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    for (token, expected) in [
+        (
+            json!({"code":112,"msg":"参数错误","data":{}}),
+            "Failed to get upload token: code 112: 参数错误",
+        ),
+        (
+            json!({"code":"112","msg":"参数错误","data":{}}),
+            "Failed to get upload token: code 112: 参数错误",
+        ),
+        (
+            json!({"code":"112","msg":"request rejected","data":{}}),
+            "Failed to get upload token: code 112: request rejected",
+        ),
+        (
+            json!({"msg":"request rejected","data":{}}),
+            "Failed to get upload token: code unknown: request rejected",
+        ),
+        (
+            json!({"code":"PRIVATE\n112","msg":"参数错误","data":{}}),
+            "Failed to get upload token: code unknown: 参数错误",
+        ),
+        (
+            json!({"code":112,"msg":"https://evil.invalid/PRIVATE","data":{}}),
+            "Failed to get upload token: code 112: request rejected",
+        ),
+    ] {
+        let err = upload_flash(
+            &Denied {
+                token,
+                poll: Value::Null,
+            },
+            file.path(),
+            "",
+            None,
+            &CancelToken::new(),
+            |_| {},
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.to_string(), expected);
+        assert!(!format!("{err:?}").contains("PRIVATE"));
+    }
+}
