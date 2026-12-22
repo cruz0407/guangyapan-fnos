@@ -142,8 +142,36 @@ impl CloudClient {
         size: u64,
         md5: &str,
     ) -> Result<(Value, Arc<Session>)> {
-        let body =
-            json!({"capacity":30,"name":name,"parentId":parent,"res":{"fileSize":size,"md5":md5}});
+        self.token_raw_hashed(name, parent, size, md5, "", "").await
+    }
+    /// Official SDK sends MD5 below 1 MiB and GCID/CID at or above 1 MiB.
+    pub(super) async fn token_raw_hashed(
+        &self,
+        name: &str,
+        parent: &str,
+        size: u64,
+        md5: &str,
+        gcid: &str,
+        cid: &str,
+    ) -> Result<(Value, Arc<Session>)> {
+        let mut res = serde_json::Map::new();
+        res.insert("fileSize".to_owned(), json!(size));
+        if size >= 1024 * 1024 {
+            if !gcid.is_empty() {
+                res.insert("gcid".to_owned(), json!(gcid));
+            }
+            if !cid.is_empty() {
+                res.insert("cid".to_owned(), json!(cid));
+            }
+        } else if !md5.is_empty() {
+            res.insert("md5".to_owned(), json!(md5));
+        }
+        let body = json!({
+            "capacity": 30,
+            "name": name,
+            "parentId": parent,
+            "res": Value::Object(res)
+        });
         self.authorized(
             "/userres/v2/get_res_center_token",
             "application/json",
@@ -164,6 +192,68 @@ impl CloudClient {
     ) -> Result<Value> {
         let (raw, session) = self.token_raw(name, parent, size, md5).await?;
         Ok(transfer_envelope(raw, &[&session.access, &session.refresh]))
+    }
+    pub async fn upload_transfer_token_hashed(
+        &self,
+        name: &str,
+        parent: &str,
+        size: u64,
+        md5: &str,
+        gcid: &str,
+        cid: &str,
+    ) -> Result<Value> {
+        let (raw, session) = self
+            .token_raw_hashed(name, parent, size, md5, gcid, cid)
+            .await?;
+        Ok(transfer_envelope(raw, &[&session.access, &session.refresh]))
+    }
+    /// Official resume/STS-refresh request for an existing upload task.
+    pub async fn upload_resume_token(
+        &self,
+        task: &str,
+        size: u64,
+        object_path: &str,
+        provider: i64,
+        gcid: &str,
+        cid: &str,
+    ) -> Result<Value> {
+        let mut res = serde_json::Map::new();
+        res.insert("fileSize".to_owned(), json!(size));
+        if !gcid.is_empty() {
+            res.insert("gcid".to_owned(), json!(gcid));
+        }
+        if !cid.is_empty() {
+            res.insert("cid".to_owned(), json!(cid));
+        }
+        let body = json!({
+            "taskId": task,
+            "capacity": 30,
+            "res": Value::Object(res),
+            "object": {"objectPath": object_path, "provider": provider}
+        });
+        let (raw, session) = self
+            .authorized(
+                "/userres/v1/get_res_center_resume_token",
+                "application/json",
+                body.to_string().into_bytes(),
+            )
+            .await?;
+        Ok(transfer_envelope(raw, &[&session.access, &session.refresh]))
+    }
+    /// Best-effort remote upload task cleanup used only on pre-commit cancel.
+    pub async fn delete_upload_task(&self, task: &str) -> Result<Value> {
+        let (raw, session) = self
+            .authorized(
+                "/userres/v1/file/delete_upload_task",
+                "application/json",
+                json!({"taskIds": [task]}).to_string().into_bytes(),
+            )
+            .await?;
+        Ok(clean(
+            project(raw, &[]),
+            &[&session.access, &session.refresh],
+            false,
+        ))
     }
     pub async fn prepare_upload(
         &self,

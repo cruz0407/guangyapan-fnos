@@ -90,3 +90,34 @@ Rust 测试 `http_tests.rs` 直接断言上述向量，并在固定时间配置�
 - 注错还原 2/2：M1 `physical_from_config` 丢弃 limiter → `wiring_rate_limit_uses_multipart_and_cancel_aborts_without_polling` 失败（分片数 0 != 3），还原复绿；M2 `transfer_envelope` 丢弃 `creds` → 信封单测失败（`secretAccessKey` 为 Null），还原复绿。
 - 既有裁判回归：D16 `cargo test --offline --lib upload::` 22/22；D17 `cargo test --offline` 路由与上传任务单测全通过；D5 `tests/remaining_parity/test_cloud_file_offline_contract` 4/4，`test_version_upload_contract` 上传 3/3 通过、版本检查 2/2 仍为 D17 已记录 404 缺口；D10 `run_audit.py --skip-build` Rust 23/23、旧版 23/23、负对照 10/10。D10 生成的证据文件改动已还原，未提交裁判文件变更。
 - 未验/边界：真实阿里云 OSS/STS 服务、真实 TLS 握手与证书链、真实公网代理/网络、浏览器文件夹大文件（>60 MiB）流式上传、真实 NAS/FPK/服务重启未实跑；`cargo test` 的 bin 目标中 `guangyapan_hash` 库按非 `cfg(test)` 编译，`http://` 回环 OSS 只在 lib 测试路径可用，因此路由/CLI 的物理 HTTP 字节未在本机 bin 进程内经回环复跑（接线共享同一 `physical_from_config` 与 `UploadCloud` 实现，路由/CLI 侧仅验证编译、既有 D5/D10 行为与单测）；未触碰旧版/归档/其他分支/CI/真实云/NAS，未推送。
+
+## D36：上传链路按官方 Skill 协议对齐（窄范围）
+
+基线与范围：基于 `origin/main=c74cc9b`，只改上传相关 Rust（`src/upload/mod.rs`、`src/cloud/{upload,business,mod,account}.rs` 与自测/说明）；未改下载/搜索/分享/其他扩展/旧版/归档/CI/`tests/oss_parity` 裁判断言，未接真实云/NAS/账号，未引入 Node。
+
+### Skill 协议 vs 当前 Rust 矩阵
+
+| 上传协议项 | 官方 Skill / upload-sdk | 当前 Rust 处理 | D36 结论 |
+| --- | --- | --- | --- |
+| token 请求 | POST `/userres/v2/get_res_center_token`，`capacity:30,name,parentId`；`res` 在 `<1MiB` 发 `md5`，`>=1MiB` 发 `gcid/cid` | 只发 `fileSize+md5`；`gcid/cid` 仅在 flash 请求 | 采纳：新增 `upload_token_hashed`，按大小分流 `md5`/`gcid+cid`，旧 `upload_token` 保留 |
+| token 响应/秒传 156 | 接受 code 156；要求非空 `data.taskId`；有内联 `fileInfo` 或轮询确认 `fileId` | 156 只接受 `data.fileId` 直接成功；缺 ID 拒绝且不报完成（OSS-04/SAFE-OSS-01 安全修正） | 保留安全拒绝；采纳：156 有 `taskId` 无内联信息时轮询确认；缺两者归 `ResultUnknown`；有 `fileId` 的旧 OSS-03 直接成功保留 |
+| flash 请求/响应 | POST `/userres/v1/check_can_flash_upload` `{taskId,gcid,cid}`；命中可用响应 `taskId` 覆盖轮询任务；非 0 code 仍可走 OSS | 请求一致；忽略响应 `taskId` | 采纳：`check_flash` 项目保留 `taskId`，命中时轮询覆盖任务；非 0 code 继续物理路径/错误语义保留 |
+| resume-token / checkpoint | POST `/userres/v1/get_res_center_resume_token`，`taskId,capacity,res{fileSize,gcid?,cid?},object{objectPath,provider}`；SDK checkpoint 持久化 `uploadId/objectName/fileSize/partSize/provider/doneParts` | 无 resume-token、无持久化 checkpoint；顺序分片/断点=单次任务内重试 | 采纳：新增云端 resume/STS 刷新请求与 trait 接口（已单测请求体）；保留 D16/D18 已验证顺序分片、AT-most 重试、abort；**未接入跨进程 checkpoint 持久化**（矩阵显式保留缺口） |
+| required headers/参数 | SDK agent 头 `dt:13,x-platform-version:13,x-device-name/model`，Bearer、`Content-Type:application/json`、`did`（UUIDv5 时附带 `x-device-id`） | D33 发 `did/smid/accept/traceparent/av/vc/dt:5` | 采纳并交集：上传路径改用 `dt:13` 并补 `x-platform-version/x-device-name/x-device-model`（UUID 时 `x-device-id`），**保留** D33 `did/smid/accept/traceparent/av/vc` 防线上 v2 拒绝；其他 API 保持 `dt:5` 不动 |
+| 取消清理远端任务 | 预提交取消且 `deleteRemoteOnCancel=true` 时调用 POST `/userres/v1/file/delete_upload_task` `{taskIds:[task]}`；已提交/保留远端不删 | 只 abort OSS multipart，不删除服务器上传任务 | 采纳：新增 `delete_upload_task`；token/flash/物理传输预提交阶段的取消 best-effort 清理远端任务，已提交轮询阶段不删；原错误不被清理掩盖 |
+| 轮询响应/Skill 错误语义 | `/userres/v1/file/get_info_by_task_id` 接受 147；`code 160` 冲突；`fileSize` 与本地不一致拒绝；`156` 缺必要信息为未知结果 | 30 次×1s、`fileId` 真值即成功，未校验大小，160 走 Verification | 采纳：轮询 `code 160 → Conflict`；`fileSize` 非 0 且不等于源大小时 `SizeMismatch`；保留 30 次上限/`147` 重试/非 0 `Verification` 文案（既有裁判契约）；新增 `ResultUnknown` 用于零字节 token 传输失败/156 缺 `taskId` |
+| 零字节文件 | 官方要求 token 返回 156；token 传输异常/非 156 为 `upload_result_unknown`，物理 PUT 不应发生 | 既有 D16/OSS-02 测试允许服务端未报 156 时走空对象 PUT | 保留已验证空对象 PUT 路径（不替换已验证传输）；采纳：零字节 token 传输失败归 `ResultUnknown`，零字节 156 走安全确认 |
+| 目录/文件重复冲突 | `create_dir` 带 `failIfNameExist`；目录上传远端同名返回 `REMOTE_NAME_CONFLICT`，不合并/不自动清理；token/轮询冲突码 160 | `create_folder` 未带 `failIfNameExist`；token 160 归 Token 错误 | 采纳：`create_dir` 请求补 `failIfNameExist:false`；token/轮询 `160 → Conflict`（明确同名冲突错误）；目录流程的既有 `get_or_create_folder` 复用语义保留，未改 Web 目录树行为 |
+| OSS v1 签名/TLS/限流/复用 | 官方 SDK 多厂商签名 | D16/D18 已验 OSS v1 HMAC-SHA1、精确主机白名单、HTTPS/CNAME、无重定向/无环境代理、ETag/complete XML 校验、abort、令牌桶、原子限流分片 | 全量保留，不因协议对齐改动传输与安全边界 |
+
+### 本次实际改动
+- `src/cloud/upload.rs`：token 请求按官方 hash 分流；新增 `upload_transfer_token_hashed`、`upload_resume_token`、`delete_upload_task`；`check_flash` 透出 `taskId`。
+- `src/cloud/business.rs`：`UploadCloud` 转发上述新能力。
+- `src/cloud/account.rs`：上传协议路径发送官方 `dt:13` 与设备头（保留 D33 头），其他 API 维持原头。
+- `src/upload/mod.rs`：接入 hashed token、156 无内联轮询、flash `taskId` 覆盖、预提交取消清理远端任务、`ResultUnknown/Conflict/SizeMismatch` 语义与轮询大小校验。
+- `src/cloud/mod.rs`：`check_flash` 保留 `taskId`；`create_dir` 补 `failIfNameExist:false`。
+- 自测：`src/upload/tests.rs` 新增 6 项隔离 mock（hashed token+flash taskId 覆盖、预提交取消删除远端任务、零字节 token 未知结果、轮询大小不一致/160 冲突、156 无内联轮询）；`src/cloud/tests.rs` 更新 D33 上传头断言并新增 hashed token/resume/delete 精确请求行与 body 断言（回环 TLS，无真实云）。
+
+### 本地验证与未验
+- 本地运行：`cargo fmt --all -- --check`、`cargo clippy --offline --all-targets -- -D warnings`、`cargo test --offline`、D33/oss parity 相关 Python 测试（旧版契约默认模式）与 D10/D5/CLI 回归；结果见提交说明。
+- 未验/真机复测步骤：未连真实云/NAS/账号、未做真实上传/真实 STS/真实 OSS 分片/跨进程 checkpoint 续传/真实目录同名冲突服务端码；真机复测：部署后登录 NAS Web，依次上传 0 字节文件、小文件（<1MiB，期望 token body 仅 md5）、>1MiB 文件（期望 token body gcid/cid 且无 md5）、秒传命中、非秒传真实 OSS 物理文件、取消上传后核对服务端任务已清理、目标目录同名文件/目录冲突、断网重试；观察服务日志不得含 STS 凭据。

@@ -385,6 +385,34 @@ impl crate::upload::UploadCloud for CloudClient {
         CloudClient::upload_transfer_token(self, name, parent, size, md5).await
     }
 
+    async fn upload_token_hashed(
+        &self,
+        name: &str,
+        parent: &str,
+        size: u64,
+        md5: &str,
+        gcid: &str,
+        cid: &str,
+    ) -> Result<Value> {
+        CloudClient::upload_transfer_token_hashed(self, name, parent, size, md5, gcid, cid).await
+    }
+
+    async fn resume_upload_token(
+        &self,
+        task: &str,
+        size: u64,
+        object_path: &str,
+        provider: i64,
+        gcid: &str,
+        cid: &str,
+    ) -> Result<Value> {
+        CloudClient::upload_resume_token(self, task, size, object_path, provider, gcid, cid).await
+    }
+
+    async fn delete_upload_task(&self, task: &str) -> Result<Value> {
+        CloudClient::delete_upload_task(self, task).await
+    }
+
     async fn check_flash(&self, task: &str, gcid: &str, cid: &str) -> Result<Value> {
         CloudClient::check_flash(self, task, gcid, cid).await
     }

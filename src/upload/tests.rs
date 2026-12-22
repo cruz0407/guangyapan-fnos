@@ -245,3 +245,222 @@ async fn token_rejections_keep_safe_code_and_cloud_message() {
         assert!(!format!("{err:?}").contains("PRIVATE"));
     }
 }
+
+#[derive(Default)]
+struct Official {
+    calls: Mutex<Vec<String>>,
+    flash_task: Option<&'static str>,
+    token_error: bool,
+    cancel_in_flash: bool,
+    poll_code: Option<u64>,
+    poll_size: Option<u64>,
+    poll_file_id: &'static str,
+}
+
+impl UploadCloud for Official {
+    type Error = ();
+    async fn wait_before_poll(&self) {}
+    async fn upload_token(&self, _: &str, _: &str, _: u64, _: &str) -> Result<Value, ()> {
+        unreachable!("official flow uses upload_token_hashed")
+    }
+    async fn upload_token_hashed(
+        &self,
+        _: &str,
+        _: &str,
+        _: u64,
+        _: &str,
+        _: &str,
+        _: &str,
+    ) -> Result<Value, ()> {
+        self.calls.lock().unwrap().push("token".into());
+        if self.token_error {
+            return Err(());
+        }
+        Ok(json!({"code":0,"data":{"taskId":"task-1","provider":1}}))
+    }
+    async fn check_flash(&self, task: &str, _: &str, _: &str) -> Result<Value, ()> {
+        self.calls.lock().unwrap().push(format!("flash:{task}"));
+        let mut data = json!({"canFlashUpload": true});
+        if let Some(task_id) = self.flash_task {
+            data["taskId"] = json!(task_id);
+        }
+        Ok(json!({"code": 0, "data": data}))
+    }
+    async fn uploaded_file(&self, task: &str) -> Result<Value, ()> {
+        self.calls.lock().unwrap().push(format!("poll:{task}"));
+        if self.cancel_in_flash {
+            return Ok(json!({"code":0,"data":{"fileId":"","fileName":"a"}}));
+        }
+        if let Some(code) = self.poll_code {
+            return Ok(json!({"code":code,"msg":"verify failed","data":{}}));
+        }
+        let size = self.poll_size.unwrap_or(11);
+        Ok(json!({"code":0,"data":{"fileId":self.poll_file_id,"fileName":"a","fileSize":size}}))
+    }
+    async fn delete_upload_task(&self, task: &str) -> Result<Value, ()> {
+        self.calls.lock().unwrap().push(format!("delete:{task}"));
+        Ok(json!({"code":0}))
+    }
+}
+
+fn official_file() -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("f.txt");
+    std::fs::write(&path, b"hello world").unwrap();
+    (dir, path)
+}
+
+#[tokio::test]
+async fn official_flash_task_override_and_hashed_token_are_used() {
+    let (_dir, path) = official_file();
+    let cloud = Official {
+        flash_task: Some("task-override"),
+        poll_file_id: "f-1",
+        ..Default::default()
+    };
+    let result = upload_flash(&cloud, &path, "", None, &CancelToken::new(), |_| {})
+        .await
+        .unwrap();
+    assert_eq!(result["fileId"], "f-1");
+    assert_eq!(
+        *cloud.calls.lock().unwrap(),
+        ["token", "flash:task-1", "poll:task-override"]
+    );
+}
+
+#[tokio::test]
+async fn cancel_before_commit_deletes_remote_task() {
+    let (_dir, path) = official_file();
+    let cloud = Official::default();
+    let cancel = CancelToken::new();
+    // Cancel during token response handling: poll is never reached; remote task
+    // created by token must be cleaned up best-effort.
+    struct CancelAfterToken<'a> {
+        inner: &'a Official,
+        cancel: &'a CancelToken,
+    }
+    impl UploadCloud for CancelAfterToken<'_> {
+        type Error = ();
+        async fn upload_token(&self, _: &str, _: &str, _: u64, _: &str) -> Result<Value, ()> {
+            self.cancel.cancel();
+            self.inner.upload_token("", "", 0, "").await
+        }
+        async fn upload_token_hashed(
+            &self,
+            _: &str,
+            _: &str,
+            _: u64,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<Value, ()> {
+            self.cancel.cancel();
+            self.inner.upload_token_hashed("", "", 0, "", "", "").await
+        }
+        async fn check_flash(&self, task: &str, g: &str, c: &str) -> Result<Value, ()> {
+            self.inner.check_flash(task, g, c).await
+        }
+        async fn uploaded_file(&self, task: &str) -> Result<Value, ()> {
+            self.inner.uploaded_file(task).await
+        }
+        async fn delete_upload_task(&self, task: &str) -> Result<Value, ()> {
+            self.inner.delete_upload_task(task).await
+        }
+    }
+    let err = upload_flash(
+        &CancelAfterToken {
+            inner: &cloud,
+            cancel: &cancel,
+        },
+        &path,
+        "",
+        None,
+        &cancel,
+        |_| {},
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, UploadError::Cancelled));
+    assert_eq!(*cloud.calls.lock().unwrap(), ["token", "delete:task-1"]);
+}
+
+#[tokio::test]
+async fn zero_byte_token_transport_error_is_result_unknown() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("empty.bin");
+    std::fs::write(&path, b"").unwrap();
+    let cloud = Official {
+        token_error: true,
+        ..Default::default()
+    };
+    let err = upload_flash(&cloud, &path, "", None, &CancelToken::new(), |_| {})
+        .await
+        .unwrap_err();
+    assert!(matches!(err, UploadError::ResultUnknown("zero-byte token")));
+}
+
+#[tokio::test]
+async fn poll_size_mismatch_and_conflict_code_are_safe_errors() {
+    let (_dir, path) = official_file();
+    let cloud = Official {
+        poll_size: Some(99),
+        poll_file_id: "f-size",
+        ..Default::default()
+    };
+    let err = upload_flash(&cloud, &path, "", None, &CancelToken::new(), |_| {})
+        .await
+        .unwrap_err();
+    assert!(matches!(err, UploadError::SizeMismatch));
+
+    let cloud = Official {
+        poll_code: Some(160),
+        ..Default::default()
+    };
+    let err = upload_flash(&cloud, &path, "", None, &CancelToken::new(), |_| {})
+        .await
+        .unwrap_err();
+    assert!(matches!(err, UploadError::Conflict(_)));
+}
+
+#[tokio::test]
+async fn instant_156_with_task_id_polls_when_inline_file_info_is_absent() {
+    let (_dir, path) = official_file();
+    struct Instant(std::sync::atomic::AtomicU32);
+    impl UploadCloud for Instant {
+        type Error = ();
+        async fn wait_before_poll(&self) {}
+        async fn upload_token(&self, _: &str, _: &str, _: u64, _: &str) -> Result<Value, ()> {
+            Ok(json!({"code":156,"data":{"taskId":"task-156"}}))
+        }
+        async fn upload_token_hashed(
+            &self,
+            _: &str,
+            _: &str,
+            _: u64,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<Value, ()> {
+            self.upload_token("", "", 0, "").await
+        }
+        async fn check_flash(&self, _: &str, _: &str, _: &str) -> Result<Value, ()> {
+            panic!("156 never checks flash")
+        }
+        async fn uploaded_file(&self, task: &str) -> Result<Value, ()> {
+            assert_eq!(task, "task-156");
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(json!({"code":0,"data":{"fileId":"f-156","fileName":"f.txt","fileSize":11}}))
+        }
+    }
+    let cloud = Instant(std::sync::atomic::AtomicU32::new(0));
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let record = events.clone();
+    let result = upload_flash(&cloud, &path, "", None, &CancelToken::new(), move |e| {
+        record.lock().unwrap().push(e)
+    })
+    .await
+    .unwrap();
+    assert_eq!(result["fileId"], "f-156");
+    assert_eq!(cloud.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(events.lock().unwrap().last(), Some(&Progress::FlashHit));
+}

@@ -344,7 +344,7 @@ impl CloudClient {
         }
         self.post(
             "/userres/v1/file/create_dir",
-            json!({"dirName":name,"name":name,"parentId":parent}),
+            json!({"dirName":name,"name":name,"parentId":parent,"failIfNameExist":false}),
         )
         .await
     }
@@ -422,7 +422,7 @@ impl CloudClient {
                 json!({"taskId":task,"gcid":gcid,"cid":cid}),
             )
             .await?;
-        Ok(project(result, &["canFlashUpload"]))
+        Ok(project(result, &["canFlashUpload", "taskId"]))
     }
 
     pub async fn uploaded_file(&self, task: &str) -> Result<Value> {

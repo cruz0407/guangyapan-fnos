@@ -14,6 +14,29 @@ pub(super) struct Session {
     // a prior account's request under another identity after a late 401.
     epoch: u64,
 }
+fn upload_protocol_path(path: &str) -> bool {
+    matches!(
+        path,
+        "/userres/v2/get_res_center_token"
+            | "/userres/v1/get_res_center_resume_token"
+            | "/userres/v1/check_can_flash_upload"
+            | "/userres/v1/file/get_info_by_task_id"
+            | "/userres/v1/file/delete_upload_task"
+            | "/userres/v1/file/create_dir"
+    )
+}
+
+/// Official agent headers only send `x-device-id` for a UUIDv5-like id.
+fn is_agent_device_uuid(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 36
+        && bytes.iter().enumerate().all(|(index, byte)| match index {
+            8 | 13 | 18 | 23 => *byte == b'-',
+            _ => byte.is_ascii_hexdigit(),
+        })
+        && (bytes[14] == b'5' || bytes[14] == b'4')
+}
+
 fn now() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -130,27 +153,48 @@ impl CloudClient {
             format!("{API}{path}")
         };
         validate_official_url(&url)?;
-        let req = if path == PROFILE {
+        let mut req = if path == PROFILE {
             self.http.get(url)
         } else {
             // The v2 resource-center endpoints reject requests that omit the
             // web device fingerprint headers (`did`/`smid`) with a business
             // parameter error. Send them with the legacy identity headers on
             // every authenticated API call. Values stay private: never logged.
-            self.http
+            let mut req = self
+                .http
                 .post(url)
                 .body(body)
                 .header("accept", "application/json, text/plain, */*")
                 .header("did", self.device_id.as_str())
                 .header("smid", self.smid.as_str())
-                .header("traceparent", traceparent())
+                .header("traceparent", traceparent());
+            if upload_protocol_path(path) {
+                // Official upload SDK agent headers (dt/x-platform-version 13,
+                // device name/model). Keep D33 did/smid/accept/traceparent too.
+                req = req
+                    .header("x-platform-version", "13")
+                    .header("x-device-name", "fnOS-NAS")
+                    .header("x-device-model", "fnOS-NAS");
+                if is_agent_device_uuid(&self.device_id) {
+                    req = req.header("x-device-id", self.device_id.as_str());
+                }
+            }
+            req
         };
-        Ok(req
+        req = req
             .header(AUTHORIZATION, s.authorization.clone())
             .header(CONTENT_TYPE, content_type)
             .header("av", "1.1.0")
             .header("vc", "1008")
-            .header("dt", "5"))
+            .header(
+                "dt",
+                if upload_protocol_path(path) {
+                    "13"
+                } else {
+                    "5"
+                },
+            );
+        Ok(req)
     }
     pub(super) async fn authorized(
         &self,

@@ -272,6 +272,12 @@ fn multipart_filename_cannot_inject_headers() {
 }
 
 fn spawn_token_capture_server() -> (SocketAddr, std::thread::JoinHandle<Option<String>>) {
+    spawn_capture_server(r#"{"code":0,"msg":"success","data":{"taskId":"t-1"}}"#)
+}
+
+fn spawn_capture_server(
+    response_body: &'static str,
+) -> (SocketAddr, std::thread::JoinHandle<Option<String>>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind test listener");
     let addr = listener.local_addr().expect("test listener addr");
     let config = test_server_config();
@@ -313,7 +319,7 @@ fn spawn_token_capture_server() -> (SocketAddr, std::thread::JoinHandle<Option<S
             return None;
         }
         let observed = String::from_utf8_lossy(&request).into_owned();
-        let body = r#"{"code":0,"msg":"success","data":{"taskId":"t-1"}}"#;
+        let body = response_body;
         let response = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
             body.len(),
@@ -368,7 +374,10 @@ async fn upload_token_request_sends_resource_center_device_headers_and_body() {
     );
     assert!(lower.contains("av: 1.1.0"), "{observed}");
     assert!(lower.contains("vc: 1008"), "{observed}");
-    assert!(lower.contains("dt: 5"), "{observed}");
+    assert!(lower.contains("dt: 13"), "{observed}");
+    assert!(lower.contains("x-platform-version: 13"), "{observed}");
+    assert!(lower.contains("x-device-name: fnos-nas"), "{observed}");
+    assert!(lower.contains("x-device-model: fnos-nas"), "{observed}");
     assert!(lower.contains(&format!("did: {device_id}")), "{observed}");
     assert!(lower.contains("smid: captured-shumei-id"), "{observed}");
     assert!(
@@ -421,4 +430,92 @@ fn device_fingerprint_headers_fall_back_safely() {
     config["smid"] = json!("captured-shumei-id");
     let custom = CloudClient::from_http(http, &config).expect("session");
     assert_eq!(custom.smid, "captured-shumei-id");
+}
+
+async fn capture_client_call<F, Fut>(response_body: &'static str, call: F) -> (String, Value)
+where
+    F: FnOnce(CloudClient) -> Fut,
+    Fut: std::future::Future<Output = std::result::Result<Value, CloudError>>,
+{
+    let (addr, handle) = spawn_capture_server(response_body);
+    let ca = Certificate::from_pem(TEST_CA_PEM).expect("test root");
+    let http = http_builder()
+        .tls_certs_only([ca])
+        .resolve("api.guangyapan.com", addr)
+        .build()
+        .expect("client");
+    let client = CloudClient::from_http(
+        http,
+        &json!({"access_token":"synthetic-access","refresh_token":"","device_id":"0123456789abcdef0123456789abcdef"}),
+    )
+    .expect("session");
+    let result = call(client).await.expect("cloud call");
+    let observed = handle.join().expect("server thread").expect("request");
+    (observed, result)
+}
+
+#[tokio::test]
+async fn upload_protocol_hashed_token_resume_and_delete_requests_are_official() {
+    let (observed, _) = capture_client_call(
+        r#"{"code":0,"msg":"ok","data":{"taskId":"t-2"}}"#,
+        |client| async move {
+            client
+                .upload_transfer_token_hashed(
+                    "big.bin",
+                    "parent-1",
+                    2 * 1024 * 1024,
+                    "ignored",
+                    "GCID-1",
+                    "CID-1",
+                )
+                .await
+        },
+    )
+    .await;
+    let lower = observed.to_ascii_lowercase();
+    assert!(
+        observed.starts_with("POST /userres/v2/get_res_center_token HTTP/1.1"),
+        "{observed}"
+    );
+    assert!(lower.contains("dt: 13"), "{observed}");
+    let (_, body) = observed.split_once("\r\n\r\n").expect("body separator");
+    let body: Value = serde_json::from_str(body.trim()).expect("json body");
+    assert_eq!(body["res"]["fileSize"], 2 * 1024 * 1024);
+    assert_eq!(body["res"]["gcid"], "GCID-1");
+    assert_eq!(body["res"]["cid"], "CID-1");
+    assert!(body["res"].get("md5").is_none(), "{body}");
+
+    let (observed, _) = capture_client_call(
+        r#"{"code":0,"msg":"ok","data":{"taskId":"t-2","objectPath":"obj","provider":1}}"#,
+        |client| async move {
+            client
+                .upload_resume_token("t-2", 2048, "obj", 1, "G", "C")
+                .await
+        },
+    )
+    .await;
+    assert!(
+        observed.starts_with("POST /userres/v1/get_res_center_resume_token HTTP/1.1"),
+        "{observed}"
+    );
+    let (_, body) = observed.split_once("\r\n\r\n").expect("body separator");
+    let body: Value = serde_json::from_str(body.trim()).expect("json body");
+    assert_eq!(body["taskId"], "t-2");
+    assert_eq!(body["capacity"], 30);
+    assert_eq!(body["res"]["gcid"], "G");
+    assert_eq!(body["object"]["objectPath"], "obj");
+    assert_eq!(body["object"]["provider"], 1);
+
+    let (observed, _) =
+        capture_client_call(r#"{"code":0,"msg":"ok","data":{}}"#, |client| async move {
+            client.delete_upload_task("t-2").await
+        })
+        .await;
+    assert!(
+        observed.starts_with("POST /userres/v1/file/delete_upload_task HTTP/1.1"),
+        "{observed}"
+    );
+    let (_, body) = observed.split_once("\r\n\r\n").expect("body separator");
+    let body: Value = serde_json::from_str(body.trim()).expect("json body");
+    assert_eq!(body["taskIds"], json!(["t-2"]));
 }

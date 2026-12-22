@@ -22,6 +22,37 @@ pub trait UploadCloud: Sync {
         size: u64,
         md5: &str,
     ) -> impl Future<Output = Result<Value, Self::Error>> + Send;
+    /// Official upload token carries MD5 below 1 MiB and GCID/CID at/above it.
+    fn upload_token_hashed(
+        &self,
+        name: &str,
+        parent: &str,
+        size: u64,
+        md5: &str,
+        _gcid: &str,
+        _cid: &str,
+    ) -> impl Future<Output = Result<Value, Self::Error>> + Send {
+        self.upload_token(name, parent, size, md5)
+    }
+    /// Resume/refresh an existing upload task via the official resume endpoint.
+    fn resume_upload_token(
+        &self,
+        _task: &str,
+        _size: u64,
+        _object: &str,
+        _provider: i64,
+        _gcid: &str,
+        _cid: &str,
+    ) -> impl Future<Output = Result<Value, Self::Error>> + Send {
+        async { Ok(serde_json::json!({"code": "resume_unsupported"})) }
+    }
+    /// Best-effort cleanup of the remote upload task on pre-commit cancel.
+    fn delete_upload_task(
+        &self,
+        _task: &str,
+    ) -> impl Future<Output = Result<Value, Self::Error>> + Send {
+        async { Ok(serde_json::json!({"code": 0})) }
+    }
     fn check_flash(
         &self,
         task: &str,
@@ -103,6 +134,12 @@ pub enum UploadError {
     Verification(i64, &'static str),
     #[error("Timed out polling upload completion for task {0}")]
     Timeout(String),
+    #[error("上传创建结果未知，请核对远端文件后再决定是否重新上传 ({0})")]
+    ResultUnknown(&'static str),
+    #[error("remote name conflict: {0}")]
+    Conflict(&'static str),
+    #[error("uploaded file size does not match source")]
+    SizeMismatch,
 }
 
 // An upstream message can echo credentials, even when it looks like plain text.
@@ -146,7 +183,10 @@ fn safe_code(reply: &Value) -> String {
 }
 
 fn token_error(reply: &Value) -> UploadError {
-    UploadError::Token(safe_code(reply), public_message(reply))
+    match reply["code"].as_i64() {
+        Some(160) => UploadError::Conflict("目标目录存在同名文件或目录"),
+        _ => UploadError::Token(safe_code(reply), public_message(reply)),
+    }
 }
 
 fn check(cancel: &CancelToken) -> Result<(), UploadError> {
@@ -207,14 +247,38 @@ pub async fn upload_file<C: UploadCloud>(
     progress(Progress::HashReady);
     check(cancel)?;
     let token = cloud
-        .upload_token(name, parent, hash.file_size, &hash.md5)
+        .upload_token_hashed(
+            name,
+            parent,
+            hash.file_size,
+            &hash.md5,
+            &hash.gcid,
+            &hash.cid,
+        )
         .await
-        .map_err(|_| UploadError::Request("token"))?;
-    check(cancel)?;
+        .map_err(|_| {
+            if hash.file_size == 0 {
+                UploadError::ResultUnknown("zero-byte token")
+            } else {
+                UploadError::Request("token")
+            }
+        })?;
     if token["code"] == 156 {
-        let id = file_id(&token).ok_or(UploadError::Invalid("156 fileId"))?;
+        let inline_task = token["data"]["taskId"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned);
+        if let Some(id) = file_id(&token) {
+            check(cancel)?;
+            progress(Progress::FlashHit);
+            return Ok(serde_json::json!({"fileId":id,"instant":true}));
+        }
+        let task_id = inline_task.ok_or(UploadError::ResultUnknown("156 taskId"))?;
+        check(cancel)?;
+        progress(Progress::Verifying);
+        let data = poll(cloud, task_id, hash.file_size, cancel).await?;
         progress(Progress::FlashHit);
-        return Ok(serde_json::json!({"fileId":id,"instant":true}));
+        return Ok(data);
     }
     if token["code"] != 0 {
         return Err(token_error(&token));
@@ -224,11 +288,14 @@ pub async fn upload_file<C: UploadCloud>(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| token_error(&token))?
         .to_owned();
+    if cancel.is_cancelled() {
+        let _ = cloud.delete_upload_task(&task).await;
+        return Err(UploadError::Cancelled);
+    }
     let flash = cloud
         .check_flash(&task, &hash.gcid, &hash.cid)
         .await
         .map_err(|_| UploadError::Request("flash"))?;
-    check(cancel)?;
     // OSS-12: a failed flash optimization can still use the valid STS token.
     // Do not silently treat a malformed success envelope as a physical request.
     let hit = match flash["code"].as_i64() {
@@ -238,6 +305,14 @@ pub async fn upload_file<C: UploadCloud>(
         Some(_) => false,
         None => return Err(UploadError::Invalid("flash")),
     };
+    let flash_task = flash["data"]["taskId"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned);
+    if !hit && cancel.is_cancelled() {
+        let _ = cloud.delete_upload_task(&task).await;
+        return Err(UploadError::Cancelled);
+    }
     if !hit {
         let provider = token["data"]["provider"]
             .as_i64()
@@ -248,7 +323,7 @@ pub async fn upload_file<C: UploadCloud>(
         let physical = physical.ok_or(UploadError::PhysicalUnsupported)?;
         let source = path.to_owned();
         let flag = cancel.clone();
-        progress = tokio::task::spawn_blocking(move || {
+        let sent = tokio::task::spawn_blocking(move || {
             physical.send(
                 &token["data"],
                 &source,
@@ -259,11 +334,24 @@ pub async fn upload_file<C: UploadCloud>(
             Ok::<_, UploadError>(progress)
         })
         .await
-        .map_err(|_| UploadError::Worker)??;
-        check(cancel)?;
+        .map_err(|_| UploadError::Worker);
+        match sent {
+            Ok(Ok(next)) => progress = next,
+            Ok(Err(UploadError::Cancelled)) => {
+                let _ = cloud.delete_upload_task(&task).await;
+                return Err(UploadError::Cancelled);
+            }
+            Ok(Err(err)) => return Err(err),
+            Err(err) => return Err(err),
+        }
+        if cancel.is_cancelled() {
+            let _ = cloud.delete_upload_task(&task).await;
+            return Err(UploadError::Cancelled);
+        }
         progress(Progress::Verifying);
     }
-    let data = poll(cloud, task, cancel).await?;
+    let poll_task = flash_task.unwrap_or(task);
+    let data = poll(cloud, poll_task, hash.file_size, cancel).await?;
     if hit {
         progress(Progress::FlashHit);
     }
@@ -273,6 +361,7 @@ pub async fn upload_file<C: UploadCloud>(
 async fn poll(
     cloud: &impl UploadCloud,
     task: String,
+    size: u64,
     cancel: &CancelToken,
 ) -> Result<Value, UploadError> {
     for _ in 0..30 {
@@ -287,10 +376,17 @@ async fn poll(
         match reply["code"].as_i64() {
             Some(147) => continue,
             Some(0) => {}
+            Some(160) => return Err(UploadError::Conflict("目标目录存在同名文件或目录")),
             Some(code) => return Err(UploadError::Verification(code, public_message(&reply))),
             None => return Err(UploadError::Invalid("lookup")),
         }
         if file_id(&reply).is_some() {
+            if let Some(reported) = reply["data"]["fileSize"].as_u64()
+                && reported != 0
+                && reported != size
+            {
+                return Err(UploadError::SizeMismatch);
+            }
             return Ok(reply["data"].take());
         }
     }
