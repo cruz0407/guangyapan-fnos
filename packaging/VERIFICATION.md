@@ -151,3 +151,27 @@
   packaging_ci（30 passed）、packaging_parity（15 passed）、`run_parity`（ok=true）
   与 packaging_audit（1 passed）通过。
 - 未验真机：未在真实 fnOS 浏览器确认黄色文件夹图标显示；未推送、未发布、未触碰 NAS。
+
+## 8. D41 短信手机号输入框样式 / STRM 按钮显隐 / 动态端口（Rust 内嵌页面）
+
+- `assets/web/index.html`：基础输入框规则补 `input[type="tel"]`/`email`/`url`，
+  使短信手机号框与验证码框共享暗/亮主题下背景、`1px solid` 边框、圆角、内边距、
+  文字色及橙色聚焦光晕；两套主题补 `--bg-tertiary`，`+86` 前缀改用该 token；
+  `body` / 暗色主题设 `color-scheme: light/dark`。
+- STRM 关闭时隐藏工具栏「生成 STRM」（`#toolbarQuickStrmBtn`）及文件行内
+  `.row-strm-btn`（`refreshStrmQuickActionVisibility()`，在
+  `applyStrmEnabledState()` 与 `renderFileList()` 调用），设置页开关/横幅/
+  立即同步/清除已生成 STRM 保留不变。
+- 设置页应用介绍地址与 STRM base_url 默认/placeholder/自动填充改由
+  `getCurrentWebAccessInfo()` / `buildAccessUrlForHost()` 基于
+  `window.location` 生成，Rust 包 8999 不再显示写死的 8998；已保存的
+  `cfg.base_url` 保持原样。页面内不再残留 `8998` 字面量。
+- `src/static_assets.rs`：`INDEX_HTML` 长度/哈希更新为 `448_768` /
+  `d8a9ca695c4b0da87d2b8631eab5a8b17d1820dc2f6a78c21feac6f874f404a1`，新增
+  3 项静态契约测试（含无 8998 残留、tel 共享规则、STRM 显隐）；其余静态资源哈希不变。
+- 新增 UI 行为回归 `tests/ui_parity/test_d41_inputs_strm_port.mjs`（6/6）。
+- 本地验证：Node D41 6/6、D31 8/8、D27 4/4；`cargo fmt --all -- --check` 与
+  `cargo test --locked --bin guangyapan-rs static_assets::tests`（7/7）通过。
+- 未验真机：需用户在 fnOS 8999 实机确认手机号输入框暗色/圆角/橙色聚焦观感、
+  STRM 开关切换即时显隐、应用介绍与 STRM 默认地址显示 8999；未推送、未发布、
+  未触碰 NAS/真实云。

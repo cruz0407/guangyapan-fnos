@@ -14,6 +14,11 @@
 // yellow inline SVG (`#E0A100`/`#FFC83D`, `.folder-icon`) instead of the 📁
 // emoji, whose appearance differs by client/system emoji font. Only folder
 // iconography changed; file-type emojis, layout and behavior are untouched.
+//
+// D41: the embedded page now includes `input[type="tel"]` (plus email/url) in
+// the shared base control rule, defines `--bg-tertiary` in both themes for the
+// SMS +86 prefix, sets `color-scheme` on body, and hides the quick-STRM
+// toolbar/row buttons while STRM is disabled.
 
 pub const INDEX_HTML: &[u8] = include_bytes!("../assets/web/index.html");
 pub const QRCODE_JS: &[u8] = include_bytes!("../assets/web/qrcode.min.js");
@@ -74,11 +79,14 @@ mod tests {
         // `confirmLogout()` -> `handleUserAction()` on `#userActionBtn`.
         // D31: + 5_101 bytes replacing the 📁 emoji folder icons with inline
         // yellow SVG markup/CSS (`getFolderIcon` + `.folder-icon`).
+        // D41: + 2_700 bytes for the tel/email/url base input selector, theme
+        // `--bg-tertiary`/`color-scheme` tokens, STRM quick-action visibility and
+        // page-origin-derived access/STRM URLs (no hardcoded 8998).
         // All non-HTML assets remain byte-identical to a422a06 responses.
-        assert_eq!(INDEX_HTML.len(), 446_068);
+        assert_eq!(INDEX_HTML.len(), 448_768);
         assert_eq!(
             sha(INDEX_HTML),
-            "109f5134ca260bcd9e65b7fb969e44230589bc9e560a84448d02617d3ec0ac70"
+            "d8a9ca695c4b0da87d2b8631eab5a8b17d1820dc2f6a78c21feac6f874f404a1"
         );
         assert_eq!(QRCODE_JS.len(), 19_927);
         assert_eq!(
@@ -237,6 +245,260 @@ mod tests {
         let tag = element_tag(html, "userActionBtn");
         assert!(tag.contains(r#"onclick="handleUserAction()""#), "{tag}");
         assert_eq!(html.matches(r#"onclick="confirmLogout()""#).count(), 1);
+    }
+
+    fn css_rule_starting_at<'a>(html: &'a str, selector: &str) -> &'a str {
+        let start = html
+            .find(selector)
+            .unwrap_or_else(|| panic!("missing CSS selector: {selector}"));
+        let end = start
+            + html[start..]
+                .find('}')
+                .unwrap_or_else(|| panic!("unterminated CSS rule: {selector}"));
+        &html[start..=end]
+    }
+
+    #[test]
+    fn sms_phone_input_shares_base_control_style_and_theme_tokens() {
+        let html = std::str::from_utf8(INDEX_HTML).expect("HTML is UTF-8");
+
+        // D41: the base control rule must include text-like tel/email/url inputs
+        // alongside text/password/search so #inputSmsPhone gets the same
+        // background, 1px solid border, radius, padding, text color and focus
+        // ring as #inputSmsCode instead of native browser chrome.
+        let base_rule =
+            css_rule_starting_at(html, "input[type=\"text\"],\n    input[type=\"password\"],");
+        for selector in [
+            "input[type=\"text\"],",
+            "input[type=\"password\"],",
+            "input[type=\"search\"],",
+            "input[type=\"tel\"],",
+            "input[type=\"email\"],",
+            "input[type=\"url\"],",
+            "textarea,",
+            "select {",
+        ] {
+            assert!(
+                base_rule.contains(selector),
+                "base control rule missing {selector}: {base_rule}"
+            );
+        }
+        for decl in [
+            "background: var(--bg-input);",
+            "border: 1px solid var(--border);",
+            "border-radius: var(--radius-sm);",
+            "color: var(--text-main);",
+            "padding: 8px 12px;",
+            "font-size: 13px;",
+        ] {
+            assert!(
+                base_rule.contains(decl),
+                "base control rule missing {decl}: {base_rule}"
+            );
+        }
+
+        // Focus state stays shared for all text-like controls: brand border +
+        // orange halo, card background.
+        let focus_rule = css_rule_starting_at(html, "input:focus, textarea:focus, select:focus {");
+        for decl in [
+            "border-color: var(--brand);",
+            "background: var(--bg-card);",
+            "box-shadow: 0 0 0 3px var(--brand-alpha-15);",
+        ] {
+            assert!(
+                focus_rule.contains(decl),
+                "focus rule missing {decl}: {focus_rule}"
+            );
+        }
+
+        // SMS phone remains type=tel with its 11-digit sanitizer; SMS code stays
+        // type=text so both fields are covered by the same base rule above.
+        let phone_tag = element_tag(html, "inputSmsPhone");
+        assert!(phone_tag.contains(r#"type="tel""#), "{phone_tag}");
+        assert!(
+            phone_tag.contains(
+                r#"oninput="this.value=this.value.replace(/[^0-9]/g,'').slice(0,11); clearSmsLoginMsg();""#
+            ),
+            "{phone_tag}"
+        );
+        let code_tag = element_tag(html, "inputSmsCode");
+        assert!(code_tag.contains(r#"type="text""#), "{code_tag}");
+
+        // Both themes must define --bg-tertiary so the +86 prefix never uses an
+        // undefined fallback, and native controls follow the active color scheme.
+        for marker in [":root {", "body[data-theme=\"dark\"] {"] {
+            let block = css_rule_starting_at(html, marker);
+            assert!(
+                block.contains("--bg-tertiary:"),
+                "{marker} missing --bg-tertiary"
+            );
+            assert!(block.contains("--bg-input:"), "{marker} missing --bg-input");
+            assert!(block.contains("--bg-card:"), "{marker} missing --bg-card");
+            assert!(block.contains("--border:"), "{marker} missing --border");
+        }
+        let dark_block = css_rule_starting_at(html, "body[data-theme=\"dark\"] {");
+        assert!(dark_block.contains("color-scheme: dark;"), "{dark_block}");
+        let body_rule = css_rule_starting_at(html, "    body {\n      background: var(--bg-body);");
+        assert!(body_rule.contains("color-scheme: light;"), "{body_rule}");
+        assert!(html.contains("background: var(--bg-tertiary);"));
+        assert!(
+            !html.contains("var(--bg-tertiary,"),
+            "+86 prefix must use the defined --bg-tertiary token without fallback"
+        );
+    }
+
+    #[test]
+    fn strm_quick_actions_hide_when_strm_disabled() {
+        let html = std::str::from_utf8(INDEX_HTML).expect("HTML is UTF-8");
+
+        // Toolbar "生成 STRM" button has a stable id and still opens the quick generator.
+        let toolbar = element_tag(html, "toolbarQuickStrmBtn");
+        assert!(
+            toolbar.contains(r#"onclick="openQuickStrmModalForCurrentDir()""#),
+            "{toolbar}"
+        );
+        let toolbar_pos = html
+            .find(r#"id="toolbarQuickStrmBtn""#)
+            .expect("toolbarQuickStrmBtn id");
+        let toolbar_end = toolbar_pos
+            + html[toolbar_pos..]
+                .find("</button>")
+                .expect("toolbarQuickStrmBtn close tag");
+        assert!(html[toolbar_pos..toolbar_end].contains("生成 STRM"));
+
+        // Folder and video row STRM buttons carry .row-strm-btn; renderFileList
+        // syncs visibility on entry and after rebuilding the table rows.
+        let render = js_function(html, "renderFileList");
+        assert_eq!(
+            render.matches("row-strm-btn").count(),
+            2,
+            "folder and video STRM row buttons must both carry .row-strm-btn"
+        );
+        assert!(render.contains(
+            "openQuickStrmModal('${item.fileId}', '${escapeJsAttr(item.fileName)}', true)"
+        ));
+        assert!(render.contains(
+            "openQuickStrmModal('${item.fileId}', '${escapeJsAttr(item.fileName)}', false)"
+        ));
+        assert!(
+            render
+                .matches("refreshStrmQuickActionVisibility();")
+                .count()
+                >= 2,
+            "renderFileList must sync quick-STRM visibility"
+        );
+
+        let sync = js_function(html, "refreshStrmQuickActionVisibility");
+        assert!(sync.contains("strmState.enabled === false"), "{sync}");
+        assert!(
+            sync.contains(r#"document.getElementById("toolbarQuickStrmBtn")"#),
+            "{sync}"
+        );
+        assert!(
+            sync.contains(r#"document.querySelectorAll(".row-strm-btn")"#),
+            "{sync}"
+        );
+        assert!(
+            sync.contains(r#"toolbarBtn.style.display = hidden ? "none" : "";"#),
+            "{sync}"
+        );
+        assert!(
+            sync.contains(r#"btn.style.display = hidden ? "none" : "";"#),
+            "{sync}"
+        );
+
+        // Toggling the settings switch applies the state immediately without a
+        // page refresh; the settings switch and maintenance actions stay intact.
+        let apply = js_function(html, "applyStrmEnabledState");
+        assert!(apply.contains("strmState.enabled = !!enabled;"), "{apply}");
+        assert!(
+            apply.contains("refreshStrmQuickActionVisibility();"),
+            "{apply}"
+        );
+        assert!(apply.contains("sw.checked = !!enabled;"), "{apply}");
+        let switch_tag = element_tag(html, "strmEnabledSwitch");
+        assert!(
+            switch_tag.contains("onStrmEnabledSwitchChange"),
+            "{switch_tag}"
+        );
+        let clear_tag = element_tag(html, "strmClearFilesBtn");
+        assert!(
+            clear_tag.contains("clearGeneratedStrmFiles()"),
+            "{clear_tag}"
+        );
+        let start_tag = element_tag(html, "strmStartSyncBtn");
+        assert!(start_tag.contains("triggerFullStrmSync()"), "{start_tag}");
+    }
+
+    #[test]
+    fn access_and_strm_urls_follow_current_page_port_without_hardcoded_8998() {
+        let html = std::str::from_utf8(INDEX_HTML).expect("HTML is UTF-8");
+
+        // The Rust embedded UI must not hardcode the legacy Python port anywhere.
+        assert!(
+            !html.contains("8998"),
+            "embedded UI still hardcodes the legacy 8998 port"
+        );
+
+        // Shared helpers derive protocol/hostname/port/origin from window.location.
+        let info = js_function(html, "getCurrentWebAccessInfo");
+        assert!(info.contains("window.location"), "{info}");
+        assert!(info.contains("loc.origin"), "{info}");
+        assert!(info.contains("loc.port"), "{info}");
+        assert!(info.contains("resolvedOrigin"), "{info}");
+        let build = js_function(html, "buildAccessUrlForHost");
+        assert!(build.contains("getCurrentWebAccessInfo()"), "{build}");
+        assert!(build.contains("info.protocol"), "{build}");
+        assert!(build.contains("info.explicitPort"), "{build}");
+
+        // Settings about card shows the live origin/port, with a non-misleading
+        // "当前端口" label and a dynamic port element.
+        let port_tag = element_tag(html, "aboutWebAccessPort");
+        assert!(html.contains("当前端口:"), "{port_tag}");
+        assert!(
+            !html.contains("默认端口:"),
+            "port label must not claim a fixed default"
+        );
+        let link_tag = element_tag(html, "aboutWebAccessLink");
+        assert!(!link_tag.contains("127.0.0.1"), "{link_tag}");
+        let settings = js_function(html, "loadSettings");
+        assert!(
+            settings.contains("const accessInfo = getCurrentWebAccessInfo();"),
+            "{settings}"
+        );
+        assert!(
+            settings.contains("const directUrl = accessInfo.origin;"),
+            "{settings}"
+        );
+        assert!(
+            settings.contains("if (portEl) { portEl.innerText = accessInfo.port; }"),
+            "{settings}"
+        );
+
+        // STRM base-url fallback and auto-fill follow the current page origin;
+        // a user-saved cfg.base_url is still preferred unchanged.
+        let strm_load = js_function(html, "loadStrmView");
+        assert!(
+            strm_load.contains("strmState.baseUrl = cfg.base_url || buildAccessUrlForHost("),
+            "{strm_load}"
+        );
+        assert!(
+            strm_load
+                .contains(r#"baseUrlInput.placeholder = buildAccessUrlForHost("192.168.x.x");"#),
+            "{strm_load}"
+        );
+        let auto_fill = js_function(html, "autoFillStrmBaseUrl");
+        assert!(
+            auto_fill.contains("const url = buildAccessUrlForHost(hostIp);"),
+            "{auto_fill}"
+        );
+        assert!(!auto_fill.contains("8998"), "{auto_fill}");
+        let base_tag = element_tag(html, "strmBaseUrlInput");
+        assert!(!base_tag.contains("8998"), "{base_tag}");
+        assert!(
+            base_tag.contains("placeholder=\"http://192.168.x.x\""),
+            "{base_tag}"
+        );
     }
 
     #[test]

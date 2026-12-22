@@ -143,3 +143,57 @@ cargo test --locked --bin guangyapan-rs static_assets::tests
   8999 实机页面确认文件列表/网格/目录树/选择器/回收站/上传任务里的文件夹图标）。
 - 未改动旧版 Python `guangyapan/web_server.py` 内 `HTML_PAGE`、归档/其他分支/CI，
   未推送、未发布、未触碰真实云/NAS。
+
+---
+
+## D41 · 短信手机号输入框样式 / STRM 快捷按钮显隐 / 动态端口（`tests/ui_parity/`）
+
+### 背景与根因
+
+- 短信登录页 `#inputSmsPhone`（`<input type="tel">`）缺少基础样式：页面基础输入框
+  规则只列了 `input[type="text"]`、`password`、`search`，漏了 `tel`，导致聚焦时
+  仍使用浏览器原生边框/直角/白底；旧版 `a422a06:guangyapan/web_server.py` 同样
+  遗漏，Rust 内嵌页面原样继承了该缺陷。
+- STRM 已关闭时，文件页工具栏「生成 STRM」和行内「🎬 STRM」按钮仍显示。
+- 设置页“网页独立访问地址”及 STRM base_url 默认/placeholder/自动填充写死
+  `8998`，而 Rust FPK 实际服务在 `8999`。
+
+### 修复（仅 `assets/web/index.html`）
+
+- 基础输入框选择器加入 `input[type="tel"]`、`input[type="email"]`、
+  `input[type="url"]`，与 `type="text"` 共享背景 `var(--bg-input)`、
+  `1px solid var(--border)`、`var(--radius-sm)` 圆角、`8px 12px` 内边距、文字色
+  和 `input:focus` 的橙色边框 + `var(--brand-alpha-15)` 光晕。
+- `:root` 与 `body[data-theme="dark"]` 均补充 `--bg-tertiary`（`#eef0f3` /
+  `#303236`），`+86` 前缀改用 `var(--bg-tertiary)` 不再使用未定义 fallback；
+  `body` 增加 `color-scheme: light`，暗色主题增加 `color-scheme: dark`。
+- 工具栏按钮新增稳定 id `toolbarQuickStrmBtn`，行内文件夹/视频 STRM 按钮新增
+  `.row-strm-btn`；新增 `refreshStrmQuickActionVisibility()`，按
+  `strmState.enabled === false` 设置 `display: none`（开启恢复 `""`）。它在
+  `applyStrmEnabledState()` 与 `renderFileList()`（入口及表格行重建后）调用，
+  设置页开关切换后无需刷新页面即时生效；设置页启用开关、横幅、立即同步、
+  清除已生成 STRM 均保留。
+- 新增 `getCurrentWebAccessInfo()` / `buildAccessUrlForHost()`，由
+  `window.location.origin` / `protocol` / `hostname` / `port` 动态生成当前地址：
+  `aboutWebAccessLink` / `aboutWebAccessCode` / `aboutWebAccessPort` 及文案改为
+  “当前端口”；STRM `cfg.base_url` 缺省 fallback、`autoFillStrmBaseUrl()` 与
+  `strmBaseUrlInput` placeholder 均使用当前页面协议+端口。已保存的 `cfg.base_url`
+  仍优先原样使用，不改写。
+- `src/static_assets.rs`：`INDEX_HTML` 钉死长度/哈希更新为 `448_768` /
+  `sha256 d8a9ca695c4b0da87d2b8631eab5a8b17d1820dc2f6a78c21feac6f874f404a1`，
+  新增 3 项静态契约测试及 `tests/ui_parity/test_d41_inputs_strm_port.mjs`。
+
+### 运行
+
+```bash
+node tests/ui_parity/test_d41_inputs_strm_port.mjs
+node tests/ui_parity/test_folder_icon_rendering.mjs
+node tests/ui_parity/test_login_dropdown_binding.mjs
+cargo test --locked --bin guangyapan-rs static_assets::tests
+```
+
+### 未验真机项
+
+- 未在真实 fnOS / 浏览器确认手机号框暗色背景、圆角、橙色聚焦与验证码框视觉一致；
+  未在 8999 实机确认应用介绍地址、STRM 默认地址与开关切换后工具栏/行内按钮即时
+  隐藏恢复。未改旧版/归档/后端，未推送、未发布、未触碰真实云/NAS。

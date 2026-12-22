@@ -30,6 +30,7 @@
       --bg-rail: #ffffff;
       --bg-card: #ffffff;
       --bg-subtle: #f9f9f9;
+      --bg-tertiary: #eef0f3;
       --bg-hover: #f5f7fc;
       --bg-active: #fff6ec;
       --bg-input: #f3f3f3;
@@ -70,6 +71,7 @@
       --bg-rail: #1c1c1c;
       --bg-card: #202020;
       --bg-subtle: #252525;
+      --bg-tertiary: #303236;
       --bg-hover: #2a2a2a;
       --bg-active: #2a2018;
       --bg-input: #2a2a2a;
@@ -96,6 +98,7 @@
       --primary: var(--brand);
       --text: var(--text-main);
       --text-dim: var(--text-muted);
+      color-scheme: dark;
     }
 
     *,
@@ -127,6 +130,7 @@
     body {
       background: var(--bg-body);
       color: var(--text-main);
+      color-scheme: light;
       height: 100vh;
       overflow: hidden;
       display: flex;
@@ -1229,10 +1233,16 @@
       box-shadow: 0 0 0 3px var(--brand-alpha-15);
     }
 
-    /* Form Inputs & Textarea */
+    /* Form Inputs & Textarea
+       D41: text-like inputs (including tel/email/url) share the exact same
+       base control styling so mobile-phone fields never fall back to native
+       browser borders/backgrounds/radius. */
     input[type="text"],
     input[type="password"],
     input[type="search"],
+    input[type="tel"],
+    input[type="email"],
+    input[type="url"],
     textarea,
     select {
       background: var(--bg-input);
@@ -1973,7 +1983,7 @@
                 </svg>
                 <span>云添加 (磁链/BT)</span>
               </button>
-              <button class="btn-secondary" onclick="openQuickStrmModalForCurrentDir()" title="将当前网盘目录一键生成为本地 STRM 影视库文件">
+              <button class="btn-secondary" id="toolbarQuickStrmBtn" onclick="openQuickStrmModalForCurrentDir()" title="将当前网盘目录一键生成为本地 STRM 影视库文件">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color: var(--brand);">
                   <rect x="2" y="3" width="20" height="18" rx="3"/>
                   <polygon points="10 9.5 16 12.5 10 15.5 10 9.5" fill="currentColor"/>
@@ -2258,7 +2268,7 @@
               <div>
                 <label style="font-size: 12.5px; font-weight: 600; color: var(--text-main); display: block; margin-bottom: 6px;">3. STRM 局域网/外网播放网关地址：</label>
                 <div style="display: flex; gap: 8px;">
-                  <input type="text" class="form-input" id="strmBaseUrlInput" style="flex: 1; font-family: monospace;" placeholder="http://192.168.x.x:8998">
+                  <input type="text" class="form-input" id="strmBaseUrlInput" style="flex: 1; font-family: monospace;" placeholder="http://192.168.x.x">
                   <button class="btn-secondary" onclick="autoFillStrmBaseUrl()" style="flex-shrink: 0;" title="自动填入检测到的 NAS 局域网 IP">🔄 自动获取IP</button>
                 </div>
                 <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 4px;">请勿填写 127.0.0.1，应使用 NAS 局域网 IP 或反代域名，确保电视/手机/Docker 均可访问。</div>
@@ -2631,11 +2641,11 @@
               </div>
               <div style="background: var(--bg-input); padding: 10px 12px; border-radius: var(--radius-sm); border: 1px solid var(--border-subtle); font-size: 12px; margin-bottom: 4px;">
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; gap: 8px; flex-wrap: wrap;">
-                  <span style="font-weight: 600; color: var(--text-main);">🌐 网页独立访问地址 (默认端口: <code style="color: var(--brand); font-weight: 700;">8998</code>):</span>
-                  <a id="aboutWebAccessLink" href="http://127.0.0.1:8998" target="_blank" style="color: var(--brand); font-family: monospace; font-weight: 600; text-decoration: underline;">http://&lt;NAS_IP&gt;:8998</a>
+                  <span style="font-weight: 600; color: var(--text-main);">🌐 网页独立访问地址 (当前端口: <code id="aboutWebAccessPort" style="color: var(--brand); font-weight: 700;">--</code>):</span>
+                  <a id="aboutWebAccessLink" href="#" target="_blank" style="color: var(--brand); font-family: monospace; font-weight: 600; text-decoration: underline;">http://&lt;NAS_IP&gt;:&lt;当前端口&gt;</a>
                 </div>
                 <div style="color: var(--text-muted); font-size: 11px; line-height: 1.5;">
-                  除在飞牛桌面点击图标以微应用窗口打开外，您也可以在任意局域网浏览器直接输入 <code id="aboutWebAccessCode">http://&lt;NAS_IP&gt;:8998</code> 独立全屏访问。
+                  除在飞牛桌面点击图标以微应用窗口打开外，您也可以在任意局域网浏览器直接输入 <code id="aboutWebAccessCode">http://&lt;NAS_IP&gt;:&lt;当前端口&gt;</code> 独立全屏访问。
                 </div>
               </div>
               <div style="background: var(--bg-input); padding: 10px 12px; border-radius: var(--radius-sm); border: 1px solid var(--border-subtle); font-size: 12px;">
@@ -3501,7 +3511,7 @@
         <div>
           <label style="font-size: 12px; font-weight: 600; margin-bottom: 6px; display: block;">手机号码</label>
           <div style="display: flex; align-items: center; gap: 8px;">
-            <span style="padding: 8px 12px; background: var(--bg-tertiary, rgba(148,163,184,0.12)); border: 1px solid var(--border); border-radius: 8px; font-size: 13px; font-weight: 600; color: var(--text-secondary); user-select: none;">+86</span>
+            <span style="padding: 8px 12px; background: var(--bg-tertiary); border: 1px solid var(--border); border-radius: 8px; font-size: 13px; font-weight: 600; color: var(--text-secondary); user-select: none;">+86</span>
             <input type="tel" id="inputSmsPhone" maxlength="11" inputmode="numeric" placeholder="请输入 11 位手机号" style="flex: 1;" oninput="this.value=this.value.replace(/[^0-9]/g,'').slice(0,11); clearSmsLoginMsg();" onkeydown="if(event.key==='Enter')submitSmsLogin()">
           </div>
         </div>
@@ -3598,6 +3608,28 @@
     const FOLDER_ICON_SVG = '<svg class="folder-icon" viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="#E0A100" d="M3 6.5A2.5 2.5 0 0 1 5.5 4h3.7c.7 0 1.3.3 1.8.8L12.3 6h6.2A2.5 2.5 0 0 1 21 8.5V11H3V6.5z"/><path fill="#FFC83D" d="M3 8h18a1.5 1.5 0 0 1 1.4 2l-2.2 8.6A2.5 2.5 0 0 1 17.8 20H6.2a2.5 2.5 0 0 1-2.4-1.4L1.6 10A1.5 1.5 0 0 1 3 8z"/></svg>';
     function getFolderIcon() {
       return FOLDER_ICON_SVG;
+    }
+
+    // D41: derive access URLs from the page actually being served instead of
+    // hardcoding the legacy Python port. Rust FPK serves the UI on 8999 by
+    // default, so the settings link, port label, STRM fallback and placeholder
+    // must all follow window.location.
+    function getCurrentWebAccessInfo() {
+      const loc = window.location || {};
+      const origin = (loc.origin && loc.origin !== "null") ? String(loc.origin) : "";
+      const protocol = loc.protocol || (origin.startsWith("https:") ? "https:" : "http:");
+      const hostname = loc.hostname || (origin ? origin.replace(/^[a-z]+:\/\//i, "").replace(/:\d+$/, "") : "127.0.0.1");
+      const explicitPort = loc.port || (origin.match(/:(\d+)$/) || [])[1] || "";
+      const port = explicitPort || (protocol === "https:" ? "443" : "80");
+      const resolvedOrigin = origin || `${protocol}//${hostname}${explicitPort ? `:${explicitPort}` : ""}`;
+      return { protocol, hostname, port, explicitPort, origin: resolvedOrigin };
+    }
+
+    function buildAccessUrlForHost(host) {
+      const info = getCurrentWebAccessInfo();
+      const targetHost = host || info.hostname || "127.0.0.1";
+      const portSuffix = info.explicitPort ? `:${info.explicitPort}` : "";
+      return `${info.protocol}//${targetHost}${portSuffix}`;
     }
 
     // ================= WEB ACCESS PASSWORD & SESSION GUARD =================
@@ -4564,6 +4596,7 @@
       const tbody = document.getElementById("fileTableBody");
       const grid = document.getElementById("fileGridContainer");
       const tableWrap = document.getElementById("fileTableContainer");
+      if (typeof refreshStrmQuickActionVisibility === "function") refreshStrmQuickActionVisibility();
 
       let filtered = currentRawFiles.slice();
 
@@ -4694,8 +4727,8 @@
           <td class="col-time">${formatDate(item.utime || item.ctime)}</td>
           <td class="col-actions" style="text-align: right; width: 300px; white-space: nowrap;">
             <div class="actions-cell">
-              ${isDir ? `<button class="btn-secondary btn-sm" onclick="openQuickStrmModal('${item.fileId}', '${escapeJsAttr(item.fileName)}', true)" title="将该文件夹递归生成为本地 STRM 影视库">🎬<span class="desktop-text"> STRM</span></button>` : ''}
-              ${!isDir && isVideoFile(item.fileName) ? `<button class="btn-secondary btn-sm desktop-only-btn" onclick="openQuickStrmModal('${item.fileId}', '${escapeJsAttr(item.fileName)}', false)" title="生成该视频的 .strm 流媒体文件">🎬<span class="desktop-text"> STRM</span></button>` : ''}
+              ${isDir ? `<button class="btn-secondary btn-sm row-strm-btn" onclick="openQuickStrmModal('${item.fileId}', '${escapeJsAttr(item.fileName)}', true)" title="将该文件夹递归生成为本地 STRM 影视库">🎬<span class="desktop-text"> STRM</span></button>` : ''}
+              ${!isDir && isVideoFile(item.fileName) ? `<button class="btn-secondary btn-sm desktop-only-btn row-strm-btn" onclick="openQuickStrmModal('${item.fileId}', '${escapeJsAttr(item.fileName)}', false)" title="生成该视频的 .strm 流媒体文件">🎬<span class="desktop-text"> STRM</span></button>` : ''}
               <button class="btn-secondary btn-sm" onclick="promptMoveItem('${item.fileId}', '${escapeJsAttr(item.fileName)}')" title="移动到网盘其它目录">📦</button>
               <button class="btn-primary btn-sm" onclick="promptStartDownload('${item.fileId}', '${escapeJsAttr(item.fileName)}', ${isDir ? 2 : 1}, ${item.fileSize || 0})">⬇️<span class="desktop-text"> 下载到NAS</span><span class="mobile-text"> 下载</span></button>
               ${!isDir ? `<button class="btn-secondary btn-sm desktop-only-btn" onclick="copyLink('${item.fileId}')">🔗 直链</button>` : ''}
@@ -4705,6 +4738,7 @@
         `;
         tbody.appendChild(tr);
       });
+      if (typeof refreshStrmQuickActionVisibility === "function") refreshStrmQuickActionVisibility();
     }
 
     async function loadFiles(parentId = currentParentId) {
@@ -6214,12 +6248,14 @@
 
     // ================= VIEW: SETTINGS & ABOUT =================
     async function loadSettings() {
-      const host = window.location.hostname || "NAS_IP";
-      const directUrl = `http://${host}:8998`;
+      const accessInfo = getCurrentWebAccessInfo();
+      const directUrl = accessInfo.origin;
       const linkEl = document.getElementById("aboutWebAccessLink");
       const codeEl = document.getElementById("aboutWebAccessCode");
+      const portEl = document.getElementById("aboutWebAccessPort");
       if (linkEl) { linkEl.href = directUrl; linkEl.innerText = directUrl; }
       if (codeEl) { codeEl.innerText = directUrl; }
+      if (portEl) { portEl.innerText = accessInfo.port; }
       try {
         const res = await fetch("/api/settings");
         const d = await res.json();
@@ -7071,8 +7107,10 @@
         const cfg = data.config || {};
         strmState.detectedIp = data.detected_ip || "127.0.0.1";
         strmState.outputDir = cfg.output_dir || "";
-        strmState.baseUrl = cfg.base_url || `http://${strmState.detectedIp}:8998`;
+        strmState.baseUrl = cfg.base_url || buildAccessUrlForHost(strmState.detectedIp || window.location.hostname || "127.0.0.1");
         strmState.enabled = cfg.enabled !== false;
+        const baseUrlInput = document.getElementById("strmBaseUrlInput");
+        if (baseUrlInput) baseUrlInput.placeholder = buildAccessUrlForHost("192.168.x.x");
 
         if (populateInputs) {
           strmState.cloudParentId = cfg.cloud_parent_id || "";
@@ -7231,7 +7269,7 @@
       const hostIp = strmState.detectedIp && strmState.detectedIp !== "127.0.0.1"
         ? strmState.detectedIp
         : (window.location.hostname || "127.0.0.1");
-      const url = `http://${hostIp}:8998`;
+      const url = buildAccessUrlForHost(hostIp);
       document.getElementById("strmBaseUrlInput").value = url;
       showToast(`已填入 NAS 局域网网关地址: ${url}`);
     }
@@ -7269,6 +7307,15 @@
       }
     }
 
+    function refreshStrmQuickActionVisibility() {
+      const hidden = strmState.enabled === false;
+      const toolbarBtn = document.getElementById("toolbarQuickStrmBtn");
+      if (toolbarBtn) toolbarBtn.style.display = hidden ? "none" : "";
+      document.querySelectorAll(".row-strm-btn").forEach((btn) => {
+        btn.style.display = hidden ? "none" : "";
+      });
+    }
+
     function applyStrmEnabledState(enabled) {
       strmState.enabled = !!enabled;
       const sw = document.getElementById("strmEnabledSwitch");
@@ -7277,6 +7324,7 @@
       if (txt) txt.innerText = enabled ? "已启用" : "已关闭";
       const banner = document.getElementById("strmDisabledBanner");
       if (banner) banner.style.display = enabled ? "none" : "flex";
+      refreshStrmQuickActionVisibility();
       const startBtn = document.getElementById("strmStartSyncBtn");
       if (startBtn && !strmState.running) {
         startBtn.disabled = !enabled;
