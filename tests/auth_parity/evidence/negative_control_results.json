@@ -1,0 +1,52 @@
+{
+  "suite": "D20 AUTH-01..04 negative controls",
+  "controls": [
+    {
+      "id": "NC-AUTH-01",
+      "description": "valid_phone rejects the legacy 1-prefixed mobile format",
+      "covers": "AUTH-03 phone validation",
+      "build_rc": 0,
+      "test_rc": 1,
+      "hit": true,
+      "seconds": 5.89
+    },
+    {
+      "id": "NC-AUTH-02",
+      "description": "poll authorization_pending maps to a terminal failed status",
+      "covers": "AUTH-02 pending polling status",
+      "build_rc": 0,
+      "test_rc": 1,
+      "hit": true,
+      "seconds": 7.91
+    },
+    {
+      "id": "NC-AUTH-03",
+      "description": "too-frequent account error loses the legacy Chinese message",
+      "covers": "AUTH-03 localized error mapping",
+      "build_rc": 0,
+      "test_rc": 1,
+      "hit": true,
+      "seconds": 7.8
+    },
+    {
+      "id": "NC-AUTH-04",
+      "description": "error masking disabled and raw upstream text returned",
+      "covers": "sensitive field redaction",
+      "build_rc": 0,
+      "test_rc": 1,
+      "hit": true,
+      "seconds": 5.72
+    },
+    {
+      "id": "NC-AUTH-05",
+      "description": "device poll commits candidate token without profile validation",
+      "covers": "token validation rollback",
+      "build_rc": 0,
+      "test_rc": 1,
+      "hit": true,
+      "seconds": 8.53
+    }
+  ],
+  "all_hit": true,
+  "clean_rebuild_rc": 0
+}

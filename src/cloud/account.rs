@@ -59,11 +59,19 @@ impl CloudClient {
         self.persist = Arc::new(save);
         self
     }
-    fn commit(&self, slot: &mut Arc<Session>, next: Session, logout: bool) -> Result<()> {
+    fn commit(
+        &self,
+        slot: &mut Arc<Session>,
+        next: Session,
+        logout: bool,
+        sub: Option<&str>,
+    ) -> Result<()> {
         let mut patch = json!({"access_token":next.access,"refresh_token":next.refresh,"expires_at":next.expiry});
         if logout {
             patch["sub"] = json!("");
             patch["expires_at"] = json!(0);
+        } else if let Some(sub) = sub {
+            patch["sub"] = json!(sub);
         }
         (self.persist)(&patch)?;
         *slot = Arc::new(next);
@@ -102,7 +110,7 @@ impl CloudClient {
     }
     async fn rotate(&self, slot: &mut Arc<Session>) -> Result<()> {
         match self.rotated(slot).await {
-            Ok(next) => self.commit(slot, next, false),
+            Ok(next) => self.commit(slot, next, false, None),
             Err(err) => {
                 println!("Failed to refresh token: cloud authentication failed");
                 Err(err)
@@ -182,12 +190,23 @@ impl CloudClient {
             false,
         ))
     }
-    async fn accept(&self, access: &str, refresh: &str) -> Result<(Value, SessionVersion)> {
+    pub(super) async fn accept_with(
+        &self,
+        access: &str,
+        refresh: &str,
+        ttl: f64,
+        sub: Option<&str>,
+    ) -> Result<(Value, SessionVersion)> {
         let mut slot = self.session.lock().await;
+        let ttl = if ttl.is_finite() && ttl > 0. {
+            ttl
+        } else {
+            7200.
+        };
         let mut next = Session::new(
             access.trim().into(),
             refresh.trim().into(),
-            now() + 7200.,
+            now() + ttl,
             slot.version + 1,
             slot.epoch + 1,
         )?;
@@ -198,8 +217,11 @@ impl CloudClient {
             }
             other => other?,
         };
-        self.commit(&mut slot, next, false)?;
+        self.commit(&mut slot, next, false, sub)?;
         Ok((user, SessionVersion(slot.version)))
+    }
+    async fn accept(&self, access: &str, refresh: &str) -> Result<(Value, SessionVersion)> {
+        self.accept_with(access, refresh, 7200., None).await
     }
     pub async fn login_with_tokens(&self, access: &str, refresh: &str) -> Result<Value> {
         match self.accept(access, refresh).await {
@@ -226,7 +248,7 @@ impl CloudClient {
             slot.version + 1,
             slot.epoch + 1,
         )?;
-        self.commit(&mut slot, next, true)
+        self.commit(&mut slot, next, true, None)
     }
     pub async fn session_version(&self) -> SessionVersion {
         SessionVersion(self.session.lock().await.version)

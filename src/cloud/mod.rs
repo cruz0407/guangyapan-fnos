@@ -5,6 +5,7 @@
 //! payload. See README.md for the integration boundary.
 
 mod account;
+mod auth_flows;
 mod business;
 mod upload;
 use account::{Persistence, Session};
@@ -59,6 +60,22 @@ pub struct CloudClient {
     http: Client,
     session: Arc<Mutex<Arc<Session>>>,
     persist: Arc<Persistence>,
+    device_id: String,
+    device_id_saved: Arc<std::sync::atomic::AtomicBool>,
+}
+
+fn generate_device_id() -> String {
+    let mut bytes = [0u8; 16];
+    if getrandom::fill(&mut bytes).is_err() {
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|value| value.as_nanos() as u64)
+            .unwrap_or_default();
+        for (index, byte) in bytes.iter_mut().enumerate() {
+            *byte = (seed.rotate_left((index as u32) * 7) >> ((index % 8) * 8)) as u8;
+        }
+    }
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn loopback_proxy(raw: &str) -> Result<SocketAddr> {
@@ -106,10 +123,19 @@ impl CloudClient {
             0,
             0,
         )?;
+        let configured = config["device_id"]
+            .as_str()
+            .map(str::trim)
+            .filter(|value| value.len() >= 16)
+            .map(str::to_owned);
+        let device_id_saved = configured.is_some();
+        let device_id = configured.unwrap_or_else(generate_device_id);
         Ok(Self {
             http,
             session: Arc::new(Mutex::new(Arc::new(session))),
             persist: Arc::new(|_| Ok(())),
+            device_id,
+            device_id_saved: Arc::new(std::sync::atomic::AtomicBool::new(device_id_saved)),
         })
     }
 

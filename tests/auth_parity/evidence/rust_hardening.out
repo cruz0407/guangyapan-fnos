@@ -1,0 +1,11 @@
+test_HARD_01_missing_isolation_env_fails_explicitly_without_network (test_auth_hardening.AuthHardeningTest.test_HARD_01_missing_isolation_env_fails_explicitly_without_network) ... ok
+test_HARD_02_unvalidated_profile_rolls_back_old_session (test_auth_hardening.AuthHardeningTest.test_HARD_02_unvalidated_profile_rolls_back_old_session) ... ok
+test_HARD_03_error_messages_never_echo_secrets_or_urls (test_auth_hardening.AuthHardeningTest.test_HARD_03_error_messages_never_echo_secrets_or_urls) ... ok
+test_HARD_04_device_code_strips_unexpected_secret_fields (test_auth_hardening.AuthHardeningTest.test_HARD_04_device_code_strips_unexpected_secret_fields) ... ok
+test_HARD_05_transport_drop_maps_to_safe_failure (test_auth_hardening.AuthHardeningTest.test_HARD_05_transport_drop_maps_to_safe_failure) ... ok
+test_HARD_06_timeout_maps_to_safe_failure_and_preserves_state (test_auth_hardening.AuthHardeningTest.test_HARD_06_timeout_maps_to_safe_failure_and_preserves_state) ... ok
+
+----------------------------------------------------------------------
+Ran 6 tests in 19.537s
+
+OK

@@ -18,6 +18,8 @@ use crate::config::ConfigStore;
 use crate::integration::JobStore;
 use crate::transfers::exec::Scheduler;
 use guangyapan_hash::local_admin;
+#[path = "cloud/auth_routes.rs"]
+mod auth_routes;
 #[path = "cloud/routes.rs"]
 mod cloud_routes;
 #[path = "strm_routes.rs"]
@@ -220,6 +222,7 @@ pub fn routes(state: Arc<AppState>) -> Router {
         .merge(strm_routes::routes(strm_runtime))
         .merge(version_routes::routes())
         .merge(cloud_routes::routes())
+        .merge(auth_routes::routes())
         .route("/api/transfers", get(get_transfers))
         .route("/api/download-task", post(post_download_task))
         .fallback(not_found)

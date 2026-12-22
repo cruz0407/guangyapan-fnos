@@ -1,0 +1,16 @@
+test_AUTH_01_device_code_success_and_error_contract (test_auth_contract.AuthContractTest.test_AUTH_01_device_code_success_and_error_contract) ... ok
+test_AUTH_02_poll_login_status_mapping (test_auth_contract.AuthContractTest.test_AUTH_02_poll_login_status_mapping) ... ok
+test_AUTH_02_poll_login_success_persists_validated_session (test_auth_contract.AuthContractTest.test_AUTH_02_poll_login_success_persists_validated_session) ... ok
+test_AUTH_03_send_sms_success_and_error_mapping (test_auth_contract.AuthContractTest.test_AUTH_03_send_sms_success_and_error_mapping) ... ok
+test_AUTH_03_send_sms_validation_and_slider_captcha (test_auth_contract.AuthContractTest.test_AUTH_03_send_sms_validation_and_slider_captcha) ... ok
+test_AUTH_04_sms_login_success_persists_validated_session (test_auth_contract.AuthContractTest.test_AUTH_04_sms_login_success_persists_validated_session) ... ok
+test_AUTH_04_sms_login_validation_and_verify_errors (test_auth_contract.AuthContractTest.test_AUTH_04_sms_login_validation_and_verify_errors) ... ok
+test_AUTH_04_sms_signup_flow_without_captcha (test_auth_contract.AuthContractTest.test_AUTH_04_sms_signup_flow_without_captcha) ... ok
+test_AUTH_ROUTES_malformed_json_returns_400_without_cloud (test_auth_contract.AuthContractTest.test_AUTH_ROUTES_malformed_json_returns_400_without_cloud) ... ok
+test_AUTH_ROUTES_require_web_password (test_auth_contract.AuthContractTest.test_AUTH_ROUTES_require_web_password) ... ok
+test_TOKEN_login_and_logout_routes (test_auth_contract.AuthContractTest.test_TOKEN_login_and_logout_routes) ... ok
+
+----------------------------------------------------------------------
+Ran 11 tests in 29.369s
+
+OK
