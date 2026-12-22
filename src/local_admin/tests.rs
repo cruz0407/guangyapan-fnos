@@ -576,8 +576,21 @@ async fn fs_check_file_mkdir_browse_contract() {
     .json();
     assert_eq!(folders_only["currentPath"], root);
     assert_eq!(folders_only["files"], json!([]));
-    assert_eq!(folders_only["freeBytes"], 0);
-    assert_eq!(folders_only["totalBytes"], 0);
+    let free_bytes = folders_only["freeBytes"].as_u64().unwrap();
+    let total_bytes = folders_only["totalBytes"].as_u64().unwrap();
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    {
+        assert!(
+            total_bytes > 0,
+            "statvfs must report total capacity on Linux"
+        );
+        assert!(free_bytes <= total_bytes);
+    }
+    #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+    {
+        assert_eq!(free_bytes, 0);
+        assert_eq!(total_bytes, 0);
+    }
     let names: Vec<&str> = folders_only["folders"]
         .as_array()
         .unwrap()

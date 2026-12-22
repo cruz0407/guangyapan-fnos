@@ -29,6 +29,16 @@ MAGNET = "magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567"
 SYNTH_TOKEN = "access-synth-remaining-01"
 
 
+def _is_rust_target():
+    """True when the parity target is the Rust binary, not sealed legacy."""
+    exe = (
+        os.environ.get("REMAINING_TARGET_EXE")
+        or os.environ.get("PARITY_TARGET_EXE")
+        or ""
+    )
+    return bool(exe) and "python" not in os.path.basename(exe).lower()
+
+
 def multipart(fields, boundary="----RemainingBoundary123"):
     chunks = []
     for name, value, filename in fields:
@@ -232,8 +242,16 @@ class CloudFileOfflineParityTest(unittest.TestCase):
 
         self.cloud.delete_error = "delete-denied"
         delete_err = server.request("POST", "/api/delete-file", body={"fileId": "f9"})
-        self.assertEqual(delete_err.status, 400,
-                         "FILE-07: cloud business delete failure must return 400 (D43 G-06)")
+        # D45 G-06: Rust maps cloud business delete failures to 400; the sealed
+        # legacy baseline keeps its historical 500. Both exact contracts are
+        # asserted per target, without weakening the error-message check below.
+        expected_delete_status = 400 if _is_rust_target() else 500
+        self.assertEqual(
+            delete_err.status,
+            expected_delete_status,
+            "FILE-07: cloud business delete failure must return "
+            "400 for Rust (D43 G-06) / 500 for legacy baseline",
+        )
         self.assertIn("delete-denied", delete_err.json.get("error", ""),
                       "FILE-07: cloud business delete error message must be surfaced")
         self.cloud.delete_error = None
