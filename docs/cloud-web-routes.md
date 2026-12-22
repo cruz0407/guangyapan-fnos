@@ -18,9 +18,10 @@
 
 `/api/download-url` 按旧契约调用 `CloudClient::get_download_url` 并返回 `signedURL`/`urlDuration`（缺失直链仍为 `{}`），但不做“只允许回环”的 D5 特判：
 
-- `https://` 仅允许 `guangyapan.com`、`guangyapan.cn`、`aliyuncs.com`、`aliyun.com` 及其子域；拒绝 IP 字面量（回环测试夹具除外）和 URL 内凭据。
+- `https://` 仅允许 `guangyapan.com`、`guangyapan.cn`、`aliyuncs.com`、`aliyun.com` 及官方上传 SDK 支持的 `myqcloud.com`、`myhuaweicloud.com`、`volces.com` 及其子域；拒绝 IP 字面量（回环测试夹具除外）和 URL 内凭据。
 - `http://` 仅允许显式端口的回环主机，用于隔离假云夹具。
 - 其他 scheme、任意外部主机或未通过校验的地址返回 `502 {"error":"下载地址未通过来源校验"}`，不转发/不抓取任何 URL，避免把响应变成任意 URL 透传或 SSRF。
+- `get_res_download_url` 响应接受缺省/`null`/空串/数值 0/字符串 `"0"` 成功码（`checked_download`），0 字节文件无直链时仍返回 `{}`；非零业务码只保留安全 `msg`。
 - 传输层 `transfer_host::resolve` 仍只从 `CloudClient` 取 `signedURL`；签名 URL 不写入日志/快照。
 
 ## 上传任务端口

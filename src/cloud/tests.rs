@@ -523,3 +523,86 @@ async fn uploaded_file_flattens_nested_file_info_and_keeps_missing_code() {
     assert_eq!(result["data"]["fileName"], "a.txt");
     assert_eq!(result["data"]["fileSize"], 3);
 }
+
+#[tokio::test]
+async fn check_flash_keeps_nested_flags_string_codes_and_drops_unrelated_fields() {
+    for (body, expected_flag, expected_code) in [
+        (
+            r#"{"data":{"canFlashUpload":1,"taskId":"t-1"}}"#,
+            json!(1),
+            Value::Null,
+        ),
+        (
+            r#"{"code":"0","data":{"canFlashUpload":true}}"#,
+            json!(true),
+            json!("0"),
+        ),
+        (
+            r#"{"code":null,"data":{"data":{"canFlashUpload":"true"}}}"#,
+            json!("true"),
+            Value::Null,
+        ),
+        (
+            r#"{"code":0,"data":{"canFlashUpload":{"enabled":true},"taskId":"t-2","extra":"SECRET"}}"#,
+            json!({"enabled": true}),
+            json!(0),
+        ),
+    ] {
+        let (_, result) = capture_client_call(body, |client| async move {
+            client.check_flash("t-1", "g", "c").await
+        })
+        .await;
+        assert_eq!(result["code"], expected_code, "{body}");
+        let flag = result["data"]
+            .get("canFlashUpload")
+            .or_else(|| result["data"]["data"].get("canFlashUpload"))
+            .expect("flash flag kept");
+        assert_eq!(*flag, expected_flag, "{body}");
+        assert!(!result.to_string().contains("SECRET"), "{body}");
+        if body.contains("taskId") {
+            assert!(
+                result["data"]["taskId"] == "t-1" || result["data"]["taskId"] == "t-2",
+                "{body}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn download_url_accepts_missing_null_string_codes_and_empty_file_envelopes() {
+    for (body, expected) in [
+        (
+            r#"{"data":{"signedURL":"https://bucket.cos.ap-shanghai.myqcloud.com/empty.txt?q-signature=1","urlDuration":1800}}"#,
+            json!({"signedURL":"https://bucket.cos.ap-shanghai.myqcloud.com/empty.txt?q-signature=1","urlDuration":1800}),
+        ),
+        (
+            r#"{"code":null,"data":{"signedURL":"https://bucket.obs.cn-north-4.myhuaweicloud.com/e"}}"#,
+            json!({"signedURL":"https://bucket.obs.cn-north-4.myhuaweicloud.com/e"}),
+        ),
+        (
+            r#"{"code":"0","data":{"signedURL":"https://bucket.tos-cn-beijing.volces.com/e"}}"#,
+            json!({"signedURL":"https://bucket.tos-cn-beijing.volces.com/e"}),
+        ),
+        (r#"{"code":"0","data":{"signedURL":""}}"#, json!({})),
+        (r#"{"code":"0","data":null}"#, json!({})),
+        (r#"{"data":{}}"#, json!({})),
+    ] {
+        let (_, result) = capture_client_call(body, |client| async move {
+            client.get_download_url("f-empty").await
+        })
+        .await;
+        assert_eq!(result, expected, "{body}");
+    }
+    for envelope in [
+        json!({"code":"1","msg":"download denied","data":{"signedURL":"https://evil.example/SECRET"}}),
+        json!({"code":1,"data":{"signedURL":"https://evil.example/SECRET"}}),
+    ] {
+        let had_msg = envelope["msg"].is_string();
+        let err = checked_download(clean(envelope, &["SECRET"], true)).unwrap_err();
+        assert!(err.to_string().contains("download denied") || !had_msg);
+        assert!(!format!("{err:?} {err}").contains("SECRET"));
+        assert!(!format!("{err:?} {err}").contains("evil"));
+    }
+    assert!(checked_download(json!({"code":"0","data":"wrong"})).is_err());
+    assert!(checked_download(json!(null)).is_err());
+}

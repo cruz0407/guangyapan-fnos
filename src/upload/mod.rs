@@ -182,20 +182,143 @@ fn safe_code(reply: &Value) -> String {
     }
 }
 
-/// Official clients treat an absent/null business code as success (0), while a
-/// numeric rejection code still wins. Numeric strings are accepted for the
-/// same decision without ever being echoed. Returns `None` for unusable codes.
+/// Official clients treat an absent/null/falsy business code as success (0),
+/// while a numeric rejection code still wins. Numeric strings are accepted for
+/// the same decision without ever being echoed. Returns `None` for unusable
+/// codes.
 fn reply_code(reply: &Value) -> Option<i64> {
     match &reply["code"] {
-        Value::Null => Some(0),
+        Value::Null | Value::Bool(false) => Some(0),
         Value::Number(number) => number.as_i64().or_else(|| {
             let value = number.as_f64()?;
             (value.fract() == 0.0 && value >= i64::MIN as f64 && value <= i64::MAX as f64)
                 .then_some(value as i64)
         }),
-        Value::String(text) => text.trim().parse::<i64>().ok(),
+        Value::String(text) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                Some(0)
+            } else {
+                trimmed.parse::<i64>().ok()
+            }
+        }
         _ => None,
     }
+}
+
+/// Interpret a flash flag like the official Skill's truthiness check: booleans,
+/// 0/1-style numbers and explicit true/false strings are recognized. Unknown
+/// values are not a hit so a malformed payload can never fake success.
+fn flash_flag(value: &Value, depth: u8) -> Option<bool> {
+    if depth > 3 {
+        return None;
+    }
+    match value {
+        Value::Bool(flag) => Some(*flag),
+        Value::Number(number) => number.as_f64().map(|value| value != 0.0),
+        Value::String(text) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                Some(false)
+            } else if trimmed.eq_ignore_ascii_case("true")
+                || trimmed == "1"
+                || trimmed.eq_ignore_ascii_case("yes")
+                || trimmed.eq_ignore_ascii_case("on")
+            {
+                Some(true)
+            } else if trimmed.eq_ignore_ascii_case("false")
+                || trimmed == "0"
+                || trimmed.eq_ignore_ascii_case("no")
+                || trimmed.eq_ignore_ascii_case("off")
+            {
+                Some(false)
+            } else {
+                None
+            }
+        }
+        Value::Object(map) => {
+            for key in ["canFlashUpload", "enabled", "value", "result", "flash"] {
+                if let Some(child) = map.get(key)
+                    && let Some(flag) = flash_flag(child, depth + 1)
+                {
+                    return Some(flag);
+                }
+            }
+            None
+        }
+        Value::Array(items) => items.iter().find_map(|item| flash_flag(item, depth + 1)),
+        Value::Null => None,
+    }
+}
+
+/// Official SDK reads `data.canFlashUpload` truthiness. Accept scalar encodings
+/// and nested containers conservatively; a missing or unknown field is a miss
+/// (physical upload fallback), never a confirmed instant hit.
+fn flash_hit(reply: &Value) -> Option<bool> {
+    fn search(value: &Value, depth: u8) -> Option<bool> {
+        if depth > 3 {
+            return None;
+        }
+        match value {
+            Value::Object(map) => {
+                if let Some(field) = map.get("canFlashUpload")
+                    && let Some(flag) = flash_flag(field, depth + 1)
+                {
+                    return Some(flag);
+                }
+                for key in ["data", "result", "flash"] {
+                    if let Some(child) = map.get(key)
+                        && let Some(flag) = search(child, depth + 1)
+                    {
+                        return Some(flag);
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+    search(&reply["data"], 0).or_else(|| {
+        reply
+            .get("data")
+            .is_none_or(Value::is_null)
+            .then(|| {
+                reply
+                    .get("canFlashUpload")
+                    .and_then(|value| flash_flag(value, 0))
+            })
+            .flatten()
+    })
+}
+
+/// Flash responses may reuse the flat `data.taskId` or wrap it in a nested
+/// `data`/`result`/`flash` object. Only a nonblank string is accepted.
+fn flash_task(reply: &Value) -> Option<String> {
+    fn search(value: &Value, depth: u8) -> Option<&str> {
+        if depth > 3 {
+            return None;
+        }
+        match value {
+            Value::Object(map) => {
+                if let Some(task) = map.get("taskId").and_then(Value::as_str) {
+                    let trimmed = task.trim();
+                    if !trimmed.is_empty() {
+                        return Some(trimmed);
+                    }
+                }
+                for key in ["data", "result", "flash", "fileInfo"] {
+                    if let Some(child) = map.get(key)
+                        && let Some(task) = search(child, depth + 1)
+                    {
+                        return Some(task);
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+    search(&reply["data"], 0).map(str::to_owned)
 }
 
 /// Lookup replies may carry file metadata directly under `data` or nested in
@@ -324,19 +447,12 @@ pub async fn upload_file<C: UploadCloud>(
         .check_flash(&task, &hash.gcid, &hash.cid)
         .await
         .map_err(|_| UploadError::Request("flash"))?;
-    // OSS-12: a failed flash optimization can still use the valid STS token.
-    // Do not silently treat a malformed success envelope as a physical request.
-    let hit = match reply_code(&flash) {
-        Some(0) => flash["data"]["canFlashUpload"]
-            .as_bool()
-            .ok_or(UploadError::Invalid("flash"))?,
-        Some(_) => false,
-        None => return Err(UploadError::Invalid("flash")),
-    };
-    let flash_task = flash["data"]["taskId"]
-        .as_str()
-        .filter(|s| !s.trim().is_empty())
-        .map(str::to_owned);
+    // OSS-12: flash is only an optimization. The official Skill treats a
+    // non-success or malformed flash reply as a miss and continues with the
+    // token's physical upload. Only an explicit truthy flag is a hit, and a
+    // hit still waits for lookup confirmation before reporting FlashHit.
+    let hit = matches!(reply_code(&flash), Some(0)) && flash_hit(&flash).unwrap_or(false);
+    let flash_task = flash_task(&flash);
     if !hit && cancel.is_cancelled() {
         let _ = cloud.delete_upload_task(&task).await;
         return Err(UploadError::Cancelled);
@@ -410,7 +526,7 @@ async fn poll(
         }
         if file_id(&reply).is_some() {
             let data = reply_file(&reply);
-            if let Some(reported) = data["fileSize"].as_u64()
+            if let Some(reported) = file_size(data)
                 && reported != 0
                 && reported != size
             {
@@ -426,4 +542,18 @@ fn file_id(reply: &Value) -> Option<&str> {
     reply_file(reply)["fileId"]
         .as_str()
         .filter(|s| !s.trim().is_empty())
+}
+
+/// Lookup `fileSize` may arrive as a number or numeric string; an absent or
+/// malformed value stays unknown (0 is also the legacy unknown marker).
+fn file_size(data: &Value) -> Option<u64> {
+    match &data["fileSize"] {
+        Value::Number(number) => number.as_u64().or_else(|| {
+            let value = number.as_f64()?;
+            (value.fract() == 0.0 && value >= 0.0 && value <= u64::MAX as f64)
+                .then_some(value as u64)
+        }),
+        Value::String(text) => text.trim().parse::<u64>().ok(),
+        _ => None,
+    }
 }

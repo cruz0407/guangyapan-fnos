@@ -145,3 +145,27 @@ Rust 测试 `http_tests.rs` 直接断言上述向量，并在固定时间配置�
 - `cargo test --offline --lib`：107 passed（新增 `absent_or_string_business_codes_are_success_like_official_sdk`、`zero_byte_156_lookup_without_code_confirms_remote_file`、`uploaded_file_flattens_nested_file_info_and_keeps_missing_code`；更新 D33 上传头断言为官方 `agentRequestHeaders`）。
 - `cargo test --offline --bins`：110 passed；`cargo test --offline --test cloud_transport_prod`：1 passed；`cargo fmt --all -- --check` 与 `cargo clippy --offline --all-targets -- -D warnings` 通过。
 - 未验：真实云端点上的头/响应（未写真实云）；真机复测：部署后依次上传 0 字节、<1MiB、>=1MiB 文件，确认 0 字节 156 后轮询成功且无重复文件、小文件请求体只含 `md5`、大文件只含 `gcid/cid`，并在服务日志确认无 token/did/凭据输出。
+
+## D39：真机上传 flash 阶段 invalid response 及空文件下载 URL 502 修复
+
+基线 `4ec999e`（D38）；仅改 upload 的 flash/lookup 响应解析与 download-url 响应解析/来源校验及自测/说明，未改旧版、归档、其他分支、CI、裁判断言，未访问真实云/NAS/账号。
+
+### 根因（对照官方 Skill）
+
+- 官方 `upload-sdk-node-multioss/dist/index.js` 的 `markFlashIfPossible` 只做 `if(!o.canFlashUpload)` 真值判断：字段类型为 bool、0/1、字符串或嵌套对象时按 JS truthiness 决定，且 flash 失败/异常只记录 `hit:false` 并继续 token 的物理上传；`src/transfer.mjs` 也不把 flash 当成必成功步骤。原 Rust（D38）在 `Some(0)` 分支要求 `canFlashUpload.as_bool()`，`None`（缺省/`null`/空串等不产生整数）直接 `Invalid("flash")`，且 `check_flash` 的投影会丢弃对象/数组形态的嵌套字段。真机因此 token 已成功后，在 15% flash 阶段被本地判成 `invalid response at flash`（小文件与大文件同因；0 字节走 156 不经过 flash 所以成功）。
+- lookup 侧同类：成功码缺省/`null`/字符串或嵌套 `data.fileInfo`、`fileSize` 为数字字符串时需统一识别；命中前仍不提前报完成。
+- `/api/download-url` 的 502 只来自 `trusted_download_url`。官方上传 SDK 支持四家云厂商，其端点白名单为 `aliyuncs.com`、`myqcloud.com`、`myhuaweicloud.com`、`volces.com` 及 `guangyapan.com`；原 Rust 只放行阿里云与光鸭域名，0 字节文件（156 秒传后唯一留存文件）返回的腾讯 COS/华为 OBS/火山 TOS 签名直链被来源校验拒绝，遂映射为 502（响应体 `下载地址未通过来源校验`）。同时 `get_res_download_url` 原走严格 `checked()`，只接受数值 0/`null`，`"0"`/空串等成功码会变成云端错误；现单独用 `checked_download` 接受缺省/`null`/`false`/空串/数值 0/数字字符串 0，非 0 业务码仍映射安全 `msg`。
+
+### 修复
+
+- `src/upload/mod.rs`：`reply_code` 接受缺省/`null`/`false`/空串/数值 0/数字字符串；新增 `flash_flag`/`flash_hit`（bool、0/1、显式 true/false 字符串、嵌套 `data/result/flash` 与对象字段；未知/缺失不认作命中）与 `flash_task`（嵌套 `taskId`）；flash 只有成功码且显式真值才走秒传轮询，其余情况按官方语义回退 token 的物理上传，不再抛 `Invalid("flash")`；`file_size` 兼容数字字符串，lookup 继续要求非空 `fileId` 确认并校验大小。
+- `src/cloud/mod.rs`：`check_flash` 改用 `project_flash`，保留嵌套 `canFlashUpload`/`taskId` 且丢弃其他字段；`get_download_url`/`get_download_url_with_request` 改用 `checked_download`（缺省/`null`/字符串零成功码；非零业务码只保留安全 `msg`）。
+- `src/cloud/routes.rs`：`trusted_download_url` 按官方 SDK 四厂商端点补齐 `myqcloud.com`、`myhuaweicloud.com`、`volces.com`（仍拒绝凭据、IP 字面量、任意主机、非回环 HTTP 与后缀伪造）；抽出 `download_url_payload` 统一空直链/来源校验，未通过仍 502。
+- 自测：`src/upload/tests.rs` 新增 `flash_truthiness_accepts_scalar_nested_and_missing_code_variants`、`flash_missing_or_malformed_flag_falls_back_without_invalid_flash`、`lookup_accepts_missing_null_string_codes_and_nested_or_string_sizes`、`zero_byte_156_lookup_accepts_missing_null_string_and_nested_variants`；`src/cloud/tests.rs` 新增 `check_flash_keeps_nested_flags_string_codes_and_drops_unrelated_fields`、`download_url_accepts_missing_null_string_codes_and_empty_file_envelopes`；`src/cloud/routes.rs` 扩展来源白名单测试与 `zero_byte_download_payload_never_maps_missing_url_or_provider_host_to_502`。所有 mock 均隔离合成，不含真实凭据/URL 原文。
+
+### 本地验证（隔离，无真实云/NAS）
+
+- `cargo fmt --all -- --check`、`cargo clippy --offline --all-targets -- -D warnings`、`cargo test --offline`：通过（lib 114 + bin 111 + cloud_transport_prod 1）。
+- 注错还原：恢复旧 `Some(0) → as_bool().ok_or(Invalid("flash"))` 分支→`flash_truthiness_accepts_scalar_nested_and_missing_code_variants` 以 `invalid response at flash` 失败；从来源白名单移除 `myqcloud.com`→`zero_byte_download_payload_never_maps_missing_url_or_provider_host_to_502` 报“下载地址未通过来源校验”失败；均还原复绿。
+- 回归：D5 `tests/remaining_parity/test_cloud_file_offline_contract.py` 4/4、`test_version_upload_contract.py` 5/5；D26/auth `test_auth_contract.py` 11/11、`test_auth_hardening.py` 6/6；D36/D38/oss parity 旧版 39/39；D10 CLI 审计 Rust 23/23、旧版 23/23、负对照 10/10；队列重启 3/3；打包 parity 全通过。
+- 真机复测：部署后上传 0 字节（156 后轮询确认）、<1MiB（小文件）、>1MiB（大文件），确认不再报 `invalid response at flash`；对 0 字节文件请求 `/api/download-url?fileId=…` 应返回 200 且带 `signedURL`（第三方厂商域名）或合法 `{}`，不再 502；覆盖勾选用户后核对文件可下载/删除清理无残留；日志不得出现 token/STS/签名直链。

@@ -568,3 +568,175 @@ async fn zero_byte_156_lookup_without_code_confirms_remote_file() {
     assert!(recorded.contains(&Progress::Verifying));
     assert_eq!(recorded.last(), Some(&Progress::FlashHit));
 }
+
+struct FlashVariant {
+    flash: Value,
+    token: Value,
+    poll: Value,
+    polls: Mutex<usize>,
+}
+
+impl UploadCloud for FlashVariant {
+    type Error = ();
+    async fn wait_before_poll(&self) {}
+    async fn upload_token(&self, _: &str, _: &str, _: u64, _: &str) -> Result<Value, ()> {
+        Ok(self.token.clone())
+    }
+    async fn check_flash(&self, _: &str, _: &str, _: &str) -> Result<Value, ()> {
+        Ok(self.flash.clone())
+    }
+    async fn uploaded_file(&self, _: &str) -> Result<Value, ()> {
+        *self.polls.lock().unwrap() += 1;
+        Ok(self.poll.clone())
+    }
+}
+
+#[tokio::test]
+async fn flash_truthiness_accepts_scalar_nested_and_missing_code_variants() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), b"hello").unwrap();
+    for flash in [
+        json!({"code": 0, "data": {"canFlashUpload": true}}),
+        json!({"data": {"canFlashUpload": 1}}),
+        json!({"code": "0", "data": {"canFlashUpload": "true"}}),
+        json!({"code": null, "data": {"data": {"canFlashUpload": 1}}}),
+        json!({"code": "", "data": {"canFlashUpload": {"enabled": true}}}),
+        json!({"code": false, "data": {"result": {"canFlashUpload": "1"}}}),
+    ] {
+        let cloud = FlashVariant {
+            flash: flash.clone(),
+            token: json!({"data": {"taskId": "t-1", "provider": 1}}),
+            poll: json!({"data": {"fileInfo": {"fileId": "f-1", "fileSize": 5}}}),
+            polls: Mutex::new(0),
+        };
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let record = events.clone();
+        let data = upload_flash(
+            &cloud,
+            file.path(),
+            "",
+            None,
+            &CancelToken::new(),
+            move |event| record.lock().unwrap().push(event),
+        )
+        .await
+        .unwrap_or_else(|err| panic!("flash {flash}: {err}"));
+        assert_eq!(data["fileId"], "f-1", "flash {flash}");
+        assert_eq!(*cloud.polls.lock().unwrap(), 1, "flash {flash}");
+        assert_eq!(events.lock().unwrap().last(), Some(&Progress::FlashHit));
+    }
+}
+
+#[tokio::test]
+async fn flash_missing_or_malformed_flag_falls_back_without_invalid_flash() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), b"hello").unwrap();
+    for flash in [
+        json!({"code": 0, "data": {"canFlashUpload": false}}),
+        json!({"code": 0, "data": {"canFlashUpload": 0}}),
+        json!({"code": 0, "data": {"canFlashUpload": "false"}}),
+        json!({"code": 0, "data": {}}),
+        json!({"code": 0, "data": null}),
+        json!({"code": 500, "data": {"canFlashUpload": true}}),
+        json!({"code": "weird", "data": {"canFlashUpload": true}}),
+        json!({"data": {"canFlashUpload": null}}),
+        json!({"code": 0, "data": {"data": {"foo": "bar"}}, "msg": "SECRET"}),
+    ] {
+        let cloud = FlashVariant {
+            flash: flash.clone(),
+            token: json!({"data": {"taskId": "t-1", "provider": 1}}),
+            poll: json!({"data": {"fileId": "should-not-poll"}}),
+            polls: Mutex::new(0),
+        };
+        let err = upload_flash(
+            &cloud,
+            file.path(),
+            "",
+            None,
+            &CancelToken::new(),
+            |event| assert_ne!(event, Progress::FlashHit),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(err, UploadError::PhysicalUnsupported),
+            "flash {flash}: {err:?}"
+        );
+        assert!(!format!("{err:?} {err}").contains("SECRET"));
+        assert_eq!(*cloud.polls.lock().unwrap(), 0, "flash {flash}");
+    }
+}
+
+struct LookupVariants {
+    token: Value,
+    polls: Mutex<Vec<Value>>,
+}
+
+impl UploadCloud for LookupVariants {
+    type Error = ();
+    async fn wait_before_poll(&self) {}
+    async fn upload_token(&self, _: &str, _: &str, _: u64, _: &str) -> Result<Value, ()> {
+        Ok(self.token.clone())
+    }
+    async fn check_flash(&self, _: &str, _: &str, _: &str) -> Result<Value, ()> {
+        Ok(json!({"data": {"canFlashUpload": true}}))
+    }
+    async fn uploaded_file(&self, _: &str) -> Result<Value, ()> {
+        let mut polls = self.polls.lock().unwrap();
+        Ok(if polls.is_empty() {
+            json!({"data": {}})
+        } else {
+            polls.remove(0)
+        })
+    }
+}
+
+#[tokio::test]
+async fn lookup_accepts_missing_null_string_codes_and_nested_or_string_sizes() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), b"hello").unwrap();
+    for polls in [
+        vec![json!({"data": {"fileId": "f-ok", "fileSize": 5}})],
+        vec![json!({"code": null, "data": {"fileId": "f-ok", "fileSize": "5"}})],
+        vec![json!({"code": "0", "data": {"fileInfo": {"fileId": "f-ok", "fileSize": 5}}})],
+        vec![
+            json!({"code": "147", "data": {}}),
+            json!({"code": "", "data": {"fileInfo": {"fileId": "f-ok", "fileSize": "5"}}}),
+        ],
+    ] {
+        let cloud = LookupVariants {
+            token: json!({"data": {"taskId": "t-1", "provider": 1}}),
+            polls: Mutex::new(polls.clone()),
+        };
+        let data = upload_flash(&cloud, file.path(), "", None, &CancelToken::new(), |_| {})
+            .await
+            .unwrap_or_else(|err| panic!("polls {polls:?}: {err}"));
+        assert_eq!(data["fileId"], "f-ok", "polls {polls:?}");
+    }
+}
+
+#[tokio::test]
+async fn zero_byte_156_lookup_accepts_missing_null_string_and_nested_variants() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("empty.txt");
+    std::fs::write(&path, b"").unwrap();
+    for poll in [
+        json!({"data": {"fileId": "zero-id", "fileSize": 0}}),
+        json!({"code": null, "data": {"fileId": "zero-id", "fileSize": "0"}}),
+        json!({"code": "0", "data": {"fileInfo": {"fileId": "zero-id", "fileSize": 0}}}),
+    ] {
+        let cloud = LookupVariants {
+            token: json!({"code": "156", "data": {"taskId": "zero-task"}}),
+            polls: Mutex::new(vec![poll.clone()]),
+        };
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let record = events.clone();
+        let data = upload_flash(&cloud, &path, "", None, &CancelToken::new(), move |event| {
+            record.lock().unwrap().push(event)
+        })
+        .await
+        .unwrap_or_else(|err| panic!("poll {poll}: {err}"));
+        assert_eq!(data["fileId"], "zero-id");
+        assert_eq!(events.lock().unwrap().last(), Some(&Progress::FlashHit));
+    }
+}

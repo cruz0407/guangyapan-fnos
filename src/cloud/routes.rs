@@ -238,11 +238,17 @@ pub(super) fn trusted_download_url(raw: &str) -> bool {
         return false;
     }
     let host = host.trim_end_matches('.').to_ascii_lowercase();
-    const ALLOWED: [&str; 4] = [
+    // The official upload SDK supports Aliyun OSS, Tencent COS, Huawei OBS and
+    // Volcengine TOS (see its provider endpoint allow-list). Signed download
+    // URLs can point at any of those provider domains, or at a Guangyapan CDN.
+    const ALLOWED: [&str; 7] = [
         "guangyapan.com",
         "guangyapan.cn",
         "aliyuncs.com",
         "aliyun.com",
+        "myqcloud.com",
+        "myhuaweicloud.com",
+        "volces.com",
     ];
     ALLOWED
         .iter()
@@ -255,6 +261,15 @@ fn is_loopback_host(host: &str) -> bool {
             .trim_matches(['[', ']'])
             .parse::<IpAddr>()
             .is_ok_and(|ip| ip.is_loopback())
+}
+
+fn download_url_payload(data: Value) -> std::result::Result<Value, &'static str> {
+    if let Some(url) = data["signedURL"].as_str().filter(|url| !url.is_empty())
+        && !trusted_download_url(url)
+    {
+        return Err("下载地址未通过来源校验");
+    }
+    Ok(data)
 }
 
 async fn get_download_url(
@@ -271,14 +286,10 @@ async fn get_download_url(
         Err(err) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
     };
     match client.get_download_url(file_id).await {
-        Ok(data) => {
-            if let Some(url) = data["signedURL"].as_str().filter(|url| !url.is_empty())
-                && !trusted_download_url(url)
-            {
-                return error_json(StatusCode::BAD_GATEWAY, "下载地址未通过来源校验");
-            }
-            json_response(StatusCode::OK, data, None)
-        }
+        Ok(data) => match download_url_payload(data) {
+            Ok(data) => json_response(StatusCode::OK, data, None),
+            Err(message) => error_json(StatusCode::BAD_GATEWAY, message),
+        },
         Err(err) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
     }
 }
@@ -2879,6 +2890,13 @@ mod tests {
         assert!(trusted_download_url(
             "https://bucket.oss-cn-beijing.aliyuncs.com/a"
         ));
+        for provider_url in [
+            "https://bucket.cos.ap-shanghai.myqcloud.com/a?q-signature=1",
+            "https://bucket.obs.cn-north-4.myhuaweicloud.com/a?x=1",
+            "https://bucket.tos-cn-beijing.volces.com/a?x=1",
+        ] {
+            assert!(trusted_download_url(provider_url), "{provider_url}");
+        }
         assert!(trusted_download_url("http://127.0.0.1:18080/download/f1"));
         for bad in [
             "http://example.com/a",
@@ -2886,11 +2904,37 @@ mod tests {
             "https://evil.example/a",
             "https://169.254.169.254/latest/meta-data",
             "https://user:pass@api.guangyapan.com/a",
+            "https://bucket.cos.ap-shanghai.myqcloud.com.evil.example/a",
             "file:///etc/passwd",
             "javascript:alert(1)",
             "https://api.guangyapan.com.evil.example/a",
         ] {
             assert!(!trusted_download_url(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn zero_byte_download_payload_never_maps_missing_url_or_provider_host_to_502() {
+        // Empty 0-byte file: cloud may return no signedURL; legacy route returns {}.
+        assert_eq!(download_url_payload(json!({})).unwrap(), json!({}));
+        assert_eq!(
+            download_url_payload(json!({"signedURL": ""})).unwrap(),
+            json!({"signedURL": ""})
+        );
+        // Provider signed URL from a non-Aliyun official provider must pass.
+        let provider = json!({
+            "signedURL": "https://bucket.cos.ap-shanghai.myqcloud.com/empty.txt?q-signature=1",
+            "urlDuration": 1800
+        });
+        assert_eq!(download_url_payload(provider.clone()).unwrap(), provider);
+        // Credentials, IP literals and arbitrary hosts still fail closed as 502.
+        for bad in [
+            "https://user:pass@api.guangyapan.com/a",
+            "https://169.254.169.254/a",
+            "https://evil.example/a",
+        ] {
+            let err = download_url_payload(json!({"signedURL": bad})).unwrap_err();
+            assert_eq!(err, "下载地址未通过来源校验");
         }
     }
 

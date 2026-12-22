@@ -326,7 +326,7 @@ impl CloudClient {
     /// Signed URL data from the cloud. The Web `/api/download-url` route
     /// validates the origin before exposing it; transfer callers keep it internal.
     pub async fn get_download_url(&self, file_id: &str) -> Result<Value> {
-        let data = checked(self.post(DOWNLOAD, json!({"fileId":file_id})).await?)?;
+        let data = checked_download(self.post(DOWNLOAD, json!({"fileId":file_id})).await?)?;
         if data["signedURL"]
             .as_str()
             .is_some_and(|url| !url.is_empty())
@@ -344,7 +344,7 @@ impl CloudClient {
         file_id: &str,
         request_id: Option<&str>,
     ) -> Result<Value> {
-        let data = checked(
+        let data = checked_download(
             self.post(
                 DOWNLOAD,
                 json!({"fileId":file_id,"requestId":request_id.unwrap_or("")}),
@@ -464,7 +464,7 @@ impl CloudClient {
                 json!({"taskId":task,"gcid":gcid,"cid":cid}),
             )
             .await?;
-        Ok(project(result, &["canFlashUpload", "taskId"]))
+        Ok(project_flash(result))
     }
 
     pub async fn uploaded_file(&self, task: &str) -> Result<Value> {
@@ -503,6 +503,81 @@ fn project(mut envelope: Value, fields: &[&str]) -> Value {
         envelope["data"] = json!({});
     }
     envelope
+}
+
+/// Flash replies are inspected by the upload module for truthy flags and task
+/// ids. Keep those fields even when the gateway nests them in containers;
+/// everything else stays projected away, and `post` has already redacted it.
+fn project_flash(mut envelope: Value) -> Value {
+    if let Some(object) = envelope.as_object_mut() {
+        object.retain(|key, _| matches!(key.as_str(), "code" | "msg" | "data"));
+    }
+    fn prune(value: &Value, depth: u8) -> Option<Value> {
+        if depth > 3 {
+            return None;
+        }
+        match value {
+            Value::Object(map) => {
+                let mut kept = serde_json::Map::new();
+                for (key, child) in map {
+                    if matches!(key.as_str(), "canFlashUpload" | "taskId") {
+                        if !child.is_null() {
+                            kept.insert(key.clone(), child.clone());
+                        }
+                    } else if matches!(
+                        key.as_str(),
+                        "data" | "result" | "flash" | "value" | "enabled"
+                    ) && let Some(nested) = prune(child, depth + 1)
+                    {
+                        kept.insert(key.clone(), nested);
+                    }
+                }
+                (!kept.is_empty()).then_some(Value::Object(kept))
+            }
+            _ => None,
+        }
+    }
+    let projected = envelope
+        .get("data")
+        .and_then(|data| prune(data, 0))
+        .unwrap_or_else(|| json!({}));
+    envelope["data"] = projected;
+    envelope
+}
+
+fn code_zero(code: &Value) -> bool {
+    match code {
+        Value::Null | Value::Bool(false) => true,
+        Value::Number(number) => number.as_f64() == Some(0.0),
+        Value::String(text) => {
+            let trimmed = text.trim();
+            trimmed.is_empty() || trimmed.parse::<f64>().ok() == Some(0.0)
+        }
+        _ => false,
+    }
+}
+
+/// Download responses use the same absent/null/string-zero success envelopes as
+/// the official clients, but reject real business errors with a sanitized msg.
+fn checked_download(mut envelope: Value) -> Result<Value> {
+    if !envelope.is_object() {
+        return Err(CloudError::InvalidResponse);
+    }
+    if !code_zero(&envelope["code"]) {
+        return Err(CloudError::Api(
+            envelope["msg"]
+                .as_str()
+                .unwrap_or("未知错误")
+                .chars()
+                .take(256)
+                .collect(),
+        ));
+    }
+    match envelope["data"].take() {
+        Value::Null => Ok(json!({})),
+        data @ Value::Object(_) => Ok(data),
+        _ => Err(CloudError::InvalidResponse),
+    }
 }
 
 fn checked(mut envelope: Value) -> Result<Value> {
