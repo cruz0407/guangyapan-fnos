@@ -1,0 +1,2311 @@
+//! Remaining cloud business Web routes (file/user/trash/offline tasks) and the
+//! upload task layer wired onto the shared cloud/upload ports.
+use super::{
+    AppState, effective_download_dir, error_json, is_authenticated, json_response, lock_config,
+    parse_body, unauthorized_response, value_to_text,
+};
+use axum::Extension;
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Query, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::Response;
+use axum::routing::{get, post};
+use guangyapan_hash::cloud::CloudClient;
+use guangyapan_hash::hash::CancelToken;
+use guangyapan_hash::upload::{self, Progress};
+use serde_json::{Map, Value, json};
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::net::IpAddr;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const MAX_BODY_BYTES: usize = 60 * 1024 * 1024;
+const TORRENT_LIMIT: usize = 50 * 1024 * 1024;
+
+pub(super) fn routes() -> Router<Arc<AppState>> {
+    let uploads = Arc::new(UploadRuntime::new());
+    Router::new()
+        .route("/api/user", get(get_user))
+        .route("/api/files", get(get_files))
+        .route("/api/trash", get(get_trash))
+        .route("/api/download-url", get(get_download_url))
+        .route("/api/cloud-add/tasks", get(get_cloud_tasks))
+        .route("/api/cloud-add/resolve", post(post_resolve))
+        .route("/api/cloud-add/magnet", post(post_magnet))
+        .route("/api/cloud-add/torrent", post(post_torrent))
+        .route("/api/cloud-add/clear-finished", post(post_clear_finished))
+        .route("/api/cloud-add/delete", post(post_cloud_delete))
+        .route("/api/cloud-add/retry", post(post_cloud_retry))
+        .route("/api/cloud-add/pause", post(post_cloud_pause))
+        .route("/api/create-folder", post(post_create_folder))
+        .route("/api/files/move", post(post_move))
+        .route("/api/delete-file", post(post_delete_file))
+        .route("/api/trash/restore", post(post_trash_restore))
+        .route("/api/trash/delete", post(post_trash_delete))
+        .route("/api/trash/clear", post(post_trash_clear))
+        .route("/api/upload", post(post_upload))
+        .route("/api/upload/status", get(get_upload_status))
+        .route("/api/upload/folder/status", get(get_upload_status))
+        .route("/api/transfers/uploads", get(get_upload_tasks))
+        .route("/api/upload/tasks", get(get_upload_tasks))
+        .route("/api/upload/cancel", post(post_upload_cancel))
+        .route("/api/transfers/upload-cancel", post(post_upload_cancel))
+        .route("/api/upload/clear-completed", post(post_upload_clear))
+        .route("/api/transfers/upload-clear", post(post_upload_clear))
+        .route("/api/upload/folder", post(post_upload_folder))
+        .route(
+            "/api/upload/folder/init-browser",
+            post(post_upload_browser_unsupported),
+        )
+        .route(
+            "/api/upload/folder/browser-file",
+            post(post_upload_browser_unsupported),
+        )
+        .route(
+            "/api/upload/folder/finish-browser",
+            post(post_upload_browser_unsupported),
+        )
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .layer(Extension(uploads))
+}
+
+fn unauthorized(
+    state: &AppState,
+    headers: &HeaderMap,
+    query: &HashMap<String, String>,
+) -> Option<Response> {
+    if is_authenticated(state, headers, Some(query)) {
+        None
+    } else {
+        Some(unauthorized_response())
+    }
+}
+
+fn cloud_client(state: &Arc<AppState>) -> Result<CloudClient, guangyapan_hash::cloud::CloudError> {
+    let snapshot = {
+        let store = lock_config(state);
+        Value::Object(store.data().clone())
+    };
+    let config = state.config.clone();
+    let client = CloudClient::from_env(&snapshot)?;
+    Ok(client.with_persistence(move |patch| {
+        let updates = patch
+            .as_object()
+            .ok_or(guangyapan_hash::cloud::CloudError::Persistence)?;
+        config
+            .lock()
+            .map_err(|_| guangyapan_hash::cloud::CloudError::Persistence)?
+            .update(updates.clone())
+            .map_err(|_| guangyapan_hash::cloud::CloudError::Persistence)
+    }))
+}
+
+fn has_account(state: &Arc<AppState>) -> bool {
+    let store = lock_config(state);
+    ["access_token", "refresh_token"].iter().any(|&key| {
+        store
+            .data()
+            .get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|value| !value.trim().is_empty())
+    })
+}
+
+async fn get_user(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers, &query) {
+        return response;
+    }
+    let client = match cloud_client(&state) {
+        Ok(client) => client,
+        Err(_) => {
+            if has_account(&state) {
+                return error_json(StatusCode::INTERNAL_SERVER_ERROR, "云端客户端不可用");
+            }
+            return json_response(
+                StatusCode::OK,
+                json!({"is_logged_in": false, "name": "未登录", "nickname": "未登录"}),
+                None,
+            );
+        }
+    };
+    let mut user = client.get_user_profile().await;
+    if user["is_logged_in"] == true
+        && let Ok(assets) = client.get_user_assets().await
+        && assets["code"].as_f64() == Some(0.0)
+        && let Some(data) = assets.get("data").filter(|value| value.is_object())
+    {
+        user["assets"] = data.clone();
+    }
+    json_response(StatusCode::OK, user, None)
+}
+
+async fn get_files(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers, &query) {
+        return response;
+    }
+    let parent = query.get("parentId").map(String::as_str).unwrap_or("");
+    let client = match cloud_client(&state) {
+        Ok(client) => client,
+        Err(err) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    };
+    match client.list_all_files(parent).await {
+        Ok(items) => json_response(
+            StatusCode::OK,
+            json!({"list": items, "total": items.len()}),
+            None,
+        ),
+        Err(err) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    }
+}
+
+fn parse_query_i64(query: &HashMap<String, String>, key: &str, default: i64) -> i64 {
+    query
+        .get(key)
+        .and_then(|value| value.trim().parse::<i64>().ok())
+        .unwrap_or(default)
+}
+
+async fn get_trash(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers, &query) {
+        return response;
+    }
+    let page = parse_query_i64(&query, "page", 0).max(0) as u32;
+    let page_size = parse_query_i64(&query, "pageSize", 100).max(0) as u32;
+    let client = match cloud_client(&state) {
+        Ok(client) => client,
+        Err(err) => {
+            return json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({"error": err.to_string(), "list": [], "total": 0}),
+                None,
+            );
+        }
+    };
+    match client.get_trash_list(page, page_size).await {
+        Ok(data) => json_response(StatusCode::OK, data, None),
+        Err(err) => json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"error": err.to_string(), "list": [], "total": 0}),
+            None,
+        ),
+    }
+}
+
+/// Only cloud/CDN HTTPS origins (or a loopback fixture port over HTTP) are
+/// acceptable download targets. Credentials, IP literals and arbitrary hosts
+/// never pass through, so a malformed cloud response cannot turn the client
+/// into an SSRF primitive.
+fn trusted_download_url(raw: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(raw) else {
+        return false;
+    };
+    if !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    if url.scheme() == "http" {
+        return is_loopback_host(host) && url.port().is_some();
+    }
+    if url.scheme() != "https" {
+        return false;
+    }
+    if is_loopback_host(host) {
+        return true;
+    }
+    if host.parse::<IpAddr>().is_ok() {
+        return false;
+    }
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    const ALLOWED: [&str; 4] = [
+        "guangyapan.com",
+        "guangyapan.cn",
+        "aliyuncs.com",
+        "aliyun.com",
+    ];
+    ALLOWED
+        .iter()
+        .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .trim_matches(['[', ']'])
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+async fn get_download_url(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers, &query) {
+        return response;
+    }
+    let file_id = query.get("fileId").map(String::as_str).unwrap_or("");
+    let client = match cloud_client(&state) {
+        Ok(client) => client,
+        Err(err) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    };
+    match client.get_download_url(file_id).await {
+        Ok(data) => {
+            if let Some(url) = data["signedURL"].as_str().filter(|url| !url.is_empty())
+                && !trusted_download_url(url)
+            {
+                return error_json(StatusCode::BAD_GATEWAY, "下载地址未通过来源校验");
+            }
+            json_response(StatusCode::OK, data, None)
+        }
+        Err(err) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    }
+}
+
+async fn get_cloud_tasks(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers, &query) {
+        return response;
+    }
+    let client = match cloud_client(&state) {
+        Ok(client) => client,
+        Err(err) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    };
+    match client.list_cloud_tasks(0, 100, 0).await {
+        Ok(data) => json_response(StatusCode::OK, data, None),
+        Err(err) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    }
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+struct MultipartPart {
+    name: String,
+    filename: Option<String>,
+    body: Vec<u8>,
+}
+
+fn multipart_boundary(content_type: &str) -> Option<String> {
+    for part in content_type.split(';').skip(1) {
+        let part = part.trim();
+        if let Some(value) = part.strip_prefix("boundary=") {
+            let value = value.trim().trim_matches('"');
+            if !value.is_empty() {
+                return Some(value.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn header_param(headers: &str, key: &str) -> Option<String> {
+    let marker = format!("{key}=\"");
+    let start = headers.find(&marker)? + marker.len();
+    let rest = &headers[start..];
+    let end = rest.find('"')?;
+    Some(rest[..end].to_owned())
+}
+
+fn parse_multipart(body: &[u8], boundary: &str) -> Vec<MultipartPart> {
+    let delim = format!("--{boundary}").into_bytes();
+    let mut parts = Vec::new();
+    let mut cursor = 0usize;
+    while let Some(found) = find_bytes(&body[cursor..], &delim) {
+        let start = cursor + found + delim.len();
+        if start > body.len() {
+            break;
+        }
+        let Some(next_rel) = find_bytes(&body[start..], &delim) else {
+            break;
+        };
+        let next = start + next_rel;
+        let mut chunk = &body[start..next];
+        if chunk.starts_with(b"--") {
+            break;
+        }
+        if chunk.starts_with(b"\r\n") {
+            chunk = &chunk[2..];
+        }
+        if chunk.ends_with(b"\r\n") {
+            chunk = &chunk[..chunk.len() - 2];
+        }
+        if let Some(header_end) = find_bytes(chunk, b"\r\n\r\n") {
+            let headers = String::from_utf8_lossy(&chunk[..header_end]).to_string();
+            let mut content = &chunk[header_end + 4..];
+            if content.ends_with(b"\r\n") {
+                content = &content[..content.len() - 2];
+            }
+            for line in headers.lines() {
+                if line
+                    .to_ascii_lowercase()
+                    .starts_with("content-disposition:")
+                {
+                    let name = header_param(line, "name").unwrap_or_default();
+                    let filename = header_param(line, "filename");
+                    parts.push(MultipartPart {
+                        name,
+                        filename,
+                        body: content.to_vec(),
+                    });
+                    break;
+                }
+            }
+        }
+        cursor = next;
+    }
+    parts
+}
+
+fn sanitize_cloud_folder_name(raw: &str) -> String {
+    let mut cleaned = String::new();
+    let mut bad = false;
+    for ch in raw.chars() {
+        if matches!(
+            ch,
+            '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\r' | '\n' | '\t'
+        ) {
+            if !bad {
+                cleaned.push('_');
+                bad = true;
+            }
+        } else {
+            cleaned.push(ch);
+            bad = false;
+        }
+    }
+    let trimmed = cleaned.trim_matches([' ', '.']);
+    let limited: String = trimmed.chars().take(120).collect();
+    if limited.is_empty() {
+        "云添加任务".to_owned()
+    } else {
+        limited
+    }
+}
+
+fn format_size(value: f64) -> String {
+    if !value.is_finite() || value <= 0.0 {
+        return "--".to_owned();
+    }
+    if value >= 1024.0 * 1024.0 * 1024.0 {
+        format!("{:.2} GB", value / (1024.0 * 1024.0 * 1024.0))
+    } else if value >= 1024.0 * 1024.0 {
+        format!("{:.1} MB", value / (1024.0 * 1024.0))
+    } else if value >= 1024.0 {
+        format!("{:.1} KB", value / 1024.0)
+    } else {
+        format!("{} B", value as i64)
+    }
+}
+
+fn value_number(value: &Value) -> Option<f64> {
+    value.as_f64().or_else(|| {
+        value
+            .as_str()
+            .and_then(|text| text.trim().parse::<f64>().ok())
+    })
+}
+
+fn value_i64(value: &Value) -> i64 {
+    value_number(value).map(|number| number as i64).unwrap_or(0)
+}
+
+fn nonempty_text(value: Option<&Value>) -> Option<&str> {
+    value
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
+}
+
+fn bt_payload(bt: &Value, url: &str, fallback_title: &str) -> Value {
+    let subfiles = bt["subfiles"].as_array().cloned().unwrap_or_default();
+    let exclude: HashSet<i64> = bt["excludeIndices"]
+        .as_array()
+        .map(|items| items.iter().map(value_i64).collect())
+        .unwrap_or_default();
+    let mut files = Vec::with_capacity(subfiles.len());
+    let mut summed = 0f64;
+    for sub in &subfiles {
+        let index = value_i64(&sub["fileIndex"]);
+        let size = value_number(&sub["fileSize"]).unwrap_or(0.0);
+        summed += size;
+        let name = nonempty_text(sub.get("fileName"))
+            .or_else(|| nonempty_text(sub.get("path")))
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("file_{index}"));
+        let selected = if subfiles.is_empty() {
+            true
+        } else {
+            !exclude.contains(&index)
+        };
+        files.push(json!({
+            "fileIndex": index,
+            "fileName": name,
+            "fileSize": size as i64,
+            "formattedSize": format_size(size),
+            "selected": selected
+        }));
+    }
+    let title = nonempty_text(bt.get("fileName"))
+        .or_else(|| nonempty_text(bt.get("title")))
+        .unwrap_or(fallback_title)
+        .to_owned();
+    let total = match bt.get("fileSize") {
+        Some(value) if !value.is_null() => value_number(value).unwrap_or(0.0),
+        _ => summed,
+    };
+    json!({
+        "success": true,
+        "type": "bt",
+        "title": title,
+        "totalSize": total as i64,
+        "formattedTotalSize": format_size(total),
+        "url": url,
+        "hasSubfiles": !subfiles.is_empty(),
+        "files": files
+    })
+}
+
+fn json_url_payload(resolved: &Value, url: &str) -> Value {
+    let bt_info = resolved
+        .get("btResInfo")
+        .filter(|value| value.as_object().is_some_and(|map| !map.is_empty()));
+    if let Some(bt) = bt_info {
+        return bt_payload(bt, url, "离线下载任务");
+    }
+    let url_info = resolved
+        .get("urlResInfo")
+        .filter(|value| value.as_object().is_some_and(|map| !map.is_empty()));
+    let leaf = url.rsplit('/').next().unwrap_or("");
+    if let Some(info) = url_info {
+        let title = nonempty_text(info.get("fileName")).unwrap_or({
+            if leaf.is_empty() {
+                "直链下载"
+            } else {
+                leaf
+            }
+        });
+        let size = value_number(&info["fileSize"]).unwrap_or(0.0);
+        return json!({
+            "success": true,
+            "type": "url",
+            "title": title,
+            "totalSize": size as i64,
+            "formattedTotalSize": format_size(size),
+            "url": url,
+            "hasSubfiles": false,
+            "files": [{
+                "fileIndex": 0,
+                "fileName": title,
+                "fileSize": size as i64,
+                "formattedSize": format_size(size),
+                "selected": true
+            }]
+        });
+    }
+    json!({
+        "success": true,
+        "type": "generic",
+        "title": if leaf.is_empty() { "离线下载" } else { leaf },
+        "totalSize": 0,
+        "formattedTotalSize": "未知大小",
+        "url": url,
+        "hasSubfiles": false,
+        "files": []
+    })
+}
+
+fn string_field(body: &Map<String, Value>, key: &str) -> String {
+    body.get(key)
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_owned()
+}
+
+async fn wrap_folder(client: &CloudClient, body_name: Option<&str>, parent: &mut String) -> String {
+    let raw = body_name.unwrap_or("").trim();
+    if raw.is_empty() {
+        return String::new();
+    }
+    let name = sanitize_cloud_folder_name(raw);
+    match client.get_or_create_folder(&name, parent).await {
+        Ok(id) if !id.is_empty() => {
+            *parent = id;
+            name
+        }
+        _ => String::new(),
+    }
+}
+
+fn parse_indexes(value: Option<&Value>) -> Option<Vec<u32>> {
+    let items = value?.as_array()?;
+    Some(
+        items
+            .iter()
+            .filter_map(|item| value_number(item).map(|number| number.max(0.0) as u32))
+            .collect(),
+    )
+}
+
+async fn post_resolve(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    bytes: Bytes,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers, &query) {
+        return response;
+    }
+    let client = match cloud_client(&state) {
+        Ok(client) => client,
+        Err(err) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    };
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("");
+    if content_type
+        .to_ascii_lowercase()
+        .contains("multipart/form-data")
+    {
+        if bytes.len() > TORRENT_LIMIT {
+            return error_json(StatusCode::BAD_REQUEST, "种子文件大小超出上限 (50MB)");
+        }
+        let Some(boundary) = multipart_boundary(content_type) else {
+            return error_json(StatusCode::BAD_REQUEST, "Invalid multipart boundary");
+        };
+        let parts = parse_multipart(&bytes, &boundary);
+        let mut torrent: Option<(Vec<u8>, String)> = None;
+        for part in parts {
+            if part.name == "torrent" {
+                let filename = part.filename.unwrap_or_else(|| "task.torrent".to_owned());
+                torrent = Some((part.body, filename));
+                break;
+            }
+        }
+        let Some((data, filename)) = torrent.filter(|(data, _)| !data.is_empty()) else {
+            return error_json(StatusCode::BAD_REQUEST, "未找到 .torrent 种子文件");
+        };
+        return match client.resolve_torrent(&data, &filename).await {
+            Ok(resolved) => {
+                let bt = resolved
+                    .get("btResInfo")
+                    .filter(|value| value.is_object())
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                let hash = bt["infoHash"].as_str().unwrap_or("");
+                let magnet = if hash.is_empty() {
+                    String::new()
+                } else {
+                    format!("magnet:?xt=urn:btih:{hash}")
+                };
+                let payload = bt_payload(&bt, &magnet, &filename);
+                json_response(StatusCode::OK, payload, None)
+            }
+            Err(err) => error_json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("解析种子失败: {err}"),
+            ),
+        };
+    }
+    let Some(body) = parse_body(&bytes) else {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({"error": "请求格式无效"}),
+            None,
+        );
+    };
+    let url = string_field(&body, "url");
+    if url.is_empty() {
+        return error_json(StatusCode::BAD_REQUEST, "URL 不能为空");
+    }
+    match client.resolve_res(&url).await {
+        Ok(resolved) => json_response(StatusCode::OK, json_url_payload(&resolved, &url), None),
+        Err(err) => error_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("解析资源失败: {err}"),
+        ),
+    }
+}
+
+async fn post_magnet(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    bytes: Bytes,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers, &query) {
+        return response;
+    }
+    let Some(body) = parse_body(&bytes) else {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({"error": "请求格式无效"}),
+            None,
+        );
+    };
+    let client = match cloud_client(&state) {
+        Ok(client) => client,
+        Err(err) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    };
+    let url = string_field(&body, "url");
+    let mut parent = string_field(&body, "parentId");
+    let new_name = body
+        .get("newName")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    let indexes = parse_indexes(body.get("fileIndexes"));
+    let wrap_name = wrap_folder(
+        &client,
+        body.get("wrapFolderName").and_then(Value::as_str),
+        &mut parent,
+    )
+    .await;
+    match client
+        .cloud_add_magnet(&url, &parent, indexes.as_deref(), new_name.as_deref())
+        .await
+    {
+        Ok(mut reply) => {
+            if !wrap_name.is_empty()
+                && let Some(object) = reply.as_object_mut()
+            {
+                object.insert("wrapFolderName".to_owned(), json!(wrap_name));
+            }
+            json_response(StatusCode::OK, reply, None)
+        }
+        Err(err) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    }
+}
+
+async fn post_torrent(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    bytes: Bytes,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers, &query) {
+        return response;
+    }
+    if bytes.len() > TORRENT_LIMIT {
+        return error_json(StatusCode::BAD_REQUEST, "种子文件大小超出上限 (50MB)");
+    }
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("");
+    let Some(boundary) = multipart_boundary(content_type) else {
+        return error_json(StatusCode::BAD_REQUEST, "Invalid multipart boundary");
+    };
+    let parts = parse_multipart(&bytes, &boundary);
+    let mut torrent: Option<(Vec<u8>, String)> = None;
+    let mut parent = String::new();
+    let mut indexes: Option<Vec<u32>> = None;
+    let mut new_name: Option<String> = None;
+    let mut wrap_name = String::new();
+    for part in parts {
+        match part.name.as_str() {
+            "torrent" => {
+                let filename = part.filename.unwrap_or_else(|| "task.torrent".to_owned());
+                torrent = Some((part.body, filename));
+            }
+            "parentId" => parent = String::from_utf8_lossy(&part.body).trim().to_owned(),
+            "fileIndexes" => {
+                if let Ok(Value::Array(items)) = serde_json::from_slice::<Value>(&part.body) {
+                    indexes = Some(
+                        items
+                            .iter()
+                            .filter_map(|item| value_number(item).map(|n| n.max(0.0) as u32))
+                            .collect(),
+                    );
+                }
+            }
+            "newName" => {
+                let text = String::from_utf8_lossy(&part.body).trim().to_owned();
+                if !text.is_empty() {
+                    new_name = Some(text);
+                }
+            }
+            "wrapFolderName" => {
+                wrap_name = String::from_utf8_lossy(&part.body).trim().to_owned();
+            }
+            _ => (),
+        }
+    }
+    let Some((data, filename)) = torrent.filter(|(data, _)| !data.is_empty()) else {
+        return error_json(StatusCode::BAD_REQUEST, "No torrent file found");
+    };
+    let client = match cloud_client(&state) {
+        Ok(client) => client,
+        Err(err) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    };
+    let wrap = wrap_folder(
+        &client,
+        if wrap_name.is_empty() {
+            None
+        } else {
+            Some(&wrap_name)
+        },
+        &mut parent,
+    )
+    .await;
+    match client
+        .cloud_add_torrent(
+            &data,
+            &filename,
+            &parent,
+            indexes.as_deref(),
+            new_name.as_deref(),
+        )
+        .await
+    {
+        Ok(mut reply) => {
+            if !wrap.is_empty()
+                && let Some(object) = reply.as_object_mut()
+            {
+                object.insert("wrapFolderName".to_owned(), json!(wrap));
+            }
+            json_response(StatusCode::OK, reply, None)
+        }
+        Err(err) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    }
+}
+
+async fn post_clear_finished(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers, &query) {
+        return response;
+    }
+    let client = match cloud_client(&state) {
+        Ok(client) => client,
+        Err(err) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    };
+    match client.clear_cloud_task_records().await {
+        Ok(reply) => json_response(StatusCode::OK, reply, None),
+        Err(err) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    }
+}
+
+async fn post_cloud_delete(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    bytes: Bytes,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers, &query) {
+        return response;
+    }
+    let Some(body) = parse_body(&bytes) else {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({"error": "请求格式无效"}),
+            None,
+        );
+    };
+    let task_id = body.get("taskId").map(value_to_text).unwrap_or_default();
+    let delete_file = body
+        .get("deleteFile")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let client = match cloud_client(&state) {
+        Ok(client) => client,
+        Err(err) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    };
+    match client.delete_cloud_task(task_id.trim(), delete_file).await {
+        Ok(reply) => json_response(StatusCode::OK, reply, None),
+        Err(err) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    }
+}
+
+async fn post_cloud_retry(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    bytes: Bytes,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers, &query) {
+        return response;
+    }
+    let Some(body) = parse_body(&bytes) else {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({"error": "请求格式无效"}),
+            None,
+        );
+    };
+    let task_id = body.get("taskId").map(value_to_text).unwrap_or_default();
+    let client = match cloud_client(&state) {
+        Ok(client) => client,
+        Err(err) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    };
+    match client.retry_cloud_task(task_id.trim()).await {
+        Ok(reply) => json_response(StatusCode::OK, reply, None),
+        Err(err) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    }
+}
+
+async fn post_cloud_pause(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    bytes: Bytes,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers, &query) {
+        return response;
+    }
+    let Some(body) = parse_body(&bytes) else {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({"error": "请求格式无效"}),
+            None,
+        );
+    };
+    let task_id = body.get("taskId").map(value_to_text).unwrap_or_default();
+    let client = match cloud_client(&state) {
+        Ok(client) => client,
+        Err(err) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    };
+    match client.pause_cloud_task(task_id.trim()).await {
+        Ok(reply) => json_response(StatusCode::OK, reply, None),
+        Err(err) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    }
+}
+
+async fn post_create_folder(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    bytes: Bytes,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers, &query) {
+        return response;
+    }
+    let Some(body) = parse_body(&bytes) else {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({"error": "请求格式无效"}),
+            None,
+        );
+    };
+    let mut name = string_field(&body, "name");
+    if name.is_empty() {
+        name = string_field(&body, "dirName");
+    }
+    let parent = string_field(&body, "parentId");
+    if name.is_empty() {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({
+                "code": 400,
+                "msg": "文件夹名称不能为空",
+                "error": "文件夹名称不能为空"
+            }),
+            None,
+        );
+    }
+    let client = match cloud_client(&state) {
+        Ok(client) => client,
+        Err(err) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    };
+    match client.create_folder(&name, &parent).await {
+        Ok(reply) => json_response(StatusCode::OK, reply, None),
+        Err(err) => json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"code": 500, "error": err.to_string(), "msg": err.to_string()}),
+            None,
+        ),
+    }
+}
+
+async fn post_move(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    bytes: Bytes,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers, &query) {
+        return response;
+    }
+    let Some(body) = parse_body(&bytes) else {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({"error": "请求格式无效"}),
+            None,
+        );
+    };
+    let mut ids: Vec<String> = Vec::new();
+    match body.get("fileIds") {
+        Some(Value::Array(items)) => {
+            for item in items {
+                let text = value_to_text(item);
+                let text = text.trim();
+                if !text.is_empty() {
+                    ids.push(text.to_owned());
+                }
+            }
+        }
+        Some(Value::String(text)) if !text.trim().is_empty() => {
+            ids.push(text.trim().to_owned());
+        }
+        _ => (),
+    }
+    if ids.is_empty()
+        && let Some(single) = body.get("fileId")
+    {
+        let text = value_to_text(single);
+        let text = text.trim();
+        if !text.is_empty() {
+            ids.push(text.to_owned());
+        }
+    }
+    if ids.is_empty() {
+        return error_json(StatusCode::BAD_REQUEST, "请选择要移动的文件");
+    }
+    let target = string_field(&body, "targetParentId");
+    let client = match cloud_client(&state) {
+        Ok(client) => client,
+        Err(err) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    };
+    match client.move_files(&ids, &target).await {
+        Ok(reply) => {
+            let mut object = reply.as_object().cloned().unwrap_or_default();
+            object.insert("success".to_owned(), json!(true));
+            object.insert("moved".to_owned(), json!(ids.len()));
+            json_response(StatusCode::OK, Value::Object(object), None)
+        }
+        Err(err) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    }
+}
+
+async fn post_delete_file(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    bytes: Bytes,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers, &query) {
+        return response;
+    }
+    let Some(body) = parse_body(&bytes) else {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({"error": "请求格式无效"}),
+            None,
+        );
+    };
+    let id = body.get("fileId").map(value_to_text).unwrap_or_default();
+    let id = id.trim();
+    if id.is_empty() {
+        return error_json(StatusCode::BAD_REQUEST, "请提供 fileId");
+    }
+    let client = match cloud_client(&state) {
+        Ok(client) => client,
+        Err(err) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    };
+    match client.delete_file(id).await {
+        Ok(reply) => {
+            let mut object = reply.as_object().cloned().unwrap_or_default();
+            object.insert("status".to_owned(), json!("success"));
+            object.insert("msg".to_owned(), json!("删除成功"));
+            json_response(StatusCode::OK, Value::Object(object), None)
+        }
+        Err(err) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    }
+}
+
+fn id_list(body: &Map<String, Value>) -> Vec<String> {
+    let mut ids = Vec::new();
+    match body.get("fileIds") {
+        Some(Value::Array(items)) => {
+            for item in items {
+                let text = value_to_text(item);
+                let text = text.trim();
+                if !text.is_empty() {
+                    ids.push(text.to_owned());
+                }
+            }
+        }
+        Some(Value::String(text)) if !text.trim().is_empty() => {
+            ids.push(text.trim().to_owned());
+        }
+        _ => (),
+    }
+    ids
+}
+
+async fn post_trash_restore(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    bytes: Bytes,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers, &query) {
+        return response;
+    }
+    let Some(body) = parse_body(&bytes) else {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({"error": "请求格式无效"}),
+            None,
+        );
+    };
+    let ids = id_list(&body);
+    if ids.is_empty() {
+        return error_json(StatusCode::BAD_REQUEST, "请提供要还原的文件 ID (fileIds)");
+    }
+    let client = match cloud_client(&state) {
+        Ok(client) => client,
+        Err(err) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    };
+    match client.restore_trash_files(&ids).await {
+        Ok(result) => json_response(
+            StatusCode::OK,
+            json!({"status": "success", "result": result}),
+            None,
+        ),
+        Err(err) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    }
+}
+
+async fn post_trash_delete(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    bytes: Bytes,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers, &query) {
+        return response;
+    }
+    let Some(body) = parse_body(&bytes) else {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({"error": "请求格式无效"}),
+            None,
+        );
+    };
+    let ids = id_list(&body);
+    if ids.is_empty() {
+        return error_json(
+            StatusCode::BAD_REQUEST,
+            "请提供要彻底删除的文件 ID (fileIds)",
+        );
+    }
+    let client = match cloud_client(&state) {
+        Ok(client) => client,
+        Err(err) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    };
+    match client.delete_files(&ids).await {
+        Ok(result) => json_response(
+            StatusCode::OK,
+            json!({"status": "success", "result": result}),
+            None,
+        ),
+        Err(err) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    }
+}
+
+async fn post_trash_clear(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers, &query) {
+        return response;
+    }
+    let client = match cloud_client(&state) {
+        Ok(client) => client,
+        Err(err) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    };
+    match client.clear_recycle_bin().await {
+        Ok(result) => json_response(
+            StatusCode::OK,
+            json!({"status": "success", "result": result}),
+            None,
+        ),
+        Err(err) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    }
+}
+
+struct UploadRuntime {
+    file_tasks: Mutex<HashMap<String, Value>>,
+    folder_tasks: Mutex<HashMap<String, Value>>,
+    cancels: Mutex<HashMap<String, CancelToken>>,
+    seq: AtomicU64,
+}
+
+impl UploadRuntime {
+    fn new() -> Self {
+        Self {
+            file_tasks: Mutex::new(HashMap::new()),
+            folder_tasks: Mutex::new(HashMap::new()),
+            cancels: Mutex::new(HashMap::new()),
+            seq: AtomicU64::new(0),
+        }
+    }
+
+    fn new_id(&self, prefix: &str) -> String {
+        let millis = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_millis() as u64)
+            .unwrap_or(0);
+        let seq = self.seq.fetch_add(1, Ordering::Relaxed);
+        let bytes = crate::crypto::random_bytes::<3>();
+        format!(
+            "{prefix}_{millis}_{seq}_{}",
+            crate::crypto::hex_encode(&bytes)
+        )
+    }
+
+    fn insert_file(&self, id: &str, task: Value, cancel: CancelToken) {
+        self.cancels
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .insert(id.to_owned(), cancel);
+        self.file_tasks
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .insert(id.to_owned(), task);
+    }
+
+    fn insert_folder(&self, id: &str, task: Value, cancel: CancelToken) {
+        self.cancels
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .insert(id.to_owned(), cancel);
+        self.folder_tasks
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .insert(id.to_owned(), task);
+    }
+
+    fn update_file(&self, id: &str, update: impl FnOnce(&mut Value)) {
+        if let Some(task) = self
+            .file_tasks
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .get_mut(id)
+        {
+            update(task);
+        }
+    }
+
+    fn update_folder(&self, id: &str, update: impl FnOnce(&mut Value)) {
+        if let Some(task) = self
+            .folder_tasks
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .get_mut(id)
+        {
+            update(task);
+        }
+    }
+
+    fn snapshot_task(&self, id: &str) -> Option<Value> {
+        if let Some(task) = self
+            .file_tasks
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .get(id)
+        {
+            return Some(filter_internal(task));
+        }
+        self.folder_tasks
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .get(id)
+            .map(filter_internal)
+    }
+
+    fn all_tasks(&self) -> Value {
+        let mut result = Map::new();
+        for (id, task) in self
+            .file_tasks
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .iter()
+        {
+            let mut item = filter_internal(task);
+            if let Some(object) = item.as_object_mut() {
+                object.insert("taskType".to_owned(), json!("file"));
+            }
+            result.insert(id.clone(), item);
+        }
+        for (id, task) in self
+            .folder_tasks
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .iter()
+        {
+            let mut item = filter_internal(task);
+            if let Some(object) = item.as_object_mut() {
+                object.insert("taskType".to_owned(), json!("folder"));
+            }
+            result.insert(id.clone(), item);
+        }
+        Value::Object(result)
+    }
+
+    fn cancel(&self, id: &str) -> bool {
+        let token = self
+            .cancels
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .get(id)
+            .cloned();
+        let mut found = false;
+        let mut folder = self
+            .folder_tasks
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        if let Some(task) = folder.get_mut(id) {
+            if let Some(token) = &token {
+                token.cancel();
+            }
+            task["status"] = json!("cancelled");
+            task["stage"] = json!("cancelled");
+            task["stageText"] = json!("任务已被用户取消");
+            task["finishTime"] = json!(now_secs());
+            found = true;
+        }
+        drop(folder);
+        let mut files = self
+            .file_tasks
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        if let Some(task) = files.get_mut(id) {
+            if let Some(token) = &token {
+                token.cancel();
+            }
+            task["status"] = json!("cancelled");
+            task["stage"] = json!("cancelled");
+            task["stageText"] = json!("上传已取消");
+            task["finishTime"] = json!(now_secs());
+            found = true;
+        }
+        found
+    }
+
+    fn clear_completed(&self) -> usize {
+        let mut removed: Vec<String> = Vec::new();
+        {
+            let mut files = self
+                .file_tasks
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            files.retain(|id, task| {
+                let done = matches!(
+                    task["status"].as_str(),
+                    Some("completed" | "failed" | "cancelled")
+                );
+                if done {
+                    removed.push(id.clone());
+                }
+                !done
+            });
+        }
+        {
+            let mut folders = self
+                .folder_tasks
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            folders.retain(|id, task| {
+                let done = matches!(
+                    task["status"].as_str(),
+                    Some("completed" | "partially_failed" | "cancelled" | "failed")
+                );
+                if done {
+                    removed.push(id.clone());
+                }
+                !done
+            });
+        }
+        if !removed.is_empty() {
+            let mut cancels = self.cancels.lock().unwrap_or_else(|err| err.into_inner());
+            for id in &removed {
+                cancels.remove(id);
+            }
+        }
+        removed.len()
+    }
+}
+
+fn filter_internal(task: &Value) -> Value {
+    match task {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .filter(|(key, _)| !key.starts_with('_'))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+fn now_secs() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+fn start_file_upload(
+    runtime: &Arc<UploadRuntime>,
+    state: &Arc<AppState>,
+    path: std::path::PathBuf,
+    parent: String,
+    file_name: String,
+    is_temp: bool,
+) -> String {
+    let file_size = fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+    let id = runtime.new_id("up");
+    let cancel = CancelToken::new();
+    let task = json!({
+        "id": id,
+        "fileName": file_name,
+        "fileSize": file_size,
+        "parentId": parent,
+        "status": "pending",
+        "stage": "queued",
+        "stageText": "排队等待上传槽位...",
+        "percent": 0,
+        "uploadedBytes": 0,
+        "totalBytes": file_size,
+        "isInstant": false,
+        "result": null,
+        "error": null,
+        "startTime": now_secs(),
+        "finishTime": null
+    });
+    runtime.insert_file(&id, task, cancel.clone());
+    let runtime = runtime.clone();
+    let state = state.clone();
+    let worker_id = id.clone();
+    let worker_cancel = cancel;
+    tokio::spawn(async move {
+        run_file_upload(
+            runtime,
+            state,
+            worker_id,
+            path,
+            parent,
+            file_name,
+            file_size,
+            is_temp,
+            worker_cancel,
+        )
+        .await;
+    });
+    id
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_file_upload(
+    runtime: Arc<UploadRuntime>,
+    state: Arc<AppState>,
+    id: String,
+    path: std::path::PathBuf,
+    parent: String,
+    file_name: String,
+    file_size: u64,
+    is_temp: bool,
+    cancel: CancelToken,
+) {
+    runtime.update_file(&id, |task| {
+        if task["status"] != "cancelled" {
+            task["status"] = json!("running");
+            task["stage"] = json!("hashing");
+            task["stageText"] = json!("正在计算特征哈希 (MD5 / GCID / CID)...");
+        }
+    });
+    let client = match cloud_client(&state) {
+        Ok(client) => client,
+        Err(err) => {
+            if is_temp {
+                let _ = fs::remove_file(&path);
+            }
+            finish_file_failure(&runtime, &id, &err.to_string(), &cancel);
+            runtime
+                .cancels
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&id);
+            return;
+        }
+    };
+    let progress_runtime = runtime.clone();
+    let progress_id = id.clone();
+    let progress_name = file_name.clone();
+    let progress_cancel = cancel.clone();
+    let callback = move |event: Progress| {
+        let progress_runtime = &progress_runtime;
+        let progress_id = &progress_id;
+        let progress_name = &progress_name;
+        progress_runtime.update_file(progress_id, |task| {
+            if task["status"] == "cancelled" || progress_cancel.is_cancelled() {
+                return;
+            }
+            let _ = progress_name;
+            match event {
+                Progress::Hashing { percent, .. } => {
+                    let percent = i64::from(percent).clamp(0, 15);
+                    task["stage"] = json!("hashing");
+                    task["percent"] = json!(percent);
+                    task["stageText"] = json!(format!("正在单遍流式计算特征哈希: {percent}%"));
+                }
+                Progress::HashReady => {
+                    task["stage"] = json!("flash_checking");
+                    task["stageText"] = json!("哈希就绪，正在检查秒传...");
+                    task["percent"] = json!(15);
+                }
+                Progress::Uploading {
+                    uploaded,
+                    total,
+                    percent,
+                } => {
+                    let mapped = (15 + (percent as i64 * 8) / 10).clamp(15, 95);
+                    task["stage"] = json!("uploading");
+                    task["percent"] = json!(mapped);
+                    task["uploadedBytes"] = json!(uploaded);
+                    task["totalBytes"] = json!(total);
+                    task["stageText"] = json!(format!("正在上传至阿里云 OSS: {percent}%"));
+                }
+                Progress::Verifying => {
+                    task["stage"] = json!("verifying");
+                    task["stageText"] = json!("数据推送完成，云端校验建档中...");
+                    task["percent"] = json!(98);
+                }
+                Progress::FlashHit => {
+                    task["stage"] = json!("completed");
+                    task["stageText"] = json!("⚡ 秒传成功，文件已直接入库！");
+                    task["percent"] = json!(100);
+                    task["isInstant"] = json!(true);
+                }
+            }
+        });
+    };
+    let result = upload::upload_file(
+        &client,
+        &path,
+        &parent,
+        Some(&file_name),
+        &cancel,
+        None,
+        callback,
+    )
+    .await;
+    if is_temp {
+        let _ = fs::remove_file(&path);
+    }
+    match result {
+        Ok(value) => {
+            runtime.update_file(&id, |task| {
+                if task["status"] == "cancelled" || cancel.is_cancelled() {
+                    return;
+                }
+                task["status"] = json!("completed");
+                task["percent"] = json!(100);
+                task["uploadedBytes"] = json!(file_size);
+                task["speed"] = json!("完成");
+                task["finishTime"] = json!(now_secs());
+                task["result"] = value;
+                if task["isInstant"] != true {
+                    task["stage"] = json!("completed");
+                    task["stageText"] = json!("✅ 实体文件上传成功！");
+                }
+            });
+        }
+        Err(upload::UploadError::Cancelled) => {
+            runtime.update_file(&id, |task| {
+                task["status"] = json!("cancelled");
+                task["stage"] = json!("cancelled");
+                task["stageText"] = json!("⏹️ 上传任务已取消");
+                task["finishTime"] = json!(now_secs());
+            });
+        }
+        Err(err) => finish_file_failure(&runtime, &id, &err.to_string(), &cancel),
+    }
+    runtime
+        .cancels
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .remove(&id);
+}
+
+fn finish_file_failure(
+    runtime: &Arc<UploadRuntime>,
+    id: &str,
+    message: &str,
+    cancel: &CancelToken,
+) {
+    runtime.update_file(id, |task| {
+        if cancel.is_cancelled() || task["status"] == "cancelled" {
+            task["status"] = json!("cancelled");
+            task["stage"] = json!("cancelled");
+            task["stageText"] = json!("⏹️ 上传任务已取消");
+        } else {
+            task["status"] = json!("failed");
+            task["stage"] = json!("failed");
+            task["error"] = json!(message);
+            task["stageText"] = json!(format!("❌ 上传失败: {message}"));
+        }
+        task["finishTime"] = json!(now_secs());
+    });
+}
+
+const IGNORED_NAMES: [&str; 10] = [
+    "@eaDir",
+    ".DS_Store",
+    "Thumbs.db",
+    "desktop.ini",
+    ".git",
+    ".svn",
+    ".hg",
+    "__MACOSX",
+    ".upload_tmp_",
+    ".stversions",
+];
+
+fn ignored_entry(name: &str) -> bool {
+    let clean = name.trim();
+    let mut ignored = IGNORED_NAMES.contains(&clean);
+    if clean == ".debris" || clean.starts_with("._") || clean.starts_with(".upload_tmp_") {
+        ignored = true;
+    }
+    ignored
+}
+
+struct FolderFile {
+    rel_path: String,
+    abs_path: std::path::PathBuf,
+    size: u64,
+    rel_dir: String,
+    name: String,
+}
+
+fn walk_folder(
+    current: &Path,
+    rel_dir: &str,
+    dirs: &mut HashSet<String>,
+    files: &mut Vec<FolderFile>,
+    total: &mut u64,
+) -> std::io::Result<()> {
+    for entry in fs::read_dir(current)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().to_string();
+        if ignored_entry(&name) {
+            continue;
+        }
+        let file_type = entry.file_type()?;
+        let path = entry.path();
+        let rel = if rel_dir.is_empty() {
+            name.clone()
+        } else {
+            format!("{rel_dir}/{name}")
+        };
+        if file_type.is_dir() {
+            dirs.insert(rel.clone());
+            walk_folder(&path, &rel, dirs, files, total)?;
+        } else if file_type.is_file() {
+            let size = entry.metadata().map(|meta| meta.len()).unwrap_or(0);
+            files.push(FolderFile {
+                rel_path: rel,
+                abs_path: path,
+                size,
+                rel_dir: rel_dir.to_owned(),
+                name,
+            });
+            *total += size;
+        }
+    }
+    Ok(())
+}
+
+fn start_folder_upload(
+    runtime: &Arc<UploadRuntime>,
+    state: &Arc<AppState>,
+    root: std::path::PathBuf,
+    target_parent: String,
+) -> String {
+    let folder_name = root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or("新建文件夹")
+        .to_owned();
+    let id = runtime.new_id("fup");
+    let cancel = CancelToken::new();
+    let task = json!({
+        "id": id,
+        "type": "folder",
+        "source": "nas",
+        "name": folder_name,
+        "rootPath": root.to_string_lossy().replace('\\', "/"),
+        "targetParentId": target_parent,
+        "status": "scanning",
+        "stage": "scanning",
+        "stageText": "正在扫描目录结构与统计文件...",
+        "totalFiles": 0,
+        "finishedFiles": 0,
+        "skippedFiles": 0,
+        "failedFiles": 0,
+        "totalBytes": 0,
+        "finishedBytes": 0,
+        "currentFile": "",
+        "currentFilePercent": 0,
+        "overallPercent": 0,
+        "speed": "0 KB/s",
+        "speedBytes": 0,
+        "startTime": now_secs(),
+        "finishTime": null,
+        "errors": []
+    });
+    runtime.insert_folder(&id, task, cancel.clone());
+    let runtime = runtime.clone();
+    let state = state.clone();
+    let worker_id = id.clone();
+    tokio::spawn(async move {
+        run_folder_upload(runtime, state, worker_id, root, folder_name, cancel).await;
+    });
+    id
+}
+
+async fn run_folder_upload(
+    runtime: Arc<UploadRuntime>,
+    state: Arc<AppState>,
+    id: String,
+    root: std::path::PathBuf,
+    folder_name: String,
+    cancel: CancelToken,
+) {
+    let scan_root = root.clone();
+    let scan = tokio::task::spawn_blocking(move || {
+        let mut dirs = HashSet::new();
+        let mut files = Vec::new();
+        let mut total = 0u64;
+        walk_folder(&scan_root, "", &mut dirs, &mut files, &mut total).map(|_| (dirs, files, total))
+    })
+    .await;
+    let (dirs, files, total_bytes) = match scan {
+        Ok(Ok(result)) => result,
+        Ok(Err(err)) => {
+            finish_folder_failure(&runtime, &id, &format!("目录扫描失败: {err}"));
+            return;
+        }
+        Err(_) => {
+            finish_folder_failure(&runtime, &id, "目录扫描失败");
+            return;
+        }
+    };
+    let total_files = files.len();
+    runtime.update_folder(&id, |task| {
+        task["totalFiles"] = json!(total_files);
+        task["totalBytes"] = json!(total_bytes);
+        task["stage"] = json!("creating_tree");
+        task["stageText"] = json!(format!(
+            "目录扫描完成，共 {total_files} 个文件 ({})，正在同步网盘文件夹...",
+            format_size(total_bytes as f64)
+        ));
+    });
+    let client = match cloud_client(&state) {
+        Ok(client) => client,
+        Err(err) => {
+            finish_folder_failure(&runtime, &id, &err.to_string());
+            return;
+        }
+    };
+    let target_parent = runtime
+        .snapshot_task(&id)
+        .and_then(|task| task["targetParentId"].as_str().map(str::to_owned))
+        .unwrap_or_default();
+    let root_id = match client
+        .get_or_create_folder(&folder_name, &target_parent)
+        .await
+    {
+        Ok(id) => id,
+        Err(err) => {
+            finish_folder_failure(&runtime, &id, &err.to_string());
+            return;
+        }
+    };
+    let mut dir_map: HashMap<String, String> = HashMap::new();
+    dir_map.insert(String::new(), root_id.clone());
+    let mut sorted_dirs: Vec<String> = dirs.into_iter().collect();
+    sorted_dirs.sort_by(|a, b| {
+        a.matches('/')
+            .count()
+            .cmp(&b.matches('/').count())
+            .then_with(|| a.cmp(b))
+    });
+    for rel_dir in &sorted_dirs {
+        if cancel.is_cancelled() {
+            break;
+        }
+        let mut accumulated = String::new();
+        for part in rel_dir.split('/').filter(|part| !part.is_empty()) {
+            let parent_key = accumulated.clone();
+            accumulated = if accumulated.is_empty() {
+                part.to_owned()
+            } else {
+                format!("{accumulated}/{part}")
+            };
+            if dir_map.contains_key(&accumulated) {
+                continue;
+            }
+            let parent_id = dir_map
+                .get(&parent_key)
+                .cloned()
+                .unwrap_or_else(|| root_id.clone());
+            match client.get_or_create_folder(part, &parent_id).await {
+                Ok(child) => {
+                    dir_map.insert(accumulated.clone(), child);
+                }
+                Err(err) => {
+                    finish_folder_failure(&runtime, &id, &err.to_string());
+                    return;
+                }
+            }
+        }
+    }
+    if cancel.is_cancelled() {
+        runtime.update_folder(&id, |task| {
+            task["status"] = json!("cancelled");
+            task["stageText"] = json!("任务已被用户取消");
+            task["finishTime"] = json!(now_secs());
+        });
+        runtime
+            .cancels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&id);
+        return;
+    }
+    runtime.update_folder(&id, |task| {
+        task["status"] = json!("running");
+        task["stage"] = json!("uploading");
+        task["stageText"] = json!("文件夹层级同步就绪，正在传输文件...");
+    });
+    let mut finished_files = 0usize;
+    let mut finished_bytes = 0u64;
+    let mut failed_files = 0usize;
+    let mut errors: Vec<Value> = Vec::new();
+    for file in &files {
+        if cancel.is_cancelled() {
+            break;
+        }
+        let target_id = dir_map
+            .get(&file.rel_dir)
+            .cloned()
+            .unwrap_or_else(|| root_id.clone());
+        runtime.update_folder(&id, |task| {
+            task["currentFile"] = json!(file.rel_path);
+            task["currentFilePercent"] = json!(0);
+        });
+        let progress_runtime = runtime.clone();
+        let progress_id = id.clone();
+        let progress_cancel = cancel.clone();
+        let progress_file = file.rel_path.clone();
+        let callback = move |event: Progress| {
+            progress_runtime.update_folder(&progress_id, |task| {
+                if task["status"] == "cancelled" || progress_cancel.is_cancelled() {
+                    return;
+                }
+                match event {
+                    Progress::Uploading {
+                        uploaded,
+                        total,
+                        percent,
+                    } => {
+                        task["currentFile"] = json!(progress_file);
+                        task["currentFilePercent"] = json!(percent);
+                        task["currentFileUploaded"] = json!(uploaded);
+                        task["currentFileSize"] = json!(total);
+                    }
+                    Progress::Hashing { percent, .. } => {
+                        task["currentFilePercent"] = json!(percent);
+                    }
+                    Progress::FlashHit => {
+                        task["currentFilePercent"] = json!(100);
+                    }
+                    Progress::HashReady | Progress::Verifying => (),
+                }
+            });
+        };
+        let result = upload::upload_file(
+            &client,
+            &file.abs_path,
+            &target_id,
+            Some(&file.name),
+            &cancel,
+            None,
+            callback,
+        )
+        .await;
+        match result {
+            Ok(_) => {
+                finished_files += 1;
+                finished_bytes += file.size;
+                runtime.update_folder(&id, |task| {
+                    task["finishedFiles"] = json!(finished_files);
+                    task["finishedBytes"] = json!(finished_bytes);
+                    let total = task["totalBytes"].as_f64().unwrap_or(0.0);
+                    let percent = if total > 0.0 {
+                        ((finished_bytes as f64 / total) * 100.0).min(100.0) as i64
+                    } else {
+                        0
+                    };
+                    task["overallPercent"] = json!(percent);
+                    task["stageText"] = json!(format!(
+                        "正在传输: {finished_files}/{total_files} (成功: {}, 跳过: 0, 失败: {failed_files})",
+                        finished_files.saturating_sub(0)
+                    ));
+                });
+            }
+            Err(upload::UploadError::Cancelled) => {
+                break;
+            }
+            Err(err) => {
+                failed_files += 1;
+                errors.push(json!({"file": file.rel_path, "error": err.to_string()}));
+                runtime.update_folder(&id, |task| {
+                    task["failedFiles"] = json!(failed_files);
+                    task["errors"] = Value::Array(errors.clone());
+                    task["stageText"] = json!(format!(
+                        "正在传输: {finished_files}/{total_files} (成功: {finished_files}, 跳过: 0, 失败: {failed_files})"
+                    ));
+                });
+            }
+        }
+    }
+    runtime.update_folder(&id, |task| {
+        task["finishTime"] = json!(now_secs());
+        task["speed"] = json!("0 KB/s");
+        if cancel.is_cancelled() {
+            task["status"] = json!("cancelled");
+            task["stageText"] = json!("任务已被用户取消");
+        } else if failed_files > 0 {
+            task["status"] = json!("partially_failed");
+            task["stageText"] = json!(format!(
+                "上传完成，共 {finished_files} 个完成（跳过 0 个），{failed_files} 个失败"
+            ));
+        } else {
+            task["status"] = json!("completed");
+            task["overallPercent"] = json!(100);
+            task["stageText"] = json!(format!(
+                "✅ 文件夹全部上传成功（共 {finished_files} 个文件，跳过 0 个）"
+            ));
+        }
+    });
+    runtime
+        .cancels
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&id);
+}
+
+fn finish_folder_failure(runtime: &Arc<UploadRuntime>, id: &str, message: &str) {
+    runtime.update_folder(id, |task| {
+        task["status"] = json!("failed");
+        task["finishTime"] = json!(now_secs());
+        task["stageText"] = json!(format!("❌ 文件夹上传异常: {message}"));
+        let mut errors = task["errors"].as_array().cloned().unwrap_or_default();
+        errors.push(json!({"file": "ROOT", "error": message}));
+        task["errors"] = Value::Array(errors);
+    });
+    runtime
+        .cancels
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(id);
+}
+
+async fn get_upload_status(
+    State(state): State<Arc<AppState>>,
+    Extension(runtime): Extension<Arc<UploadRuntime>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers, &query) {
+        return response;
+    }
+    let upload_id = query
+        .get("uploadId")
+        .map(|value| value.trim())
+        .unwrap_or("");
+    match runtime.snapshot_task(upload_id) {
+        Some(task) => json_response(StatusCode::OK, task, None),
+        None => error_json(StatusCode::NOT_FOUND, "Upload task not found"),
+    }
+}
+
+async fn get_upload_tasks(
+    State(state): State<Arc<AppState>>,
+    Extension(runtime): Extension<Arc<UploadRuntime>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers, &query) {
+        return response;
+    }
+    json_response(StatusCode::OK, runtime.all_tasks(), None)
+}
+
+async fn post_upload_cancel(
+    State(state): State<Arc<AppState>>,
+    Extension(runtime): Extension<Arc<UploadRuntime>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    bytes: Bytes,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers, &query) {
+        return response;
+    }
+    let Some(body) = parse_body(&bytes) else {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({"error": "请求格式无效"}),
+            None,
+        );
+    };
+    let upload_id = string_field(&body, "uploadId");
+    let ok = runtime.cancel(&upload_id);
+    json_response(StatusCode::OK, json!({"ok": ok}), None)
+}
+
+async fn post_upload_clear(
+    State(state): State<Arc<AppState>>,
+    Extension(runtime): Extension<Arc<UploadRuntime>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers, &query) {
+        return response;
+    }
+    let cleared = runtime.clear_completed();
+    json_response(StatusCode::OK, json!({"cleared": cleared}), None)
+}
+
+fn content_type(headers: &HeaderMap) -> String {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_owned()
+}
+
+async fn post_upload(
+    State(state): State<Arc<AppState>>,
+    Extension(runtime): Extension<Arc<UploadRuntime>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    bytes: Bytes,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers, &query) {
+        return response;
+    }
+    let raw_kind = content_type(&headers);
+    let kind = raw_kind.to_ascii_lowercase();
+    if kind.contains("application/json") {
+        let Some(body) = parse_body(&bytes) else {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                json!({"error": "请求格式无效"}),
+                None,
+            );
+        };
+        let nas_path = string_field(&body, "nasPath");
+        let mut paths: Vec<String> = Vec::new();
+        if let Some(items) = body.get("nasPaths").and_then(Value::as_array) {
+            for item in items {
+                if let Some(text) = item.as_str() {
+                    let text = text.trim();
+                    if !text.is_empty() {
+                        paths.push(text.to_owned());
+                    }
+                }
+            }
+        }
+        if paths.is_empty() && !nas_path.is_empty() {
+            paths.push(nas_path);
+        }
+        if paths.is_empty() {
+            return error_json(
+                StatusCode::BAD_REQUEST,
+                "请提供 NAS 文件路径 (nasPath 或 nasPaths)",
+            );
+        }
+        let parent = string_field(&body, "parentId");
+        let custom = body
+            .get("customName")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned);
+        let single = paths.len() == 1;
+        let mut upload_ids = Vec::new();
+        let mut errors = Vec::new();
+        for path_text in &paths {
+            match fs::metadata(path_text) {
+                Err(_) => errors.push(format!("NAS 文件不存在: {path_text}")),
+                Ok(meta) if meta.is_dir() => {
+                    errors.push(format!("所选路径为文件夹，请选择具体文件: {path_text}"));
+                }
+                Ok(_) => {
+                    let path = std::path::PathBuf::from(path_text);
+                    let name = if single {
+                        custom
+                            .clone()
+                            .or_else(|| {
+                                path.file_name()
+                                    .and_then(|value| value.to_str())
+                                    .map(str::to_owned)
+                            })
+                            .unwrap_or_else(|| "file".to_owned())
+                    } else {
+                        path.file_name()
+                            .and_then(|value| value.to_str())
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| "file".to_owned())
+                    };
+                    let id = start_file_upload(&runtime, &state, path, parent.clone(), name, false);
+                    upload_ids.push(id);
+                }
+            }
+        }
+        if upload_ids.is_empty() && !errors.is_empty() {
+            return error_json(StatusCode::BAD_REQUEST, &errors.join("; "));
+        }
+        let mut response = Map::new();
+        response.insert("status".to_owned(), json!("started"));
+        response.insert("count".to_owned(), json!(upload_ids.len()));
+        if let Some(first) = upload_ids.first() {
+            response.insert("uploadId".to_owned(), json!(first));
+        }
+        response.insert("uploadIds".to_owned(), json!(upload_ids));
+        if !errors.is_empty() {
+            response.insert("warnings".to_owned(), json!(errors));
+        }
+        return json_response(StatusCode::OK, Value::Object(response), None);
+    }
+    if kind.contains("multipart/form-data") {
+        let Some(boundary) = multipart_boundary(&raw_kind) else {
+            return error_json(StatusCode::BAD_REQUEST, "Invalid multipart boundary");
+        };
+        let parts = parse_multipart(&bytes, &boundary);
+        let mut fields: HashMap<String, String> = HashMap::new();
+        let mut file: Option<(String, Vec<u8>)> = None;
+        for part in parts {
+            if let Some(filename) = part.filename.clone().filter(|value| !value.is_empty()) {
+                if file.is_none() {
+                    file = Some((filename, part.body));
+                }
+            } else {
+                fields.insert(
+                    part.name,
+                    String::from_utf8_lossy(&part.body).trim().to_owned(),
+                );
+            }
+        }
+        let Some((filename, data)) = file else {
+            return error_json(StatusCode::BAD_REQUEST, "未接收到有效文件数据");
+        };
+        let dest_dir = {
+            let store = lock_config(&state);
+            effective_download_dir(store.data())
+        };
+        if let Err(err) = fs::create_dir_all(&dest_dir) {
+            return error_json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("创建临时目录失败: {err}"),
+            );
+        }
+        let millis = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_millis() as u64)
+            .unwrap_or(0);
+        let temp_name = format!(
+            ".upload_tmp_{millis}_{}",
+            crate::crypto::hex_encode(&crate::crypto::random_bytes::<3>())
+        );
+        let temp_path = std::path::Path::new(&dest_dir).join(temp_name);
+        if let Err(err) = fs::write(&temp_path, &data) {
+            return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string());
+        }
+        let parent = fields.get("parentId").cloned().unwrap_or_default();
+        let id = start_file_upload(&runtime, &state, temp_path, parent, filename.clone(), true);
+        return json_response(
+            StatusCode::OK,
+            json!({"status": "started", "uploadId": id, "fileName": filename}),
+            None,
+        );
+    }
+    error_json(StatusCode::BAD_REQUEST, "Unsupported Content-Type")
+}
+
+async fn post_upload_folder(
+    State(state): State<Arc<AppState>>,
+    Extension(runtime): Extension<Arc<UploadRuntime>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    bytes: Bytes,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers, &query) {
+        return response;
+    }
+    let Some(body) = parse_body(&bytes) else {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({"error": "请求格式无效"}),
+            None,
+        );
+    };
+    let nas_path = string_field(&body, "nasPath");
+    if nas_path.is_empty() {
+        return error_json(StatusCode::BAD_REQUEST, "请提供 NAS 文件夹路径 (nasPath)");
+    }
+    match fs::metadata(&nas_path) {
+        Err(_) => {
+            return error_json(
+                StatusCode::BAD_REQUEST,
+                &format!("NAS 路径不存在: {nas_path}"),
+            );
+        }
+        Ok(meta) if !meta.is_dir() => {
+            return error_json(
+                StatusCode::BAD_REQUEST,
+                &format!("所选路径不是文件夹: {nas_path}"),
+            );
+        }
+        Ok(_) => (),
+    }
+    let parent = string_field(&body, "parentId");
+    let id = start_folder_upload(
+        &runtime,
+        &state,
+        std::path::PathBuf::from(&nas_path),
+        parent,
+    );
+    json_response(
+        StatusCode::OK,
+        json!({"status": "started", "uploadId": id}),
+        None,
+    )
+}
+
+async fn post_upload_browser_unsupported(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers, &query) {
+        return response;
+    }
+    error_json(
+        StatusCode::NOT_IMPLEMENTED,
+        "本机浏览器文件夹上传端口尚未接线",
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn download_url_validation_allows_cloud_https_and_loopback_fixtures_only() {
+        assert!(trusted_download_url(
+            "https://api.guangyapan.com/file?sig=1"
+        ));
+        assert!(trusted_download_url("https://cdn.guangyapan.com/a"));
+        assert!(trusted_download_url(
+            "https://bucket.oss-cn-beijing.aliyuncs.com/a"
+        ));
+        assert!(trusted_download_url("http://127.0.0.1:18080/download/f1"));
+        for bad in [
+            "http://example.com/a",
+            "http://127.0.0.1/a",
+            "https://evil.example/a",
+            "https://169.254.169.254/latest/meta-data",
+            "https://user:pass@api.guangyapan.com/a",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "https://api.guangyapan.com.evil.example/a",
+        ] {
+            assert!(!trusted_download_url(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn multipart_parser_maps_fields_and_file_bytes() {
+        let boundary = "----BoundaryX";
+        let body = b"------BoundaryX\r\nContent-Disposition: form-data; name=\"parentId\"\r\n\r\np1\r\n------BoundaryX\r\nContent-Disposition: form-data; name=\"torrent\"; filename=\"a.torrent\"\r\nContent-Type: application/x-bittorrent\r\n\r\nBYTES\r\n------BoundaryX--\r\n";
+        let parts = parse_multipart(body, boundary);
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0].name, "parentId");
+        assert_eq!(parts[0].body, b"p1");
+        assert_eq!(parts[1].filename.as_deref(), Some("a.torrent"));
+        assert_eq!(parts[1].body, b"BYTES");
+    }
+
+    #[test]
+    fn folder_name_is_sanitized_like_legacy() {
+        assert_eq!(sanitize_cloud_folder_name(" a/b:c*?\"<>|\r\n "), "a_b_c_");
+        assert_eq!(sanitize_cloud_folder_name("...  "), "云添加任务");
+        assert_eq!(
+            sanitize_cloud_folder_name(&"x".repeat(200)).chars().count(),
+            120
+        );
+    }
+
+    #[test]
+    fn byte_sizes_match_legacy_formatting() {
+        assert_eq!(format_size(100.0), "100 B");
+        assert_eq!(format_size(2048.0), "2.0 KB");
+        assert_eq!(format_size(0.0), "--");
+    }
+
+    #[test]
+    fn resolve_payload_maps_bt_url_and_generic_shapes() {
+        let bt = json!({"btResInfo":{"fileName":"Title","fileSize":100,"subfilesNum":2,"subfiles":[{"fileIndex":0,"fileName":"a.mp4","fileSize":60},{"fileIndex":1,"fileName":"b.srt","fileSize":40}],"excludeIndices":[1]}});
+        let payload = json_url_payload(&bt, "magnet:?xt=urn:btih:X");
+        assert_eq!(payload["type"], "bt");
+        assert_eq!(payload["title"], "Title");
+        assert_eq!(payload["files"][1]["selected"], false);
+        let url = json_url_payload(
+            &json!({"urlResInfo":{"fileName":"direct.bin","fileSize":2048}}),
+            "http://example.invalid/direct.bin",
+        );
+        assert_eq!(url["type"], "url");
+        assert_eq!(url["formattedTotalSize"], "2.0 KB");
+        let generic = json_url_payload(&json!({}), "http://example.invalid/plain");
+        assert_eq!(generic["type"], "generic");
+        assert_eq!(generic["formattedTotalSize"], "未知大小");
+    }
+}

@@ -1,9 +1,11 @@
 //! Async Web/CLI cloud API. Only the explicit loopback CONNECT + private CA
 //! transport is enabled in this phase. No fallback to a direct connection.
-//! Keep the download response inside the transfer layer: never serialize it
-//! to an HTTP response or print it. See README.md for the integration boundary.
+//! Signed URLs stay out of logs and transfer snapshots; the explicit
+//! `/api/download-url` route validates the origin before returning the legacy
+//! payload. See README.md for the integration boundary.
 
 mod account;
+mod business;
 mod upload;
 use account::{Persistence, Session};
 use tokio::sync::Mutex;
@@ -170,13 +172,18 @@ impl CloudClient {
         )
     }
 
-    /// Internal transfer input only. The caller must not log or forward this data.
+    /// Signed URL data from the cloud. The Web `/api/download-url` route
+    /// validates the origin before exposing it; transfer callers keep it internal.
     pub async fn get_download_url(&self, file_id: &str) -> Result<Value> {
         let data = checked(self.post(DOWNLOAD, json!({"fileId":file_id})).await?)?;
-        Ok(match data["signedURL"].as_str().filter(|s| !s.is_empty()) {
-            Some(url) => json!({"signedURL":url}),
-            None => json!({}),
-        })
+        if data["signedURL"]
+            .as_str()
+            .is_some_and(|url| !url.is_empty())
+        {
+            Ok(data)
+        } else {
+            Ok(json!({}))
+        }
     }
 
     pub async fn create_folder(&self, name: &str, parent: &str) -> Result<Value> {
@@ -223,11 +230,7 @@ impl CloudClient {
         indexes: Option<&[u32]>,
         name: Option<&str>,
     ) -> Result<Value> {
-        let (content_type, body) = torrent_form(bytes, filename)?;
-        let resolved = checked(
-            self.send("/cloudcollection/v1/resolve_torrent", &content_type, body)
-                .await?,
-        )?;
+        let resolved = self.resolve_torrent(bytes, filename).await?;
         let bt = &resolved["btResInfo"];
         let hash = bt["infoHash"]
             .as_str()
@@ -301,7 +304,11 @@ fn checked(mut envelope: Value) -> Result<Value> {
     if !envelope.is_object() {
         return Err(CloudError::InvalidResponse);
     }
-    if !envelope["code"].is_null() && envelope["code"] != 0 {
+    let ok = match &envelope["code"] {
+        Value::Null => true,
+        value => value.as_f64() == Some(0.0),
+    };
+    if !ok {
         return Err(CloudError::Api(
             envelope["msg"]
                 .as_str()

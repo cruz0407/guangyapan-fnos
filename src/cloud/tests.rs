@@ -44,6 +44,16 @@ fn secrets_never_escape_preflight_or_list() {
 }
 
 #[test]
+fn numeric_zero_codes_match_python_semantics() {
+    assert_eq!(
+        checked(json!({"code": 0.0, "data": {"fileId": "f"}})).unwrap(),
+        json!({"fileId": "f"})
+    );
+    assert!(checked(json!({"code": 1.0, "msg": "bad"})).is_err());
+    assert!(checked(json!({"code": "0", "data": {}})).is_err());
+}
+
+#[test]
 fn invalid_envelopes_fail_closed() {
     for bad in [
         json!(null),
