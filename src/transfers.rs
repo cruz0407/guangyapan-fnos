@@ -214,7 +214,11 @@ impl TransferQueue {
             "targetDir": target_dir,
             "startTime": start_time,
             "finishTime": null,
-            "error": null
+            "error": null,
+            "errorCode": null,
+            "downloadRequestId": null,
+            "md5": null,
+            "partIdentity": null
         });
         state.tasks.insert(task_id.clone(), task);
         state.commit();
@@ -333,6 +337,10 @@ fn persist_task(task: &Value) -> Value {
         "targetDir",
         "startTime",
         "finishTime",
+        "downloadRequestId",
+        "md5",
+        "partIdentity",
+        "errorCode",
     ] {
         out.insert(
             key.to_owned(),
@@ -463,6 +471,22 @@ fn recover_task(
     let mut receipt = delivered.cloned();
     let mut final_status = status.to_owned();
     let mut error: Option<String> = None;
+    let mut error_code: Value = object.get("errorCode").cloned().unwrap_or(Value::Null);
+    let download_request_id = object
+        .get("downloadRequestId")
+        .filter(|value| value.is_string())
+        .cloned()
+        .unwrap_or(Value::Null);
+    let md5 = object
+        .get("md5")
+        .filter(|value| value.is_string())
+        .cloned()
+        .unwrap_or(Value::Null);
+    let mut part_identity = object
+        .get("partIdentity")
+        .filter(|value| exec::Receipt::from_json(value).is_some())
+        .cloned()
+        .unwrap_or(Value::Null);
     let mut percent_out = percent.min(99);
     let mut downloaded = into_text("downloaded");
     let mut total = into_text("total");
@@ -486,6 +510,7 @@ fn recover_task(
                 receipt = None;
                 final_status = "failed".to_owned();
                 error = Some(RECOVERED_VERIFY_ERROR.to_owned());
+                error_code = json!("LOCAL_TARGET_CONFLICT");
                 downloaded = "--".to_owned();
                 total = format_size(file_size);
             }
@@ -501,10 +526,12 @@ fn recover_task(
                 finish = json!(now_secs());
                 final_status = "completed".to_owned();
                 receipt = Some(intent.clone());
+                part_identity = Value::Null;
             } else {
                 receipt = None;
                 final_status = "failed".to_owned();
                 error = Some(RECOVERED_INTERRUPTED_ERROR.to_owned());
+                error_code = json!("WORKER_EXITED");
                 downloaded = "--".to_owned();
                 total = format_size(file_size);
             }
@@ -514,11 +541,15 @@ fn recover_task(
             if has_error {
                 error = Some(RECOVERED_FAILED_ERROR.to_owned());
             }
+            if error_code.is_null() {
+                error_code = json!("DOWNLOAD_FAILED");
+            }
             downloaded = "--".to_owned();
         }
         "cancelled" => {
             receipt = None;
             percent_out = percent.min(99);
+            error_code = json!("USER_STOPPED");
         }
         _ => return None,
     }
@@ -554,6 +585,10 @@ fn recover_task(
             "startTime": start_time,
             "finishTime": finish,
             "error": error,
+            "errorCode": error_code,
+            "downloadRequestId": download_request_id,
+            "md5": md5,
+            "partIdentity": part_identity,
         }),
         receipt,
     ))

@@ -15,8 +15,30 @@ mod persistence_tests;
 #[cfg(test)]
 mod tests;
 
-type Resolution = Pin<Box<dyn Future<Output = Option<String>> + Send>>;
-type Resolver = Arc<dyn Fn(String) -> Resolution + Send + Sync>;
+type Resolution = Pin<Box<dyn Future<Output = Option<DownloadSource>> + Send>>;
+type Resolver = Arc<dyn Fn(String, Option<String>) -> Resolution + Send + Sync>;
+
+/// Resolved download source: signed URL plus the cloud-provided transfer identity.
+#[derive(Clone, Debug)]
+pub struct DownloadSource {
+    pub url: String,
+    pub request_id: Option<String>,
+}
+
+struct Failure {
+    message: String,
+    code: &'static str,
+}
+
+impl Failure {
+    fn new(message: impl Into<String>, code: &'static str) -> Self {
+        Self {
+            message: message.into(),
+            code,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Scheduler {
     queue: Arc<TransferQueue>,
@@ -27,15 +49,36 @@ pub struct Scheduler {
 }
 impl Scheduler {
     /// Resolver receives fileId and returns signedURL, never exposed in snapshots.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn new<F, Fut>(queue: Arc<TransferQueue>, slots: usize, resolve: F) -> Self
     where
         F: Fn(String) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Option<String>> + Send + 'static,
     {
+        Self::new_with_source(queue, slots, move |id, _| {
+            let future = resolve(id);
+            async move {
+                future.await.map(|url| DownloadSource {
+                    url,
+                    request_id: None,
+                })
+            }
+        })
+    }
+
+    /// Skill download protocol resolver: receives `(fileId, downloadRequestId)`
+    /// and returns the signed URL plus any server-issued request identity.
+    pub fn new_with_source<F, Fut>(queue: Arc<TransferQueue>, slots: usize, resolve: F) -> Self
+    where
+        F: Fn(String, Option<String>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Option<DownloadSource>> + Send + 'static,
+    {
         Self {
             queue,
             slots: slots.max(1),
-            resolve: Some(Arc::new(move |id| Box::pin(resolve(id)))),
+            resolve: Some(Arc::new(move |id, request_id| {
+                Box::pin(resolve(id, request_id))
+            })),
             integration_cloud: None,
             summary_ema: Arc::new(Mutex::new(EtaState::default())),
         }
@@ -70,6 +113,27 @@ impl Scheduler {
     }
     pub fn enqueue(&self, file_id: &str, name: &str, dir: &str, size: i64) -> String {
         let id = self.queue.enqueue(file_id, name, dir, size);
+        self.schedule();
+        id
+    }
+
+    /// Enqueue with the cloud-listed MD5 (verified before publication when 32 hex).
+    pub fn enqueue_with_md5(
+        &self,
+        file_id: &str,
+        name: &str,
+        dir: &str,
+        size: i64,
+        md5: Option<&str>,
+    ) -> String {
+        let id = self.queue.enqueue(file_id, name, dir, size);
+        if let Some(md5) = md5.and_then(normalize_md5) {
+            let mut state = self.lock();
+            if let Some(task) = state.tasks.get_mut(&id) {
+                task["md5"] = json!(md5);
+            }
+            state.commit();
+        }
         self.schedule();
         id
     }
@@ -127,6 +191,7 @@ impl Scheduler {
                 t["speed"] = json!("已取消");
                 t["speedBytes"] = json!(0.0);
                 t["eta"] = json!("--");
+                t["errorCode"] = json!("USER_STOPPED");
                 count += 1;
                 if let Some(token) = active.get(key) {
                     token.cancel()
@@ -169,6 +234,7 @@ impl Scheduler {
                 t["finishTime"] = Value::Null;
                 t["percent"] = json!(0);
                 t["downloaded"] = json!("--");
+                t["errorCode"] = Value::Null;
             }
             s.commit();
         }
@@ -219,43 +285,17 @@ impl Scheduler {
     async fn execute(&self, task: Value, token: CancellationToken) {
         let id = task["taskId"].as_str().unwrap();
         let path = Path::new(task["path"].as_str().unwrap());
-        let result = self.stage(&task, id, path, &token).await;
+        let part = part_path(path, id, task["fileId"].as_str().unwrap_or_default());
+        let result = self.stage(&task, id, path, &part, &token).await;
         {
             let mut state = self.lock();
             state.active.remove(id);
-            // Cancellation and the final rename share one linearization point. A retry
+            // Cancellation and the final publish share one linearization point. A retry
             // queued while this attempt unwinds must not inherit its terminal state.
             if !token.is_cancelled() {
                 let published = match result {
-                    Ok((dir, n)) => {
-                        let payload = dir.path().join("payload");
-                        let receipt = Receipt::capture(&payload);
-                        if let Some(receipt) = &receipt {
-                            // Durable publish intent before the rename/link: a crash
-                            // between publish and completion can then tell a landed
-                            // payload (identical file identity at the target) from a
-                            // half-finished attempt.
-                            state.publishing.insert(id.to_owned(), receipt.clone());
-                            state.commit();
-                        }
-                        let outcome = if state.protected.contains(id) {
-                            // Atomic create-if-absent; never fall back to replace on unsupported volumes.
-                            fs::hard_link(&payload, path)
-                        } else {
-                            fs::rename(&payload, path)
-                        };
-                        state.publishing.remove(id);
-                        match outcome {
-                            Ok(()) => {
-                                if let Some(receipt) = receipt {
-                                    state.delivered.insert(id.to_owned(), receipt);
-                                }
-                                Ok(n)
-                            }
-                            Err(_) => Err("发布文件失败".to_owned()),
-                        }
-                    }
-                    Err(error) => Err(error),
+                    Ok((part, n)) => self.publish(&mut state, id, path, &part, n),
+                    Err(failure) => Err(failure),
                 };
                 {
                     let t = &mut state.tasks[id];
@@ -275,10 +315,13 @@ impl Scheduler {
                                     .as_secs_f64()
                             );
                             t["error"] = Value::Null;
+                            t["errorCode"] = Value::Null;
+                            t["partIdentity"] = Value::Null;
                         }
-                        Err(error) => {
+                        Err(failure) => {
                             t["status"] = json!("failed");
-                            t["error"] = json!(error);
+                            t["error"] = json!(failure.message);
+                            t["errorCode"] = json!(failure.code);
                         }
                     }
                 }
@@ -286,101 +329,430 @@ impl Scheduler {
             } else {
                 state.publishing.remove(id);
                 drop(result);
+                if let Some(t) = state.tasks.get_mut(id) {
+                    t["errorCode"] = json!("USER_STOPPED");
+                    t["partIdentity"] = Value::Null;
+                }
+                let _ = fs::remove_file(&part);
                 state.commit();
             }
         }
         self.schedule();
     }
+
+    /// Publish the verified `.part` at the target path. Non-managed/protected
+    /// targets use an exclusive hard link (with exclusive-copy fallback on
+    /// volumes without link support); overwrite-policy targets rename atomically.
+    /// A target conflict is reported as LOCAL_TARGET_CONFLICT and never replaces
+    /// the existing file.
+    fn publish(
+        &self,
+        state: &mut QueueState,
+        id: &str,
+        path: &Path,
+        part: &Path,
+        n: u64,
+    ) -> Result<u64, Failure> {
+        let Some(receipt) = Receipt::capture(part) else {
+            return Err(Failure::new("发布文件失败", "DOWNLOAD_PUBLISH_FAILED"));
+        };
+        if receipt.len() != n {
+            return Err(Failure::new(
+                "下载文件大小校验失败",
+                "DOWNLOAD_SIZE_MISMATCH",
+            ));
+        }
+        // Durable publish intent before the rename/link: a crash between
+        // publish and completion can then tell a landed payload from a
+        // half-finished attempt.
+        state.publishing.insert(id.to_owned(), receipt);
+        state.commit();
+        let protected = state.protected.contains(id);
+        let outcome = if protected {
+            match fs::hard_link(part, path) {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(Failure::new(
+                    "目标文件已存在，未覆盖现有文件",
+                    "LOCAL_TARGET_CONFLICT",
+                )),
+                Err(error) if hard_link_unavailable(&error) => {
+                    copy_exclusive(part, path).map_err(|error| {
+                        if error.kind() == io::ErrorKind::AlreadyExists {
+                            Failure::new("目标文件已存在，未覆盖现有文件", "LOCAL_TARGET_CONFLICT")
+                        } else {
+                            Failure::new("发布文件失败", "DOWNLOAD_PUBLISH_FAILED")
+                        }
+                    })
+                }
+                Err(_) => Err(Failure::new("发布文件失败", "DOWNLOAD_PUBLISH_FAILED")),
+            }
+        } else {
+            fs::rename(part, path)
+                .map_err(|_| Failure::new("发布文件失败", "DOWNLOAD_PUBLISH_FAILED"))
+        };
+        state.publishing.remove(id);
+        match outcome {
+            Ok(()) => {
+                let Some(delivered) = Receipt::capture(path) else {
+                    return Err(Failure::new("发布文件失败", "DOWNLOAD_PUBLISH_FAILED"));
+                };
+                if delivered.len() != n {
+                    let _ = fs::remove_file(path);
+                    return Err(Failure::new("发布文件失败", "DOWNLOAD_PUBLISH_FAILED"));
+                }
+                // Temp removal failure after a verified publish never fails the delivery.
+                let _ = fs::remove_file(part);
+                state.delivered.insert(id.to_owned(), delivered);
+                Ok(n)
+            }
+            Err(failure) => {
+                // Keep the verified part so an explicit retry can resume/publish it.
+                if let Some(task) = state.tasks.get_mut(id) {
+                    task["partIdentity"] = receipt_json(part);
+                }
+                Err(failure)
+            }
+        }
+    }
+
     async fn stage(
         &self,
         task: &Value,
         id: &str,
         path: &Path,
+        part: &Path,
         token: &CancellationToken,
-    ) -> Result<(tempfile::TempDir, u64), String> {
+    ) -> Result<(PathBuf, u64), Failure> {
         let managed = self.lock().managed.contains(id);
         if !managed && self.resolve.is_none() {
-            return Err("未配置云端下载客户端".into());
+            return Err(Failure::new("未配置云端下载客户端", "DOWNLOAD_URL_MISSING"));
         }
-        let resolve = async {
-            let fid = task["fileId"].as_str()?;
-            if managed {
-                crate::transfer_host::resolve(self.integration_cloud.as_ref()?, fid).await
-            } else {
-                (self.resolve.as_ref()?)(fid.to_owned()).await
-            }
-        };
-        let url = tokio::select! {
-            biased;
-            _ = token.cancelled() => return Err("已取消".into()),
-            r = tokio::time::timeout(Duration::from_secs(60), resolve) =>
-                r.ok().flatten().filter(|s| !s.is_empty())
-                    .ok_or("未能获取到下载直链 (请检查网盘账号或文件是否存在)")?,
-        };
+        let fid = task["fileId"].as_str().unwrap_or_default().to_owned();
+        let expected = task["fileSize"].as_u64().filter(|s| *s > 0);
+        let md5 = normalize_md5(task["md5"].as_str().unwrap_or_default());
         let parent = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
         if !managed {
-            fs::create_dir_all(parent).map_err(|_| "创建下载目录失败")?;
+            fs::create_dir_all(parent)
+                .map_err(|_| Failure::new("创建下载目录失败", "DOWNLOAD_FAILED"))?;
         }
-        let dir = tempfile::tempdir_in(parent).map_err(|_| "创建暂存目录失败")?;
+        // A stored part identity proves the deterministic `.part` is still ours.
+        let mut resume_from = 0u64;
+        let mut owned = false;
+        if let Some(receipt) = task["partIdentity"]
+            .as_object()
+            .and_then(|_| Receipt::from_json(&task["partIdentity"]))
+        {
+            match Receipt::capture(part) {
+                Some(current) if current == receipt => {
+                    let len = current.len();
+                    if expected.is_some_and(|total| len <= total) {
+                        resume_from = len;
+                        owned = true;
+                    }
+                }
+                Some(_) => {
+                    return Err(Failure::new(
+                        "下载临时文件已被替换或不是独立的普通文件，未继续写入",
+                        "LOCAL_TEMP_CONFLICT",
+                    ));
+                }
+                None => {
+                    return Err(Failure::new(
+                        "下载临时文件身份缺失或已被替换，未继续写入或清理",
+                        "LOCAL_TEMP_CONFLICT",
+                    ));
+                }
+            }
+        } else if fs::remove_file(part).is_err() && part.try_exists().unwrap_or(false) {
+            // An unowned file at the deterministic part path is never ours to reuse.
+            if fs::symlink_metadata(part).is_ok_and(|meta| meta.is_dir()) {
+                return Err(Failure::new(
+                    "下载临时文件身份缺失或已被替换，未继续写入或清理",
+                    "LOCAL_TEMP_CONFLICT",
+                ));
+            }
+        }
+        if owned && resume_from == 0 {
+            let _ = fs::remove_file(part);
+            owned = false;
+        }
+        let total = expected;
+        let need_fetch = total.is_none_or(|total| resume_from < total);
+        let request_id = if owned {
+            task["downloadRequestId"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        } else {
+            None
+        };
+        let mut resolved: Option<DownloadSource> = None;
+        if need_fetch {
+            let resolve = async {
+                if managed {
+                    crate::transfer_host::resolve_download(
+                        self.integration_cloud.as_ref()?,
+                        &fid,
+                        request_id.as_deref(),
+                    )
+                    .await
+                } else {
+                    (self.resolve.as_ref()?)(fid.clone(), request_id.clone()).await
+                }
+            };
+            let source = tokio::select! {
+                biased;
+                _ = token.cancelled() => return Err(Failure::new("已取消", "USER_STOPPED")),
+                r = tokio::time::timeout(Duration::from_secs(60), resolve) => r.ok().flatten(),
+            };
+            let Some(source) = source.filter(|source| !source.url.is_empty()) else {
+                return Err(Failure::new(
+                    "未能获取到下载直链 (请检查网盘账号或文件是否存在)",
+                    "DOWNLOAD_URL_MISSING",
+                ));
+            };
+            if let Some(rid) = source.request_id.as_deref().filter(|rid| !rid.is_empty()) {
+                let mut state = self.lock();
+                if let Some(task) = state.tasks.get_mut(id) {
+                    task["downloadRequestId"] = json!(rid);
+                }
+                state.commit();
+            }
+            resolved = Some(source);
+        }
         {
             let mut state = self.lock();
             if token.is_cancelled() {
-                return Err("已取消".into());
+                return Err(Failure::new("已取消", "USER_STOPPED"));
             }
-            {
-                let t = &mut state.tasks[id];
+            if let Some(t) = state.tasks.get_mut(id) {
                 t["status"] = json!("downloading");
                 t["speed"] = json!("连接中...");
             }
             state.commit();
         }
         let start = Instant::now();
-        let expected = task["fileSize"].as_u64().filter(|s| *s > 0);
-        let result = download::run(
-            &url,
-            &dir.path().join("payload"),
-            download::Options {
-                expected,
-                ..Default::default()
-            },
-            token.clone(),
-            Duration::from_secs(86400),
-            |p| {
-                let mut state = self.lock();
-                if token.is_cancelled() {
-                    return;
-                }
-                let t = &mut state.tasks[id];
-                if let Some(percent) = p.percent {
-                    t["percent"] = json!(percent.min(99));
-                }
-                let speed = p.downloaded as f64 / start.elapsed().as_secs_f64().max(0.001);
-                t["speedBytes"] = json!(speed);
-                t["speed"] = json!(format!("{}/s", format_size(speed as i64)));
-                t["downloaded"] = json!(format_size(p.downloaded as i64));
-            },
-        )
-        .await;
-        match result {
-            Ok(n) => Ok((dir, n)),
-            Err(error) => {
-                // Dropping a Tokio fs future does not stop its blocking mkdir/write.
-                // Keep the private parent alive while outstanding operations drain;
-                // otherwise a late mkdir can recreate an already removed tree.
-                if token.is_cancelled() || matches!(error, download::DownloadError::Timeout) {
-                    tokio::time::sleep(Duration::from_millis(150)).await;
-                }
-                for _ in 0..20 {
-                    if fs::remove_dir_all(dir.path()).is_ok() {
-                        break;
+        let mut downloaded = resume_from;
+        if need_fetch {
+            let url = resolved
+                .as_ref()
+                .map(|s| s.url.as_str())
+                .unwrap_or_default();
+            let result = download::fetch_to_part(
+                url,
+                part,
+                resume_from,
+                download::PartOptions {
+                    expected,
+                    rate_bps: None,
+                },
+                token.clone(),
+                Duration::from_secs(86400),
+                |p| {
+                    let mut state = self.lock();
+                    if token.is_cancelled() {
+                        return;
                     }
-                    tokio::time::sleep(Duration::from_millis(25)).await;
+                    let t = &mut state.tasks[id];
+                    if let Some(percent) = p.percent {
+                        t["percent"] = json!(percent.min(99));
+                    }
+                    let speed = p.downloaded as f64 / start.elapsed().as_secs_f64().max(0.001);
+                    t["speedBytes"] = json!(speed);
+                    t["speed"] = json!(format!("{}/s", format_size(speed as i64)));
+                    t["downloaded"] = json!(format_size(p.downloaded as i64));
+                },
+            )
+            .await;
+            match result {
+                Ok(n) => downloaded = n,
+                Err(error) => {
+                    let failure = download_failure(&error);
+                    if token.is_cancelled()
+                        || matches!(
+                            error,
+                            download::DownloadError::Cancelled | download::DownloadError::Timeout
+                        )
+                    {
+                        let _ = fs::remove_file(part);
+                        self.clear_part_identity(id);
+                    } else if matches!(error, download::DownloadError::Range) {
+                        // Retryable range mismatch: keep the verified prefix untouched.
+                    } else if resumable_failure(&error, part, total) {
+                        let mut state = self.lock();
+                        if let Some(t) = state.tasks.get_mut(id) {
+                            t["partIdentity"] = receipt_json(part);
+                        }
+                        state.commit();
+                    } else {
+                        let _ = fs::remove_file(part);
+                        self.clear_part_identity(id);
+                    }
+                    return Err(failure);
                 }
-                Err(error.to_string())
             }
         }
+        let actual = fs::symlink_metadata(part).map(|m| m.len()).unwrap_or(0);
+        if actual != downloaded || total.is_some_and(|total| downloaded != total) {
+            if total.is_some_and(|total| actual > total) {
+                let _ = fs::remove_file(part);
+                self.clear_part_identity(id);
+            }
+            return Err(Failure::new(
+                "下载文件大小校验失败",
+                "DOWNLOAD_SIZE_MISMATCH",
+            ));
+        }
+        if let Some(expected_md5) = md5 {
+            match md5_file(part) {
+                Ok(actual_md5) if actual_md5 == expected_md5 => (),
+                _ => {
+                    let _ = fs::remove_file(part);
+                    self.clear_part_identity(id);
+                    return Err(Failure::new(
+                        "下载文件内容校验失败",
+                        "DOWNLOAD_HASH_MISMATCH",
+                    ));
+                }
+            }
+        }
+        {
+            let mut state = self.lock();
+            if let Some(t) = state.tasks.get_mut(id) {
+                t["partIdentity"] = receipt_json(part);
+            }
+            state.commit();
+        }
+        Ok((part.to_path_buf(), downloaded))
     }
+}
+
+fn normalize_md5(value: &str) -> Option<String> {
+    (value.len() == 32 && value.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| value.to_ascii_lowercase())
+}
+
+fn md5_hex(bytes: &[u8]) -> String {
+    let mut md5 = guangyapan_hash::Md5::new();
+    md5.update(bytes);
+    md5.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Deterministic, non-guessable sibling `.part` name for one queue task.
+fn part_path(target: &Path, task_id: &str, file_id: &str) -> PathBuf {
+    let hex = md5_hex(format!("{task_id}\0{file_id}").as_bytes());
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    parent.join(format!(".guangyapan-{hex}.part"))
+}
+
+fn receipt_json(path: &Path) -> Value {
+    Receipt::capture(path)
+        .and_then(|receipt| receipt.to_json())
+        .unwrap_or(Value::Null)
+}
+
+fn md5_file(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut file = fs::File::open(path)?;
+    let mut md5 = guangyapan_hash::Md5::new();
+    let mut buf = vec![0u8; 1024 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        md5.update(&buf[..n]);
+    }
+    Ok(md5.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn hard_link_unavailable(error: &io::Error) -> bool {
+    #[cfg(unix)]
+    if matches!(error.raw_os_error(), Some(1 | 18 | 22 | 45 | 95)) {
+        return true;
+    }
+    matches!(
+        error.kind(),
+        io::ErrorKind::PermissionDenied
+            | io::ErrorKind::Unsupported
+            | io::ErrorKind::InvalidInput
+            | io::ErrorKind::CrossesDevices
+    )
+}
+
+/// Exclusive copy publication used when hard links are unavailable.
+fn copy_exclusive(source: &Path, target: &Path) -> io::Result<()> {
+    use std::io::{Read, Write};
+    let mut input = fs::File::open(source)?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut output = options.open(target)?;
+    let mut buf = vec![0u8; 256 * 1024];
+    let result = (|| {
+        loop {
+            let n = input.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            output.write_all(&buf[..n])?;
+        }
+        output.sync_all()
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(target);
+    }
+    result
+}
+
+fn download_failure(error: &download::DownloadError) -> Failure {
+    use download::DownloadError as E;
+    let (message, code) = match error {
+        E::Cancelled => ("已取消".to_owned(), "USER_STOPPED"),
+        E::Timeout => ("下载超时".to_owned(), "DOWNLOAD_FAILED"),
+        E::Exists => (
+            "目标文件已存在，未覆盖现有文件".to_owned(),
+            "LOCAL_TARGET_CONFLICT",
+        ),
+        E::Length { .. } => (error.to_string(), "DOWNLOAD_SIZE_MISMATCH"),
+        E::Range => (
+            "下载断点响应范围不匹配".to_owned(),
+            "DOWNLOAD_RANGE_MISMATCH",
+        ),
+        E::PartConflict => (
+            "下载临时文件身份缺失或已被替换，未继续写入或清理".to_owned(),
+            "LOCAL_TEMP_CONFLICT",
+        ),
+        E::Status(_) | E::Transfer | E::Io(_) => (error.to_string(), "DOWNLOAD_FAILED"),
+    };
+    Failure { message, code }
+}
+
+impl Scheduler {
+    fn clear_part_identity(&self, id: &str) {
+        let mut state = self.lock();
+        if let Some(task) = state.tasks.get_mut(id) {
+            task["partIdentity"] = Value::Null;
+        }
+        state.commit();
+    }
+}
+
+/// Interrupted/incomplete bodies keep their verified `.part` prefix for resume.
+fn resumable_failure(error: &download::DownloadError, part: &Path, total: Option<u64>) -> bool {
+    matches!(
+        error,
+        download::DownloadError::Length { .. } | download::DownloadError::Transfer
+    ) && fs::symlink_metadata(part)
+        .is_ok_and(|meta| meta.len() > 0 && total.is_some_and(|t| meta.len() < t))
 }

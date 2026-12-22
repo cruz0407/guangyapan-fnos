@@ -1,7 +1,10 @@
 //! One cloud session and queue for the lifetime of the Web host.
 use crate::{
     config::ConfigStore,
-    transfers::{TransferQueue, exec::Scheduler},
+    transfers::{
+        TransferQueue,
+        exec::{DownloadSource, Scheduler},
+    },
     web,
 };
 use guangyapan_hash::cloud::{CloudClient, CloudError};
@@ -73,9 +76,9 @@ fn build(config: Arc<Mutex<ConfigStore>>, queue_file: Option<PathBuf>) -> Schedu
     // This never grants unauthenticated Web queue entries a resolver.
     let mut scheduler = if has_account {
         let web_client = client.clone();
-        Scheduler::new(queue, slots, move |id| {
+        Scheduler::new_with_source(queue, slots, move |id, request_id| {
             let client = web_client.clone();
-            async move { resolve(&client, &id).await }
+            async move { resolve_download(&client, &id, request_id.as_deref()).await }
         })
     } else {
         Scheduler::unavailable(queue, slots)
@@ -86,8 +89,15 @@ fn build(config: Arc<Mutex<ConfigStore>>, queue_file: Option<PathBuf>) -> Schedu
     scheduler
 }
 
-pub(crate) async fn resolve(client: &CloudClient, id: &str) -> Option<String> {
-    let data = client.get_download_url(id).await.ok()?;
+pub(crate) async fn resolve_download(
+    client: &CloudClient,
+    id: &str,
+    request_id: Option<&str>,
+) -> Option<DownloadSource> {
+    let data = client
+        .get_download_url_with_request(id, request_id)
+        .await
+        .ok()?;
     let url = data["signedURL"].as_str()?;
     let parsed = reqwest::Url::parse(url).ok()?;
     if !matches!(parsed.scheme(), "http" | "https")
@@ -96,5 +106,13 @@ pub(crate) async fn resolve(client: &CloudClient, id: &str) -> Option<String> {
     {
         return None;
     }
-    Some(url.to_owned())
+    let request_id = data["requestId"]
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .or_else(|| request_id.map(str::to_owned));
+    Some(DownloadSource {
+        url: url.to_owned(),
+        request_id,
+    })
 }

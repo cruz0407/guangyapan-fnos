@@ -1082,9 +1082,11 @@ async fn post_download_task(
         .map(str::to_string)
         .unwrap_or(default_dir);
     let file_size = body.get("fileSize").and_then(parse_int_value).unwrap_or(0);
-    let task_id = state
-        .transfers
-        .enqueue(&file_id, &file_name, &target_dir, file_size);
+    let md5 = body.get("md5").and_then(Value::as_str);
+    let task_id =
+        state
+            .transfers
+            .enqueue_with_md5(&file_id, &file_name, &target_dir, file_size, md5);
     json_response(StatusCode::OK, json!({"taskId": task_id}), None)
 }
 

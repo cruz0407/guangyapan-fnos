@@ -337,6 +337,30 @@ impl CloudClient {
         }
     }
 
+    /// Skill download protocol: forward the persisted downloadRequestId so the
+    /// cloud can keep a resumable transfer identity, and surface its requestId.
+    pub async fn get_download_url_with_request(
+        &self,
+        file_id: &str,
+        request_id: Option<&str>,
+    ) -> Result<Value> {
+        let data = checked(
+            self.post(
+                DOWNLOAD,
+                json!({"fileId":file_id,"requestId":request_id.unwrap_or("")}),
+            )
+            .await?,
+        )?;
+        if data["signedURL"]
+            .as_str()
+            .is_some_and(|url| !url.is_empty())
+        {
+            Ok(data)
+        } else {
+            Ok(json!({}))
+        }
+    }
+
     pub async fn create_folder(&self, name: &str, parent: &str) -> Result<Value> {
         let name = name.trim();
         if name.is_empty() {

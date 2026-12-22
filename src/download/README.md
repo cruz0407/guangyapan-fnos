@@ -32,3 +32,21 @@ serde_json = "1" # 仅探针
 - 临时解出 `17bae8c:tests/download_parity` 和 `a422a06:guangyapan`，`cargo build`，设置 DOWNLOAD_PARITY_ENGINE_CMD 为探针绝对路径；`python -B -m unittest tests.download_parity.test_dlp_http_resume tests.download_parity.audit_engine_http_contract tests.download_parity.test_dlp_queue -v`。原始 19 项、3 个失败：E04/E07 engine-command 均 `ok=False raised=NotADirectoryError(20, ..., None, 267, None) events=0`（adapters.py 启动前 cwd 尚不存在）；E-R2 legacy-builtin `AssertionError: True is not false`，属 LEGACY-DEFECT-01。E01–03、05–06、E-R1 通过，E-R2 的 engine-command 子项无失败；E08–09 仅验证源，Q01–08 仅旧版队列通过，不代表 Rust 队列已接线。
 - 获批独立取证启动器仅对 E04/E07 在 subprocess.run 前核验命令及隔离临时目录，执行 `Path(kwargs['cwd']).mkdir(parents=True, exist_ok=True)` 再原样调用，未改裁判或断言。`Ran 2 tests in 4.626s / OK`，待裁判所有者复核。
 - `python -B src/download/https_probe.py <探针绝对路径>`（需 openssl）：回环自签 IP SAN，Python 显式信任后读取成功，Rust 默认信任拒绝、原文件不变且无残留。未改系统根证书；Rust 可信证书正向下载仍未验证。未访问真实云或 NAS。
+
+## D37 官方 Skill 下载协议对齐矩阵（仅下载链路，基线 c74cc9b）
+
+| 官方 Skill 行为 | 当前 Rust 处理 | 结论 |
+| --- | --- | --- |
+| `get_res_download_url` 携带 `requestId`（`downloadRequestId`）并在响应中回读 `requestId` | `CloudClient::get_download_url_with_request` 由传输执行器调用；首次 `""`，续传带持久化值；`/api/download-url` 路由保持仅 `fileId`（旧契约） | 采纳 |
+| `Range: bytes=N-` 续传 + `206 Content-Range` 严格校验 | `download::fetch_to_part` 仅在已验证 `.part` 前缀时发 Range；`Content-Range` 必须 `bytes N-end/total`、start==N、total==已知 fileSize、长度一致，否则 `DOWNLOAD_RANGE_MISMATCH` | 采纳 |
+| 服务器忽略 Range 返回 `200` 时重置临时文件 | `fetch_to_part` 将自有 `.part` 截断为 0 后全量重写，绝不拼接 | 采纳 |
+| 确定性 `.part` 临时文件与身份校验 | 任务目标同目录 `.guangyapan-<md5(taskId\0fileId)>.part`；身份（len/mtime/dev/ino 或 Windows file id）随任务持久化，替换/缺失/非普通文件报 `LOCAL_TEMP_CONFLICT` | 采纳 |
+| 下载大小与 MD5 校验 | 长度不符 `DOWNLOAD_SIZE_MISMATCH`；云列表提供 32 位 hex MD5 时发布前流式校验，失败丢弃 `.part` 并报 `DOWNLOAD_HASH_MISMATCH`（`/api/download-task` 接受可选 `md5`） | 采纳 |
+| 硬链接发布、排他复制回退与目标冲突拒绝 | 受保护目标先 `hard_link`（同卷原子 create-if-absent），链接不可用时 `create_new` 排他复制；`EEXIST` 一律 `LOCAL_TARGET_CONFLICT` 不覆盖；覆盖策略任务仍原子 `rename` | 采纳 |
+| 断流保留断点、取消/超时清理、显式重试续传 | 断流/短流保留已验证 `.part` 前缀与身份；取消/超时/哈希失败清理；显式 retry 复用断点；恢复中断任务标记 `WORKER_EXITED` 且不自动重放（D15 语义不变） | 采纳 |
+| 错误码（`DOWNLOAD_FAILED` / `DOWNLOAD_RANGE_MISMATCH` / `DOWNLOAD_SIZE_MISMATCH` / `DOWNLOAD_HASH_MISMATCH` / `DOWNLOAD_URL_MISSING` / `LOCAL_TARGET_CONFLICT` / `LOCAL_TEMP_CONFLICT` / `USER_STOPPED`） | 任务快照新增 `errorCode` 字段（持久化白名单，仅安全枚举），原中文 `error` 文案保留兼容 UI/CLI | 采纳 |
+| 单文件与目录递归语义 | 单文件由队列任务逐项执行；目录由集成作业 `delivery::expand` 展开子项后逐文件入队，managed 目标拒绝重复/冲突；本轮不新增整目录预检身份记录 | 部分采纳（范围外保留现状） |
+| gosh-dl 单 GET 引擎、无 HEAD、断流长度校验、并发/限速/持久化/benchmark 路径 | `download::run` / `Options` / probe JSON 协议保持不变；队列改用 `fetch_to_part`（仍复用 gosh-dl `ConnectionPool` 与 `acquire_download` 限速） | 保留 |
+| 跟随重定向（Skill 为 `redirect: error`） | 维持现有 HTTP 客户端重定向策略，避免破坏真实 CDN 直链 | 保留（有意差异） |
+
+验证：`cargo test --offline`（lib 99 + bin 110）、`cargo clippy --offline --all-targets -- -D warnings`、`cargo fmt --check`、`tests.queue_persistence.test_queue_restart`（3/3）、`tests.download_parity`（19 项，仅历史 LEGACY-DEFECT-01 `E-R2 legacy-builtin` 失败，`E-R1` 因未配置 `DOWNLOAD_PARITY_ENGINE_CMD` 跳过）、`tests.cli_audit.test_external`（8/8）。未验证：真实云直链、真实 NAS/fnOS 实机、浏览器下载队列 UI。

@@ -23,6 +23,10 @@ pub enum DownloadError {
     Status(u16),
     #[error("transfer failed")]
     Transfer,
+    #[error("range mismatch")]
+    Range,
+    #[error("part file conflict")]
+    PartConflict,
     #[error("local I/O: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -37,6 +41,213 @@ impl From<EngineError> for DownloadError {
         }
     }
 }
+#[derive(Default, Clone, Copy)]
+pub struct PartOptions {
+    /// Expected total representation length from the cloud listing; required for resume.
+    pub expected: Option<u64>,
+    pub rate_bps: Option<u64>,
+}
+
+fn parse_content_range(value: &str) -> Option<(u64, u64, u64)> {
+    let rest = value.trim().strip_prefix("bytes ")?;
+    let (range, total) = rest.split_once('/')?;
+    let (start, end) = range.split_once('-')?;
+    Some((start.parse().ok()?, end.parse().ok()?, total.parse().ok()?))
+}
+
+/// Fetch into a caller-owned deterministic `.part` file.
+///
+/// `resume_from > 0` requests `Range: bytes=N-` and only accepts a 206 whose
+/// Content-Range starts at `N` and matches the known total; a full 200 answer
+/// resets the owned part to zero before writing. No publication happens here.
+/// Interrupted bodies keep the part for a later verified resume; callers clear
+/// it on cancel/timeout/hash failure.
+pub async fn fetch_to_part(
+    url: &str,
+    part: &Path,
+    resume_from: u64,
+    opt: PartOptions,
+    token: CancellationToken,
+    limit: Duration,
+    mut notify: impl FnMut(Progress),
+) -> Result<u64, DownloadError> {
+    if token.is_cancelled() {
+        return Err(DownloadError::Cancelled);
+    }
+    if resume_from > 0 && opt.expected.is_none_or(|expected| resume_from >= expected) {
+        return Err(DownloadError::Range);
+    }
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let transfer = fetch_body(url, part, resume_from, opt, token.clone(), tx);
+    tokio::pin!(transfer);
+    let deadline = tokio::time::sleep(limit);
+    tokio::pin!(deadline);
+    let result = loop {
+        tokio::select! {biased;
+        _=token.cancelled()=>break Err(DownloadError::Cancelled),
+        _=&mut deadline=>break Err(DownloadError::Timeout),
+        Some((n,size))=rx.recv()=>notify(Progress{downloaded:n,percent:size.filter(|s|*s>0).map(|s|((n as u128*100/s as u128).min(99)) as u8)}),
+        r=&mut transfer=>break r,
+        }
+    };
+    let total = result.as_ref().ok().copied().or(opt.expected);
+    match result {
+        Ok(n) => {
+            notify(Progress {
+                downloaded: n,
+                percent: total.filter(|s| *s > 0).map(|_| 100),
+            });
+            Ok(n)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+async fn fetch_body(
+    url: &str,
+    part: &Path,
+    resume_from: u64,
+    opt: PartOptions,
+    token: CancellationToken,
+    tx: tokio::sync::mpsc::UnboundedSender<(u64, Option<u64>)>,
+) -> Result<u64, DownloadError> {
+    let mut config = EngineConfig::default();
+    config.http.max_retries = 0;
+    config.http.accept_invalid_certs = false;
+    config.global_download_limit = opt.rate_bps.filter(|n| *n > 0);
+    let pool = ConnectionPool::with_limits(&config.http, config.global_download_limit, None)?;
+    let mut request = pool
+        .client()
+        .get(url)
+        .header("User-Agent", "GuangShanYun/1.0.0")
+        .header("Accept-Encoding", "identity");
+    if resume_from > 0 {
+        request = request.header("Range", format!("bytes={resume_from}-"));
+    }
+    let mut response = request.send().await.map_err(|_| DownloadError::Transfer)?;
+    let status = response.status().as_u16();
+    let expected = opt.expected;
+    let mut offset = resume_from;
+    let mut append = false;
+    match status {
+        200 => {
+            if response.headers().contains_key("content-range") {
+                return Err(DownloadError::Transfer);
+            }
+            if resume_from > 0 {
+                // Server ignored Range: reset the owned prefix and rewrite from zero.
+                offset = 0;
+            }
+        }
+        206 if resume_from > 0 => {
+            let (start, end, total) = response
+                .headers()
+                .get("content-range")
+                .and_then(|v| v.to_str().ok())
+                .and_then(parse_content_range)
+                .ok_or(DownloadError::Range)?;
+            if start != resume_from
+                || end < start
+                || end >= total
+                || expected.is_some_and(|value| total != value)
+            {
+                return Err(DownloadError::Range);
+            }
+            if response
+                .content_length()
+                .is_some_and(|len| len != end - start + 1)
+            {
+                return Err(DownloadError::Range);
+            }
+            append = true;
+        }
+        other => return Err(DownloadError::Status(other)),
+    }
+    let mut file = if append {
+        let meta = std::fs::symlink_metadata(part).map_err(|_| DownloadError::PartConflict)?;
+        if !meta.file_type().is_file() || meta.len() != offset {
+            return Err(DownloadError::PartConflict);
+        }
+        let std_file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(part)
+            .map_err(|_| DownloadError::PartConflict)?;
+        let opened = std_file
+            .metadata()
+            .map_err(|_| DownloadError::PartConflict)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if opened.dev() != meta.dev() || opened.ino() != meta.ino() {
+                return Err(DownloadError::PartConflict);
+            }
+        }
+        if !opened.is_file() || opened.len() != offset {
+            return Err(DownloadError::PartConflict);
+        }
+        tokio::fs::File::from_std(std_file)
+    } else {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true);
+        if resume_from > 0 {
+            // Reset an owned, verified part in place (200 answer to a Range request).
+            let meta = std::fs::symlink_metadata(part).map_err(|_| DownloadError::PartConflict)?;
+            if !meta.file_type().is_file() {
+                return Err(DownloadError::PartConflict);
+            }
+            options.truncate(true);
+        } else {
+            options.create_new(true);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let std_file = options.open(part).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                DownloadError::PartConflict
+            } else {
+                DownloadError::Io(error)
+            }
+        })?;
+        tokio::fs::File::from_std(std_file)
+    };
+    let mut received = 0u64;
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| DownloadError::Transfer)?
+    {
+        if token.is_cancelled() {
+            return Err(DownloadError::Cancelled);
+        }
+        let n = chunk.len() as u64;
+        let next = offset + received + n;
+        if let Some(expected) = expected
+            && next > expected
+        {
+            return Err(DownloadError::Length {
+                expected,
+                actual: next,
+            });
+        }
+        pool.acquire_download(n).await;
+        file.write_all(&chunk).await?;
+        received += n;
+        let _ = tx.send((offset + received, expected));
+    }
+    file.flush().await?;
+    file.sync_data().await?;
+    let actual = offset + received;
+    if let Some(expected) = expected
+        && actual != expected
+    {
+        return Err(DownloadError::Length { expected, actual });
+    }
+    Ok(actual)
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Progress {
     pub downloaded: u64,
