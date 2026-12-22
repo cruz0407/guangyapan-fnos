@@ -1,18 +1,14 @@
 //! Remaining account flows: OAuth 2.0 device authorization/polling and SMS
-//! verification-code login. Every request reuses the isolated loopback
-//! CONNECT + private CA `CloudClient` transport with TLS verification kept on,
-//! redirects disabled and no direct fallback. Responses follow the sealed
-//! legacy JSON contract without echoing tokens, verification codes, phone
-//! numbers or upstream URLs in error text.
+//! verification-code login. Production requests go directly over HTTPS to the
+//! official account host with certificate verification on, redirects disabled
+//! and no arbitrary-host access. Responses follow the sealed legacy JSON
+//! contract without echoing tokens, verification codes, phone numbers or
+//! upstream URLs in error text.
 use super::*;
 use reqwest::header::{HeaderMap, HeaderValue};
 use serde_json::Map;
 use std::time::Duration;
 
-const ACCOUNT: &str = "https://account.guangyapan.com";
-// Synthetic loopback-fixture application identity; no real OAuth secret is stored here.
-const CLIENT_ID: &str = "loopback-fixture";
-const CLIENT_SECRET: &str = "synthetic-only";
 const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_TEXT: usize = 256;
 const HIDDEN: &str = "请求失败，已隐藏敏感信息";
@@ -262,6 +258,7 @@ impl CloudClient {
         headers: Vec<(&'static str, String)>,
         body: Option<&Value>,
     ) -> Result<Reply> {
+        validate_official_url(url)?;
         let mut map = HeaderMap::new();
         for (name, value) in headers {
             let value = HeaderValue::from_str(&value).map_err(|_| CloudError::InvalidResponse)?;

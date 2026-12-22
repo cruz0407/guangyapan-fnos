@@ -1,7 +1,6 @@
 use super::*;
 use contracts::{AccountPort, Login, RefreshCause, SessionVersion};
 use std::time::{SystemTime, UNIX_EPOCH};
-const ACCOUNT: &str = "https://account.guangyapan.com";
 const PROFILE: &str = "/v1/user/me";
 pub(super) type Persistence = dyn Fn(&Value) -> Result<()> + Send + Sync;
 
@@ -81,11 +80,12 @@ impl CloudClient {
         if old.refresh.is_empty() {
             return Err(CloudError::Unauthorized);
         }
-        // This transport accepts only the private loopback fixture. No real OAuth application credentials.
-        let body = json!({"client_id":"loopback-fixture","client_secret":"synthetic-only","grant_type":"refresh_token","refresh_token":old.refresh});
+        let url = format!("{ACCOUNT}/v1/auth/token");
+        validate_official_url(&url)?;
+        let body = json!({"client_id":CLIENT_ID,"client_secret":CLIENT_SECRET,"grant_type":"refresh_token","refresh_token":old.refresh});
         let data = Self::receive(
             self.http
-                .post(format!("{ACCOUNT}/v1/auth/token"))
+                .post(url)
                 .timeout(Duration::from_secs(10))
                 .header(CONTENT_TYPE, "application/json")
                 .body(body.to_string()),
@@ -123,17 +123,24 @@ impl CloudClient {
         path: &'static str,
         content_type: &str,
         body: Vec<u8>,
-    ) -> reqwest::RequestBuilder {
-        let req = if path == PROFILE {
-            self.http.get(format!("{ACCOUNT}{PROFILE}"))
+    ) -> Result<reqwest::RequestBuilder> {
+        let url = if path == PROFILE {
+            format!("{ACCOUNT}{PROFILE}")
         } else {
-            self.http.post(format!("{API}{path}")).body(body)
+            format!("{API}{path}")
         };
-        req.header(AUTHORIZATION, s.authorization.clone())
+        validate_official_url(&url)?;
+        let req = if path == PROFILE {
+            self.http.get(url)
+        } else {
+            self.http.post(url).body(body)
+        };
+        Ok(req
+            .header(AUTHORIZATION, s.authorization.clone())
             .header(CONTENT_TYPE, content_type)
             .header("av", "1.1.0")
             .header("vc", "1008")
-            .header("dt", "5")
+            .header("dt", "5"))
     }
     pub(super) async fn authorized(
         &self,
@@ -150,7 +157,7 @@ impl CloudClient {
         }
         let used = slot.clone();
         drop(slot);
-        let req = self.request(&used, path, content_type, body);
+        let req = self.request(&used, path, content_type, body)?;
         let retry = req.try_clone().ok_or(CloudError::Transport)?;
         match Self::receive(req).await {
             Err(CloudError::Unauthorized) if !used.refresh.is_empty() => {
@@ -176,7 +183,7 @@ impl CloudClient {
     }
     async fn validate(&self, candidate: &Session) -> Result<Value> {
         let mut profile =
-            Self::receive(self.request(candidate, PROFILE, "application/json", vec![])).await?;
+            Self::receive(self.request(candidate, PROFILE, "application/json", vec![])?).await?;
         if !["name", "nickname", "sub"]
             .iter()
             .any(|key| profile[*key].as_str().is_some_and(|s| !s.is_empty()))

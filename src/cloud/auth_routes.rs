@@ -62,14 +62,17 @@ fn cloud_client(state: &Arc<AppState>) -> Result<CloudClient, guangyapan_hash::c
     }))
 }
 
-fn cloud_error(err: guangyapan_hash::cloud::CloudError) -> Response {
-    let message = match err {
-        guangyapan_hash::cloud::CloudError::Isolation => {
-            "需要回环代理与独立 TLS 信任证书".to_owned()
-        }
+fn cloud_error_message(err: guangyapan_hash::cloud::CloudError) -> String {
+    match err {
+        // The loopback/private-CA wording is test-transport diagnostics only and
+        // must never reach the login UI.
+        guangyapan_hash::cloud::CloudError::Isolation => "云端请求失败".to_owned(),
         other => other.to_string(),
-    };
-    error_json(StatusCode::INTERNAL_SERVER_ERROR, &message)
+    }
+}
+
+fn cloud_error(err: guangyapan_hash::cloud::CloudError) -> Response {
+    error_json(StatusCode::INTERNAL_SERVER_ERROR, &cloud_error_message(err))
 }
 
 fn string_field(body: &Map<String, Value>, key: &str) -> String {
@@ -275,5 +278,18 @@ mod tests {
         assert_eq!(string_field(&body, "is_user"), "");
         assert!(parse_body(&Bytes::from_static(b"not-json")).is_none());
         assert!(parse_body(&Bytes::from_static(b"[]")).is_none());
+    }
+
+    #[test]
+    fn cloud_errors_never_expose_test_transport_wording() {
+        let message = cloud_error_message(guangyapan_hash::cloud::CloudError::Isolation);
+        assert_eq!(message, "云端请求失败");
+        for leaked in ["回环", "TLS", "Isolation", "证书"] {
+            assert!(!message.contains(leaked), "{message} leaked {leaked}");
+        }
+        assert_eq!(
+            cloud_error_message(guangyapan_hash::cloud::CloudError::Transport),
+            "云端请求失败"
+        );
     }
 }

@@ -103,6 +103,13 @@ class RemainingTargetServer(TargetServer):
 
 def start_server(testcase, tmp_root, *, cloud=None, guard=None, config=None, **kwargs):
     """Start the replaceable target and register cleanup on the test case."""
+    if cloud is not None:
+        # D26: isolated fixtures must opt in to the loopback/private-CA
+        # transport; production no longer infers it from HTTPS_PROXY.
+        env_extra = dict(kwargs.pop("env_extra", None) or {})
+        env_extra.setdefault("GUANGYAPAN_TEST_CLOUD_PROXY", cloud.url)
+        env_extra.setdefault("GUANGYAPAN_TEST_CLOUD_CA_FILE", cloud.ca_file)
+        kwargs["env_extra"] = env_extra
     server = RemainingTargetServer(
         tmp_root, cloud=cloud, guard=guard, config=config, **kwargs
     )

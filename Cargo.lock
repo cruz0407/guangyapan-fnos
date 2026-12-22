@@ -622,6 +622,7 @@ dependencies = [
  "gosh-dl",
  "httpdate",
  "reqwest",
+ "rustls",
  "serde_json",
  "tempfile",
  "thiserror",

@@ -1,6 +1,8 @@
-//! Async Web/CLI cloud API. Only the explicit loopback CONNECT + private CA
-//! transport is enabled in this phase. No fallback to a direct connection.
-//! Signed URLs stay out of logs and transfer snapshots; the explicit
+//! Async Web/CLI cloud API. Production requests use direct HTTPS to the
+//! official Guangyapan API/account hosts with the platform trust store and
+//! certificate verification on. The loopback CONNECT + private CA transport is
+//! reachable only through explicit test injection, never as a production
+//! default. Signed URLs stay out of logs and transfer snapshots; the explicit
 //! `/api/download-url` route validates the origin before returning the legacy
 //! payload. See README.md for the integration boundary.
 
@@ -25,6 +27,14 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 use thiserror::Error;
 
 const API: &str = "https://api.guangyapan.com";
+const ACCOUNT: &str = "https://account.guangyapan.com";
+// Sealed legacy OAuth application identity (a422a06 `guangyapan/client.py`).
+// The official account endpoints reject any other client identity.
+pub(super) const CLIENT_ID: &str = "aMe_SVSlkrbQXpUT";
+pub(super) const CLIENT_SECRET: &str = "FNAfp5IFEfCn5MYsIUTewg";
+// Explicit test-only transport opt-in; both must be present and valid together.
+const TEST_PROXY_ENV: &str = "GUANGYAPAN_TEST_CLOUD_PROXY";
+const TEST_CA_ENV: &str = "GUANGYAPAN_TEST_CLOUD_CA_FILE";
 pub const USER_AGENT: &str = "GuangShanYun/1.0.0 Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.7339.41 Electron/38.0.0 Safari/537.36";
 const MAX_RESPONSE: usize = 8 * 1024 * 1024;
 const DOWNLOAD: &str = "/userres/v1/get_res_download_url";
@@ -34,6 +44,8 @@ type Result<T> = std::result::Result<T, CloudError>;
 /// Never attach a reqwest error, raw upstream body, account data or URL.
 #[derive(Debug, Error)]
 pub enum CloudError {
+    /// Only returned when the explicit test-only loopback transport is
+    /// requested but incomplete or invalid. Production callers never need it.
     #[error("Isolation: 需要回环代理与独立 TLS 信任证书")]
     Isolation,
     #[error("认证信息持久化失败")]
@@ -85,27 +97,99 @@ fn loopback_proxy(raw: &str) -> Result<SocketAddr> {
         .ok_or(CloudError::Isolation)
 }
 
+fn is_official_host(host: &str) -> bool {
+    matches!(host, "api.guangyapan.com" | "account.guangyapan.com")
+}
+
+/// Only the two official HTTPS origins are reachable by the cloud client. No
+/// credentials, fragments, custom ports or other hosts are accepted.
+fn validate_official_url(raw: &str) -> Result<()> {
+    let url = reqwest::Url::parse(raw).map_err(|_| CloudError::Transport)?;
+    if url.scheme() != "https"
+        || url.port().is_some_and(|port| port != 443)
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(CloudError::Transport);
+    }
+    match url.host_str() {
+        Some(host) if is_official_host(host) => Ok(()),
+        _ => Err(CloudError::Transport),
+    }
+}
+
+/// Shared builder for production and explicit test transports. TLS verification
+/// is never disabled, redirects are never followed and requests are never
+/// retried automatically.
+fn http_builder() -> reqwest::ClientBuilder {
+    Client::builder()
+        .no_proxy()
+        .https_only(true)
+        .redirect(Policy::none())
+        .retry(reqwest::retry::never())
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30))
+        .user_agent(USER_AGENT)
+}
+
+/// Production transport: direct HTTPS to the official hosts validated against
+/// the operating system / webpki trust store.
+fn production_http_client() -> Result<Client> {
+    http_builder().build().map_err(|_| CloudError::Transport)
+}
+
+/// Explicit test-only transport: loopback CONNECT proxy plus a pinned test CA.
+/// Certificate verification remains enabled against that injected root only.
+fn test_http_client(proxy: SocketAddr, ca_pem: &[u8]) -> Result<Client> {
+    let ca = Certificate::from_pem(ca_pem).map_err(|_| CloudError::Isolation)?;
+    let proxy = Proxy::https(format!("http://{proxy}")).map_err(|_| CloudError::Isolation)?;
+    http_builder()
+        .proxy(proxy)
+        .tls_certs_only([ca])
+        .build()
+        .map_err(|_| CloudError::Transport)
+}
+
+/// Resolve the explicit test-only transport from a pair of dedicated variables.
+/// Generic `HTTPS_PROXY`/`SSL_CERT_FILE` never select this mode, so a real NAS
+/// with unrelated proxy or certificate environment keeps the production path.
+fn explicit_test_transport(
+    proxy: Option<String>,
+    ca_file: Option<std::ffi::OsString>,
+) -> Result<Option<(SocketAddr, Vec<u8>)>> {
+    let proxy = proxy
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    let ca_file = ca_file.filter(|value| !value.is_empty());
+    match (proxy, ca_file) {
+        (None, None) => Ok(None),
+        (Some(proxy), Some(ca_file)) => {
+            let addr = loopback_proxy(&proxy)?;
+            let pem = std::fs::read(ca_file).map_err(|_| CloudError::Isolation)?;
+            Ok(Some((addr, pem)))
+        }
+        _ => Err(CloudError::Isolation),
+    }
+}
+
 impl CloudClient {
     /// `config` is the full config object, never a filename. No file writes.
+    /// Production uses the system trust store; the isolated test transport is
+    /// selected only by the explicit `GUANGYAPAN_TEST_CLOUD_*` pair.
     pub fn from_env(config: &Value) -> Result<Self> {
-        let proxy = std::env::var("HTTPS_PROXY").map_err(|_| CloudError::Isolation)?;
-        let addr = loopback_proxy(&proxy)?;
-        let ca_path = std::env::var_os("SSL_CERT_FILE").ok_or(CloudError::Isolation)?;
-        let pem = std::fs::read(ca_path).map_err(|_| CloudError::Isolation)?;
-        let ca = Certificate::from_pem(&pem).map_err(|_| CloudError::Isolation)?;
-        let proxy = Proxy::https(format!("http://{addr}")).map_err(|_| CloudError::Isolation)?;
-        let http = Client::builder()
-            .no_proxy()
-            .proxy(proxy)
-            .https_only(true)
-            .tls_certs_only([ca])
-            .redirect(Policy::none())
-            .retry(reqwest::retry::never())
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(30))
-            .user_agent(USER_AGENT)
-            .build()
-            .map_err(|_| CloudError::Transport)?;
+        let transport = explicit_test_transport(
+            std::env::var(TEST_PROXY_ENV).ok(),
+            std::env::var_os(TEST_CA_ENV),
+        )?;
+        let http = match transport {
+            Some((addr, pem)) => test_http_client(addr, &pem)?,
+            None => production_http_client()?,
+        };
+        Self::from_http(http, config)
+    }
+
+    fn from_http(http: Client, config: &Value) -> Result<Self> {
         let access = config["access_token"]
             .as_str()
             .unwrap_or_default()

@@ -38,7 +38,7 @@ class AuthHardeningTest(unittest.TestCase):
     def _call(self, server, path, body=None, timeout=8):
         return server.request("POST", path, body=body, timeout=timeout)
 
-    def test_HARD_01_missing_isolation_env_fails_explicitly_without_network(self):
+    def test_HARD_01_explicit_test_transport_without_ca_fails_closed(self):
         guard = MockNetworkGuard().start()
         self.addCleanup(guard.stop)
         cfg = base_config(self.tmp)
@@ -47,7 +47,11 @@ class AuthHardeningTest(unittest.TestCase):
             self.tmp,
             guard=guard,
             config=cfg,
-            env_extra={"SSL_CERT_FILE": ""},
+            env_extra={
+                "GUANGYAPAN_TEST_CLOUD_PROXY": guard.url,
+                "GUANGYAPAN_TEST_CLOUD_CA_FILE": "",
+                "SSL_CERT_FILE": "",
+            },
         )
         calls = [
             ("/api/auth/device-code", {}),
@@ -63,17 +67,20 @@ class AuthHardeningTest(unittest.TestCase):
         for path, body in calls:
             resp = self._call(server, path, body=body)
             self.assertEqual(resp.status, 500,
-                             f"HARD-01: {path} must explicitly fail without isolation env")
+                             f"HARD-01: {path} must explicitly fail on incomplete test transport")
             self.assertEqual(resp.json,
-                             {"error": "需要回环代理与独立 TLS 信任证书"},
-                             f"HARD-01: {path} isolation error mismatch")
+                             {"error": "云端请求失败"},
+                             f"HARD-01: {path} must not expose test transport wording")
+            for leaked in ("回环", "TLS", "Isolation", "证书"):
+                self.assertNotIn(leaked, resp.text,
+                                 f"HARD-01: {path} leaked test wording {leaked!r}")
             self.assertNotIn("synthetic", resp.text,
                              f"HARD-01: {path} must not echo credentials")
         self.assertEqual(guard.snapshot(), [],
-                         "HARD-01: missing CA must fail before any network CONNECT")
+                         "HARD-01: incomplete explicit test transport must fail before CONNECT")
         saved = server.read_config()
         self.assertEqual(str(saved.get("access_token") or ""), "",
-                         "HARD-01: missing isolation env must not mutate tokens")
+                         "HARD-01: failed client setup must not mutate tokens")
 
     def test_HARD_02_unvalidated_profile_rolls_back_old_session(self):
         cfg = base_config(

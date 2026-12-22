@@ -11,7 +11,7 @@
   未推送、未发布、未访问真实云/NAS/OSS，TLS 校验保持开启，无重定向和直连回退。
 - 所有云流量都经一次性 CA + 回环 CONNECT TLS 假云（`tests/auth_parity/fake_cloud_auth.py`，
   只读复用 `tests.parity.mock_cloud.FakeCloud` 与 `tests.remaining_parity.fake_cloud_remaining`），
-  上游只绑定 `127.0.0.1`。假云凭据全部为合成值，不存放真实 OAuth client secret。
+  上游只绑定 `127.0.0.1`。假云测试凭据全部为合成值；生产代码的 OAuth 应用身份已按 D26 恢复为封存旧版常量，假云不校验其具体值。
 
 ## 实现范围
 
@@ -25,7 +25,7 @@
   - `send_sms_code`：旧版手机号校验与 `phone_prefix` 归一化、`/v1/shield/captcha/init` 滑块判定、
     `/v1/auth/verification` 发送、`verification_id`/`is_user` 返回与账号错误本地化映射。
   - `login_with_sms_code`：验证码校验（纯数字）/`verification_id` 校验、`/v1/auth/verification/verify`、
-    登录用户走 captcha + `/v1/auth/signin`、新用户走 `/v1/auth/signup`（带合成 `client_secret`），
+    登录用户走 captcha + `/v1/auth/signin`、新用户走 `/v1/auth/signup`（带生产 `client_secret`），
     成功后校验资料再持久化 `access_token`/`refresh_token`/`sub`/`expires_at`。
   - 错误/超时/脱敏：每次账号请求 10 秒超时；错误文本剔除调用方已知的手机号、验证码、
     `verification_token`、当前/候选 token、URL 及控制字符；配置不存验证码或 captcha token。
@@ -73,16 +73,25 @@ Windows Git Bash 用 `pwd -W`；Unix 用 `pwd` 且去掉 `.exe`。
 | `test_AUTH_03_send_sms_success_and_error_mapping` | AUTH-03 发送/错误映射 | 成功 `verification_id`/`is_user`；`x-captcha-token` 透传；`device_id` 持久化；缺会话 ID 错误；`too frequent`/details/`verification_code`/`captcha_required` 中文本地化 |
 | `test_AUTH_04_sms_login_validation_and_verify_errors` | AUTH-04 校验/验证 | 手机号/会话 ID/验证码校验零网络；验证码纯数字清洗；缺 `verification_token` 错误；`invalid_verification_code` 映射 |
 | `test_AUTH_04_sms_login_success_persists_validated_session` | AUTH-04 登录成功 | verify -> captcha -> signin -> user/me 顺序；signin body/headers；持久化 token/sub；响应与配置不泄露验证码/`verification_token`/captcha token |
-| `test_AUTH_04_sms_signup_flow_without_captcha` | AUTH-04 新用户注册 | verify -> signup -> user/me（无 captcha）；signup body 含合成 `client_secret`；持久化 token/sub |
+| `test_AUTH_04_sms_signup_flow_without_captcha` | AUTH-04 新用户注册 | verify -> signup -> user/me（无 captcha）；signup body 含 `client_secret`；持久化 token/sub |
 | `test_AUTH_ROUTES_require_web_password` | 路由鉴权 | 六个认证路由未授权均 401 + `web_auth_required`，零云端请求；密码登录后可用 |
 | `test_AUTH_ROUTES_malformed_json_returns_400_without_cloud` | 畸形 JSON | 四个解析路由 400 且含“请求格式无效”，零云端请求 |
 | `test_TOKEN_login_and_logout_routes` | AUTH-04 资料/登出 | token 登录校验并持久化、响应不泄露 token；logout 返回 `{"code":0,"msg":"已退出登录"}` 并清空 access/refresh/sub/`expires_at` |
-| `test_HARD_01_missing_isolation_env_fails_explicitly_without_network` | 缺配置 | 无 `SSL_CERT_FILE` 时六路由 500 `需要回环代理与独立 TLS 信任证书`，黑盒代理 0 CONNECT，配置不变 |
+| `test_HARD_01_explicit_test_transport_without_ca_fails_closed` | 显式测试传输缺 CA | 仅设置 `GUANGYAPAN_TEST_CLOUD_PROXY` 而缺 `GUANGYAPAN_TEST_CLOUD_CA_FILE` 时六路由 500 `云端请求失败`，不出现“回环/TLS/Isolation/证书”字样，黑盒代理 0 CONNECT，配置不变 |
 | `test_HARD_02_unvalidated_profile_rolls_back_old_session` | 校验回滚 | 资料校验失败返回 `failed` 且旧会话保留；200 无 `access_token` 不提交且不调 profile；旧会话仍可用 |
 | `test_HARD_03_error_messages_never_echo_secrets_or_urls` | 脱敏 | 设备码/SMS 发送/SMS 校验/轮询错误回显 URL、手机号、验证码、会话 ID、当前 token 时均输出 `请求失败，已隐藏敏感信息` |
 | `test_HARD_04_device_code_strips_unexpected_secret_fields` | 载荷脱敏 | 设备码响应保留 `verification_uri_complete`，剔除意外 `access_token`/嵌套 `client_secret` |
 | `test_HARD_05_transport_drop_maps_to_safe_failure` | 传输错误 | 上游断开连接快速返回 `failed`/`云端请求失败`，旧会话保留 |
 | `test_HARD_06_timeout_maps_to_safe_failure_and_preserves_state` | 超时 | 上游延迟 11.5s 时约 10s 超时返回 `failed`/`云端请求失败`，旧会话保留；超时后重试仍可成功 |
+
+## D26 更新（生产 TLS / 登录修复）
+
+- 生产 `CloudClient::from_env` 不再读取通用 `HTTPS_PROXY`/`SSL_CERT_FILE` 作为必填隔离配置：默认直连 `api.guangyapan.com` / `account.guangyapan.com`，使用系统/webpki 证书链校验，保持 `https_only`、无重定向、无自动重试与 10s/30s 超时；请求前校验官方 HTTPS 域名。
+- 回环 CONNECT + 私有测试 CA 传输只在显式提供 `GUANGYAPAN_TEST_CLOUD_PROXY=http://<loopback IP>:<port>` 与 `GUANGYAPAN_TEST_CLOUD_CA_FILE=<PEM>` 这一对测试变量时启用；半对、非回环代理或不可读 CA 返回内部 `Isolation`，认证路由统一映射为 `云端请求失败`，不再向前端返回“需要回环代理与独立 TLS 信任证书”。
+- 本目录 `harness.py` 仅为假云 fixture 注入这对显式测试变量；旧版 Python 目标继续通过原有 `HTTPS_PROXY`/`SSL_CERT_FILE` 隔离。`HARD-01` 相应改为验证显式测试传输缺 CA 时 fail-closed 且不泄露测试文案。
+- 生产 OAuth 身份改为封存旧版 `a422a06` 的 `client_id`/`client_secret`（官方账号端会拒绝合成身份）；请求路径、账号头、响应解析、状态映射与手机号/验证码/token/URL 脱敏保持不变。
+- 新增 Rust 单测与 `tests/cloud_transport_prod.rs`：无测试环境变量时生产 builder 不报 `Isolation`；完整显式测试对可用；官方域名允许/非官方拒绝；注入测试根时正常证书通过、错误证书拒绝。
+- D26 回归结果：`cargo test --offline`（库 96 + 二进制 89 + 集成 1）全绿；本目录契约 11/11、加固 6/6；`tests/remaining_parity` 云端 FILE 4/4、上传/版本 5/5、STRM 4/4（Rust 目标）。真实 fnOS/NAS 登录与真实公网 TLS 仍未验证。
 
 ## 结果（本机隔离运行）
 
@@ -119,7 +128,7 @@ Windows Git Bash 用 `pwd -W`；Unix 用 `pwd` 且去掉 `.exe`。
 ## 未验 / 明确缺口
 
 1. 真实公网 `account.guangyapan.com` 设备码、滑块/短信下发、真实短信到达与真实 OAuth
-   应用凭据未验；实现只用合成 `loopback-fixture`/`synthetic-only` 身份并保留 TLS 校验。
+   应用凭据未验；D26 已将生产身份恢复为封存旧版常量并保留 TLS 校验，但真实公网登录仍待真机验证。
 2. 真实 NAS/FPK 部署、`guangyapan.service` 重启与浏览器登录弹窗 UI 渲染未验；本轮限定本地隔离。
 3. 客户端在半途断开单次请求时的服务端在途取消回滚未实测；取消语义覆盖旧版
    `access_denied` 状态、transport drop 与超时回滚。

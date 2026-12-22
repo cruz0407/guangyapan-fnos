@@ -31,3 +31,8 @@ tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = "0.7"
+
+[dev-dependencies]
+# Test-only TLS listener for verifying the cloud transport with an injected
+# throwaway root; already present through reqwest's rustls feature.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }

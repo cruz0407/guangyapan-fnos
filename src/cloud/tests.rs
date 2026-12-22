@@ -1,5 +1,199 @@
 use super::*;
 use serde_json::json;
+use std::io::{Read, Write};
+
+const TEST_CA_PEM: &[u8] = include_bytes!("../../tests/fixtures/cloud_tls/ca.pem");
+const WRONG_CA_PEM: &[u8] = include_bytes!("../../tests/fixtures/cloud_tls/wrong-ca.pem");
+const SERVER_DER: &[u8] = include_bytes!("../../tests/fixtures/cloud_tls/server.der");
+const SERVER_KEY_DER: &[u8] = include_bytes!("../../tests/fixtures/cloud_tls/server-key.der");
+
+fn fixture_path(name: &str) -> std::ffi::OsString {
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/cloud_tls")
+        .join(name)
+        .into_os_string()
+}
+
+fn test_server_config() -> std::sync::Arc<rustls::ServerConfig> {
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    let cert = rustls::pki_types::CertificateDer::from(SERVER_DER.to_vec());
+    let key = rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(
+        SERVER_KEY_DER.to_vec(),
+    ));
+    let config = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(provider))
+        .with_safe_default_protocol_versions()
+        .expect("protocol versions")
+        .with_no_client_auth()
+        .with_single_cert(vec![cert], key)
+        .expect("test server cert");
+    std::sync::Arc::new(config)
+}
+
+fn spawn_tls_server() -> (SocketAddr, std::thread::JoinHandle<Option<String>>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind test listener");
+    let addr = listener.local_addr().expect("test listener addr");
+    let config = test_server_config();
+    let handle = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().ok()?;
+        let connection = rustls::ServerConnection::new(config).ok()?;
+        let mut tls = rustls::StreamOwned::new(connection, stream);
+        let mut request = Vec::new();
+        let mut chunk = [0u8; 2048];
+        loop {
+            match tls.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(read) => {
+                    request.extend_from_slice(&chunk[..read]);
+                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                Err(_) => return None,
+            }
+        }
+        if request.is_empty() {
+            return None;
+        }
+        let observed = String::from_utf8_lossy(&request).into_owned();
+        let _ = tls.write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+        );
+        let _ = tls.flush();
+        Some(observed)
+    });
+    (addr, handle)
+}
+
+#[test]
+fn production_transport_is_default_and_isolated_transport_needs_explicit_pair() {
+    assert!(
+        explicit_test_transport(None, None).unwrap().is_none(),
+        "unset dedicated test variables must select production TLS"
+    );
+    production_http_client().expect("production TLS builder must not report Isolation");
+    let selected = explicit_test_transport(
+        Some("http://127.0.0.1:43210".to_owned()),
+        Some(fixture_path("ca.pem")),
+    )
+    .expect("explicit pair accepted")
+    .expect("test transport selected");
+    assert!(selected.0.ip().is_loopback());
+    assert!(!selected.1.is_empty());
+    assert!(matches!(
+        explicit_test_transport(Some("http://127.0.0.1:43210".to_owned()), None),
+        Err(CloudError::Isolation)
+    ));
+    assert!(matches!(
+        explicit_test_transport(None, Some(fixture_path("ca.pem"))),
+        Err(CloudError::Isolation)
+    ));
+    assert!(matches!(
+        explicit_test_transport(
+            Some("http://192.0.2.10:43210".to_owned()),
+            Some(fixture_path("ca.pem")),
+        ),
+        Err(CloudError::Isolation)
+    ));
+    assert!(matches!(
+        explicit_test_transport(
+            Some("http://127.0.0.1:43210".to_owned()),
+            Some(fixture_path("missing-ca.pem")),
+        ),
+        Err(CloudError::Isolation)
+    ));
+}
+
+#[test]
+fn only_official_https_hosts_are_allowed() {
+    for allowed in [
+        "https://api.guangyapan.com/userres/v1/file/get_file_list",
+        "https://account.guangyapan.com/v1/user/me",
+        "https://account.guangyapan.com:443/v1/auth/token",
+    ] {
+        assert!(validate_official_url(allowed).is_ok(), "{allowed}");
+    }
+    for denied in [
+        "http://api.guangyapan.com/userres/v1/file/get_file_list",
+        "https://api.guangyapan.com.evil.invalid/x",
+        "https://evil.invalid/https://api.guangyapan.com/",
+        "https://api.guangyapan.com:8443/x",
+        "https://user:pass@api.guangyapan.com/x",
+        "https://api.guangyapan.com/x#fragment",
+        "https://guangyapan.com/x",
+        "https://127.0.0.1:8080/x",
+        "",
+    ] {
+        assert!(
+            matches!(validate_official_url(denied), Err(CloudError::Transport)),
+            "{denied}"
+        );
+    }
+}
+
+#[test]
+fn production_oauth_identity_matches_the_sealed_legacy_client() {
+    assert_eq!(CLIENT_ID, "aMe_SVSlkrbQXpUT");
+    assert_eq!(CLIENT_SECRET, "FNAfp5IFEfCn5MYsIUTewg");
+    assert!(!CLIENT_ID.contains("loopback"));
+    assert!(!CLIENT_SECRET.contains("synthetic"));
+}
+
+#[tokio::test]
+async fn injected_test_root_accepts_valid_certificate_and_rejects_wrong_root() {
+    let (addr, handle) = spawn_tls_server();
+    let ca = Certificate::from_pem(TEST_CA_PEM).expect("test root");
+    let client = http_builder()
+        .tls_certs_only([ca])
+        .resolve("api.guangyapan.com", addr)
+        .build()
+        .expect("client");
+    let response = client
+        .get("https://api.guangyapan.com/v1/probe")
+        .send()
+        .await
+        .expect("trusted test root must verify the official host");
+    assert_eq!(response.status().as_u16(), 200);
+    let observed = handle
+        .join()
+        .expect("server thread")
+        .expect("observed request");
+    assert!(observed.starts_with("GET /v1/probe "), "{observed}");
+    assert!(
+        observed
+            .to_ascii_lowercase()
+            .contains("host: api.guangyapan.com")
+    );
+
+    let (addr, handle) = spawn_tls_server();
+    let wrong = Certificate::from_pem(WRONG_CA_PEM).expect("wrong root");
+    let client = http_builder()
+        .tls_certs_only([wrong])
+        .resolve("api.guangyapan.com", addr)
+        .build()
+        .expect("client");
+    let error = client
+        .get("https://api.guangyapan.com/v1/probe")
+        .send()
+        .await;
+    assert!(error.is_err(), "wrong root must be rejected");
+    assert!(
+        handle.join().expect("server thread").is_none(),
+        "failed handshake must not deliver a request"
+    );
+}
+
+#[tokio::test]
+async fn non_official_request_is_rejected_before_connecting() {
+    let client = CloudClient::from_http(
+        production_http_client().expect("production client"),
+        &json!({"access_token":"synthetic","refresh_token":""}),
+    )
+    .expect("session");
+    let result = client
+        .authorized("@evil.invalid/v1/probe", "application/json", vec![])
+        .await;
+    assert!(matches!(result, Err(CloudError::Transport)));
+}
 
 #[test]
 fn rejects_non_loopback_and_ambiguous_proxies_before_connecting() {

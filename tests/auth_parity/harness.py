@@ -69,6 +69,13 @@ def target_kwargs():
 
 
 def start_server(testcase, tmp_root, *, cloud=None, guard=None, config=None, **kwargs):
+    if cloud is not None:
+        # D26: the production transport never reads generic HTTPS_PROXY or
+        # SSL_CERT_FILE. Isolated cloud fixtures opt in explicitly.
+        env_extra = dict(kwargs.pop("env_extra", None) or {})
+        env_extra.setdefault("GUANGYAPAN_TEST_CLOUD_PROXY", cloud.url)
+        env_extra.setdefault("GUANGYAPAN_TEST_CLOUD_CA_FILE", cloud.ca_file)
+        kwargs["env_extra"] = env_extra
     server = TargetServer(
         tmp_root,
         cloud=cloud,
