@@ -34,7 +34,7 @@ jobs:
 
   package-verify:
     name: FPK build + verify (${{ matrix.arch }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     timeout-minutes: 35
     strategy:
       fail-fast: false

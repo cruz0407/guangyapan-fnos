@@ -82,7 +82,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         transfers,
     });
     web::initialize_integration(state.clone()).await;
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, listen_port)).await?;
+    let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, listen_port)).await?;
     eprintln!(
         "Web listening on {}; config: {}",
         listener.local_addr()?,
