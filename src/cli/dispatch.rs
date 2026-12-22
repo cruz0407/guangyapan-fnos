@@ -100,13 +100,61 @@ fn text(v: &Value) -> String {
         .map(str::to_owned)
         .unwrap_or_else(|| v.to_string())
 }
+
+/// Python compares JSON numbers numerically, so `2.0 == 2` and `100.0 == 100`.
+fn numeric_eq(value: &Value, expected: f64) -> bool {
+    value.as_f64() == Some(expected)
+}
+
+fn task_total(data: &Value, rows: usize) -> String {
+    match &data["total"] {
+        Value::Null => rows.to_string(),
+        value => text(value),
+    }
+}
+
+fn task_status(row: &Value) -> &'static str {
+    if numeric_eq(&row["status"], 2.0) && numeric_eq(&row["progress"], 100.0) {
+        "已完成"
+    } else if numeric_eq(&row["status"], 3.0) {
+        "失败"
+    } else {
+        "进行中"
+    }
+}
+
+fn is_directory(row: &Value) -> bool {
+    numeric_eq(&row["resType"], 2.0)
+}
+
+fn task_percent(row: &Value) -> String {
+    let value = match row.get("progress") {
+        Some(Value::Null) => "None".to_owned(),
+        Some(value) => text(value),
+        None => "0".to_owned(),
+    };
+    format!("{value}%")
+}
+
+fn task_id_present(id: &Value) -> bool {
+    match id {
+        Value::String(value) => !value.is_empty(),
+        Value::Number(number) => number.as_f64().is_some_and(|value| value != 0.0),
+        Value::Bool(flag) => *flag,
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(map) => !map.is_empty(),
+        Value::Null => false,
+    }
+}
+
+fn create_ok(reply: &Value) -> bool {
+    numeric_eq(&reply["code"], 0.0) || reply["msg"] == "success"
+}
+
 fn table(data: &Value, tasks: bool) -> CliResult {
     let rows = data["list"].as_array().ok_or(CloudError::InvalidResponse)?;
     if tasks {
-        println!(
-            "\n📋 离线任务总数: {}",
-            data["total"].as_u64().unwrap_or(rows.len() as u64)
-        );
+        println!("\n📋 离线任务总数: {}", task_total(data, rows.len()));
         println!(
             "{:<22} | {:<6} | {:<6} | 任务名称",
             "任务ID", "进度", "状态"
@@ -119,21 +167,14 @@ fn table(data: &Value, tasks: bool) -> CliResult {
     for row in rows {
         let name = text(&row["fileName"]);
         if tasks {
-            let status = match row["status"].as_u64() {
-                Some(2) if row["progress"] == 100 => "已完成",
-                Some(3) => "失败",
-                _ => "进行中",
-            };
-            let pct = format!(
-                "{}%",
-                row.get("progress").map(text).unwrap_or_else(|| "0".into())
-            );
+            let status = task_status(row);
+            let pct = task_percent(row);
             println!(
                 "{:<22} | {pct:<6} | {status:<6} | {name}",
                 text(&row["taskId"])
             );
         } else {
-            let (kind, size) = if row["resType"] == 2 {
+            let (kind, size) = if is_directory(row) {
                 ("目录", "--".to_owned())
             } else {
                 (
@@ -160,7 +201,7 @@ fn task_result(reply: Value, bt: bool) {
         ("磁链任务已创建", "任务创建失败")
     };
     let id = &reply["data"]["taskId"];
-    if id.as_str().is_some_and(|v| !v.is_empty()) || id.as_u64().is_some_and(|v| v > 0) {
+    if task_id_present(id) {
         println!("✅ {success}! TaskID: {}", text(id));
     } else {
         println!(
@@ -229,7 +270,7 @@ pub async fn run(command: Command, store: ConfigStore) -> CliResult {
         }
         Command::Mkdir { name, dir } => {
             let reply = client.create_folder(&name, &dir).await?;
-            if reply["code"] == 0 || reply["msg"] == "success" {
+            if create_ok(&reply) {
                 println!("✅ 文件夹创建成功: {name}");
                 if let Some(id) = reply["data"].get("fileId") {
                     println!("📁 文件夹 ID: {}", text(id));
@@ -267,6 +308,8 @@ pub async fn run(command: Command, store: ConfigStore) -> CliResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
     #[test]
     fn directory_outputs_do_not_allow_id_traversal() {
         let dir = tempfile::tempdir().unwrap();
@@ -278,5 +321,49 @@ mod tests {
         for id in ["../outside", r"a\..\outside", "a:stream"] {
             assert!(destination(id, output.clone()).is_err());
         }
+    }
+
+    #[test]
+    fn numeric_comparisons_match_legacy_float_integers() {
+        assert!(numeric_eq(&json!(2), 2.0));
+        assert!(numeric_eq(&json!(2.0), 2.0));
+        assert!(numeric_eq(&json!(100.0), 100.0));
+        assert!(numeric_eq(&json!(0.0), 0.0));
+        assert!(!numeric_eq(&json!("2"), 2.0));
+        assert!(!numeric_eq(&json!(true), 2.0));
+        assert!(!numeric_eq(&json!(null), 0.0));
+    }
+
+    #[test]
+    fn task_rows_accept_float_status_progress_and_total() {
+        let done = json!({"status": 2.0, "progress": 100.0, "taskId": "ct-1"});
+        assert_eq!(task_status(&done), "已完成");
+        assert_eq!(task_percent(&done), "100.0%");
+        let failed = json!({"status": 3.0, "progress": 0});
+        assert_eq!(task_status(&failed), "失败");
+        let running = json!({"status": 1.0, "progress": 40.5});
+        assert_eq!(task_status(&running), "进行中");
+        assert_eq!(task_percent(&running), "40.5%");
+        assert_eq!(task_total(&json!({"total": 3.0}), 3), "3.0");
+        assert_eq!(task_total(&json!({}), 3), "3");
+    }
+
+    #[test]
+    fn list_rows_accept_float_res_type() {
+        assert!(is_directory(&json!({"resType": 2.0})));
+        assert!(is_directory(&json!({"resType": 2})));
+        assert!(!is_directory(&json!({"resType": 1})));
+        assert!(!is_directory(&json!({"resType": "2"})));
+    }
+
+    #[test]
+    fn task_and_mkdir_responses_accept_float_zero_and_ids() {
+        assert!(task_id_present(&json!(1.0)));
+        assert!(task_id_present(&json!("ct-1")));
+        assert!(!task_id_present(&json!(0.0)));
+        assert!(!task_id_present(&json!("")));
+        assert!(create_ok(&json!({"code": 0.0})));
+        assert!(create_ok(&json!({"code": 400, "msg": "success"})));
+        assert!(!create_ok(&json!({"code": 400, "msg": "failed"})));
     }
 }

@@ -15,3 +15,13 @@
 - EXT-01 原启动器移除 `SSL_CERT_FILE`，客户端在发 CONNECT 前安全拒绝，未满足「代理必须观察到请求」。仅在临时启动器为拒绝代理用例注入一次性独立 CA，原断言通过。另以不同 CA 连接假云，非零且无应用请求；换回匹配 CA 后成功。
 - EXT-06 成功路径通过请求、单次 GET 和落盘字节断言，缺直链退出码差异如上。补验缺直链一次 API、零 GET、未落盘、无完成提示；另以 provider 1、未命中秒传补验两次 API 后物理端口未配置，退出 1。
 - `ed41489:tests/queue_exec_parity/audit_queue_contract.py` 的 `QueueContractAudit.test_QC10_cli_entry_behavior_contract` 通过，`QUEUE_PARITY_RUST_BIN` 指向本次构建，旧入口来自 `a422a06`。该项仅检查 Rust 顶层帮助及八个命令名，功能结论来自 B8，不将 QC10 当作八命令端到端验证。
+
+## D21 残余差异复核与兼容修复
+
+基于 D10 独立审计（`35f1dc2`）的差异分类与处理：
+
+- 数值比较兼容（修复 `NUM-FLOAT-01`）：`list` 的 `resType`、`tasks` 的 `status`/`progress`/`total`、`mkdir` 的 `code` 与任务 ID 均按 JSON 数值相等判断，接受 `2.0`、`100.0`、`0.0` 等浮点整值，与封存 `a422a06:cli.py` 的 Python `==` 语义一致；字符串 `"2"` 仍不当作数字。
+- 顶层错误输出（修复 `ERR-DEBUG-01`）：`main` 以 `Error: <Display>` 单行写出到 stderr 并退出 1，不再输出 Rust `Debug` 格式（`Api("...")`、`Os { ... }`、`ParseIntError { ... }`）。脱敏保持不变：云端错误信封中的访问/刷新令牌仍为 `[redacted]`，不复制旧版 traceback 明文。`CloudError::Isolation` 仍以 `Error: Isolation` 开头，并附中文可读提示 `需要回环代理与独立 TLS 信任证书`。
+- 端口范围（保留收紧，`PORT-RANGE-01`）：`-p/--port` 按 `u16` 在解析阶段校验，`65536` 等越界值为参数错误退出 2；旧版先解析后 bind 抛 `OverflowError` 退出 1。这是有意的早期校验差异，记录为批准差异。
+- 端口环境变量（保留新增，`PORT-ENV-01`）：无子命令 server 仍按 `-p`、`PORT`、`8998` 选择端口；`PORT` 非数字时退出 1，错误改为可读 `Display` 文案，不再出现 `ParseIntError` 的 `Debug` 输出。旧版忽略 `PORT` 固定 8998。
+- 未变更的既有批准差异：无 CA 时在发出 CONNECT 前安全拒绝；缺下载直链仍退出 1（旧版 0）；错误消息中的云端凭据脱敏。TLS 校验、回环代理与独立 CA 要求未放宽，未新增跳过验证或 mock 开关。

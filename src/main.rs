@@ -38,8 +38,11 @@ fn default_config() -> PathBuf {
     )
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn error_line(error: &dyn std::error::Error) -> String {
+    format!("Error: {error}")
+}
+
+async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let (listen_port, explicit) = match cli::parse() {
         cli::Command::Server {
             port: requested,
@@ -102,6 +105,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+#[tokio::main]
+async fn main() {
+    if let Err(error) = run().await {
+        eprintln!("{}", error_line(error.as_ref()));
+        std::process::exit(1);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -162,5 +173,30 @@ mod tests {
             config::resolve_config_path(Some(" "), Some(&dir)).to_string_lossy(),
             expected
         );
+    }
+
+    #[test]
+    fn top_level_errors_use_display_and_keep_redaction() {
+        let isolation = guangyapan_hash::cloud::CloudError::Isolation;
+        let line = error_line(&isolation);
+        assert!(line.starts_with("Error: Isolation"));
+        assert!(line.contains("需要回环代理与独立 TLS 信任证书"));
+
+        let api = guangyapan_hash::cloud::CloudError::Api("[redacted]".to_owned());
+        let line = error_line(&api);
+        assert!(line.contains("[redacted]"));
+        assert!(!line.contains("Api("));
+        assert!(!line.contains("\"[redacted]\""));
+
+        let http = guangyapan_hash::cloud::CloudError::Http(404);
+        assert_eq!(error_line(&http), "Error: 云端 HTTP 404");
+
+        let boxed: Box<dyn std::error::Error> = "HTTP 404".into();
+        assert_eq!(error_line(boxed.as_ref()), "Error: HTTP 404");
+
+        let parse = port(Some("bad")).unwrap_err();
+        let line = error_line(&parse);
+        assert!(!line.contains("ParseIntError"));
+        assert!(line.starts_with("Error: "));
     }
 }

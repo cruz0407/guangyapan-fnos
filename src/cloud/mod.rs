@@ -34,7 +34,7 @@ type Result<T> = std::result::Result<T, CloudError>;
 /// Never attach a reqwest error, raw upstream body, account data or URL.
 #[derive(Debug, Error)]
 pub enum CloudError {
-    #[error("需要回环代理与独立 TLS 信任证书")]
+    #[error("Isolation: 需要回环代理与独立 TLS 信任证书")]
     Isolation,
     #[error("认证信息持久化失败")]
     Persistence,
