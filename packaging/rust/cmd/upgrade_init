@@ -97,6 +97,15 @@ is_service_pid() {
         if [ -r "/proc/${pid}/cmdline" ]; then
             local index=0 token
             while IFS= read -r -d '' token; do
+                # Under binfmt/QEMU (arm64 CI smoke) /proc/pid/exe points at the
+                # emulator; match the exact service path as any cmdline token.
+                case "${exe##*/}" in
+                    *qemu*)
+                        if [ "$token" = "$SERVICE_BIN" ] || [ "$token" = "$SERVICE_BIN_REAL" ]; then
+                            return 0
+                        fi
+                        ;;
+                esac
                 if [ "$index" -eq 1 ]; then
                     case "${exe##*/}" in
                         bash|sh|dash|zsh|env|py*)
