@@ -355,7 +355,7 @@ async fn fs_browse(
         .map(|value| value.trim().to_string())
         .unwrap_or_default();
     if target_path.is_empty() {
-        return json_response(StatusCode::OK, fs::browse_roots(&state.fs.roots));
+        return json_response(StatusCode::OK, fs::browse_roots(&state.fs.roots()));
     }
     let include_files = query
         .get("includeFiles")

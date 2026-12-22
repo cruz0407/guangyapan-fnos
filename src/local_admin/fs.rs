@@ -1,14 +1,16 @@
 //! Local filesystem administration helpers mirroring the legacy
 //! `/api/fs/browse`, `/api/fs/check-file` and `/api/fs/mkdir` routes.
 //!
-//! No cloud calls are made. `freeBytes`/`totalBytes` are reported as `0` because
-//! this module intentionally avoids platform FFI (`statvfs`) and the legacy
-//! server also returns `0` when `shutil.disk_usage` fails.
+//! No cloud calls are made. `freeBytes`/`totalBytes` mirror legacy
+//! `shutil.disk_usage()` (D46/G-15): real `statvfs` values on 64-bit Linux
+//! (fnOS), `0` on other targets or when the call fails, exactly like the
+//! legacy server's `except Exception: pass` fallback.
 
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
@@ -43,6 +45,8 @@ pub struct FsRoots {
     pub volumes: Vec<Value>,
     pub fallback_home: Option<String>,
     pub fallback_root: bool,
+    /// Injected roots never hit the real filesystem discovery.
+    pub(crate) synthetic: bool,
 }
 
 impl FsRoots {
@@ -53,7 +57,12 @@ impl FsRoots {
             volumes,
             fallback_home: None,
             fallback_root: false,
+            synthetic: true,
         }
+    }
+
+    pub fn is_synthetic(&self) -> bool {
+        self.synthetic
     }
 
     /// Discover fnOS volumes and user shares the same way the legacy server did.
@@ -75,21 +84,69 @@ impl FsRoots {
             volumes,
             fallback_home: home_dir().map(|dir| normalize(&dir)),
             fallback_root: Path::new("/").exists(),
+            synthetic: false,
         }
     }
 }
 
+/// Default TTL for re-discovering `/volN` volumes and user shares (legacy
+/// rescanned on every request; a short TTL keeps new mounts visible without a
+/// per-request `read_dir` storm).
+pub const ROOTS_TTL: Duration = Duration::from_secs(5);
+
 pub struct FsState {
-    pub roots: FsRoots,
+    roots: Mutex<CachedRoots>,
     pub default_download_dir: String,
+    ttl: Duration,
+    refresh: bool,
+}
+
+struct CachedRoots {
+    roots: FsRoots,
+    discovered_at: Instant,
 }
 
 impl FsState {
     pub fn new(roots: FsRoots, default_download_dir: &str) -> Self {
+        Self::with_ttl(roots, default_download_dir, ROOTS_TTL, true)
+    }
+
+    pub fn with_ttl(
+        roots: FsRoots,
+        default_download_dir: &str,
+        ttl: Duration,
+        refresh: bool,
+    ) -> Self {
+        let refresh = refresh && !roots.is_synthetic();
         Self {
-            roots,
+            roots: Mutex::new(CachedRoots {
+                roots,
+                discovered_at: Instant::now(),
+            }),
             default_download_dir: normalize(default_download_dir.trim()),
+            ttl,
+            refresh,
         }
+    }
+
+    /// Current roots, re-discovering `/volN` mounts when the TTL elapsed.
+    pub fn roots(&self) -> FsRoots {
+        let mut guard = self.roots.lock().unwrap_or_else(|e| e.into_inner());
+        if self.refresh && guard.discovered_at.elapsed() >= self.ttl {
+            guard.roots = FsRoots::discover();
+            guard.discovered_at = Instant::now();
+        }
+        guard.roots.clone()
+    }
+
+    /// Force a fresh discovery (ignores the TTL; synthetic states stay fixed).
+    pub fn refresh_roots(&self) -> FsRoots {
+        let mut guard = self.roots.lock().unwrap_or_else(|e| e.into_inner());
+        if self.refresh {
+            guard.roots = FsRoots::discover();
+            guard.discovered_at = Instant::now();
+        }
+        guard.roots.clone()
     }
 }
 
@@ -254,6 +311,9 @@ pub fn browse_path(target_path: &str, include_files: bool) -> Result<Value, (u16
             ));
         }
     };
+    // Legacy `shutil.disk_usage(target_path)` is evaluated after the scan; keep
+    // it after `read_dir` so permission failures still map to 403.
+    let usage = disk_usage(target_path);
 
     let mut folders: Vec<Value> = Vec::new();
     let mut files: Vec<Value> = Vec::new();
@@ -301,9 +361,62 @@ pub fn browse_path(target_path: &str, include_files: bool) -> Result<Value, (u16
         "currentPath": normalize(target_path),
         "folders": folders,
         "files": files,
-        "freeBytes": 0,
-        "totalBytes": 0
+        "freeBytes": usage.0,
+        "totalBytes": usage.1
     }))
+}
+
+/// `(free, total)` bytes for the filesystem containing `path`, mirroring
+/// Python `shutil.disk_usage(path)`. Fails closed to `(0, 0)` like the legacy
+/// `except Exception: pass` fallback.
+pub fn disk_usage(path: &str) -> (u64, u64) {
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    {
+        use std::ffi::CString;
+        use std::os::raw::{c_char, c_int};
+        #[repr(C)]
+        struct StatVfs {
+            f_bsize: u64,
+            f_frsize: u64,
+            f_blocks: u64,
+            f_bfree: u64,
+            f_bavail: u64,
+            _rest: [u64; 24],
+        }
+        unsafe extern "C" {
+            fn statvfs(path: *const c_char, buf: *mut StatVfs) -> c_int;
+        }
+        let Ok(c_path) = CString::new(path) else {
+            return (0, 0);
+        };
+        let mut buf = StatVfs {
+            f_bsize: 0,
+            f_frsize: 0,
+            f_blocks: 0,
+            f_bfree: 0,
+            f_bavail: 0,
+            _rest: [0; 24],
+        };
+        // SAFETY: `c_path` is a valid NUL-terminated path and `buf` is a
+        // zeroed, properly aligned statvfs buffer owned by this frame.
+        let rc = unsafe { statvfs(c_path.as_ptr(), &mut buf) };
+        if rc != 0 {
+            return (0, 0);
+        }
+        let block = if buf.f_frsize > 0 {
+            buf.f_frsize
+        } else {
+            buf.f_bsize
+        };
+        let free = buf.f_bavail.saturating_mul(block);
+        let total = buf.f_blocks.saturating_mul(block);
+        (free, total)
+    }
+    #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+    {
+        let _ = path;
+        (0, 0)
+    }
 }
 
 pub(super) fn split_extension(file_name: &str) -> (String, String) {
@@ -364,7 +477,11 @@ pub fn mkdir(raw_path: &str) -> Result<String, (u16, Value)> {
         return Err((400, json!({"error": "Invalid path"})));
     }
     match fs::create_dir_all(new_path) {
-        Ok(()) => Ok(new_path.to_string()),
+        Ok(()) => {
+            // D46/G-05: legacy `/api/fs/mkdir` calls `fix_permissions(new_path)`.
+            crate::host_env::fix_permissions(new_path);
+            Ok(new_path.to_string())
+        }
         Err(err) => Err((500, json!({"error": err.to_string()}))),
     }
 }

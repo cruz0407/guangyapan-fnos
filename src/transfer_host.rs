@@ -8,24 +8,39 @@ use crate::{
     web,
 };
 use guangyapan_hash::cloud::{CloudClient, CloudError};
+use guangyapan_hash::local_admin::LogStore;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 /// In-memory scheduler for short-lived processes (CLI download, unit hosts).
 pub fn scheduler(config: Arc<Mutex<ConfigStore>>) -> Scheduler {
-    build(config, None)
+    build(config, None, None)
 }
 
 /// Durable scheduler for the Web host: the queue snapshot (task ids, seq,
 /// delivery receipts) survives restarts. Unfinished attempts are recovered as
 /// explicit retryable failures and never replayed automatically.
+#[allow(dead_code)]
 pub fn persistent_scheduler(config: Arc<Mutex<ConfigStore>>) -> Scheduler {
     let path = {
         let store = config.lock().unwrap_or_else(|e| e.into_inner());
         queue_store_path(store.data(), store.path())
     };
-    build(config, Some(path))
+    build(config, Some(path), None)
+}
+
+/// D44 P2: durable scheduler sharing the Web host's `LogStore` so download
+/// events land in `/api/logs` and `/api/logs/export`.
+pub fn persistent_scheduler_with_logs(
+    config: Arc<Mutex<ConfigStore>>,
+    logs: LogStore,
+) -> Scheduler {
+    let path = {
+        let store = config.lock().unwrap_or_else(|e| e.into_inner());
+        queue_store_path(store.data(), store.path())
+    };
+    build(config, Some(path), Some(logs))
 }
 
 fn queue_store_path(data: &serde_json::Map<String, Value>, config_path: &Path) -> PathBuf {
@@ -39,7 +54,11 @@ fn queue_store_path(data: &serde_json::Map<String, Value>, config_path: &Path) -
     }
 }
 
-fn build(config: Arc<Mutex<ConfigStore>>, queue_file: Option<PathBuf>) -> Scheduler {
+fn build(
+    config: Arc<Mutex<ConfigStore>>,
+    queue_file: Option<PathBuf>,
+    logs: Option<LogStore>,
+) -> Scheduler {
     let (snapshot, slots) = {
         let store = config.lock().unwrap_or_else(|e| e.into_inner());
         let slots = web::settings_payload(&store)["max_concurrent_downloads"]
@@ -57,11 +76,15 @@ fn build(config: Arc<Mutex<ConfigStore>>, queue_file: Option<PathBuf>) -> Schedu
             .is_some_and(|value| !value.trim().is_empty())
     });
     let integration_enabled = snapshot["integration"]["enabled"] == true;
+    let with_logs = |scheduler: Scheduler| match &logs {
+        Some(logs) => scheduler.with_logs(logs.clone()),
+        None => scheduler,
+    };
     if !has_account && !integration_enabled {
-        return Scheduler::unavailable(queue, slots);
+        return with_logs(Scheduler::unavailable(queue, slots));
     }
     let Ok(client) = CloudClient::from_env(&snapshot) else {
-        return Scheduler::unavailable(queue, slots);
+        return with_logs(Scheduler::unavailable(queue, slots));
     };
     // Merge only the rotation patch into current settings, never the startup snapshot.
     let client = client.with_persistence(move |patch| {
@@ -91,7 +114,7 @@ fn build(config: Arc<Mutex<ConfigStore>>, queue_file: Option<PathBuf>) -> Schedu
             }
         })
     } else {
-        Scheduler::unavailable(queue, slots)
+        with_logs(Scheduler::unavailable(queue, slots))
     };
     if integration_enabled {
         scheduler.integration_cloud = Some(client);

@@ -640,6 +640,7 @@ async fn fs_browse_fallback_roots_when_nothing_configured() {
         volumes: vec![],
         fallback_home: Some("/home/tester".to_string()),
         fallback_root: true,
+        synthetic: true,
     };
     let addr = spawn(state(LogStore::new(), "", roots)).await;
     let payload = request(addr, "GET", "/api/fs/browse", &auth_headers(), None)
@@ -817,4 +818,95 @@ async fn json_body_limit_allows_legacy_3mib_and_rejects_oversized_body() {
     .await;
     assert_eq!(mkdir_rejected.status, 413);
     assert!(mkdir_rejected.json()["error"].is_string());
+}
+
+#[test]
+fn d46_log_time_uses_local_offset_and_compact_export_name() {
+    // 1700000000 = 2023-11-14 22:13:20 UTC -> +08:00 = 2023-11-15 06:13:20.
+    let secs = 1_700_000_000;
+    assert_eq!(
+        logs::format_time_with_offset(secs, 8 * 3600),
+        "2023-11-15 06:13:20"
+    );
+    assert_eq!(
+        logs::format_compact_with_offset(secs, 8 * 3600),
+        "20231115_061320"
+    );
+    // UTC fallback formatting matches the historical layout.
+    assert_eq!(
+        logs::format_time_with_offset(secs, 0),
+        "2023-11-14 22:13:20"
+    );
+    // Production formatting always yields the legacy text layout.
+    let produced = logs::format_time(secs);
+    assert_eq!(produced.len(), 19, "{produced}");
+    assert_eq!(produced.as_bytes()[10], b' ');
+    assert_eq!(produced.as_bytes()[13], b':');
+    assert_eq!(produced.as_bytes()[16], b':');
+}
+
+#[test]
+fn d46_fs_roots_ttl_refreshes_only_discovered_states() {
+    // Synthetic roots never hit the host filesystem and never refresh.
+    let synthetic = FsState::new(
+        FsRoots::synthetic(vec![json!({"name":"x","path":"/x"})], vec![]),
+        "",
+    );
+    let first = synthetic.roots();
+    assert_eq!(first.shares.len(), 1);
+    synthetic.refresh_roots();
+    assert_eq!(synthetic.roots().shares.len(), 1);
+    // A discovered state with ttl=0 refreshes on every read without panicking.
+    let discovered = FsState::with_ttl(FsRoots::discover(), "", std::time::Duration::ZERO, true);
+    let _ = discovered.roots();
+    let _ = discovered.refresh_roots();
+}
+
+#[test]
+fn d46_disk_usage_reads_real_capacity_on_linux_or_falls_back_to_zero() {
+    let (free, total) = fs::disk_usage(".");
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    {
+        assert!(total > 0, "statvfs total must be real on Linux");
+        assert!(free <= total);
+    }
+    #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+    {
+        assert_eq!((free, total), (0, 0));
+    }
+    // NUL bytes and missing paths fail closed.
+    assert_eq!(fs::disk_usage("bad\0path"), (0, 0));
+    assert_eq!(
+        fs::disk_usage("/definitely/not/a/real/mount/for/d46"),
+        (0, 0)
+    );
+}
+
+#[tokio::test]
+async fn d46_synthetic_fs_browse_respects_ttl_roots_and_returns_capacity_fields() {
+    let roots = FsRoots::synthetic(
+        vec![json!({"name":"share [vol1]","path":"/vol1/1000/share","is_share":true})],
+        vec![],
+    );
+    let addr = spawn(state(LogStore::new(), "", roots)).await;
+    let payload = request(addr, "GET", "/api/fs/browse", &auth_headers(), None)
+        .await
+        .json();
+    assert_eq!(payload["folders"][0]["name"], "share [vol1]");
+    // The directory listing still carries integer capacity fields (G-15).
+    let dir = TempDir::new().unwrap();
+    let listed = request(
+        addr,
+        "GET",
+        &format!(
+            "/api/fs/browse?path={}",
+            dir.path().to_string_lossy().replace('\\', "/")
+        ),
+        &auth_headers(),
+        None,
+    )
+    .await
+    .json();
+    assert!(listed["freeBytes"].is_u64());
+    assert!(listed["totalBytes"].is_u64());
 }

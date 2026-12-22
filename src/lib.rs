@@ -1,6 +1,7 @@
 pub mod cloud;
 pub mod download;
 pub mod hash;
+pub mod host_env;
 pub mod local_admin;
 pub mod strm;
 pub mod upload;

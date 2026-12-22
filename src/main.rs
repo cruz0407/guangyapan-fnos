@@ -86,17 +86,30 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let store = config::ConfigStore::initialize(config_path)?;
     let config_display = store.path().to_path_buf();
     let download_dir = web::effective_download_dir(store.data());
+    // D46/G-05: legacy startup calls `fix_permissions(download_dir)`.
+    guangyapan_hash::host_env::fix_permissions(&download_dir);
+    // D44 P2: one shared LogStore for the whole Web host (local_admin, transfer
+    // scheduler, STRM runtime, settings/web-auth events).
+    let log_dir = config_display
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map(std::path::Path::to_path_buf);
+    let logs = match log_dir {
+        Some(dir) => guangyapan_hash::local_admin::LogStore::with_log_dir(&dir),
+        None => guangyapan_hash::local_admin::LogStore::new(),
+    };
     let now = std::time::SystemTime::now();
     for dir in transfers::cleanup_dirs(&download_dir) {
         let _ = transfers::cleanup_stale_upload_temps(&dir, now);
     }
     let config = Arc::new(Mutex::new(store));
-    let transfers = transfer_host::persistent_scheduler(config.clone());
+    let transfers = transfer_host::persistent_scheduler_with_logs(config.clone(), logs.clone());
     let state = Arc::new(web::AppState {
         config,
         auth: Mutex::new(web::AuthRuntime::new()),
         integration: web::IntegrationRuntime::new(),
         transfers,
+        logs,
     });
     web::initialize_integration(state.clone()).await;
     let bind_addr = match env::var("BIND_ADDR") {
@@ -105,13 +118,20 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         Err(err) => return Err(err.into()),
     };
     let listener = TcpListener::bind(SocketAddr::new(bind_addr, listen_port)).await?;
+    // D46/G-02: expose the effective listen port (FPK package sets PORT=8999)
+    // so default STRM base URLs use the port actually serving this process.
+    let effective_port = listener.local_addr()?.port();
+    guangyapan_hash::host_env::set_runtime_port(effective_port);
     eprintln!(
         "Web listening on {}; config: {}",
         listener.local_addr()?,
         config_display.display()
     );
     let (stop, stopped) = tokio::sync::oneshot::channel();
-    let server = axum::serve(listener, web::routes(state)).with_graceful_shutdown(async {
+    // D46/G-13: provide peer addresses so web-auth throttling keys on the real
+    // client IP instead of the hard-coded 127.0.0.1.
+    let app = web::routes(state).into_make_service_with_connect_info::<SocketAddr>();
+    let server = axum::serve(listener, app).with_graceful_shutdown(async {
         let _ = stopped.await;
     });
     let server = std::future::IntoFuture::into_future(server);

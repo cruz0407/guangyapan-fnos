@@ -236,7 +236,7 @@ D17 `CloudClient`/`cloud_client` 传输与 `trusted_download_url`、D3 `LogStore
 
 | 路由 | 认证 | 行为 |
 | --- | --- | --- |
-| `GET /api/strm/config`、`GET /api/strm/status` | Web 会话 | 返回 `{config, detected_ip, cache_count, total_hits, status}`；`config` 固定 12 键（`enabled` 默认 true、`base_url` 空时回退 `http://127.0.0.1:8998`、`output_dir` 空时回退 `<download_dir>/STRM影视库`、`cloud_folder_path` 回退 `全部文件`） |
+| `GET /api/strm/config`、`GET /api/strm/status` | Web 会话 | 返回 `{config, detected_ip, cache_count, total_hits, status}`；`config` 固定 12 键（`enabled` 默认 true、`base_url` 空时回退 `http://<detect_local_ip()>:<当前实际端口>`（D46/G-02：真实局域网 IP + 运行端口；未识别到时才回落 `127.0.0.1` 与 legacy 8998；旧写死 `http://127.0.0.1:8998` 已修复）、`output_dir` 空时回退 `<download_dir>/STRM影视库`、`cloud_folder_path` 回退 `全部文件`） |
 | `POST /api/strm/config` | Web 会话 | 子集更新、`base_url` 去尾 `/`、`output_dir` 规范化并创建目录、`schedule_interval_min` 负值钳制 0、持久化到 `config.json.strm_config`；`enabled=false` 同时取消运行中同步 |
 | `POST /api/strm/sync` | Web 会话 | 关闭返回 200 `{started:false,error:"…已关闭…"}`；运行中拒绝；否则启动后台扫描，返回 `taskId` 与状态 |
 | `POST /api/strm/cancel` | Web 会话 | 置取消标记，运行中状态改 `cancelled`，返回 `{"success": true}` |

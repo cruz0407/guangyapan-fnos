@@ -1,6 +1,7 @@
 //! Single-file FIFO executor; construct one scheduler per queue inside a Tokio runtime.
 use super::*;
 use guangyapan_hash::download;
+use guangyapan_hash::local_admin::LogStore;
 use std::{
     future::Future,
     pin::Pin,
@@ -50,6 +51,8 @@ pub struct Scheduler {
     folder_lister: Option<FolderLister>,
     pub(crate) integration_cloud: Option<guangyapan_hash::cloud::CloudClient>,
     summary_ema: Arc<Mutex<EtaState>>,
+    /// D44 P2: shared structured logger (download/transfer events).
+    logs: Option<LogStore>,
 }
 impl Scheduler {
     /// Resolver receives fileId and returns signedURL, never exposed in snapshots.
@@ -86,6 +89,18 @@ impl Scheduler {
             folder_lister: None,
             integration_cloud: None,
             summary_ema: Arc::new(Mutex::new(EtaState::default())),
+            logs: None,
+        }
+    }
+    /// Install the shared `LogStore` so download/transfer actions appear in
+    /// `/api/logs` with the legacy wording. Never logs URLs or credentials.
+    pub fn with_logs(mut self, logs: LogStore) -> Self {
+        self.logs = Some(logs);
+        self
+    }
+    fn log(&self, level: &str, category: &str, message: &str, details: &str) {
+        if let Some(logs) = &self.logs {
+            logs.log(level, category, message, details);
         }
     }
     /// Install the one authenticated cloud folder listing adapter used by
@@ -107,6 +122,7 @@ impl Scheduler {
             folder_lister: None,
             integration_cloud: None,
             summary_ema: Arc::new(Mutex::new(EtaState::default())),
+            logs: None,
         }
     }
     /// Legacy `/api/transfers/summary`: download queue + upload/folder snapshots
@@ -192,6 +208,7 @@ impl Scheduler {
     fn cancel_matching(&self, id: Option<&str>) -> usize {
         let mut state = self.lock();
         let mut count = 0;
+        let mut cancelled_names: Vec<String> = Vec::new();
         {
             let QueueState { tasks, active, .. } = &mut *state;
             for (key, t) in tasks.iter_mut() {
@@ -209,6 +226,10 @@ impl Scheduler {
                 t["eta"] = json!("--");
                 t["errorCode"] = json!("USER_STOPPED");
                 count += 1;
+                cancelled_names.push(format!(
+                    "{} (ID: {key})",
+                    t["fileName"].as_str().unwrap_or_default()
+                ));
                 if let Some(token) = active.get(key) {
                     token.cancel()
                 }
@@ -217,19 +238,38 @@ impl Scheduler {
         if count > 0 {
             state.commit();
         }
+        match id {
+            Some(_) => {
+                if let Some(name) = cancelled_names.first() {
+                    self.log("WARN", "download", &format!("⏹️ 取消下载任务: {name}"), "");
+                }
+            }
+            None => self.log(
+                "WARN",
+                "download",
+                &format!("⏹️ 取消全部下载任务: 共终止 {count} 个任务"),
+                "",
+            ),
+        }
         count
     }
+    /// D46/G-08: retry is allowed for any terminal task (failed, cancelled and
+    /// even a previously completed task, like legacy `retry_download_task`);
+    /// an active task or a managed integration task stays non-retryable.
     pub fn retry(&self, id: &str) -> bool {
-        {
+        let retried_name = {
             let mut s = self.lock();
-            if s.managed.contains(id)
-                || !matches!(
-                    s.tasks.get(id).and_then(|t| t["status"].as_str()),
-                    Some("failed" | "cancelled")
-                )
-            {
+            if s.managed.contains(id) {
                 return false;
             }
+            let Some(task) = s.tasks.get(id) else {
+                return false;
+            };
+            let status = task["status"].as_str().unwrap_or_default();
+            if !TERMINAL_STATUSES.contains(&status) {
+                return false;
+            }
+            let file_name = task["fileName"].as_str().unwrap_or_default().to_string();
             if s.tasks.values().any(|other| {
                 other["path"] == s.tasks[id]["path"]
                     && other["fileId"] == s.tasks[id]["fileId"]
@@ -253,7 +293,14 @@ impl Scheduler {
                 t["errorCode"] = Value::Null;
             }
             s.commit();
-        }
+            file_name
+        };
+        self.log(
+            "INFO",
+            "download",
+            &format!("🔄 重试下载任务: {retried_name} (ID: {id})"),
+            "",
+        );
         self.schedule();
         true
     }
@@ -292,6 +339,19 @@ impl Scheduler {
                 s.commit();
                 (task, token)
             };
+            self.log(
+                "INFO",
+                "download",
+                &format!(
+                    "⬇️ 开始下载任务: {}",
+                    task["fileName"].as_str().unwrap_or_default()
+                ),
+                &format!(
+                    "任务ID: {} | 路径: {}",
+                    task["taskId"].as_str().unwrap_or_default(),
+                    task["path"].as_str().unwrap_or_default()
+                ),
+            );
             let worker = self.clone();
             tokio::spawn(async move {
                 worker.execute(task, token).await;
@@ -303,6 +363,7 @@ impl Scheduler {
         let path = Path::new(task["path"].as_str().unwrap());
         let part = part_path(path, id, task["fileId"].as_str().unwrap_or_default());
         let result = self.stage(&task, id, path, &part, &token).await;
+        let mut completion_log: Option<(&'static str, String, String)> = None;
         {
             let mut state = self.lock();
             state.active.remove(id);
@@ -333,11 +394,27 @@ impl Scheduler {
                             t["error"] = Value::Null;
                             t["errorCode"] = Value::Null;
                             t["partIdentity"] = Value::Null;
+                            completion_log = Some((
+                                "SUCCESS",
+                                format!(
+                                    "✅ 下载完成: {}",
+                                    t["fileName"].as_str().unwrap_or_default()
+                                ),
+                                format!("保存路径: {}", t["path"].as_str().unwrap_or_default()),
+                            ));
                         }
                         Err(failure) => {
                             t["status"] = json!("failed");
                             t["error"] = json!(failure.message);
                             t["errorCode"] = json!(failure.code);
+                            completion_log = Some((
+                                "ERROR",
+                                format!(
+                                    "❌ 下载未完成: {}",
+                                    t["fileName"].as_str().unwrap_or_default()
+                                ),
+                                format!("任务ID: {id}"),
+                            ));
                         }
                     }
                 }
@@ -352,6 +429,9 @@ impl Scheduler {
                 let _ = fs::remove_file(&part);
                 state.commit();
             }
+        }
+        if let Some((level, message, details)) = completion_log {
+            self.log(level, "download", &message, &details);
         }
         self.schedule();
     }

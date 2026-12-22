@@ -12,6 +12,7 @@ use axum::extract::{DefaultBodyLimit, Query, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use guangyapan_hash::host_env;
 use guangyapan_hash::local_admin::LogStore;
 use guangyapan_hash::strm::{self, PlannedStrm, StrmEntryKind, StrmPathPlanner};
 use reqwest::Proxy;
@@ -49,6 +50,7 @@ struct CacheEntry {
 }
 
 type Clock = Arc<dyn Fn() -> f64 + Send + Sync>;
+type IpProbe = Arc<dyn Fn() -> String + Send + Sync>;
 
 pub struct StrmRuntime {
     logs: LogStore,
@@ -57,15 +59,33 @@ pub struct StrmRuntime {
     status: Mutex<Value>,
     cancelled: AtomicBool,
     clock: Clock,
+    /// D46/G-02: injectable local-IP probe; production uses the cached UDP /
+    /// hostname detection, tests inject a deterministic address.
+    detect_ip: IpProbe,
     scheduler: Mutex<SchedulerState>,
 }
 
 impl StrmRuntime {
     pub fn new(logs: LogStore) -> Self {
-        Self::with_clock(logs, Arc::new(now_secs))
+        Self::with_probes(
+            logs,
+            Arc::new(now_secs),
+            Arc::new(host_env::cached_local_ip),
+        )
     }
 
+    #[cfg(test)]
     fn with_clock(logs: LogStore, clock: Clock) -> Self {
+        Self::with_probes(logs, clock, Arc::new(host_env::cached_local_ip))
+    }
+
+    /// Deterministic probe injection for tests (clock + local IP).
+    #[cfg(test)]
+    fn with_ip_probe(logs: LogStore, detect_ip: IpProbe) -> Self {
+        Self::with_probes(logs, Arc::new(now_secs), detect_ip)
+    }
+
+    fn with_probes(logs: LogStore, clock: Clock, detect_ip: IpProbe) -> Self {
         let now = clock();
         Self {
             logs,
@@ -74,8 +94,13 @@ impl StrmRuntime {
             status: Mutex::new(initial_status()),
             cancelled: AtomicBool::new(false),
             clock,
+            detect_ip,
             scheduler: Mutex::new(SchedulerState::new(now)),
         }
+    }
+
+    fn detected_ip(&self) -> String {
+        (self.detect_ip)()
     }
 
     fn now(&self) -> f64 {
@@ -145,8 +170,13 @@ fn time_hms() -> String {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs() as i64)
         .unwrap_or(0);
-    let rem = secs.rem_euclid(86_400);
-    format!("{:02}:{:02}:{:02}", rem / 3600, (rem % 3600) / 60, rem % 60)
+    // D46/G-12: status-log stamps follow local time like legacy
+    // `time.strftime("%H:%M:%S")`.
+    let formatted = guangyapan_hash::local_admin::logs::format_time(secs);
+    formatted
+        .split_once(' ')
+        .map(|(_, hms)| hms.to_string())
+        .unwrap_or(formatted)
 }
 
 fn initial_status() -> Value {
@@ -202,6 +232,14 @@ fn or_default_text(value: Option<&Value>, fallback: &str) -> String {
 }
 
 fn resolved_config(state: &AppState) -> Map<String, Value> {
+    let ip = host_env::cached_local_ip();
+    resolved_config_with_ip(state, &ip)
+}
+
+/// D46/G-02: default `base_url` uses the real detected LAN IP and the port the
+/// host actually listens on (`host_env::runtime_port()`, 8999 in the FPK), not
+/// the legacy hard-coded `127.0.0.1:8998`.
+fn resolved_config_with_ip(state: &AppState, ip: &str) -> Map<String, Value> {
     let (data, download_dir) = {
         let store = lock_config(state);
         (store.data().clone(), effective_download_dir(store.data()))
@@ -214,7 +252,10 @@ fn resolved_config(state: &AppState) -> Map<String, Value> {
     let enabled = saved.get("enabled").map(truthy).unwrap_or(true);
     let base_saved = saved.get("base_url").and_then(Value::as_str).unwrap_or("");
     let base_url = if base_saved.is_empty() {
-        strm::normalize_base_url(&strm::default_base_url(strm::DEFAULT_LOCAL_IP))
+        strm::normalize_base_url(&strm::default_base_url_for_port(
+            ip,
+            host_env::runtime_port(),
+        ))
     } else {
         strm::normalize_base_url(base_saved)
     };
@@ -328,9 +369,10 @@ fn status_payload(state: &AppState, runtime: &StrmRuntime) -> Value {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
+    let detected_ip = runtime.detected_ip();
     json!({
-        "config": Value::Object(resolved_config(state)),
-        "detected_ip": strm::DEFAULT_LOCAL_IP,
+        "config": Value::Object(resolved_config_with_ip(state, &detected_ip)),
+        "detected_ip": detected_ip,
         "cache_count": cache_count,
         "total_hits": total_hits,
         "status": status,
@@ -362,7 +404,7 @@ async fn post_config(
     let Some(body) = parse_body(&body) else {
         return error_json(StatusCode::BAD_REQUEST, "请求格式无效");
     };
-    let mut config = resolved_config(&state);
+    let mut config = resolved_config_with_ip(&state, &runtime.detected_ip());
     if let Some(value) = body.get("enabled") {
         let enabled = truthy(value);
         config.insert("enabled".into(), json!(enabled));
@@ -390,6 +432,8 @@ async fn post_config(
         let normalized = strm::normalize_output_dir(&raw);
         if !normalized.is_empty() {
             let _ = fs::create_dir_all(&normalized);
+            // D46/G-05: legacy `save_strm_config` calls `fix_permissions(output_dir)`.
+            host_env::fix_permissions(&normalized);
         }
         config.insert("output_dir".into(), json!(normalized));
     }
@@ -891,6 +935,8 @@ fn sync_params_from(
     config: &Map<String, Value>,
     overrides: Option<&Map<String, Value>>,
     reason: String,
+    detected_ip: &str,
+    runtime_port: u16,
 ) -> SyncParams {
     let cfg_string = |key: &str| -> String {
         config
@@ -914,8 +960,13 @@ fn sync_params_from(
         _ => cfg_string("output_dir"),
     };
     let output_dir = strm::normalize_task_output_dir(&output_raw);
-    let single_file = overrides
-        .and_then(|body| body.get("singleFile"))
+    // D46/G-25: legacy evaluates `if single_file:` (truthy) for the single-file
+    // branch, so `{}` falls through to the full directory scan, while
+    // `clean_orphans` uses `single_file is None` so `{}` (and any non-null
+    // value) disables orphan cleanup.
+    let raw_single = overrides.and_then(|body| body.get("singleFile"));
+    let single_file_requested = matches!(raw_single, Some(value) if !value.is_null());
+    let single_file = raw_single
         .and_then(Value::as_object)
         .filter(|map| !map.is_empty())
         .map(|map| {
@@ -933,7 +984,7 @@ fn sync_params_from(
         _ => cfg_bool("download_subtitles", true),
     };
     let clean_orphans =
-        cfg_bool("clean_orphans", false) && single_file.is_none() && !keep_root_folder;
+        cfg_bool("clean_orphans", false) && !single_file_requested && !keep_root_folder;
     SyncParams {
         parent_id,
         cloud_folder_path,
@@ -944,9 +995,10 @@ fn sync_params_from(
         download_metadata: cfg_bool("download_metadata", false),
         overwrite: cfg_bool("overwrite", true),
         clean_orphans,
-        base_url: strm::resolve_base_url(
+        base_url: strm::resolve_base_url_for_port(
             config.get("base_url").and_then(Value::as_str),
-            strm::DEFAULT_LOCAL_IP,
+            detected_ip,
+            runtime_port,
         ),
         use_proxy: cfg_bool("use_proxy", false),
         reason,
@@ -1005,7 +1057,13 @@ fn try_start_sync(
         map.insert("logs".into(), json!([]));
         response_status = Value::Object(map.clone());
     }
-    let params = sync_params_from(config, overrides, reason);
+    let params = sync_params_from(
+        config,
+        overrides,
+        reason,
+        &runtime.detected_ip(),
+        host_env::runtime_port(),
+    );
     let task_state = state.clone();
     let task_runtime = runtime.clone();
     tokio::spawn(async move {
@@ -1030,7 +1088,7 @@ async fn post_sync(
     let Some(body) = parse_body(&body) else {
         return error_json(StatusCode::BAD_REQUEST, "请求格式无效");
     };
-    let config = resolved_config(&state);
+    let config = resolved_config_with_ip(&state, &runtime.detected_ip());
     let reason = body
         .get("reason")
         .and_then(Value::as_str)
@@ -1070,6 +1128,8 @@ async fn run_sync(state: Arc<AppState>, runtime: Arc<StrmRuntime>, params: SyncP
 
 fn ensure_dir_inside(root: &Path, dir: &str) -> Result<(), String> {
     fs::create_dir_all(dir).map_err(|err| err.to_string())?;
+    // D46/G-05: legacy `scan_folder` calls `fix_permissions(local_dir)`.
+    host_env::fix_permissions(dir);
     let canonical = fs::canonicalize(dir).map_err(|err| err.to_string())?;
     if !canonical.starts_with(root) {
         return Err("路径越出 STRM 输出目录".to_string());
@@ -1084,6 +1144,8 @@ async fn run_sync_inner(
 ) -> Result<(), String> {
     let root_path = Path::new(&params.output_dir);
     fs::create_dir_all(root_path).map_err(|err| err.to_string())?;
+    // D46/G-05: legacy `os.makedirs(base_out_dir); fix_permissions(base_out_dir)`.
+    host_env::fix_permissions(&params.output_dir);
     let canonical_root = fs::canonicalize(root_path).unwrap_or_else(|_| root_path.to_path_buf());
     runtime.add_strm_log(&format!(
         "🚀 开始 STRM 任务 ({}) -> 目标: {}",
@@ -1298,6 +1360,10 @@ fn write_strm_file(
         strm::StrmWriteAction::Skipped => ("skipped", "skippedStrm", None),
     };
     increment(runtime, count_key);
+    if action_name != "skipped" {
+        // D46/G-05: legacy calls `fix_permissions(strm_path)` after writing.
+        host_env::fix_permissions(&planned.strm_path);
+    }
     if let Some(message) = log_message {
         runtime.add_strm_log(&message);
     }
@@ -1681,6 +1747,18 @@ pub(super) fn spawn_scheduler(state: &Arc<AppState>, runtime: &Arc<StrmRuntime>)
     if tokio::runtime::Handle::try_current().is_err() {
         return;
     }
+    // D46/G-05: legacy startup calls `os.makedirs(strm output_dir)` +
+    // `fix_permissions(output_dir)` when the STRM output directory is configured.
+    let config = resolved_config(state);
+    if let Some(output_dir) = config
+        .get("output_dir")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|dir| !dir.is_empty())
+    {
+        let _ = fs::create_dir_all(output_dir);
+        host_env::fix_permissions(output_dir);
+    }
     let weak_state = Arc::downgrade(state);
     let weak_runtime = Arc::downgrade(runtime);
     tokio::spawn(async move {
@@ -1761,13 +1839,18 @@ mod tests {
     }
 
     fn state(store: crate::config::ConfigStore) -> Arc<AppState> {
+        let logs = match store.path().parent() {
+            Some(dir) => LogStore::with_log_dir(dir),
+            None => LogStore::new(),
+        };
         let config = Arc::new(Mutex::new(store));
-        let transfers = crate::transfer_host::scheduler(config.clone());
+        let transfers = crate::transfer_host::scheduler(config.clone()).with_logs(logs.clone());
         Arc::new(AppState {
             config,
             auth: Mutex::new(AuthRuntime::new()),
             integration: IntegrationRuntime::new(),
             transfers,
+            logs,
         })
     }
 
@@ -2415,6 +2498,68 @@ mod tests {
         );
         assert_eq!(runtime.status.lock().unwrap()["running"], json!(false));
         assert_eq!(runtime.status.lock().unwrap()["status"], json!("idle"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn d46_status_uses_detected_ip_and_runtime_port_for_default_base_url() {
+        let (dir, store) = temp_store("d46-ip");
+        let st = state(store);
+        let runtime =
+            StrmRuntime::with_ip_probe(LogStore::new(), Arc::new(|| "192.168.31.88".to_string()));
+        let payload = status_payload(&st, &runtime);
+        assert_eq!(payload["detected_ip"], json!("192.168.31.88"));
+        let base = payload["config"]["base_url"].as_str().unwrap();
+        let expected = format!("http://192.168.31.88:{}", host_env::runtime_port());
+        assert_eq!(base, expected);
+        assert!(!base.contains("127.0.0.1"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn d46_sync_params_single_file_empty_object_and_base_url() {
+        let (dir, store) = temp_store_with("d46-single", |cfg| {
+            cfg["strm_config"]["base_url"] = json!("");
+            cfg["strm_config"]["clean_orphans"] = json!(true);
+        });
+        let st = state(store);
+        let mut cfg = resolved_config_with_ip(&st, "10.0.0.5");
+        // Force the fallback path so the explicit detected IP + port are used.
+        cfg.insert("base_url".into(), json!(""));
+        let empty_obj = json!({"singleFile": {}});
+        let params = sync_params_from(&cfg, empty_obj.as_object(), "t".into(), "10.0.0.5", 8999);
+        assert!(
+            params.single_file.is_none(),
+            "{{}} is falsy in legacy, full scan"
+        );
+        assert!(
+            !params.clean_orphans,
+            "singleFile is not None so orphan cleanup disabled"
+        );
+        assert_eq!(params.base_url, "http://10.0.0.5:8999");
+        let absent = json!({"reason":"manual"});
+        let full = sync_params_from(&cfg, absent.as_object(), "t".into(), "10.0.0.5", 8999);
+        assert!(full.single_file.is_none());
+        assert!(full.clean_orphans);
+        let single = json!({"singleFile":{"fileId":"f1","fileName":"Movie.mkv"}});
+        let one = sync_params_from(&cfg, single.as_object(), "t".into(), "10.0.0.5", 8999);
+        assert_eq!(
+            one.single_file,
+            Some(("f1".to_string(), "Movie.mkv".to_string()))
+        );
+        assert!(!one.clean_orphans);
+        let url = strm::build_stream_url(&one.base_url, "f1", "Movie.mkv", false);
+        assert_eq!(url, "http://10.0.0.5:8999/strm/f1/Movie.mkv");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn d46_configured_base_url_still_wins_over_detected_default() {
+        let (dir, store) = temp_store_with("d46-base-saved", |cfg| {
+            cfg["strm_config"]["base_url"] = json!("http://nas.test:8998/");
+        });
+        let st = state(store);
+        let cfg = resolved_config_with_ip(&st, "10.0.0.5");
+        assert_eq!(cfg["base_url"], json!("http://nas.test:8998"));
         let _ = fs::remove_dir_all(&dir);
     }
 }

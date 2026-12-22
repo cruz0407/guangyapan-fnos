@@ -13,6 +13,16 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
         .route("/api/transfers/clear-completed", post(control))
 }
 
+/// D46/G-07/G-08: task control routes follow the legacy envelope semantics
+/// (`a422a06:guangyapan/web_server.py:12728-12760`):
+/// - `cancel` always answers `{"success": true}` and only cancels active tasks
+///   (`pending`/`getting_url`/`downloading`);
+/// - `retry` answers `{"success": <task exists and is retryable>}` (any
+///   terminal task, including a previously completed one, can be retried);
+/// - `delete` removes terminal tasks only (active tasks stay protected) and
+///   `deleteFile` removes safe, receipt-verified completed deliveries or
+///   managed half-products of failed/cancelled tasks;
+/// - `clear-completed` clears `completed`, `failed` and `cancelled`.
 async fn control(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -27,19 +37,22 @@ async fn control(
         return error_json(StatusCode::BAD_REQUEST, "请求格式无效");
     };
     let queue = &state.transfers;
+    // Legacy `bool(body.get("deleteFile", False))`; non-boolean JSON values stay
+    // false (documented safe tightening, G-21).
     let delete_file = body
         .get("deleteFile")
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let result = match route.path() {
         "/api/batch-download-task" => {
-            let Some(items) = body
+            // D46/G-03R: legacy `items=body.get("items") or []` is lenient:
+            // an empty list answers 200 with zero counts and an invalid single
+            // item is skipped silently instead of failing the whole batch.
+            let empty = Vec::new();
+            let items = body
                 .get("items")
                 .and_then(Value::as_array)
-                .filter(|v| !v.is_empty())
-            else {
-                return error_json(StatusCode::BAD_REQUEST, "items 不能为空");
-            };
+                .unwrap_or(&empty);
             let mut entries = Vec::with_capacity(items.len());
             for item in items {
                 let id = value_to_text(&item["fileId"]);
@@ -53,10 +66,7 @@ async fn control(
                     },
                 };
                 if id.trim().is_empty() || name.trim().is_empty() || !matches!(res_type, 1 | 2) {
-                    return error_json(
-                        StatusCode::BAD_REQUEST,
-                        "仅支持带 fileId 和 fileName 的文件或文件夹",
-                    );
+                    continue;
                 }
                 entries.push(BatchItem {
                     file_id: id.trim().to_owned(),
@@ -71,9 +81,13 @@ async fn control(
                 .filter(|d| !d.is_empty())
                 .map(str::to_owned)
                 .unwrap_or_else(|| effective_download_dir(lock_config(&state).data()));
-            let policy = match body.get("conflictPolicy") {
-                Some(v) => v.as_str().unwrap_or_default(),
-                None => "overwrite",
+            // Legacy `_resolve_conflict_filename`: only "skip" and "rename" are
+            // special, every other/unknown policy (or non-string) behaves as
+            // "overwrite".
+            let policy = match body.get("conflictPolicy").and_then(Value::as_str) {
+                Some("skip") => "skip",
+                Some("rename") => "rename",
+                _ => "overwrite",
             };
             match queue.batch_download(&entries, &dir, policy).await {
                 Ok(v) => v,
@@ -83,17 +97,20 @@ async fn control(
         "/api/transfers/cancel-all" => json!({"success":true,"cancelled":queue.cancel_all()}),
         "/api/transfers/clear-completed" => queue.remove(None, delete_file),
         path => {
-            let Some(id) = body
+            // Legacy `body.get("taskId", "")`: a missing id is an empty id,
+            // never a 400.
+            let id = body
                 .get("taskId")
                 .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-            else {
-                return error_json(StatusCode::BAD_REQUEST, "taskId 不能为空");
-            };
+                .map(str::to_string)
+                .unwrap_or_default();
             match path {
-                "/api/transfers/cancel" => json!({"success":queue.cancel(id)}),
-                "/api/transfers/retry" => json!({"success":queue.retry(id)}),
-                "/api/transfers/delete" => queue.remove(Some(id), delete_file),
+                "/api/transfers/cancel" => {
+                    let _ = queue.cancel(&id);
+                    json!({"success":true})
+                }
+                "/api/transfers/retry" => json!({"success":queue.retry(&id)}),
+                "/api/transfers/delete" => queue.remove(Some(&id), delete_file),
                 _ => return not_found().await,
             }
         }

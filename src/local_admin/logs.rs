@@ -1,8 +1,10 @@
 //! In-memory + optional on-disk structured log store matching the legacy
 //! `AppLogger` contract in `a422a06:guangyapan/web_server.py`.
 //!
-//! Timestamps are formatted in UTC with the same textual layout the legacy
-//! server used for local time; there is no timezone database dependency.
+//! D46 (G-12): timestamps are formatted in the host's local time zone
+//! (`time.localtime(now)` in the legacy server) instead of UTC. The offset is
+//! resolved through the platform's C runtime so no extra crate is required; if
+//! it cannot be resolved the formatter falls back to UTC.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -40,10 +42,135 @@ fn now_parts() -> (i64, f64) {
     (secs, duration.as_secs_f64())
 }
 
-/// `YYYY-MM-DD HH:MM:SS` in UTC from Unix seconds.
-pub fn format_time(secs: i64) -> String {
-    let days = secs.div_euclid(86_400);
-    let rem = secs.rem_euclid(86_400);
+/// Platform local UTC offset (seconds east of UTC) for `secs`.
+///
+/// - Unix: `localtime_r` after `tzset` (honours `TZ` and `/etc/localtime`).
+/// - Windows: `GetTimeZoneInformation` bias (standard/daylight base offset).
+/// - Any failure: 0 (UTC), never panics.
+#[cfg(unix)]
+fn local_offset_secs(secs: i64) -> i64 {
+    // glibc/musl `struct tm` prefix: 9 `c_int` fields followed by the
+    // platform-dependent tail. Only the first 9 fields are read/written by
+    // localtime_r for the layout below; allocate generous padding.
+    #[repr(C)]
+    struct Tm {
+        tm_sec: i32,
+        tm_min: i32,
+        tm_hour: i32,
+        tm_mday: i32,
+        tm_mon: i32,
+        tm_year: i32,
+        tm_wday: i32,
+        tm_yday: i32,
+        tm_isdst: i32,
+        tm_gmtoff: i64,
+        tm_zone: *const std::os::raw::c_char,
+        _pad: [u8; 64],
+    }
+    unsafe extern "C" {
+        fn tzset();
+        fn localtime_r(timep: *const i64, result: *mut Tm) -> *mut Tm;
+    }
+    let mut tm = Tm {
+        tm_sec: 0,
+        tm_min: 0,
+        tm_hour: 0,
+        tm_mday: 0,
+        tm_mon: 0,
+        tm_year: 0,
+        tm_wday: 0,
+        tm_yday: 0,
+        tm_isdst: 0,
+        tm_gmtoff: 0,
+        tm_zone: std::ptr::null(),
+        _pad: [0; 64],
+    };
+    let time = secs;
+    // SAFETY: `tm` is a zeroed, properly aligned buffer large enough for the
+    // C runtime's `struct tm`; `time` outlives the call.
+    let ok = unsafe {
+        tzset();
+        !localtime_r(&time, &mut tm).is_null()
+    };
+    if ok { tm.tm_gmtoff } else { 0 }
+}
+
+#[cfg(windows)]
+fn local_offset_secs(_secs: i64) -> i64 {
+    #[repr(C)]
+    struct SystemTime {
+        year: u16,
+        month: u16,
+        day_of_week: u16,
+        day: u16,
+        hour: u16,
+        minute: u16,
+        second: u16,
+        milliseconds: u16,
+    }
+    #[repr(C)]
+    struct TimeZoneInformation {
+        bias: i32,
+        standard_name: [u16; 32],
+        standard_date: SystemTime,
+        standard_bias: i32,
+        daylight_name: [u16; 32],
+        daylight_date: SystemTime,
+        daylight_bias: i32,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetTimeZoneInformation(tz: *mut TimeZoneInformation) -> u32;
+    }
+    let mut tz = TimeZoneInformation {
+        bias: 0,
+        standard_name: [0; 32],
+        standard_date: SystemTime {
+            year: 0,
+            month: 0,
+            day_of_week: 0,
+            day: 0,
+            hour: 0,
+            minute: 0,
+            second: 0,
+            milliseconds: 0,
+        },
+        standard_bias: 0,
+        daylight_name: [0; 32],
+        daylight_date: SystemTime {
+            year: 0,
+            month: 0,
+            day_of_week: 0,
+            day: 0,
+            hour: 0,
+            minute: 0,
+            second: 0,
+            milliseconds: 0,
+        },
+        daylight_bias: 0,
+    };
+    // SAFETY: `tz` is a valid, zeroed TIME_ZONE_INFORMATION buffer.
+    let kind = unsafe { GetTimeZoneInformation(&mut tz) };
+    // TIME_ZONE_INFORMATION bias is in minutes west of UTC; 2 = daylight time.
+    let minutes = if kind == 2 {
+        tz.bias + tz.daylight_bias
+    } else {
+        tz.bias + tz.standard_bias
+    };
+    -(minutes as i64) * 60
+}
+
+#[cfg(not(any(unix, windows)))]
+fn local_offset_secs(_secs: i64) -> i64 {
+    0
+}
+
+/// Format Unix seconds as `YYYY-MM-DD HH:MM:SS` in local time using an
+/// explicit offset (pure, used by tests and by `format_time`).
+pub fn format_time_with_offset(secs: i64, offset_secs: i64) -> String {
+    let local = secs.saturating_add(offset_secs);
+    let days = local.div_euclid(86_400);
+    let rem = local.rem_euclid(86_400);
     let (year, month, day) = civil_from_days(days);
     let hour = rem / 3600;
     let minute = (rem % 3600) / 60;
@@ -51,15 +178,25 @@ pub fn format_time(secs: i64) -> String {
     format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}")
 }
 
-/// Compact `YYYYmmdd_HHMMSS` used for the export attachment filename.
-pub fn format_compact(secs: i64) -> String {
-    let days = secs.div_euclid(86_400);
-    let rem = secs.rem_euclid(86_400);
+/// `YYYY-MM-DD HH:MM:SS` in the host's local time zone from Unix seconds.
+pub fn format_time(secs: i64) -> String {
+    format_time_with_offset(secs, local_offset_secs(secs))
+}
+
+/// Compact `YYYYmmdd_HHMMSS` in local time used for the export attachment name.
+pub fn format_compact_with_offset(secs: i64, offset_secs: i64) -> String {
+    let local = secs.saturating_add(offset_secs);
+    let days = local.div_euclid(86_400);
+    let rem = local.rem_euclid(86_400);
     let (year, month, day) = civil_from_days(days);
     let hour = rem / 3600;
     let minute = (rem % 3600) / 60;
     let second = rem % 60;
     format!("{year:04}{month:02}{day:02}_{hour:02}{minute:02}{second:02}")
+}
+
+pub fn format_compact(secs: i64) -> String {
+    format_compact_with_offset(secs, local_offset_secs(secs))
 }
 
 /// Howard Hinnant's civil-from-days algorithm (days since 1970-01-01).

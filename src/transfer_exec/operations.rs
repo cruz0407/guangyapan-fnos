@@ -156,9 +156,9 @@ impl Scheduler {
         dir: &str,
         policy: &str,
     ) -> Result<Value, &'static str> {
-        if !matches!(policy, "skip" | "rename" | "overwrite") {
-            return Err("无效冲突策略");
-        }
+        // D46/G-03R: legacy `_resolve_conflict_filename` treats every unknown
+        // policy as `overwrite` instead of rejecting the batch.
+        let policy = normalize_conflict_policy(policy);
         let dir = normalize_target_dir(dir);
         let mut outcome = BatchOutcome::default();
         self.enqueue_files(&dir, items, policy, &mut outcome);
@@ -206,9 +206,8 @@ impl Scheduler {
         dir: &str,
         policy: &str,
     ) -> Result<Value, &'static str> {
-        if !matches!(policy, "skip" | "rename" | "overwrite") {
-            return Err("无效冲突策略");
-        }
+        // D46/G-03R: unknown policy falls back to `overwrite` (legacy).
+        let policy = normalize_conflict_policy(policy);
         let base_dir = normalize_target_dir(dir);
         let mut files = Vec::new();
         let mut folders = VecDeque::new();
@@ -263,6 +262,15 @@ impl Scheduler {
                 worker.expand_folders(folders, policy, visited).await;
             });
         }
+        self.log(
+            "INFO",
+            "download",
+            &format!(
+                "📦 批量提交下载任务: 已加入排队 {} 个文件",
+                outcome.ids.len()
+            ),
+            &format!("跳过已存在: {} | 目标目录: {base_dir}", outcome.skipped),
+        );
         Ok(json!({
             "success":true,
             "queuedCount":outcome.ids.len(),
@@ -294,47 +302,131 @@ impl Scheduler {
         }
     }
 
-    /// None means clear completed. Never take a path from a deletion request.
+    /// D46/G-04/G-07: `None` clears every terminal status (completed, failed,
+    /// cancelled), matching legacy `clear_completed_tasks`. Active tasks stay
+    /// protected. Never take a path from a deletion request: only the task's
+    /// own recorded path is considered.
     pub fn remove(&self, id: Option<&str>, delete_file: bool) -> Value {
         let mut s = self.lock();
-        let keys: Vec<_> = s
-            .tasks
-            .iter()
-            .filter(|(k, t)| {
-                !s.active.contains_key(*k)
-                    && match id {
-                        Some(id) => *k == id && !live(t),
-                        None => t["status"] == "completed",
-                    }
-            })
-            .map(|(k, _)| k.clone())
-            .collect();
+        let keys: Vec<_> =
+            s.tasks
+                .iter()
+                .filter(|(k, t)| {
+                    !s.active.contains_key(*k)
+                        && match id {
+                            Some(id) => *k == id && !live(t),
+                            None => TERMINAL_STATUSES
+                                .contains(&t["status"].as_str().unwrap_or_default()),
+                        }
+                })
+                .map(|(k, _)| k.clone())
+                .collect();
         let mut files = 0;
+        let mut removed_names: Vec<String> = Vec::new();
         for key in &keys {
             let task = s.tasks.remove(key).expect("selected under queue lock");
+            removed_names.push(task["fileName"].as_str().unwrap_or(key).to_string());
             s.protected.remove(key);
-            s.managed.remove(key);
+            let managed = s.managed.remove(key);
             s.publishing.remove(key);
             let receipt = s.delivered.remove(key);
             if delete_file
-                && task["status"] == "completed"
-                && receipt.is_some()
+                && let Some(path) = task["path"].as_str().map(Path::new)
                 && !s
                     .tasks
                     .values()
                     .any(|t| live(t) && t["path"] == task["path"])
-                && let Some(path) = task["path"].as_str().map(Path::new)
-                && Receipt::capture(path) == receipt
-                && fs::remove_file(path).is_ok()
             {
-                files += 1;
+                let status = task["status"].as_str().unwrap_or_default();
+                if status == "completed" {
+                    // Completed: only a receipt-verified delivered file.
+                    if receipt.is_some()
+                        && Receipt::capture(path) == receipt
+                        && fs::remove_file(path).is_ok()
+                    {
+                        files += 1;
+                    }
+                } else {
+                    // Failed/cancelled: delete only managed half-product
+                    // artifacts (staging `.part`, `.aria2` control, `.tmp`),
+                    // never the target path itself — a pre-existing file at
+                    // that path may still be intact (overwrite never published).
+                    let _ = managed;
+                    let file_id = task["fileId"].as_str().unwrap_or_default();
+                    let part = part_path(path, key, file_id);
+                    let base = path.to_string_lossy().to_string();
+                    let mut removed = false;
+                    for artifact in [
+                        part,
+                        PathBuf::from(format!("{base}.aria2")),
+                        PathBuf::from(format!("{base}.tmp")),
+                    ] {
+                        if fs::symlink_metadata(&artifact)
+                            .map(|m| m.file_type().is_file() || m.file_type().is_symlink())
+                            .unwrap_or(false)
+                            && fs::remove_file(&artifact).is_ok()
+                        {
+                            removed = true;
+                        }
+                    }
+                    if removed {
+                        files += 1;
+                    }
+                }
             }
         }
         if !keys.is_empty() {
             s.commit();
         }
+        let _ = removed_names;
+        match id {
+            Some(_) => self.log(
+                "INFO",
+                "download",
+                &format!(
+                    "🗑️ 移除下载任务: {}",
+                    removed_names.first().cloned().unwrap_or_default()
+                ),
+                if files > 0 {
+                    "已同步删除本地文件"
+                } else {
+                    ""
+                },
+            ),
+            None => self.log(
+                "INFO",
+                "download",
+                &format!("🧹 清理已结束下载任务: 共 {} 项", keys.len()),
+                &if files > 0 {
+                    format!("删除本地文件 {files} 个")
+                } else {
+                    String::new()
+                },
+            ),
+        }
         json!({"success":true,"deleted":!keys.is_empty(),"fileDeleted":files>0,"cleared":keys.len(),"filesDeleted":files})
     }
+}
+
+/// D46/G-03R: only `skip` and `rename` are distinct policies; everything else
+/// (including unknown strings) behaves like legacy `overwrite`.
+fn normalize_conflict_policy(policy: &str) -> &str {
+    match policy {
+        "skip" => "skip",
+        "rename" => "rename",
+        _ => "overwrite",
+    }
+}
+
+/// Python `os.path.splitext` used by the legacy rename rule: the extension
+/// starts at the last dot unless the name is a leading-dot/all-dot name.
+fn python_splitext(file_name: &str) -> (&str, &str) {
+    if let Some(index) = file_name.rfind('.')
+        && file_name[..index].chars().any(|ch| ch != '.')
+    {
+        return (&file_name[..index], &file_name[index..]);
+    }
+    (file_name, "")
 }
 
 fn enqueue_one(
@@ -347,11 +439,7 @@ fn enqueue_one(
     outcome: &mut BatchOutcome,
 ) {
     let original = sanitize_fs_name(name);
-    let stem = Path::new(&original)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or(&original);
-    let suffix = &original[stem.len()..];
+    let (stem, suffix) = python_splitext(&original);
     let mut candidate = original.clone();
     let mut index = 0;
     loop {
@@ -366,25 +454,26 @@ fn enqueue_one(
                 .push(task["taskId"].as_str().unwrap_or_default().to_owned());
             break;
         }
-        let free = reserved.is_none()
-            && match fs::symlink_metadata(&target) {
-                Ok(_) => false,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => true,
-                Err(_) if policy == "overwrite" => false,
-                Err(_) => {
-                    outcome.skipped += 1;
-                    break;
+        // Legacy `.aria2` exception: an existing `.aria2` control file marks the
+        // target as an in-progress download, so it may be overwritten even under
+        // `skip`/`rename` policies.
+        let aria2_ctrl = PathBuf::from(format!("{}.aria2", target.to_string_lossy()));
+        let blocking = fs::symlink_metadata(&target).is_ok() && !aria2_ctrl.exists();
+        if reserved.is_none() {
+            if policy == "overwrite" || !blocking {
+                let id = TransferQueue::insert(state, fid, &candidate, dir, size);
+                if policy != "overwrite" {
+                    state.protected.insert(id.clone());
                 }
-            };
-        if policy == "overwrite" || free {
-            let id = TransferQueue::insert(state, fid, &candidate, dir, size);
-            if policy != "overwrite" {
-                state.protected.insert(id.clone());
+                outcome.ids.push(id);
+                break;
             }
-            outcome.ids.push(id);
-            break;
-        }
-        if policy == "skip" || index >= 10000 {
+            if policy == "skip" || index >= 10000 {
+                outcome.skipped += 1;
+                break;
+            }
+        } else if policy == "overwrite" || policy == "skip" || index >= 10000 {
+            // Another live task already owns this path: never overwrite it.
             outcome.skipped += 1;
             break;
         }

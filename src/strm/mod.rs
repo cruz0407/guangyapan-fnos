@@ -679,6 +679,30 @@ pub fn resolve_base_url(configured_base_url: Option<&str>, local_ip: &str) -> St
     }
 }
 
+/// D46 (G-02): default base URL with the host's real listen port instead of the
+/// legacy hard-coded 8998 (the Rust FPK package listens on 8999).
+pub fn default_base_url_for_port(local_ip: &str, port: u16) -> String {
+    let ip = if local_ip.is_empty() {
+        DEFAULT_LOCAL_IP
+    } else {
+        local_ip
+    };
+    let port = if port == 0 { DEFAULT_PORT } else { port };
+    format!("http://{ip}:{port}")
+}
+
+/// D46 (G-02): configured value wins, otherwise `<detected_ip>:<runtime_port>`.
+pub fn resolve_base_url_for_port(
+    configured_base_url: Option<&str>,
+    local_ip: &str,
+    port: u16,
+) -> String {
+    match configured_base_url {
+        Some(value) if !value.is_empty() => normalize_base_url(value),
+        _ => normalize_base_url(&default_base_url_for_port(local_ip, port)),
+    }
+}
+
 /// Legacy stream URL:
 /// `f"{base_url}/strm/{quote(fid)}/{quote(fname)}{'?proxy=1' if use_proxy else ''}"`.
 ///

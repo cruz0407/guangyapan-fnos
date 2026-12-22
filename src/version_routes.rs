@@ -19,6 +19,28 @@ const ERROR_HINT: &str =
     "无法连接 GitHub API 或仓库为私有，请直接访问 GitHub Releases 页面查看最新发布包";
 const MAX_RELEASE_BYTES: usize = 2 * 1024 * 1024;
 
+/// D46/G-18: legacy `result["error"] = str(e)` for `urllib.error.HTTPError` is
+/// `HTTP Error <code>: <reason>` (e.g. `HTTP Error 403: Forbidden`). Keep the
+/// same text for non-200 answers; network/TLS/JSON failures keep the clearer
+/// classified wording documented as an approved difference.
+pub fn legacy_http_error(status: u16) -> String {
+    let reason = match status {
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        406 => "Not Acceptable",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        504 => "Gateway Timeout",
+        _ => "Unknown",
+    };
+    format!("HTTP Error {status}: {reason}")
+}
+
 struct VersionCache {
     last_check: f64,
     data: Option<Value>,
@@ -106,7 +128,7 @@ async fn fetch_latest_release(client: &reqwest::Client) -> Result<Value, String>
         .await
         .map_err(|_| "无法连接 GitHub API".to_string())?;
     if response.status().as_u16() != 200 {
-        return Err(format!("GitHub API HTTP {}", response.status().as_u16()));
+        return Err(legacy_http_error(response.status().as_u16()));
     }
     let bytes = response
         .bytes()
@@ -259,6 +281,31 @@ mod tests {
         assert_eq!(failed["error_hint"], json!(ERROR_HINT));
         assert!(truthy_error(&failed["error"]));
         assert!(!truthy_error(&Value::Null));
+    }
+
+    #[test]
+    fn version_error_text_matches_legacy_http_error_wording() {
+        // Legacy `str(urllib.error.HTTPError)` for non-200 GitHub answers.
+        assert_eq!(legacy_http_error(403), "HTTP Error 403: Forbidden");
+        assert_eq!(legacy_http_error(404), "HTTP Error 404: Not Found");
+        assert_eq!(
+            legacy_http_error(500),
+            "HTTP Error 500: Internal Server Error"
+        );
+        assert_eq!(legacy_http_error(418), "HTTP Error 418: Unknown");
+        // Approved differences: classified wording for other failures.
+        assert!(
+            failure_payload("无法连接 GitHub API".to_string())["error"]
+                .as_str()
+                .unwrap()
+                .contains("无法连接")
+        );
+        assert!(
+            failure_payload("GitHub API 返回格式无效".to_string())["error"]
+                .as_str()
+                .unwrap()
+                .contains("格式无效")
+        );
     }
 
     #[test]

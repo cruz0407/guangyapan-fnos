@@ -211,3 +211,107 @@ fn malformed_input_fails_before_resolve() {
     }
     assert!(!f.dir.join("integration_jobs.json").exists());
 }
+
+#[test]
+fn d46_create_validation_messages_match_legacy_integration_py() {
+    let f = Fixture::new();
+    let roots = std::slice::from_ref(&f.dir);
+    let good_magnet = format!("magnet:?xt=urn:btih:{}", "A".repeat(40));
+    let dir_text = f.dir.to_string_lossy().replace('\\', "/");
+    let cases: Vec<(Value, u16, &str)> = vec![
+        (json!({"target_dir": dir_text}), 400, "磁力链接不能为空"),
+        (
+            json!({"magnet": 123, "target_dir": dir_text}),
+            400,
+            "磁力链接不能为空",
+        ),
+        (
+            json!({"magnet": "http://example", "target_dir": dir_text}),
+            400,
+            "仅支持磁力链接 (magnet:)",
+        ),
+        (
+            json!({"magnet": "magnet:?xt=urn:btih:short", "target_dir": dir_text}),
+            400,
+            "磁力链接缺少有效的 btih",
+        ),
+        (
+            json!({"magnet": format!("magnet:?xt=urn:btih:{}", "A".repeat(9000)), "target_dir": dir_text}),
+            400,
+            "磁力链接过长",
+        ),
+        (
+            json!({"magnet": good_magnet, "selection": 5, "target_dir": dir_text}),
+            400,
+            "selection 格式无效",
+        ),
+        (
+            json!({"magnet": good_magnet, "selection": {"file_indexes": "x"}, "target_dir": dir_text}),
+            400,
+            "selection.file_indexes 必须是最多 1000 项的数组",
+        ),
+        (
+            json!({"magnet": good_magnet, "selection": {"file_indexes": [true]}, "target_dir": dir_text}),
+            400,
+            "selection.file_indexes 必须是非负整数",
+        ),
+        (
+            json!({"magnet": good_magnet, "selection": {"file_indexes": [-1]}, "target_dir": dir_text}),
+            400,
+            "selection.file_indexes 必须是非负整数",
+        ),
+        (
+            json!({"magnet": good_magnet, "selection": {"file_names": [1]}, "target_dir": dir_text}),
+            400,
+            "selection.file_names 必须是非空字符串",
+        ),
+        (
+            json!({"magnet": good_magnet, "selection": {"file_names": "x"}, "target_dir": dir_text}),
+            400,
+            "selection.file_names 必须是最多 1000 项的数组",
+        ),
+        (
+            json!({"magnet": good_magnet, "target_dir": "  "}),
+            400,
+            "target_dir 不能为空",
+        ),
+        (
+            json!({"magnet": good_magnet, "target_dir": "relative/path"}),
+            400,
+            "target_dir 必须是绝对路径",
+        ),
+        (
+            json!({"magnet": good_magnet, "target_dir": format!("{dir_text}\0")}),
+            400,
+            "target_dir 非法",
+        ),
+        (
+            json!({"magnet": good_magnet, "target_dir": format!("{dir_text}/../x")}),
+            403,
+            "target_dir 不允许包含 ..",
+        ),
+        (
+            json!({"magnet": good_magnet, "target_dir": dir_text, "idempotency_key": "   "}),
+            400,
+            "idempotency_key 无效",
+        ),
+    ];
+    for (body, status, expected) in cases {
+        let err = prepare(&body, roots)
+            .err()
+            .unwrap_or_else(|| panic!("expected failure {expected} for {body}"));
+        assert_eq!(err.0, status, "{}", err.2);
+        assert!(err.2 == expected, "expected {expected:?}, got {:?}", err.2);
+    }
+    let no_roots = prepare(&f.body, &[]).unwrap_err();
+    assert_eq!(no_roots.0, 403);
+    assert_eq!(no_roots.2, "光鸭联动未配置 allowed_roots");
+    let outside = std::env::temp_dir();
+    let err = prepare(
+        &json!({"magnet": good_magnet, "target_dir": outside}),
+        roots,
+    )
+    .unwrap_err();
+    assert_eq!(err.0, 403);
+    assert_eq!(err.2, "target_dir 不在允许的下载根目录内");
+}

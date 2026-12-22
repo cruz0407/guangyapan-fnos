@@ -22,13 +22,13 @@
 
 ### 与旧版的已知差异（均属收紧或平台限制）
 
-1. `logs` 条目 `time`/导出时间用 **UTC** 而非 Python `localtime`（无时区库依赖，文本格式一致）。
-2. `freeBytes`/`totalBytes` 固定 `0`：不引入 `libc/statvfs` FFI；旧版在 `shutil.disk_usage` 失败时同样为 `0`。
+1. ~~`logs` 条目 `time`/导出时间用 **UTC**~~ **（D46/G-12 已修复）**：`logs::format_time`/`format_compact` 改为宿主机本地时区（Unix `localtime_r`，Windows `GetTimeZoneInformation`，失败回退 UTC），导出文件名同步使用本地时间；`src/local_admin/README.md` 与 `tests/local_web_parity/README.md` 中「日志 UTC」条目按 D46 报告登记为已修复。
+2. ~~`freeBytes`/`totalBytes` 固定 `0`~~ **（D46/G-15 已修复）**：64 位 Linux（fnOS）用 `statvfs` 读取真实 `freeBytes`/`totalBytes`，其他平台或调用失败时仍回退 `0`（与旧版 `shutil.disk_usage` 异常时一致）；根列表增加 5 秒 TTL 刷新（`FsState::with_ttl`/`refresh_roots`，合成根不触盘）。
 3. **已批准安全收紧（D32）**：坏输入仍比旧版严格，不复制旧版崩溃——
    - 非对象 JSON 请求体：旧版 `_read_json_body` 当 `{}` 继续（200），本模块返回 `400 {"error":"请求格式无效: JSON 请求体必须是对象"}`，避免静默伪造默认日志。
    - `/api/logs/report` 的 `category`/`level` 为非字符串真值（如 `123`、`[1]`）或 `level` 为 `null`：旧版抛 `AttributeError`→500，本模块返回 `400`。`category` 的假值（`null/false/0/""/[]/{}`）按旧版 `(category or "system")` 语义回退 `system`（200）。
    - 合法字段类型已恢复旧版兼容（D32）：`message`/`details` 接受数字、布尔、null、数组/对象并按 Python `f-string`/`str()` 语义字符串化（如 `message=123` → `🌐 [Web 前端] 123`，`details=456` → `456`，假值 `details` → `""`）；`message` 缺失默认 `前端运行异常`，`level` 缺失默认 `ERROR`，空字符串 `level` 落为 `INFO`。
-4. `/api/fs/mkdir` 不做旧版 `fix_permissions` 的 0777/0666 递归改权，避免在非 NAS 测试环境产生副作用。
+4. **（D46/G-05 已修复）** `/api/fs/mkdir` 已接入旧版 `fix_permissions` 等价物（`guangyapan_hash::host_env::fix_permissions`：Linux 按 `/volN/<uid>=1000` 与父目录属主推断并 `chown`，目录 `0775`/文件 `0664`，失败静默，Windows no-op），与下载目录、STRM 输出目录、设置保存调用点一致。
 5. **已批准安全收紧（D32）**：`POST /api/fs/mkdir` 拒绝含 NUL 路径（400；旧版 `os.makedirs` 抛异常→500），非字符串 `path`（数字/null/对象）返回 400（旧版 `.strip()` 抛异常→500），空/缺失/纯空白仍按旧版返回 `400 {"error":"Empty path"}`，合法路径按旧版 `strip()` 后创建并幂等返回 200；`fs/browse` 不跟随越界语义变化（仅 `fs::metadata` 跟随符号链接，与旧版 `follow_symlinks=True` 一致）。
 6. JSON 响应头已对齐旧版 `application/json; charset=utf-8`（D32）。
 

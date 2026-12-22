@@ -37,8 +37,17 @@ impl From<io::Error> for Failure {
 fn invalid() -> Failure {
     Failure(400, "bad_request", "参数无效".into())
 }
+/// D46/G-27: create-job validation messages aligned with legacy
+/// `integration.py:110-280` (`_validate_target_dir`, `_parse_magnet`,
+/// `_normalize_selection`, `create_job`).
+fn bad(message: &'static str) -> Failure {
+    Failure(400, "bad_request", message.into())
+}
 fn forbidden() -> Failure {
     Failure(403, "forbidden", "目标目录不在允许范围内".into())
+}
+fn forbidden_target(message: &'static str) -> Failure {
+    Failure(403, "forbidden", message.into())
 }
 fn conflict() -> Failure {
     Failure(409, "conflict", "当前状态不允许此操作".into())
@@ -129,59 +138,79 @@ impl JobStore {
     }
 }
 
-fn target(raw: &str, roots: &[PathBuf]) -> Result<(String, String)> {
-    let normalized = raw.trim().replace('\\', "/");
-    let path = Path::new(&normalized);
-    if !path.is_absolute() || normalized.contains('\0') {
-        return Err(invalid());
+fn target(raw: Option<&str>, roots: &[PathBuf]) -> Result<(String, String)> {
+    let raw = raw.map(str::trim).filter(|value| !value.is_empty());
+    let Some(raw) = raw else {
+        return Err(bad("target_dir 不能为空"));
+    };
+    if raw.contains('\0') {
+        return Err(bad("target_dir 非法"));
     }
-    if normalized
-        .split('/')
-        .any(|s| s == ".." || s.eq_ignore_ascii_case(".guangyapan-incomplete"))
-    {
-        return Err(forbidden());
+    let normalized = raw.replace('\\', "/");
+    let path = Path::new(&normalized);
+    if normalized.split('/').any(|s| s == "..") {
+        return Err(forbidden_target("target_dir 不允许包含 .."));
+    }
+    if !path.is_absolute() {
+        return Err(bad("target_dir 必须是绝对路径"));
+    }
+    if roots.is_empty() {
+        return Err(forbidden_target("光鸭联动未配置 allowed_roots"));
     }
     // Do not resolve UNC/device paths from user input (may contact a remote host).
     if normalized.starts_with("//") {
-        return Err(forbidden());
+        return Err(forbidden_target("target_dir 不在允许的下载根目录内"));
     }
-    let real = fs::canonicalize(path).map_err(|_| forbidden())?;
-    if !real.is_dir()
-        || real
-            .components()
-            .any(|s| s.as_os_str().eq_ignore_ascii_case(".guangyapan-incomplete"))
+    let real = fs::canonicalize(path)
+        .map_err(|_| forbidden_target("target_dir 不在允许的下载根目录内"))?;
+    if !real.is_dir() {
+        return Err(forbidden_target("target_dir 不在允许的下载根目录内"));
+    }
+    if real
+        .components()
+        .any(|s| s.as_os_str().eq_ignore_ascii_case(".guangyapan-incomplete"))
     {
-        return Err(forbidden());
+        return Err(forbidden_target("target_dir 不能位于半成品隔离目录内"));
     }
     let root = roots
         .iter()
         .filter_map(|r| fs::canonicalize(r).ok())
         .find(|r| real.starts_with(r))
-        .ok_or_else(forbidden)?;
+        .ok_or_else(|| forbidden_target("target_dir 不在允许的下载根目录内"))?;
     Ok((slash(&real), slash(&root)))
 }
 
 fn selection(raw: &Value) -> Result<Value> {
     if !raw.is_null() && !raw.is_object() {
-        return Err(invalid());
+        return Err(bad("selection 格式无效"));
     }
     let mut out = json!({});
     for key in ["file_indexes", "file_names"] {
         let mut values = Vec::new();
         if !raw[key].is_null() {
-            for item in raw[key]
+            let items = raw[key]
                 .as_array()
                 .filter(|v| v.len() <= 1000)
-                .ok_or_else(invalid)?
-            {
+                .ok_or_else(|| {
+                    if key == "file_indexes" {
+                        bad("selection.file_indexes 必须是最多 1000 项的数组")
+                    } else {
+                        bad("selection.file_names 必须是最多 1000 项的数组")
+                    }
+                })?;
+            for item in items {
                 let v = if key == "file_indexes" {
-                    json!(item.as_u64().ok_or_else(invalid)?)
+                    json!(
+                        item.as_u64()
+                            .filter(|_| item.is_u64())
+                            .ok_or_else(|| bad("selection.file_indexes 必须是非负整数"))?
+                    )
                 } else {
                     json!(
                         item.as_str()
                             .and_then(|s| s.trim().rsplit(['/', '\\']).next())
                             .filter(|s| !s.is_empty())
-                            .ok_or_else(invalid)?
+                            .ok_or_else(|| bad("selection.file_names 必须是非空字符串"))?
                     )
                 };
                 if !values.contains(&v) {
@@ -195,25 +224,35 @@ fn selection(raw: &Value) -> Result<Value> {
 }
 
 fn prepare(body: &Value, roots: &[PathBuf]) -> Result<Value> {
-    let magnet = body["magnet"].as_str().map(str::trim).ok_or_else(invalid)?;
+    let magnet_raw = match body.get("magnet") {
+        None | Some(Value::Null) => return Err(bad("磁力链接不能为空")),
+        Some(Value::String(text)) => text.trim(),
+        Some(_) => return Err(bad("磁力链接不能为空")),
+    };
+    if magnet_raw.is_empty() {
+        return Err(bad("磁力链接不能为空"));
+    }
+    if magnet_raw.chars().count() > 8192 {
+        return Err(bad("磁力链接过长"));
+    }
+    let magnet = magnet_raw;
     let lower = magnet.to_ascii_lowercase();
-    if !lower.starts_with("magnet:") || magnet.chars().count() > 8192 {
-        return Err(invalid());
+    if !lower.starts_with("magnet:") {
+        return Err(bad("仅支持磁力链接 (magnet:)"));
     }
     let hash = lower
         .split_once("urn:btih:")
-        .ok_or_else(invalid)?
-        .1
-        .chars()
-        .take_while(char::is_ascii_alphanumeric)
-        .take(40)
-        .collect::<String>()
+        .map(|(_, rest)| {
+            rest.chars()
+                .take_while(|c| c.is_ascii_alphanumeric())
+                .take(40)
+                .collect::<String>()
+        })
+        .filter(|value| value.len() >= 32)
+        .ok_or_else(|| bad("磁力链接缺少有效的 btih"))?
         .to_ascii_uppercase();
-    if hash.len() < 32 {
-        return Err(invalid());
-    }
     let selection = selection(&body["selection"])?;
-    let (target, base) = target(body["target_dir"].as_str().ok_or_else(invalid)?, roots)?;
+    let (target, base) = target(body["target_dir"].as_str(), roots)?;
     let key = if body["idempotency_key"].is_null() {
         legacy_key(&hash, &selection, &target)
     } else {
@@ -222,7 +261,7 @@ fn prepare(body: &Value, roots: &[PathBuf]) -> Result<Value> {
             .filter(|v| v.chars().count() <= 256)
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .ok_or_else(invalid)?
+            .ok_or_else(|| bad("idempotency_key 无效"))?
             .to_owned()
     };
     let id = format!("gy-{:016x}", random()?);

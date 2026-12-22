@@ -829,10 +829,11 @@ async fn batch_folder_errors_duplicates_and_missing_lister_are_explicit() {
         .unwrap();
     assert_eq!(files_only["queuedCount"], json!(1));
     assert_eq!(files_only["expandingFolders"], json!(false));
-    assert_eq!(
+    // D46/G-03R: an unknown conflict policy behaves like `overwrite`.
+    assert!(
         exec.batch_download(&[batch_item("folder", "Pack", 2)], &base, "bogus")
-            .await,
-        Err("无效冲突策略")
+            .await
+            .is_ok()
     );
 }
 
@@ -882,4 +883,146 @@ async fn batch_folder_tasks_download_and_persist_in_nested_dirs() {
     let reopened = TransferQueue::open(store);
     assert_eq!(reopened.snapshot()[&id]["status"], json!("completed"));
     assert_eq!(reopened.snapshot()[&id]["path"], completed["path"]);
+}
+
+#[tokio::test]
+async fn d46_terminal_clear_retry_delete_boundaries_and_aria2_rename() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().to_str().unwrap().replace('\\', "/");
+    let queue = Arc::new(TransferQueue::new());
+    // Cancelled via legacy-style cancel-all.
+    let cancelled = queue.enqueue("c1", "cancel.bin", &base, 1);
+    let exec = Scheduler::unavailable(queue.clone(), 1);
+    assert_eq!(exec.cancel_all(), 1);
+
+    // Failed tasks (no cloud resolver) plus a pre-existing target and its
+    // `.aria2` control file to prove the delete boundary.
+    let target = dir.path().join("half.bin");
+    fs::write(&target, b"KEEP").unwrap();
+    fs::write(dir.path().join("half.bin.aria2"), b"ctrl").unwrap();
+    let failed = exec.enqueue("f1", "half.bin", &base, 1);
+    let failed2 = exec.enqueue("f2", "second.bin", &base, 1);
+    for _ in 0..200 {
+        let snap = queue.snapshot();
+        if snap[&failed]["status"] == "failed" && snap[&failed2]["status"] == "failed" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(queue.snapshot()[&cancelled]["status"], json!("cancelled"));
+    assert_eq!(queue.snapshot()[&failed]["status"], json!("failed"));
+
+    // G-08: retry accepts terminal failed/cancelled tasks, not unknown ids.
+    assert!(!exec.retry("missing"));
+    assert!(exec.retry(&cancelled));
+    // Wait for the retry to fail again (no cloud resolver available).
+    for _ in 0..200 {
+        if queue.snapshot()[&cancelled]["status"] == "failed" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(queue.snapshot()[&cancelled]["status"], json!("failed"));
+
+    // G-07: failed task with deleteFile removes only managed artifacts, never
+    // the pre-existing target.
+    let removed = exec.remove(Some(&failed), true);
+    assert_eq!(removed["deleted"], json!(true));
+    assert_eq!(removed["fileDeleted"], json!(true), "{removed}");
+    assert!(!dir.path().join("half.bin.aria2").exists());
+    assert!(target.exists(), "pre-existing target must be preserved");
+
+    // G-04: clear-completed removes failed + cancelled too.
+    let cleared = exec.remove(None, false);
+    assert_eq!(cleared["cleared"], json!(2), "{cleared}");
+    assert!(queue.snapshot().as_object().unwrap().is_empty());
+
+    // An active task can never be removed.
+    let queue2 = Arc::new(TransferQueue::new());
+    let active = queue2.enqueue("a1", "active.bin", &base, 1);
+    let live = Scheduler::new(queue2.clone(), 1, |_| async {
+        std::future::pending::<Option<String>>().await
+    });
+    assert_eq!(
+        live.remove(Some(&active), false)["cleared"],
+        json!(0),
+        "active task stays protected"
+    );
+    assert!(queue2.snapshot().get(active.as_str()).is_some());
+}
+
+#[tokio::test]
+async fn d46_batch_rename_uses_splitext_and_aria2_exception_overrides_conflict() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().to_str().unwrap().replace('\\', "/");
+    fs::write(dir.path().join("a.tar.gz"), b"x").unwrap();
+    let queue = Arc::new(TransferQueue::new());
+    let exec = Scheduler::unavailable(queue.clone(), 1);
+    let out = exec
+        .batch_download(&[batch_item("id1", "a.tar.gz", 1)], &base, "rename")
+        .await
+        .unwrap();
+    assert_eq!(out["queuedCount"], json!(1));
+    let id = out["taskIds"][0].as_str().unwrap();
+    assert_eq!(
+        queue.snapshot()[id]["fileName"],
+        json!("a.tar (1).gz"),
+        "python os.path.splitext separates only the last extension"
+    );
+
+    // `.aria2` marks an in-progress target as overwritable even under skip.
+    fs::write(dir.path().join("b.bin"), b"x").unwrap();
+    fs::write(dir.path().join("b.bin.aria2"), b"ctrl").unwrap();
+    let out = exec
+        .batch_download(&[batch_item("id2", "b.bin", 1)], &base, "skip")
+        .await
+        .unwrap();
+    assert_eq!(out["queuedCount"], json!(1), "{out}");
+    assert_eq!(out["skippedCount"], json!(0), "{out}");
+
+    // Without the control file the same skip policy skips.
+    fs::write(dir.path().join("c.bin"), b"x").unwrap();
+    let out = exec
+        .batch_download(&[batch_item("id3", "c.bin", 1)], &base, "skip")
+        .await
+        .unwrap();
+    assert_eq!(out["queuedCount"], json!(0), "{out}");
+    assert_eq!(out["skippedCount"], json!(1), "{out}");
+}
+
+#[tokio::test]
+async fn d46_download_and_transfer_events_are_logged() {
+    let dir = tempfile::tempdir().unwrap();
+    let logs = guangyapan_hash::local_admin::LogStore::new();
+    let queue = Arc::new(TransferQueue::new());
+    let exec = Scheduler::new(queue.clone(), 1, |_| async {
+        std::future::pending::<Option<String>>().await
+    })
+    .with_logs(logs.clone());
+    let base = dir.path().to_str().unwrap().replace('\\', "/");
+    let id = exec.enqueue("f1", "movie.bin", &base, 1);
+    let _ = exec.cancel(&id);
+    assert!(exec.retry(&id), "cancelled terminal tasks are retryable");
+    let entries = logs.get_logs(Some("download"), None, None, 100, 0);
+    let messages: Vec<String> = entries["logs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["message"].as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.contains("开始下载任务") || m.contains("添加")),
+        "{messages:?}"
+    );
+    assert!(messages.iter().any(|m| m.contains("取消")), "{messages:?}");
+    assert!(
+        messages.iter().any(|m| m.contains("重试下载任务")),
+        "{messages:?}"
+    );
+    // Never log secrets or signed URLs.
+    let exported = logs.export_text();
+    assert!(!exported.contains("http://"));
+    assert!(!exported.contains("access_token"));
 }

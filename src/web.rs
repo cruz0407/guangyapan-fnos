@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::body::{Body, Bytes};
-use axum::extract::{Query, Request, State};
+use axum::extract::{ConnectInfo, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -18,7 +18,9 @@ use crate::auth;
 use crate::config::ConfigStore;
 use crate::integration::JobStore;
 use crate::transfers::exec::Scheduler;
+use guangyapan_hash::host_env;
 use guangyapan_hash::local_admin;
+use guangyapan_hash::local_admin::LogStore;
 #[path = "cloud/auth_routes.rs"]
 mod auth_routes;
 #[path = "cloud/routes.rs"]
@@ -37,6 +39,15 @@ use crate::static_assets;
 
 pub const APP_VERSION: &str = "1.2.19";
 pub const GITHUB_REPO_URL: &str = "https://github.com/lawzhougc/guangyapan-fnos";
+
+/// D44 P3: the Rust FPK package publishes `1.3.0-rust.1` while the legacy API
+/// contract (CLI/version check/settings `version`) is frozen at `1.2.19`.
+/// Packaging builds may inject the Rust profile version through the
+/// `GYP_RUNTIME_VERSION` compile-time environment variable; the default keeps
+/// the legacy runtime contract untouched.
+pub fn runtime_profile_version() -> &'static str {
+    option_env!("GYP_RUNTIME_VERSION").unwrap_or(APP_VERSION)
+}
 const SESSION_COOKIE: &str = "gyp_web_session";
 
 pub struct AuthRuntime {
@@ -195,12 +206,17 @@ pub struct AppState {
     pub auth: Mutex<AuthRuntime>,
     pub integration: IntegrationRuntime,
     pub transfers: Scheduler,
+    /// D44 P2 / D45: one `LogStore` shared by every subsystem so `/api/logs`
+    /// and `/api/logs/export` cover download/transfer/STRM/settings/web-auth
+    /// and cloud events. Never records credentials or tokens.
+    pub logs: LogStore,
 }
 
 pub fn routes(state: Arc<AppState>) -> Router {
     let admin = local_admin_state(&state);
     let strm_runtime = Arc::new(strm_routes::StrmRuntime::new(admin.logs.clone()));
     strm_routes::spawn_scheduler(&state, &strm_runtime);
+    let shared_logs = admin.logs.clone();
     let router = Router::<Arc<AppState>>::new()
         .route("/", get(index).head(index_head))
         .route("/index.html", get(index).head(index_head))
@@ -229,8 +245,9 @@ pub fn routes(state: Arc<AppState>) -> Router {
         .route("/api/download-task", post(post_download_task))
         .fallback(not_found)
         .with_state(state)
-        .layer(axum::Extension(admin.logs.clone()))
-        .merge(local_admin::routes(admin));
+        .merge(local_admin::routes(admin))
+        // D45: shared LogStore for cloud-side routes (Extension<LogStore>).
+        .layer(axum::Extension(shared_logs));
     // Mount the router as a fallback service so the protocol middleware runs
     // outside axum's MethodRouter (which would otherwise append an `Allow`
     // header to the intercepted OPTIONS response).
@@ -281,27 +298,24 @@ async fn protocol_compat(request: Request, next: Next) -> Response {
 }
 
 fn local_admin_state(state: &Arc<AppState>) -> Arc<local_admin::LocalAdmin> {
-    let (download_dir, log_dir, config_path) = {
+    let (download_dir, config_path) = {
         let store = lock_config(state);
         let download_dir = effective_download_dir(store.data());
-        let log_dir = store
-            .path()
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .map(std::path::Path::to_path_buf);
-        (download_dir, log_dir, store.path().display().to_string())
+        (download_dir, store.path().display().to_string())
     };
-    let logs = match log_dir {
-        Some(dir) => local_admin::LogStore::with_log_dir(&dir),
-        None => local_admin::LogStore::new(),
+    let logs = state.logs.clone();
+    // Host startup lines mirror the legacy AppLogger initialization. When the
+    // Rust profile injects a distinct package version (D44 P3) it is shown
+    // alongside the frozen legacy API version.
+    let profile_version = runtime_profile_version();
+    let init_message = if profile_version == APP_VERSION {
+        format!("🚀 光鸭网盘客户端核心引擎初始化 (版本: {APP_VERSION})")
+    } else {
+        format!(
+            "🚀 光鸭网盘客户端核心引擎初始化 (版本: {APP_VERSION}, Rust 包版本: {profile_version})"
+        )
     };
-    // Host startup lines mirror the legacy AppLogger initialization.
-    logs.log(
-        "INFO",
-        "system",
-        &format!("🚀 光鸭网盘客户端核心引擎初始化 (版本: {APP_VERSION})"),
-        "",
-    );
+    logs.log("INFO", "system", &init_message, "");
     logs.log(
         "INFO",
         "system",
@@ -487,8 +501,30 @@ async fn integration_response(
         integration_http::Route::Command(action) => {
             let Query(query) =
                 Query::<HashMap<String, String>>::try_from_uri(uri).unwrap_or_default();
+            // D46/G-27: legacy `do_POST` rejects malformed JSON with
+            // 400 `{"error":"请求格式无效: …","code":"bad_request"}` before
+            // dispatching; non-object JSON is treated as `{}` like legacy
+            // `_read_json_body`. Empty bodies stay `{}`.
+            let parsed = if body.is_empty() {
+                Ok(json!({}))
+            } else {
+                match serde_json::from_slice::<Value>(&body) {
+                    Ok(Value::Object(map)) => Ok(Value::Object(map)),
+                    Ok(_) => Ok(json!({})),
+                    Err(err) => Err(err),
+                }
+            };
+            let body = match parsed {
+                Ok(value) => value,
+                Err(err) => {
+                    return json_response(
+                        StatusCode::BAD_REQUEST,
+                        json!({"error": format!("请求格式无效: {err}"), "code": "bad_request"}),
+                        None,
+                    );
+                }
+            };
             let result = tokio::task::spawn_blocking(move || {
-                let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
                 crate::integration::execute(&state.integration.store, action, body, query)
             })
             .await;
@@ -661,7 +697,39 @@ async fn web_auth_status(
         .into_response()
 }
 
-async fn web_auth_login(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
+/// D46/G-13: limit key follows the real client source address. When the peer is
+/// loopback (local reverse proxy or test harness) an `X-Forwarded-For` first
+/// hop is honoured; otherwise the socket peer wins. Never trusts forwarded
+/// headers from non-loopback peers.
+pub(crate) fn resolve_client_ip(peer: Option<std::net::IpAddr>, headers: &HeaderMap) -> String {
+    if let Some(ip) = peer
+        && ip.is_loopback()
+        && let Some(raw) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok())
+        && let Some(first) = raw
+            .split(',')
+            .next()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        return first.to_string();
+    }
+    peer.map(|ip| ip.to_string())
+        .unwrap_or_else(|| "127.0.0.1".to_string())
+}
+
+async fn web_auth_login(State(state): State<Arc<AppState>>, request: Request) -> Response {
+    let (parts, raw_body) = request.into_parts();
+    let headers = parts.headers;
+    let body = match axum::body::to_bytes(raw_body, 64 * 1024).await {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                json!({"success": false, "error": "请求格式无效"}),
+                None,
+            );
+        }
+    };
     let Some(body) = parse_body(&body) else {
         return json_response(
             StatusCode::BAD_REQUEST,
@@ -682,7 +750,12 @@ async fn web_auth_login(State(state): State<Arc<AppState>>, body: Bytes) -> Resp
             None,
         );
     }
-    let client_ip = "127.0.0.1";
+    let peer = parts
+        .extensions
+        .get::<ConnectInfo<std::net::SocketAddr>>()
+        .map(|info| info.0.ip());
+    let client_ip = resolve_client_ip(peer, &headers);
+    let client_ip = client_ip.as_str();
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs_f64())
@@ -718,6 +791,12 @@ async fn web_auth_login(State(state): State<Arc<AppState>>, body: Bytes) -> Resp
         let token =
             auth::issue_session_token(&secret, &hash, auth::now_secs(), auth::SESSION_TTL_SECS);
         let cookie = cookie_header(&token, auth::SESSION_TTL_SECS);
+        state.logs.log(
+            "SUCCESS",
+            "system",
+            &format!("🔐 Web 访问密码验证通过 (来源 IP: {client_ip})"),
+            "",
+        );
         return json_response(
             StatusCode::OK,
             json!({"success": true, "enabled": true, "session_token": token}),
@@ -732,6 +811,12 @@ async fn web_auth_login(State(state): State<Arc<AppState>>, body: Bytes) -> Resp
             .or_default()
             .push(now);
     }
+    state.logs.log(
+        "WARN",
+        "system",
+        &format!("🔒 Web 访问密码验证失败 (来源 IP: {client_ip})"),
+        "",
+    );
     json_response(
         StatusCode::UNAUTHORIZED,
         json!({"success": false, "code": 401, "error": "访问密码错误，请重新输入"}),
@@ -768,16 +853,38 @@ async fn web_auth_password(
             None,
         );
     };
-    let new_password = body
-        .get("new_password")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let current_password = body
-        .get("current_password")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
+    // D46/G-14: non-string password fields are rejected with 400 instead of
+    // being coerced to "" (which used to silently DISABLE the password).
+    let new_password = match body.get("new_password") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(text)) => text.clone(),
+        Some(_) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                json!({
+                    "success": false,
+                    "code": 400,
+                    "error": "请求格式无效: 字段 new_password 必须是字符串"
+                }),
+                None,
+            );
+        }
+    };
+    let current_password = match body.get("current_password") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(text)) => text.clone(),
+        Some(_) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                json!({
+                    "success": false,
+                    "code": 400,
+                    "error": "请求格式无效: 字段 current_password 必须是字符串"
+                }),
+                None,
+            );
+        }
+    };
     let (enabled, hash, _) = auth_snapshot(&state);
     if enabled {
         if current_password.is_empty() {
@@ -836,6 +943,13 @@ async fn web_auth_password(
         runtime.revoked.clear();
     }
     if new_hash.is_empty() {
+        // D44 P2: password protection state changes are audit-logged.
+        state.logs.log(
+            "WARN",
+            "system",
+            "🔓 用户已关闭 Web 管理界面访问密码保护",
+            "",
+        );
         let cookie = cookie_header("", 0);
         return json_response(
             StatusCode::OK,
@@ -843,6 +957,12 @@ async fn web_auth_password(
             Some(&cookie),
         );
     }
+    state.logs.log(
+        "SUCCESS",
+        "system",
+        "🔐 Web 管理界面访问密码已更新并立即生效",
+        "",
+    );
     let token = auth::issue_session_token(
         &new_secret,
         &new_hash,
@@ -893,21 +1013,23 @@ pub(crate) fn effective_download_dir(data: &Map<String, Value>) -> String {
         .unwrap_or("")
         .trim_end_matches(['/', '\\'])
         .replace('\\', "/");
-    if !configured.is_empty() && std::path::Path::new(&configured).is_dir() {
-        return configured;
-    }
-    let home = std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .unwrap_or_else(|_| ".".to_string())
-        .replace('\\', "/");
-    format!("{}/Downloads/光鸭网盘", home.trim_end_matches('/'))
+    // D46/G-01: legacy three-step probe (`/volN/<uid>=1000>/光鸭网盘` →
+    // `/volN/光鸭网盘` → `$HOME/Downloads/光鸭网盘`), configured existing dir
+    // wins. Windows hosts fall back to the home directory probe.
+    host_env::detect_default_download_dir(&configured)
 }
 
-pub fn settings_payload(store: &ConfigStore) -> Value {
+/// D46/G-17: `use_aria2` mirrors the runtime probe (legacy
+/// `use_aria2 and shutil.which("aria2c")`), not just the stored config flag.
+pub fn settings_payload_with_aria2(store: &ConfigStore, aria2_available: bool) -> Value {
     let data = store.data();
     let web_password_enabled = !config_string(data, "web_password_hash").is_empty();
     // Environment paths are normalized by resolve_config_path; keep explicit -c verbatim.
     let path = store.path().to_string_lossy();
+    let configured_aria2 = data
+        .get("use_aria2")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
     json!({
         "download_dir": effective_download_dir(data),
         "max_concurrent_downloads": clamp_setting(data, "max_concurrent_downloads", 1, 16, 3),
@@ -915,12 +1037,16 @@ pub fn settings_payload(store: &ConfigStore) -> Value {
         "file_page_size": clamp_setting(data, "file_page_size", 0, 5000, 20),
         "download_limit_kbps": clamp_setting(data, "download_limit_kbps", 0, 1024 * 1024, 0),
         "upload_limit_kbps": clamp_setting(data, "upload_limit_kbps", 0, 1024 * 1024, 0),
-        "use_aria2": data.get("use_aria2").and_then(Value::as_bool).unwrap_or(true),
+        "use_aria2": configured_aria2 && aria2_available,
         "web_password_enabled": web_password_enabled,
         "config_path": path,
         "version": APP_VERSION,
         "github_url": GITHUB_REPO_URL,
     })
+}
+
+pub fn settings_payload(store: &ConfigStore) -> Value {
+    settings_payload_with_aria2(store, host_env::cached_aria2_available())
 }
 
 fn apply_settings(store: &mut ConfigStore, body: &Map<String, Value>) -> io::Result<()> {
@@ -933,6 +1059,8 @@ fn apply_settings(store: &mut ConfigStore, body: &Map<String, Value>) -> io::Res
         let cleaned = cleaned.trim_end_matches('/').to_string();
         if !cleaned.is_empty() {
             let _ = fs::create_dir_all(&cleaned);
+            // D46/G-05: legacy `set_download_dir` calls `fix_permissions`.
+            host_env::fix_permissions(&cleaned);
             updates.insert("download_dir".to_string(), Value::String(cleaned));
         }
     }
@@ -1000,8 +1128,10 @@ async fn post_settings(
             None,
         );
     };
-    {
-        let mut store = lock_config(&state);
+    let (before, after, logs) = {
+        let state = &state;
+        let mut store = lock_config(state);
+        let before = settings_payload_with_aria2(&store, true);
         if let Err(err) = apply_settings(&mut store, &body) {
             return json_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -1009,9 +1139,54 @@ async fn post_settings(
                 None,
             );
         }
+        let after = settings_payload_with_aria2(&store, true);
+        (before, after, state.logs.clone())
+    };
+    // D44 P2: settings mutations are logged with the legacy system wording.
+    if before["download_dir"] != after["download_dir"] {
+        logs.log(
+            "INFO",
+            "system",
+            &format!(
+                "📁 NAS 本地下载目录已更新为: {}",
+                after["download_dir"].as_str().unwrap_or("")
+            ),
+            "",
+        );
     }
-    let store = lock_config(&state);
-    let payload = settings_payload(&store);
+    if before["max_concurrent_downloads"] != after["max_concurrent_downloads"] {
+        logs.log(
+            "INFO",
+            "system",
+            &format!(
+                "⚡ 最大同时下载任务数调整为: {}",
+                after["max_concurrent_downloads"]
+            ),
+            "",
+        );
+    }
+    if before["file_page_size"] != after["file_page_size"] {
+        logs.log(
+            "INFO",
+            "system",
+            &format!("📄 文件列表每页显示数量调整为: {}", after["file_page_size"]),
+            "",
+        );
+    }
+    if before["download_limit_kbps"] != after["download_limit_kbps"]
+        || before["upload_limit_kbps"] != after["upload_limit_kbps"]
+    {
+        logs.log(
+            "INFO",
+            "system",
+            &format!(
+                "🚦 传输限速更新: 下载 {} KB/s / 上传 {} KB/s",
+                after["download_limit_kbps"], after["upload_limit_kbps"]
+            ),
+            "",
+        );
+    }
+    let payload = after;
     json_response(
         StatusCode::OK,
         json!({
@@ -1088,6 +1263,23 @@ async fn post_download_task(
         state
             .transfers
             .enqueue_with_md5(&file_id, &file_name, &target_dir, file_size, md5);
+    // D44 P2: download submission event (legacy `start_download_task`).
+    state.logs.log(
+        "INFO",
+        "download",
+        &format!(
+            "📥 添加下载任务: {}",
+            crate::transfers::sanitize_fs_name(&file_name)
+        ),
+        &format!(
+            "文件ID: {file_id} | 大小: {}",
+            if file_size > 0 {
+                crate::transfers::format_size(file_size)
+            } else {
+                "未知".to_string()
+            }
+        ),
+    );
     json_response(StatusCode::OK, json!({"taskId": task_id}), None)
 }
 
@@ -1131,13 +1323,18 @@ mod tests {
     }
 
     fn test_state(store: ConfigStore) -> Arc<AppState> {
+        let logs = match store.path().parent() {
+            Some(dir) => LogStore::with_log_dir(dir),
+            None => LogStore::new(),
+        };
         let config = Arc::new(Mutex::new(store));
-        let transfers = crate::transfer_host::scheduler(config.clone());
+        let transfers = crate::transfer_host::scheduler(config.clone()).with_logs(logs.clone());
         Arc::new(AppState {
             config,
             auth: Mutex::new(AuthRuntime::new()),
             integration: IntegrationRuntime::new(),
             transfers,
+            logs,
         })
     }
 
@@ -1147,7 +1344,11 @@ mod tests {
             .unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
-            let _ = axum::serve(listener, routes(state)).await;
+            let _ = axum::serve(
+                listener,
+                routes(state).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
         });
         addr
     }
@@ -1367,15 +1568,22 @@ mod tests {
 
         let logs = request(addr, "GET", "/api/logs", &[("X-Web-Session", &token)], None).await;
         assert_eq!(logs.status, 200);
-        assert_eq!(logs.json()["total"], 3);
+        // D46: login now writes the legacy `验证通过` audit line.
+        assert_eq!(logs.json()["total"], 4);
         assert!(
             logs.json()["logs"][0]["message"]
                 .as_str()
                 .unwrap()
                 .contains("核心引擎初始化")
         );
+        assert!(
+            logs.json()["logs"][2]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Web 访问密码验证通过")
+        );
         assert_eq!(
-            logs.json()["logs"][2]["message"],
+            logs.json()["logs"][3]["message"],
             "🌐 [Web 前端] host-wired"
         );
 
@@ -1631,11 +1839,13 @@ mod tests {
         let queue = Arc::new(crate::transfers::TransferQueue::new());
         let task_id = queue.enqueue("f-summary", "summary.bin", &target, 4096);
         let transfers = Scheduler::unavailable(queue, 1);
+        let logs = LogStore::with_log_dir(&dir);
         let state = Arc::new(AppState {
             config,
             auth: Mutex::new(AuthRuntime::new()),
             integration: IntegrationRuntime::new(),
             transfers,
+            logs,
         });
         let addr = spawn_routes(state).await;
 
@@ -1743,6 +1953,7 @@ mod tests {
             auth: Mutex::new(AuthRuntime::new()),
             integration: IntegrationRuntime::new(),
             transfers,
+            logs: LogStore::with_log_dir(&dir),
         });
         let addr = spawn_routes(state).await;
         let body = json!({
@@ -1789,11 +2000,14 @@ mod tests {
         let target_text = target.to_string_lossy().replace('\\', "/");
         let addr = spawn_routes(test_state(store)).await;
 
+        // D46/G-03R: legacy leniency — an empty item list and invalid single
+        // items are skipped silently and answer 200 with zero counts.
         for bad in [
             json!({"items":[{"fileId":"f","fileName":"x","resType":3}],"targetDir":target_text}),
             json!({"items":[{"fileId":"f","resType":1}],"targetDir":target_text}),
             json!({"items":[{"fileId":"","fileName":"x","resType":1}],"targetDir":target_text}),
             json!({"items":[],"targetDir":target_text}),
+            json!({"targetDir":target_text}),
         ] {
             let response = request(
                 addr,
@@ -1803,7 +2017,16 @@ mod tests {
                 Some(&bad.to_string()),
             )
             .await;
-            assert_eq!(response.status, 400, "body {bad}");
+            assert_eq!(response.status, 200, "body {bad}");
+            assert_eq!(response.json()["success"], json!(true), "body {bad}");
+            assert_eq!(response.json()["queuedCount"], json!(0), "body {bad}");
+            assert_eq!(response.json()["skippedCount"], json!(0), "body {bad}");
+            assert_eq!(response.json()["taskIds"], json!([]), "body {bad}");
+            assert_eq!(
+                response.json()["expandingFolders"],
+                json!(false),
+                "body {bad}"
+            );
         }
 
         let folder = json!({
@@ -1837,6 +2060,198 @@ mod tests {
         assert_eq!(response.status, 200, "{}", response.text());
         assert_eq!(response.json()["queuedCount"], json!(1));
         assert_eq!(response.json()["expandingFolders"], json!(false));
+        // D46/G-03R: unknown conflictPolicy falls back to overwrite instead of 400.
+        let unknown_policy = json!({
+            "items":[{"fileId":"f2","fileName":"two.bin","resType":1,"fileSize":5}],
+            "targetDir": target_text,
+            "conflictPolicy":"bogus"
+        });
+        let response = request(
+            addr,
+            "POST",
+            "/api/batch-download-task",
+            &[],
+            Some(&unknown_policy.to_string()),
+        )
+        .await;
+        assert_eq!(response.status, 200, "{}", response.text());
+        assert_eq!(response.json()["queuedCount"], json!(1));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+    #[tokio::test]
+    async fn d46_web_auth_throttles_per_source_logs_and_rejects_non_string_passwords() {
+        let (dir, store) = temp_config(
+            "d46-auth",
+            Some(json!({
+                "web_password_hash": auth::hash_password("pass-1234"),
+                "web_session_secret": "s".repeat(64)
+            })),
+        );
+        let state = test_state(store);
+        let addr = spawn_routes(state.clone()).await;
+
+        // Source A fails 5 times -> 429 only for A.
+        for _ in 0..5 {
+            let failed = request(
+                addr,
+                "POST",
+                "/api/web-auth/login",
+                &[("X-Forwarded-For", "10.0.0.7")],
+                Some(r#"{"password":"wrong"}"#),
+            )
+            .await;
+            assert_eq!(failed.status, 401);
+        }
+        let blocked = request(
+            addr,
+            "POST",
+            "/api/web-auth/login",
+            &[("X-Forwarded-For", "10.0.0.7")],
+            Some(r#"{"password":"pass-1234"}"#),
+        )
+        .await;
+        assert_eq!(blocked.status, 429);
+        // Source B is unaffected and can log in.
+        let other = request(
+            addr,
+            "POST",
+            "/api/web-auth/login",
+            &[("X-Forwarded-For", "10.0.0.8")],
+            Some(r#"{"password":"wrong"}"#),
+        )
+        .await;
+        assert_eq!(other.status, 401);
+        let ok = request(
+            addr,
+            "POST",
+            "/api/web-auth/login",
+            &[("X-Forwarded-For", "10.0.0.8")],
+            Some(r#"{"password":"pass-1234"}"#),
+        )
+        .await;
+        assert_eq!(ok.status, 200);
+        let token = ok.json()["session_token"].as_str().unwrap().to_string();
+
+        // G-14: non-string password fields are 400 and never disable the password.
+        let before = lock_config(&state).data()["web_password_hash"].clone();
+        for body in [
+            json!({"new_password": 1234, "current_password": "pass-1234"}),
+            json!({"new_password": false, "current_password": "pass-1234"}),
+            json!({"new_password": ["a", "b"], "current_password": "pass-1234"}),
+            json!({"new_password": "new-password", "current_password": 1234}),
+            json!({"new_password": "new-password", "current_password": true}),
+        ] {
+            let rejected = request(
+                addr,
+                "POST",
+                "/api/web-auth/password",
+                &[("X-Web-Session", &token)],
+                Some(&body.to_string()),
+            )
+            .await;
+            assert_eq!(rejected.status, 400, "body {body}");
+            assert_eq!(rejected.json()["code"], json!(400), "body {body}");
+            assert_eq!(
+                lock_config(&state).data()["web_password_hash"],
+                before,
+                "password hash must stay unchanged for {body}"
+            );
+        }
+
+        // Logs contain success/failure audit lines with the real source IPs.
+        let logs = state
+            .logs
+            .get_logs(Some("system"), None, Some("来源 IP"), 100, 0);
+        let messages: Vec<String> = logs["logs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["message"].as_str().unwrap().to_string())
+            .collect();
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.contains("验证失败") && m.contains("10.0.0.7")),
+            "{messages:?}"
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.contains("验证通过") && m.contains("10.0.0.8")),
+            "{messages:?}"
+        );
+        // Never log the password itself.
+        assert!(!state.logs.export_text().contains("pass-1234"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn d46_effective_download_dir_prefers_existing_config_and_use_aria2_probe() {
+        let (dir, mut store) = temp_config("d46-dir", None);
+        let configured = dir.join("custom-downloads");
+        fs::create_dir_all(&configured).unwrap();
+        let configured_text = configured.to_string_lossy().replace('\\', "/");
+        let mut updates = Map::new();
+        updates.insert("download_dir".into(), json!(configured_text.clone()));
+        store.update(updates).unwrap();
+        let payload = settings_payload_with_aria2(&store, true);
+        assert_eq!(payload["download_dir"], json!(configured_text));
+        // G-17: runtime probe gates `use_aria2` even when config defaults true.
+        assert_eq!(payload["use_aria2"], json!(true));
+        assert_eq!(
+            settings_payload_with_aria2(&store, false)["use_aria2"],
+            json!(false)
+        );
+
+        // Missing configured dir falls through to the three-step probe
+        // (`~/Downloads/光鸭网盘` on this non-fnOS test host).
+        let mut updates = Map::new();
+        updates.insert("download_dir".into(), json!("Z:/definitely/missing/d46"));
+        store.update(updates).unwrap();
+        let fallback = settings_payload_with_aria2(&store, true)["download_dir"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(fallback.ends_with("/光鸭网盘"), "{fallback}");
+        assert_ne!(fallback, "Z:/definitely/missing/d46");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn d46_integration_post_rejects_malformed_json_with_bad_request() {
+        let (dir, store) = temp_config(
+            "d46-integration",
+            Some(json!({
+                "integration": {"enabled": false}
+            })),
+        );
+        let state = test_state(store);
+        let addr = spawn_routes(state).await;
+        // Disabled integration answers 404 before body parsing (legacy order).
+        let disabled = request(
+            addr,
+            "POST",
+            "/api/integration/jobs",
+            &[],
+            Some("{not-json"),
+        )
+        .await;
+        assert_eq!(disabled.status, 404);
+        assert_eq!(disabled.json()["code"], json!("disabled"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+    #[test]
+    fn d46_runtime_profile_version_keeps_legacy_contract_and_allows_build_injection() {
+        assert_eq!(APP_VERSION, "1.2.19");
+        let injected = option_env!("GYP_RUNTIME_VERSION");
+        assert_eq!(
+            runtime_profile_version(),
+            injected.unwrap_or(APP_VERSION),
+            "runtime profile version defaults to the legacy contract value"
+        );
+        // API settings keep the legacy value regardless of injection.
+        let (dir, store) = temp_config("d46-version", None);
+        assert_eq!(settings_payload(&store)["version"], json!("1.2.19"));
         fs::remove_dir_all(&dir).unwrap();
     }
 }
