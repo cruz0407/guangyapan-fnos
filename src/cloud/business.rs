@@ -136,7 +136,7 @@ impl CloudClient {
         {
             return Ok(id);
         }
-        let reply = self.create_folder(name, parent).await?;
+        let reply = self.create_folder_for_upload(name, parent).await?;
         if code_ok(&reply)
             && let Some(id) = folder_id(&reply)
         {

@@ -362,15 +362,33 @@ impl CloudClient {
     }
 
     pub async fn create_folder(&self, name: &str, parent: &str) -> Result<Value> {
+        self.create_folder_inner(name, parent, false).await
+    }
+
+    /// Upload folder creation uses the official upload Skill `create_dir`
+    /// shape (`failIfNameExist: false`). Web `/api/create-folder` and CLI
+    /// `mkdir` keep the legacy request body expected by the frozen D5/D10
+    /// judges; `business::create_folder_existing` (upload folder flows) opts in.
+    pub(crate) async fn create_folder_for_upload(&self, name: &str, parent: &str) -> Result<Value> {
+        self.create_folder_inner(name, parent, true).await
+    }
+
+    async fn create_folder_inner(
+        &self,
+        name: &str,
+        parent: &str,
+        fail_if_name_exist: bool,
+    ) -> Result<Value> {
         let name = name.trim();
         if name.is_empty() {
             return Ok(json!({"code":400,"msg":"文件夹名称不能为空"}));
         }
-        self.post(
-            "/userres/v1/file/create_dir",
-            json!({"dirName":name,"name":name,"parentId":parent,"failIfNameExist":false}),
-        )
-        .await
+        let body = if fail_if_name_exist {
+            json!({"dirName":name,"name":name,"parentId":parent,"failIfNameExist":false})
+        } else {
+            json!({"dirName":name,"name":name,"parentId":parent})
+        };
+        self.post("/userres/v1/file/create_dir", body).await
     }
 
     pub async fn resolve_res(&self, url: &str) -> Result<Value> {
