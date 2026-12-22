@@ -468,12 +468,24 @@ impl CloudClient {
     }
 
     pub async fn uploaded_file(&self, task: &str) -> Result<Value> {
-        let result = self
+        let mut result = self
             .post(
                 "/userres/v1/file/get_info_by_task_id",
                 json!({"taskId":task}),
             )
             .await?;
+        // Official SDK accepts file metadata directly under `data` or nested in
+        // `data.fileInfo`. Flatten the nested shape before projecting so the
+        // upload module can confirm `fileId`/`fileSize` from either.
+        if let Some(info) = result["data"]["fileInfo"].as_object() {
+            let mut flat = serde_json::Map::new();
+            for key in ["fileId", "fileName", "fileSize", "resType", "parentId"] {
+                if let Some(value) = info.get(key) {
+                    flat.insert(key.to_owned(), value.clone());
+                }
+            }
+            result["data"] = Value::Object(flat);
+        }
         Ok(project(
             result,
             &["fileId", "fileName", "fileSize", "resType", "parentId"],

@@ -464,3 +464,107 @@ async fn instant_156_with_task_id_polls_when_inline_file_info_is_absent() {
     assert_eq!(cloud.0.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert_eq!(events.lock().unwrap().last(), Some(&Progress::FlashHit));
 }
+
+#[tokio::test]
+async fn absent_or_string_business_codes_are_success_like_official_sdk() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Uploaded.txt");
+    std::fs::write(&path, b"hello world").unwrap();
+    struct SdkLike(Mutex<u32>);
+    impl UploadCloud for SdkLike {
+        type Error = ();
+        async fn wait_before_poll(&self) {}
+        // Official success envelopes omit `code` (treated as 0 by the SDK).
+        async fn upload_token(&self, _: &str, _: &str, _: u64, _: &str) -> Result<Value, ()> {
+            Ok(json!({"data":{"taskId":"t-no-code"}}))
+        }
+        async fn upload_token_hashed(
+            &self,
+            _: &str,
+            _: &str,
+            _: u64,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<Value, ()> {
+            self.upload_token("", "", 0, "").await
+        }
+        async fn check_flash(&self, task: &str, _: &str, _: &str) -> Result<Value, ()> {
+            assert_eq!(task, "t-no-code");
+            Ok(json!({"code":"0","data":{"canFlashUpload":true}}))
+        }
+        async fn uploaded_file(&self, task: &str) -> Result<Value, ()> {
+            assert_eq!(task, "t-no-code");
+            let n = {
+                let mut guard = self.0.lock().unwrap();
+                *guard += 1;
+                *guard
+            };
+            if n == 1 {
+                Ok(json!({"code":"147"}))
+            } else {
+                Ok(json!({"data":{"fileInfo":{
+                    "fileId":"f-nested","fileName":"Uploaded.txt","fileSize":11
+                }}}))
+            }
+        }
+    }
+    let cloud = SdkLike(Mutex::new(0));
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let record = events.clone();
+    let data = upload_flash(&cloud, &path, "dir", None, &CancelToken::new(), move |e| {
+        record.lock().unwrap().push(e)
+    })
+    .await
+    .unwrap();
+    assert_eq!(data["fileId"], "f-nested");
+    assert_eq!(data["fileSize"], 11);
+    assert_eq!(*cloud.0.lock().unwrap(), 2);
+    assert_eq!(events.lock().unwrap().last(), Some(&Progress::FlashHit));
+}
+
+#[tokio::test]
+async fn zero_byte_156_lookup_without_code_confirms_remote_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("empty.txt");
+    std::fs::write(&path, b"").unwrap();
+    struct Empty;
+    impl UploadCloud for Empty {
+        type Error = ();
+        async fn wait_before_poll(&self) {}
+        async fn upload_token(&self, _: &str, _: &str, size: u64, md5: &str) -> Result<Value, ()> {
+            assert_eq!(size, 0);
+            assert_eq!(md5, "d41d8cd98f00b204e9800998ecf8427e");
+            Ok(json!({"code":156,"data":{"taskId":"zero-task"}}))
+        }
+        async fn upload_token_hashed(
+            &self,
+            _: &str,
+            _: &str,
+            size: u64,
+            md5: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<Value, ()> {
+            self.upload_token("", "", size, md5).await
+        }
+        async fn check_flash(&self, _: &str, _: &str, _: &str) -> Result<Value, ()> {
+            panic!("156 never checks flash")
+        }
+        async fn uploaded_file(&self, task: &str) -> Result<Value, ()> {
+            assert_eq!(task, "zero-task");
+            Ok(json!({"data":{"fileId":"zero-id","fileName":"empty.txt","fileSize":0}}))
+        }
+    }
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let record = events.clone();
+    let data = upload_flash(&Empty, &path, "", None, &CancelToken::new(), move |e| {
+        record.lock().unwrap().push(e)
+    })
+    .await
+    .unwrap();
+    assert_eq!(data["fileId"], "zero-id");
+    let recorded = events.lock().unwrap();
+    assert!(recorded.contains(&Progress::Verifying));
+    assert_eq!(recorded.last(), Some(&Progress::FlashHit));
+}

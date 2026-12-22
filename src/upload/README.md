@@ -121,3 +121,27 @@ Rust 测试 `http_tests.rs` 直接断言上述向量，并在固定时间配置�
 ### 本地验证与未验
 - 本地运行：`cargo fmt --all -- --check`、`cargo clippy --offline --all-targets -- -D warnings`、`cargo test --offline`、D33/oss parity 相关 Python 测试（旧版契约默认模式）与 D10/D5/CLI 回归；结果见提交说明。
 - 未验/真机复测步骤：未连真实云/NAS/账号、未做真实上传/真实 STS/真实 OSS 分片/跨进程 checkpoint 续传/真实目录同名冲突服务端码；真机复测：部署后登录 NAS Web，依次上传 0 字节文件、小文件（<1MiB，期望 token body 仅 md5）、>1MiB 文件（期望 token body gcid/cid 且无 md5）、秒传命中、非秒传真实 OSS 物理文件、取消上传后核对服务端任务已清理、目标目录同名文件/目录冲突、断网重试；观察服务日志不得含 STS 凭据。
+
+## D38：真机上传失败修复（缺失业务码按成功处理 / UUIDv5 did / 嵌套 fileInfo）
+
+基线 `123b0e5`；仅改上传/token/lookup 协议、错误判定与自测/说明，未改下载、搜索、旧版、归档、CI 与既有裁判断言，未连真实云账号。
+
+### 根因（对照官方 Skill）
+
+- 官方 `guangyapan-drive/src/api-client.mjs` 与 `upload-sdk-node-multioss/dist/index.js` 都按“业务码缺省/为 null 即成功”处理：`if(!(!f.code||f.code===0||allowed.includes(f.code)))`，轮询循环为 `(l.code??0)===0`；`src/transfer.mjs` 的 token/flash/lookup 成功信封可以不带 `code`，只有 `156/147/160/112` 等业务码才显式返回。
+- 原 Rust 上传路径（`src/upload/mod.rs`）在 token、flash、lookup 三处都要求 `reply["code"]` 为数值 `0`；缺省/`null` 时 token 走 `token_error` → `Failed to get upload token: code unknown: request rejected`（小文件与大文件均在 `HashReady` 15% 失败），lookup 走 `Invalid("lookup")`（0 字节 156 后轮询报 `invalid response at lookup`，此时远端秒传文件其实已创建）。这就是“云端已成功但本地报失败”的原因。
+- 官方 Skill 的上传请求头来自 `agentRequestHeaders`：`User-Agent`（含 `guangyapan-drive/1.0.3`）、`x-device-name/model=Agent`、`x-platform-version: 13`、`dt: 13`、`av: 1.0.3`、`vc: 28`，以及仅对 UUIDv5 设备 ID 发送 `did` 与 `x-device-id`；上传接口不带 web 专用的 `smid`/`traceparent`/`accept`。原 Rust 对上传路径发送的是 32 位十六进制 `did`（非 UUIDv5、无 `x-device-id`）、伪造 `smid-...`、`traceparent`/`accept` 以及旧 `av/vc`。
+- 官方 lookup 响应支持 `data.fileInfo` 嵌套与 `data` 平铺两种形状（`extractInlineFileInfo`/`Sp`）；原 `uploaded_file` 的投影会丢弃嵌套对象。
+
+### 修复
+
+- `src/upload/mod.rs`：新增 `reply_code`（缺省/`null` → 0；数值、整数值浮点、数字字符串可识别；其余 `None`）与 `reply_file`（优先 `data.fileInfo`）。token（含 `156`）、flash、lookup 统一使用；`156` 缺内联 `fileId` 时按 `taskId` 轮询；轮询成功返回 `data.fileInfo` 或 `data` 并保留文件大小校验；拒绝码文案/脱敏规则不变。
+- `src/cloud/account.rs`：上传协议路径改用官方 `agentRequestHeaders`（含 `User-Agent`、`x-device-name/model`、`dt=13`、`x-platform-version=13`、`av=1.0.3`、`vc=28`）；`did`/`x-device-id` 使用确定性 UUIDv5（对已有 UUIDv5 原样小写，否则按官方 `sha1(namespace ∥ "guangyapan-drive:" ∥ device_id)` 派生并设置版本/variant 位）；移除上传路径的 `smid`/`traceparent`/`accept`。其他 API 路径保持 D33 头不变。
+- `src/cloud/mod.rs`：`uploaded_file` 将 `data.fileInfo` 平铺为 `fileId/fileName/fileSize/resType/parentId` 后再投影，兼容两种响应形状。
+- 失败语义保持安全：非 156 的 token 拒绝仍映射安全 code/msg；物理上传后轮询失败不删除已提交远端对象；预提交取消的 `delete_upload_task` 清理不变。
+
+### 本地回归（合成/回环，无真实云）
+
+- `cargo test --offline --lib`：107 passed（新增 `absent_or_string_business_codes_are_success_like_official_sdk`、`zero_byte_156_lookup_without_code_confirms_remote_file`、`uploaded_file_flattens_nested_file_info_and_keeps_missing_code`；更新 D33 上传头断言为官方 `agentRequestHeaders`）。
+- `cargo test --offline --bins`：110 passed；`cargo test --offline --test cloud_transport_prod`：1 passed；`cargo fmt --all -- --check` 与 `cargo clippy --offline --all-targets -- -D warnings` 通过。
+- 未验：真实云端点上的头/响应（未写真实云）；真机复测：部署后依次上传 0 字节、<1MiB、>=1MiB 文件，确认 0 字节 156 后轮询成功且无重复文件、小文件请求体只含 `md5`、大文件只含 `gcid/cid`，并在服务日志确认无 token/did/凭据输出。

@@ -182,6 +182,33 @@ fn safe_code(reply: &Value) -> String {
     }
 }
 
+/// Official clients treat an absent/null business code as success (0), while a
+/// numeric rejection code still wins. Numeric strings are accepted for the
+/// same decision without ever being echoed. Returns `None` for unusable codes.
+fn reply_code(reply: &Value) -> Option<i64> {
+    match &reply["code"] {
+        Value::Null => Some(0),
+        Value::Number(number) => number.as_i64().or_else(|| {
+            let value = number.as_f64()?;
+            (value.fract() == 0.0 && value >= i64::MIN as f64 && value <= i64::MAX as f64)
+                .then_some(value as i64)
+        }),
+        Value::String(text) => text.trim().parse::<i64>().ok(),
+        _ => None,
+    }
+}
+
+/// Lookup replies may carry file metadata directly under `data` or nested in
+/// `data.fileInfo` (official SDK accepts both).
+fn reply_file(reply: &Value) -> &Value {
+    let nested = &reply["data"]["fileInfo"];
+    if nested.is_object() {
+        nested
+    } else {
+        &reply["data"]
+    }
+}
+
 fn token_error(reply: &Value) -> UploadError {
     match reply["code"].as_i64() {
         Some(160) => UploadError::Conflict("目标目录存在同名文件或目录"),
@@ -263,7 +290,8 @@ pub async fn upload_file<C: UploadCloud>(
                 UploadError::Request("token")
             }
         })?;
-    if token["code"] == 156 {
+    let token_code = reply_code(&token);
+    if token_code == Some(156) {
         let inline_task = token["data"]["taskId"]
             .as_str()
             .filter(|s| !s.trim().is_empty())
@@ -280,7 +308,7 @@ pub async fn upload_file<C: UploadCloud>(
         progress(Progress::FlashHit);
         return Ok(data);
     }
-    if token["code"] != 0 {
+    if token_code != Some(0) {
         return Err(token_error(&token));
     }
     let task = token["data"]["taskId"]
@@ -298,7 +326,7 @@ pub async fn upload_file<C: UploadCloud>(
         .map_err(|_| UploadError::Request("flash"))?;
     // OSS-12: a failed flash optimization can still use the valid STS token.
     // Do not silently treat a malformed success envelope as a physical request.
-    let hit = match flash["code"].as_i64() {
+    let hit = match reply_code(&flash) {
         Some(0) => flash["data"]["canFlashUpload"]
             .as_bool()
             .ok_or(UploadError::Invalid("flash"))?,
@@ -368,12 +396,12 @@ async fn poll(
         check(cancel)?;
         cloud.wait_before_poll().await;
         check(cancel)?;
-        let mut reply = cloud
+        let reply = cloud
             .uploaded_file(&task)
             .await
             .map_err(|_| UploadError::Request("lookup"))?;
         check(cancel)?;
-        match reply["code"].as_i64() {
+        match reply_code(&reply) {
             Some(147) => continue,
             Some(0) => {}
             Some(160) => return Err(UploadError::Conflict("目标目录存在同名文件或目录")),
@@ -381,20 +409,21 @@ async fn poll(
             None => return Err(UploadError::Invalid("lookup")),
         }
         if file_id(&reply).is_some() {
-            if let Some(reported) = reply["data"]["fileSize"].as_u64()
+            let data = reply_file(&reply);
+            if let Some(reported) = data["fileSize"].as_u64()
                 && reported != 0
                 && reported != size
             {
                 return Err(UploadError::SizeMismatch);
             }
-            return Ok(reply["data"].take());
+            return Ok(data.clone());
         }
     }
     Err(UploadError::Timeout(task))
 }
 
 fn file_id(reply: &Value) -> Option<&str> {
-    reply["data"]["fileId"]
+    reply_file(reply)["fileId"]
         .as_str()
         .filter(|s| !s.trim().is_empty())
 }

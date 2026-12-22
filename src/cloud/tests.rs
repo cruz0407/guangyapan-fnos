@@ -372,28 +372,19 @@ async fn upload_token_request_sends_resource_center_device_headers_and_body() {
         lower.contains("content-type: application/json"),
         "{observed}"
     );
-    assert!(lower.contains("av: 1.1.0"), "{observed}");
-    assert!(lower.contains("vc: 1008"), "{observed}");
+    assert!(lower.contains("user-agent: mozilla/5.0 (x11; agent) applewebkit/537.36 (khtml, like gecko) chrome/120.0.0.0 safari/537.36 guangyapan-drive/1.0.3"), "{observed}");
+    assert!(lower.contains("av: 1.0.3"), "{observed}");
+    assert!(lower.contains("vc: 28"), "{observed}");
     assert!(lower.contains("dt: 13"), "{observed}");
     assert!(lower.contains("x-platform-version: 13"), "{observed}");
-    assert!(lower.contains("x-device-name: fnos-nas"), "{observed}");
-    assert!(lower.contains("x-device-model: fnos-nas"), "{observed}");
-    assert!(lower.contains(&format!("did: {device_id}")), "{observed}");
-    assert!(lower.contains("smid: captured-shumei-id"), "{observed}");
-    assert!(
-        lower.contains("accept: application/json, text/plain, */*"),
-        "{observed}"
-    );
-    let trace = lower
-        .lines()
-        .find_map(|line| line.strip_prefix("traceparent: "))
-        .expect("traceparent header");
-    let parts: Vec<&str> = trace.trim().split('-').collect();
-    assert_eq!(parts.len(), 4, "{trace}");
-    assert_eq!(parts[0], "00");
-    assert_eq!(parts[1].len(), 32);
-    assert_eq!(parts[2].len(), 16);
-    assert_eq!(parts[3], "01");
+    assert!(lower.contains("x-device-name: agent"), "{observed}");
+    assert!(lower.contains("x-device-model: agent"), "{observed}");
+    let did = super::account::agent_device_id(device_id);
+    assert!(super::account::is_agent_device_uuid_v5(&did), "{did}");
+    assert!(lower.contains(&format!("did: {did}")), "{observed}");
+    assert!(lower.contains(&format!("x-device-id: {did}")), "{observed}");
+    assert!(!lower.contains("smid:"), "{observed}");
+    assert!(!lower.contains("traceparent:"), "{observed}");
     assert!(!lower.contains("client_secret"), "{observed}");
 
     let (_, body) = observed.split_once("\r\n\r\n").expect("body separator");
@@ -518,4 +509,17 @@ async fn upload_protocol_hashed_token_resume_and_delete_requests_are_official() 
     let (_, body) = observed.split_once("\r\n\r\n").expect("body separator");
     let body: Value = serde_json::from_str(body.trim()).expect("json body");
     assert_eq!(body["taskIds"], json!(["t-2"]));
+}
+
+#[tokio::test]
+async fn uploaded_file_flattens_nested_file_info_and_keeps_missing_code() {
+    let (_, result) = capture_client_call(
+        r#"{"data":{"fileInfo":{"fileId":"f-1","fileName":"a.txt","fileSize":3}}}"#,
+        |client| async move { client.uploaded_file("t-1").await },
+    )
+    .await;
+    assert!(result["code"].is_null());
+    assert_eq!(result["data"]["fileId"], "f-1");
+    assert_eq!(result["data"]["fileName"], "a.txt");
+    assert_eq!(result["data"]["fileSize"], 3);
 }

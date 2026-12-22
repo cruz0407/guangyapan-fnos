@@ -37,6 +37,44 @@ fn is_agent_device_uuid(value: &str) -> bool {
         && (bytes[14] == b'5' || bytes[14] == b'4')
 }
 
+pub(super) fn is_agent_device_uuid_v5(value: &str) -> bool {
+    is_agent_device_uuid(value) && value.as_bytes()[14] == b'5'
+}
+
+/// Reproduce the official Skill's deterministic `agentDeviceId` (UUIDv5 over
+/// namespace `6ba7b810-9dad-11d1-80b4-00c04fd430c8` and
+/// `guangyapan-drive:<seed>`). Legacy web device ids are 32-hex, but the upload
+/// protocol expects a UUID `did`, so derive a stable v5 id from them.
+pub(super) fn agent_device_id(device_id: &str) -> String {
+    if is_agent_device_uuid_v5(&device_id.to_ascii_lowercase()) {
+        return device_id.to_ascii_lowercase();
+    }
+    let mut sha = crate::hash::Sha1::new();
+    sha.update(&[
+        0x6b, 0xa7, 0xb8, 0x10, 0x9d, 0xad, 0x11, 0xd1, 0x80, 0xb4, 0x00, 0xc0, 0x4f, 0xd4, 0x30,
+        0xc8,
+    ]);
+    sha.update(format!("guangyapan-drive:{device_id}").as_bytes());
+    let digest = sha.finalize();
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x50;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
+}
+
+const AGENT_VERSION: &str = "1.0.3";
+const AGENT_VERSION_CODE: &str = "28";
+const AGENT_USER_AGENT: &str = "Mozilla/5.0 (X11; Agent) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 guangyapan-drive/1.0.3";
+
 fn now() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -155,45 +193,44 @@ impl CloudClient {
         validate_official_url(&url)?;
         let mut req = if path == PROFILE {
             self.http.get(url)
+        } else if upload_protocol_path(path) {
+            // Match the official Skill's `agentRequestHeaders` exactly: a
+            // UUIDv5 `did`/`x-device-id`, dt/x-platform-version 13, Agent
+            // device name/model, Skill av/vc and User-Agent. Legacy web-only
+            // `smid`/`traceparent`/`accept` headers are not part of the upload
+            // protocol and are omitted here; other API calls keep D33 headers.
+            let did = agent_device_id(&self.device_id);
+            self.http
+                .post(url)
+                .body(body)
+                .header("user-agent", AGENT_USER_AGENT)
+                .header("x-device-name", "Agent")
+                .header("x-device-model", "Agent")
+                .header("x-platform-version", "13")
+                .header("did", did.as_str())
+                .header("x-device-id", did.as_str())
+                .header("av", AGENT_VERSION)
+                .header("vc", AGENT_VERSION_CODE)
+                .header("dt", "13")
         } else {
             // The v2 resource-center endpoints reject requests that omit the
             // web device fingerprint headers (`did`/`smid`) with a business
             // parameter error. Send them with the legacy identity headers on
-            // every authenticated API call. Values stay private: never logged.
-            let mut req = self
-                .http
+            // every other authenticated API call. Values stay private.
+            self.http
                 .post(url)
                 .body(body)
                 .header("accept", "application/json, text/plain, */*")
                 .header("did", self.device_id.as_str())
                 .header("smid", self.smid.as_str())
-                .header("traceparent", traceparent());
-            if upload_protocol_path(path) {
-                // Official upload SDK agent headers (dt/x-platform-version 13,
-                // device name/model). Keep D33 did/smid/accept/traceparent too.
-                req = req
-                    .header("x-platform-version", "13")
-                    .header("x-device-name", "fnOS-NAS")
-                    .header("x-device-model", "fnOS-NAS");
-                if is_agent_device_uuid(&self.device_id) {
-                    req = req.header("x-device-id", self.device_id.as_str());
-                }
-            }
-            req
+                .header("traceparent", traceparent())
+                .header("av", "1.1.0")
+                .header("vc", "1008")
+                .header("dt", "5")
         };
         req = req
             .header(AUTHORIZATION, s.authorization.clone())
-            .header(CONTENT_TYPE, content_type)
-            .header("av", "1.1.0")
-            .header("vc", "1008")
-            .header(
-                "dt",
-                if upload_protocol_path(path) {
-                    "13"
-                } else {
-                    "5"
-                },
-            );
+            .header(CONTENT_TYPE, content_type);
         Ok(req)
     }
     pub(super) async fn authorized(
