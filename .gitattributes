@@ -1,3 +1,12 @@
 # Response bytes are part of the legacy HTTP contract: never apply EOL
 # conversion during checkout, commit, git archive or packaging.
 assets/web/** -text
+
+# D25: packaging/lifecycle shell scripts, manifest and verifier fixtures must
+# remain LF-only on every checkout so FPK verify and CR assertions are stable.
+packaging/rust/cmd/** -text
+packaging/rust/manifest -text
+packaging/rust/ui/config -text
+tests/packaging_ci/** -text
+tests/packaging_audit/** -text
+tests/packaging_parity/** -text
