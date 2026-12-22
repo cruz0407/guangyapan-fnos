@@ -50,6 +50,7 @@ const folderIconConstant = (() => {
 })();
 
 function makeElement(tag = "div") {
+  const classes = new Set();
   const el = {
     tagName: tag.toUpperCase(),
     id: "",
@@ -61,9 +62,36 @@ function makeElement(tag = "div") {
     style: {},
     dataset: {},
     children: [],
-    classList: { add() {}, remove() {} },
+    parentNode: null,
+    classList: {
+      add(c) { classes.add(c); },
+      remove(c) { classes.delete(c); },
+      toggle(c, force) {
+        const next = force === undefined ? !classes.has(c) : !!force;
+        if (next) classes.add(c);
+        else classes.delete(c);
+        return next;
+      },
+      contains(c) { return classes.has(c); },
+    },
     appendChild(child) {
+      if (child.parentNode && child.parentNode.removeChild) child.parentNode.removeChild(child);
+      child.parentNode = this;
       this.children.push(child);
+      return child;
+    },
+    insertBefore(child, ref) {
+      const idx = this.children.indexOf(ref);
+      if (child.parentNode && child.parentNode.removeChild) child.parentNode.removeChild(child);
+      child.parentNode = this;
+      if (idx === -1) this.children.push(child);
+      else this.children.splice(idx, 0, child);
+      return child;
+    },
+    removeChild(child) {
+      const idx = this.children.indexOf(child);
+      if (idx !== -1) this.children.splice(idx, 1);
+      child.parentNode = null;
       return child;
     },
     querySelector() {
@@ -142,11 +170,28 @@ function createRuntime() {
       "getFolderIcon",
       "escapeHtml",
       "escapeJsAttr",
+      "setTextIfChanged",
+      "setHtmlIfChanged",
+      "incrementalSignature",
+      "incrementalNodeKey",
+      "incrementalRemoveNode",
+      "incrementalKeyedPatch",
+      "isFileSelected",
+      "buildFileRowHtml",
+      "syncFileRowSelection",
+      "buildFileGridCardHtml",
+      "applyFileGridCard",
+      "syncFileSelectionPass",
       "renderFileList",
+      "buildTrashRowHtml",
+      "isTrashItemSelected",
+      "syncTrashRowSelection",
+      "updateTrashSelectAllState",
       "renderTrashList",
       "renderCloudFolderTree",
       "renderTreeChildrenHtml",
       "renderUploadTransfers",
+      "buildUploadCardHtml",
       "updateFolderPickerBreadcrumbs",
       "loadFolderPickerList",
       "updateNasFilePickerBreadcrumbs",

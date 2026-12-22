@@ -411,6 +411,72 @@
       box-shadow: var(--shadow-sm);
     }
 
+    /* D50: the category tabs moved out of the global header into a pull-out
+       drawer inside the files view. Collapsed by default, slides open above the
+       toolbar; the same .cat-tab-item entries and switchCategory() wiring stay. */
+    .cat-drawer-wrap {
+      position: relative;
+      display: inline-block;
+    }
+    .cat-drawer-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .cat-drawer-toggle.filtering {
+      color: var(--brand);
+      border-color: var(--brand-alpha-25, var(--brand));
+    }
+    .cat-drawer-caret {
+      display: inline-block;
+      font-size: 11px;
+      transition: transform 0.2s ease;
+    }
+    .cat-drawer-toggle.open .cat-drawer-caret {
+      transform: rotate(180deg);
+    }
+    .cat-drawer {
+      position: absolute;
+      top: calc(100% + 6px);
+      right: 0;
+      min-width: 260px;
+      max-width: min(92vw, 420px);
+      z-index: 120;
+      opacity: 0;
+      transform: translateY(-8px) scaleY(0.96);
+      transform-origin: top right;
+      pointer-events: none;
+      transition: opacity 0.18s ease, transform 0.2s ease;
+    }
+    .cat-drawer.open {
+      opacity: 1;
+      transform: translateY(0) scaleY(1);
+      pointer-events: auto;
+    }
+    .cat-drawer-inner {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.18);
+      padding: 0 8px;
+      max-height: 0;
+      overflow: hidden;
+      transition: max-height 0.22s ease, padding 0.22s ease;
+    }
+    .cat-drawer.open .cat-drawer-inner {
+      padding: 8px;
+      max-height: 240px;
+    }
+    .cat-drawer .cat-tabs {
+      background: transparent;
+      padding: 0;
+      flex-wrap: wrap;
+      overflow: visible;
+    }
+    .cat-drawer .cat-tab-item {
+      padding: 6px 12px;
+    }
+
     /* Header Right Capsule Tools */
     .header-right {
       display: flex;
@@ -1884,18 +1950,8 @@
         </div>
       </div>
 
-      <!-- Center Category Navigation Tabs (kj array) -->
-      <div class="header-center">
-        <div class="cat-tabs" id="categoryTabsNav">
-          <div class="cat-tab-item active" data-cat="all" onclick="switchCategory('all')">全部</div>
-          <div class="cat-tab-item" data-cat="recent" onclick="switchCategory('recent')">最近</div>
-          <div class="cat-tab-item" data-cat="video" onclick="switchCategory('video')">视频</div>
-          <div class="cat-tab-item" data-cat="img" onclick="switchCategory('img')">图片</div>
-          <div class="cat-tab-item" data-cat="doc" onclick="switchCategory('doc')">文档</div>
-          <div class="cat-tab-item" data-cat="audio" onclick="switchCategory('audio')">音频</div>
-          <div class="cat-tab-item" data-cat="installer" onclick="switchCategory('installer')">安装包</div>
-        </div>
-      </div>
+      <!-- Center spacer: D50 moved the category tabs into the files-view drawer -->
+      <div class="header-center" id="headerCenterSpacer" aria-hidden="true"></div>
 
       <!-- Right Profile & Storage Capsule -->
       <div class="header-right">
@@ -2007,6 +2063,29 @@
             </div>
 
             <div class="toolbar-right">
+              <!-- D50: category filter entry + pull-out drawer (moved from the header) -->
+              <div class="cat-drawer-wrap" id="categoryDrawerWrap">
+                <button type="button" class="btn-secondary cat-drawer-toggle" id="categoryDrawerToggleBtn" aria-expanded="false" aria-controls="categoryDrawer" onclick="toggleCategoryDrawer(event)" title="按类型筛选当前目录文件">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"></polygon>
+                  </svg>
+                  <span id="categoryDrawerToggleLabel">全部</span>
+                  <span class="cat-drawer-caret" id="categoryDrawerCaret">▾</span>
+                </button>
+                <div class="cat-drawer" id="categoryDrawer" role="menu" aria-label="文件分类筛选">
+                  <div class="cat-drawer-inner">
+                    <div class="cat-tabs" id="categoryTabsNav">
+                      <div class="cat-tab-item active" data-cat="all" onclick="switchCategory('all')">全部</div>
+                      <div class="cat-tab-item" data-cat="recent" onclick="switchCategory('recent')">最近</div>
+                      <div class="cat-tab-item" data-cat="video" onclick="switchCategory('video')">视频</div>
+                      <div class="cat-tab-item" data-cat="img" onclick="switchCategory('img')">图片</div>
+                      <div class="cat-tab-item" data-cat="doc" onclick="switchCategory('doc')">文档</div>
+                      <div class="cat-tab-item" data-cat="audio" onclick="switchCategory('audio')">音频</div>
+                      <div class="cat-tab-item" data-cat="installer" onclick="switchCategory('installer')">安装包</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
               <!-- Search Box -->
               <div class="search-box">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="color: var(--text-muted);">
@@ -2585,6 +2664,16 @@
                 <div style="display: flex; align-items: center; gap: 6px; flex-shrink: 0;">
                   <input type="number" class="form-input" id="settingUploadLimitInput" min="0" max="1048576" value="0" style="width: 92px; height: 34px; text-align: center; font-weight: 700; color: var(--brand); padding: 0 6px;">
                   <span style="font-size: 12.5px; color: var(--text-secondary);">KB/s</span>
+                </div>
+              </div>
+              <div style="margin-top: 8px; padding: 10px 12px; background: var(--bg-input); border-radius: var(--radius-sm); border: 1px solid var(--border-subtle); display: flex; align-items: center; justify-content: space-between; gap: 10px;">
+                <div>
+                  <div style="font-size: 13px; font-weight: 600; color: var(--text-main);">🧮 下载缓冲上限</div>
+                  <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 2px;">仅限速时作为每任务批量吹桶上限；越大越少限速器开销，但内存和进度刷新延迟增加（64-8192 KB，默认 512）</div>
+                </div>
+                <div style="display: flex; align-items: center; gap: 6px; flex-shrink: 0;">
+                  <input type="number" class="form-input" id="settingDownloadBufferInput" min="64" max="8192" step="64" value="512" style="width: 92px; height: 34px; text-align: center; font-weight: 700; color: var(--brand); padding: 0 6px;">
+                  <span style="font-size: 12.5px; color: var(--text-secondary);">KB</span>
                 </div>
               </div>
               <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 8px; gap: 8px; flex-wrap: wrap;">
@@ -3610,6 +3699,131 @@
       return FOLDER_ICON_SVG;
     }
 
+    // ================= D50: INCREMENTAL KEYED DOM PATCHING =================
+    // Re-rendering a list after every poll / operation used to reset innerHTML
+    // and rebuild every card, which made the page visibly flash and dropped
+    // scroll position, expanded rows and focus. These helpers patch a keyed
+    // list in place instead: unchanged keys are never touched, changed keys
+    // update their existing node, new keys are appended/inserted in order and
+    // disappeared keys are removed. Callers still escape every rendered value
+    // (escapeHtml / escapeJsAttr) inside their own create/update builders.
+    function setTextIfChanged(el, text) {
+      if (!el) return false;
+      const next = (text === null || text === undefined) ? "" : String(text);
+      if (el.innerText === next) return false;
+      el.innerText = next;
+      return true;
+    }
+
+    function setHtmlIfChanged(el, html) {
+      if (!el) return false;
+      const next = (html === null || html === undefined) ? "" : String(html);
+      if (el.innerHTML === next) return false;
+      el.innerHTML = next;
+      return true;
+    }
+
+    function incrementalSignature(item) {
+      try {
+        return JSON.stringify(item === undefined ? null : item) || "";
+      } catch (_e) {
+        return String(item);
+      }
+    }
+
+    function incrementalNodeKey(node) {
+      if (!node || !node.dataset) return undefined;
+      const key = node.dataset.incrementalKey;
+      return (key === undefined || key === null || key === "") ? undefined : String(key);
+    }
+
+    function incrementalRemoveNode(container, node) {
+      if (!node) return;
+      if (container.removeChild) container.removeChild(node);
+      else if (node.parentNode && node.parentNode.removeChild) node.parentNode.removeChild(node);
+    }
+
+    function incrementalKeyedPatch(container, items, options) {
+      const stats = { added: 0, updated: 0, removed: 0, unchanged: 0, total: 0 };
+      if (!container) return stats;
+      const opts = options || {};
+      const keyOf = opts.keyOf;
+      const createNode = opts.create;
+      const updateNode = opts.update || null;
+      const signatureOf = opts.signature || incrementalSignature;
+      const placeholderHtml = opts.placeholder || "";
+      const list = Array.isArray(items) ? items : [];
+      stats.total = list.length;
+
+      const desiredKeys = list.map(it => String(keyOf ? keyOf(it) : it));
+      const desired = new Set(desiredKeys);
+
+      if (list.length === 0) {
+        const already = placeholderHtml
+          && container.dataset
+          && container.dataset.incrementalPlaceholder === placeholderHtml
+          && container.innerHTML === placeholderHtml;
+        if (already) {
+          stats.unchanged += 1;
+          return stats;
+        }
+        const had = Array.from(container.children || []).length;
+        Array.from(container.children || []).forEach(node => incrementalRemoveNode(container, node));
+        container.innerHTML = placeholderHtml;
+        if (container.dataset) container.dataset.incrementalPlaceholder = placeholderHtml;
+        stats.removed += had;
+        stats.updated += 1;
+        return stats;
+      }
+      if (container.dataset) container.dataset.incrementalPlaceholder = "";
+
+      // Collect existing keyed nodes and drop stale/placeholder nodes.
+      const existing = new Map();
+      const stale = [];
+      const currentChildren = Array.from(container.children || []);
+      for (const node of currentChildren) {
+        const key = incrementalNodeKey(node);
+        if (key === undefined) {
+          stale.push(node);
+          continue;
+        }
+        if (desired.has(key) && !existing.has(key)) existing.set(key, node);
+        else stale.push(node);
+      }
+      stale.forEach(node => incrementalRemoveNode(container, node));
+      stats.removed += stale.length;
+
+      let cursor = 0;
+      for (let i = 0; i < list.length; i += 1) {
+        const item = list[i];
+        const key = desiredKeys[i];
+        const signature = String(signatureOf(item) || "");
+        let node = existing.get(key) || null;
+        if (!node) {
+          node = createNode ? createNode(item, key) : null;
+          if (!node) continue;
+          if (node.dataset) {
+            node.dataset.incrementalKey = key;
+            node.dataset.incrementalSignature = signature;
+          }
+          stats.added += 1;
+        } else if (node.dataset && node.dataset.incrementalSignature !== signature) {
+          if (updateNode) updateNode(node, item, key);
+          node.dataset.incrementalSignature = signature;
+          stats.updated += 1;
+        } else {
+          stats.unchanged += 1;
+        }
+        const atCursor = container.children ? container.children[cursor] : undefined;
+        if (atCursor !== node) {
+          if (atCursor) container.insertBefore(node, atCursor);
+          else container.appendChild(node);
+        }
+        cursor += 1;
+      }
+      return stats;
+    }
+
     // D41: derive access URLs from the page actually being served instead of
     // hardcoding the legacy Python port. Rust FPK serves the UI on 8999 by
     // default, so the settings link, port label, STRM fallback and placeholder
@@ -3966,12 +4180,50 @@
       return VIDEO_EXTS.includes(ext);
     }
 
+    // D50: category tabs live in a pull-out drawer inside #view-files instead
+    // of the global header. The toggle button shows the current category; the
+    // drawer starts collapsed, animates open, and closes on pick / outside
+    // click / Esc. Filtering semantics stay in switchCategory().
+    let categoryDrawerOpen = false;
+    const CATEGORY_LABELS = { all: '全部', recent: '最近', video: '视频', img: '图片', doc: '文档', audio: '音频', installer: '安装包' };
+
+    function getCategoryLabel(cat) {
+      return CATEGORY_LABELS[cat] || '全部';
+    }
+
+    function setCategoryDrawerOpen(open) {
+      categoryDrawerOpen = !!open;
+      const drawer = document.getElementById('categoryDrawer');
+      const btn = document.getElementById('categoryDrawerToggleBtn');
+      if (drawer) drawer.classList.toggle('open', categoryDrawerOpen);
+      if (btn) {
+        btn.classList.toggle('open', categoryDrawerOpen);
+        if (btn.setAttribute) btn.setAttribute('aria-expanded', categoryDrawerOpen ? 'true' : 'false');
+      }
+    }
+
+    function toggleCategoryDrawer(event) {
+      if (event && event.stopPropagation) event.stopPropagation();
+      setCategoryDrawerOpen(!categoryDrawerOpen);
+      return categoryDrawerOpen;
+    }
+
+    function syncCategoryDrawerUI() {
+      document.querySelectorAll('.cat-tab-item').forEach(el => {
+        const isActive = el.dataset ? el.dataset.cat === activeCategory : false;
+        if (el.classList) el.classList.toggle('active', isActive);
+      });
+      const labelEl = document.getElementById('categoryDrawerToggleLabel');
+      if (labelEl) setTextIfChanged(labelEl, getCategoryLabel(activeCategory));
+      const btn = document.getElementById('categoryDrawerToggleBtn');
+      if (btn && btn.classList) btn.classList.toggle('filtering', activeCategory !== 'all');
+    }
+
     function switchCategory(cat) {
       activeCategory = cat;
       currentFilePage = 1;
-      document.querySelectorAll('.cat-tab-item').forEach(el => {
-        el.classList.toggle('active', el.dataset.cat === cat);
-      });
+      syncCategoryDrawerUI();
+      setCategoryDrawerOpen(false);
       renderFileList();
     }
 
@@ -3996,6 +4248,11 @@
     let maxConcurrentDownloads = 3;
     let downloadLimitKbps = 0;
     let uploadLimitKbps = 0;
+    // D49 UI: per-task download buffer cap (KB), sent as download_buffer_kb.
+    const DOWNLOAD_BUFFER_KB_MIN = 64;
+    const DOWNLOAD_BUFFER_KB_MAX = 8192;
+    const DOWNLOAD_BUFFER_KB_DEFAULT = 512;
+    let downloadBufferKb = DOWNLOAD_BUFFER_KB_DEFAULT;
 
     function getTotalFilePages() {
       if (!filePageSize || filePageSize <= 0) return 1;
@@ -4290,8 +4547,10 @@
       return d.toLocaleDateString() + ' ' + d.toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'});
     }
 
-    function switchView(viewName) {
+    function switchView(viewName, options) {
+      const viewOpts = options || {};
       currentView = viewName;
+      if (viewName !== 'files' && typeof setCategoryDrawerOpen === 'function') setCategoryDrawerOpen(false);
       document.querySelectorAll(".rail-btn").forEach(el => el.classList.remove("active"));
       document.querySelectorAll(".content-view").forEach(el => el.classList.remove("active"));
 
@@ -4312,7 +4571,9 @@
         document.getElementById("navOffline")?.classList.add("active");
         document.getElementById("view-offline")?.classList.add("active");
         document.getElementById("breadcrumbs").innerHTML = `<span class="crumb-item current">⚡ 云端离线下载 (磁力/BT)</span>`;
-        loadCloudTasks();
+        // D50: callers that already inserted the new task locally pass
+        // { skipLoad: true } so the view switch does not fire a second request.
+        if (!viewOpts.skipLoad) loadCloudTasks();
       } else if (viewName === 'strm') {
         document.getElementById("navStrm")?.classList.add("active");
         document.getElementById("view-strm")?.classList.add("active");
@@ -4354,72 +4615,15 @@
     let selectedTrashIds = new Set();
     let trashSearchQuery = "";
 
-    async function loadTrashFiles(showToastNotice = false) {
-      const tbody = document.getElementById("trashTableBody");
-      const emptyDiv = document.getElementById("trashEmptyContainer");
-      const tableWrap = document.getElementById("trashTableWrap");
-      if (tbody) {
-        tbody.innerHTML = `<tr><td colspan="6" style="text-align: center; color: var(--text-muted); padding: 50px;">正在加载回收站文件...</td></tr>`;
+    function buildTrashRowHtml(item, isSelected) {
+      const isDir = (item.resType === 2);
+      const icon = isDir ? getFolderIcon() : getFileIcon(item.fileName);
+      let leftDaysText = "--";
+      if (item.leftTime) {
+        const days = Math.ceil(item.leftTime / 86400);
+        leftDaysText = days > 0 ? `${days} 天` : "即将过期";
       }
-      try {
-        const res = await fetch("/api/trash?page=0&pageSize=200");
-        const json = await res.json();
-        currentRawTrash = json.list || [];
-        selectedTrashIds.clear();
-        updateTrashSelectionUI();
-        renderTrashList();
-        if (showToastNotice) showToast("回收站已刷新");
-      } catch (e) {
-        if (tbody) {
-          tbody.innerHTML = `<tr><td colspan="6" style="text-align: center; color: #ef4444; padding: 50px;">加载回收站失败: ${escapeHtml(e.message)}</td></tr>`;
-        }
-      }
-    }
-
-    function handleTrashSearch(val) {
-      trashSearchQuery = (val || "").trim().toLowerCase();
-      renderTrashList();
-    }
-
-    function renderTrashList() {
-      const tbody = document.getElementById("trashTableBody");
-      const emptyDiv = document.getElementById("trashEmptyContainer");
-      const tableWrap = document.getElementById("trashTableWrap");
-      const totalInfo = document.getElementById("trashTotalInfo");
-
-      let filtered = currentRawTrash.slice();
-      if (trashSearchQuery) {
-        filtered = filtered.filter(item => (item.fileName || "").toLowerCase().includes(trashSearchQuery));
-      }
-
-      if (totalInfo) totalInfo.innerText = `共 ${filtered.length} 项 (总共 ${currentRawTrash.length} 项)`;
-
-      if (filtered.length === 0) {
-        if (tbody) tbody.innerHTML = "";
-        if (tableWrap) tableWrap.style.display = "none";
-        if (emptyDiv) emptyDiv.style.display = "block";
-        return;
-      }
-
-      if (tableWrap) tableWrap.style.display = "block";
-      if (emptyDiv) emptyDiv.style.display = "none";
-      if (!tbody) return;
-
-      tbody.innerHTML = "";
-      filtered.forEach(item => {
-        const tr = document.createElement("tr");
-        const isDir = (item.resType === 2);
-        const icon = isDir ? getFolderIcon() : getFileIcon(item.fileName);
-        const isSelected = selectedTrashIds.has(item.fileId);
-        if (isSelected) tr.classList.add("row-selected");
-
-        let leftDaysText = "--";
-        if (item.leftTime) {
-          const days = Math.ceil(item.leftTime / 86400);
-          leftDaysText = days > 0 ? `${days} 天` : "即将过期";
-        }
-
-        tr.innerHTML = `
+      return `
           <td style="text-align: center;">
             <input type="checkbox" class="trash-item-cb" style="cursor: pointer; width: 16px; height: 16px; accent-color: var(--brand);" ${isSelected ? 'checked' : ''} onclick="event.stopPropagation(); toggleSelectTrashItem('${item.fileId}', this.checked)">
           </td>
@@ -4445,14 +4649,120 @@
             </div>
           </td>
         `;
-        tbody.appendChild(tr);
-      });
+    }
 
-      // Update select all checkbox state
+    function isTrashItemSelected(key) {
+      if (selectedTrashIds.has(key)) return true;
+      for (const id of selectedTrashIds) {
+        if (String(id) === String(key)) return true;
+      }
+      return false;
+    }
+
+    function syncTrashRowSelection(tr, key) {
+      if (!tr) return;
+      const selected = isTrashItemSelected(key);
+      if (tr.classList && tr.classList.contains) {
+        const has = tr.classList.contains("row-selected");
+        if (has !== selected) tr.classList.toggle("row-selected", selected);
+      } else if (typeof tr.className === "string") {
+        const has = tr.className.split(/\s+/).includes("row-selected");
+        if (has !== selected) tr.className = selected ? (tr.className ? tr.className + " row-selected" : "row-selected") : tr.className.split(/\s+/).filter(c => c && c !== "row-selected").join(" ");
+      }
+      const cb = tr.querySelector ? tr.querySelector(".trash-item-cb") : null;
+      if (cb && cb.checked !== selected) cb.checked = selected;
+    }
+
+    async function loadTrashFiles(showToastNotice = false) {
+      const tbody = document.getElementById("trashTableBody");
+      const hasRenderedRows = !!(tbody && tbody.children && tbody.children.length > 0 && currentRawTrash.length > 0);
+      // D50: show the loading row only on the first load; later refreshes keep
+      // the rendered rows and let the keyed patch update them in place.
+      if (tbody && !hasRenderedRows) {
+        tbody.innerHTML = `<tr><td colspan="6" style="text-align: center; color: var(--text-muted); padding: 50px;">正在加载回收站文件...</td></tr>`;
+      }
+      try {
+        const res = await fetch("/api/trash?page=0&pageSize=200");
+        const json = await res.json();
+        currentRawTrash = json.list || [];
+        // Keep selection for items that still exist instead of clearing it.
+        const existingIds = new Set(currentRawTrash.map(it => String(it.fileId)));
+        Array.from(selectedTrashIds).forEach(id => {
+          if (!existingIds.has(String(id))) selectedTrashIds.delete(id);
+        });
+        updateTrashSelectionUI();
+        renderTrashList();
+        if (showToastNotice) showToast("回收站已刷新");
+      } catch (e) {
+        if (tbody && !hasRenderedRows) {
+          tbody.innerHTML = `<tr><td colspan="6" style="text-align: center; color: #ef4444; padding: 50px;">加载回收站失败: ${escapeHtml(e.message)}</td></tr>`;
+        } else {
+          showToast("加载回收站失败: " + e.message);
+        }
+      }
+    }
+
+    function handleTrashSearch(val) {
+      trashSearchQuery = (val || "").trim().toLowerCase();
+      renderTrashList();
+    }
+
+    function updateTrashSelectAllState(filtered) {
       const selectAllCheck = document.getElementById("selectAllTrashCheck");
       if (selectAllCheck) {
-        selectAllCheck.checked = filtered.length > 0 && filtered.every(item => selectedTrashIds.has(item.fileId));
+        selectAllCheck.checked = filtered.length > 0 && filtered.every(item => isTrashItemSelected(item.fileId));
       }
+    }
+
+    function renderTrashList() {
+      const tbody = document.getElementById("trashTableBody");
+      const emptyDiv = document.getElementById("trashEmptyContainer");
+      const tableWrap = document.getElementById("trashTableWrap");
+      const totalInfo = document.getElementById("trashTotalInfo");
+
+      let filtered = currentRawTrash.slice();
+      if (trashSearchQuery) {
+        filtered = filtered.filter(item => (item.fileName || "").toLowerCase().includes(trashSearchQuery));
+      }
+
+      setTextIfChanged(totalInfo, `共 ${filtered.length} 项 (总共 ${currentRawTrash.length} 项)`);
+
+      if (filtered.length === 0) {
+        if (tbody) {
+          tbody.innerHTML = "";
+          if (tbody.dataset) tbody.dataset.incrementalPlaceholder = "";
+        }
+        if (tableWrap) tableWrap.style.display = "none";
+        if (emptyDiv) emptyDiv.style.display = "block";
+        updateTrashSelectAllState(filtered);
+        return;
+      }
+
+      if (tableWrap) tableWrap.style.display = "block";
+      if (emptyDiv) emptyDiv.style.display = "none";
+      if (!tbody) return;
+
+      // D50: keyed patch keeps unchanged rows (and their scroll state) intact;
+      // only new/removed/changed rows touch the DOM. Selection is synced
+      // separately so ticking a checkbox never rebuilds the table.
+      incrementalKeyedPatch(tbody, filtered, {
+        keyOf: item => String(item.fileId),
+        create: (item, key) => {
+          const tr = document.createElement("tr");
+          tr.innerHTML = buildTrashRowHtml(item, isTrashItemSelected(key));
+          syncTrashRowSelection(tr, key);
+          return tr;
+        },
+        update: (node, item, key) => {
+          node.innerHTML = buildTrashRowHtml(item, isTrashItemSelected(key));
+          syncTrashRowSelection(node, key);
+        },
+      });
+      Array.from(tbody.children || []).forEach(node => {
+        const key = incrementalNodeKey(node);
+        if (key !== undefined) syncTrashRowSelection(node, key);
+      });
+      updateTrashSelectAllState(filtered);
     }
 
     function toggleSelectAllTrash(checked) {
@@ -4497,7 +4807,30 @@
       }
     }
 
+    // D50: remove the given trash items from the list in place right away and
+    // re-render via the keyed patch; callers roll back on failure.
+    function removeTrashItemsOptimistically(ids) {
+      const idSet = new Set(ids.map(String));
+      const snapshot = { list: currentRawTrash.slice(), selected: new Set(selectedTrashIds) };
+      currentRawTrash = currentRawTrash.filter(it => !idSet.has(String(it.fileId)));
+      Array.from(selectedTrashIds).forEach(id => {
+        if (idSet.has(String(id))) selectedTrashIds.delete(id);
+      });
+      updateTrashSelectionUI();
+      renderTrashList();
+      return snapshot;
+    }
+
+    function restoreTrashSnapshot(snapshot) {
+      if (!snapshot) return;
+      currentRawTrash = snapshot.list;
+      selectedTrashIds = snapshot.selected;
+      updateTrashSelectionUI();
+      renderTrashList();
+    }
+
     async function restoreSingleTrash(fileId, fileName) {
+      const snapshot = removeTrashItemsOptimistically([fileId]);
       try {
         const res = await fetch("/api/trash/restore", {
           method: "POST",
@@ -4507,9 +4840,9 @@
         const d = await res.json();
         if (!res.ok || d.error) throw new Error(d.error || "还原失败");
         showToast(`已成功还原: ${fileName}`);
-        loadTrashFiles();
-        if (currentView === "files") loadFiles(currentParentId);
+        if (currentView === "files") loadFiles(currentParentId, { silent: true });
       } catch (e) {
+        restoreTrashSnapshot(snapshot);
         alert("还原失败: " + e.message);
       }
     }
@@ -4518,6 +4851,7 @@
       const ids = Array.from(selectedTrashIds);
       if (ids.length === 0) return;
       if (!confirm(`确定要将选中的 ${ids.length} 个文件/文件夹还原恢复至网盘原位置吗？`)) return;
+      const snapshot = removeTrashItemsOptimistically(ids);
       try {
         const res = await fetch("/api/trash/restore", {
           method: "POST",
@@ -4527,15 +4861,16 @@
         const d = await res.json();
         if (!res.ok || d.error) throw new Error(d.error || "批量还原失败");
         showToast(`已成功还原 ${ids.length} 个项目`);
-        loadTrashFiles();
-        if (currentView === "files") loadFiles(currentParentId);
+        if (currentView === "files") loadFiles(currentParentId, { silent: true });
       } catch (e) {
+        restoreTrashSnapshot(snapshot);
         alert("批量还原失败: " + e.message);
       }
     }
 
     async function deleteSingleTrash(fileId, fileName) {
       if (!confirm(`⚠️ 警告：确定要彻底删除“${fileName}”吗？此操作无法撤销！`)) return;
+      const snapshot = removeTrashItemsOptimistically([fileId]);
       try {
         const res = await fetch("/api/trash/delete", {
           method: "POST",
@@ -4545,8 +4880,8 @@
         const d = await res.json();
         if (!res.ok || d.error) throw new Error(d.error || "彻底删除失败");
         showToast(`已彻底删除: ${fileName}`);
-        loadTrashFiles();
       } catch (e) {
+        restoreTrashSnapshot(snapshot);
         alert("彻底删除失败: " + e.message);
       }
     }
@@ -4555,6 +4890,7 @@
       const ids = Array.from(selectedTrashIds);
       if (ids.length === 0) return;
       if (!confirm(`⚠️ 极度危险：确定要彻底永久删除选中的 ${ids.length} 个项目吗？文件将从云端彻底抹除，无法找回！`)) return;
+      const snapshot = removeTrashItemsOptimistically(ids);
       try {
         const res = await fetch("/api/trash/delete", {
           method: "POST",
@@ -4564,8 +4900,8 @@
         const d = await res.json();
         if (!res.ok || d.error) throw new Error(d.error || "彻底删除失败");
         showToast(`已彻底永久删除 ${ids.length} 个项目`);
-        loadTrashFiles();
       } catch (e) {
+        restoreTrashSnapshot(snapshot);
         alert("彻底删除失败: " + e.message);
       }
     }
@@ -4576,6 +4912,11 @@
         return;
       }
       if (!confirm(`⚠️ 危险操作：确定要一键清空回收站内的全部 ${currentRawTrash.length} 个文件吗？此操作不可逆！`)) return;
+      const snapshot = { list: currentRawTrash.slice(), selected: new Set(selectedTrashIds) };
+      currentRawTrash = [];
+      selectedTrashIds.clear();
+      updateTrashSelectionUI();
+      renderTrashList();
       try {
         const res = await fetch("/api/trash/clear", {
           method: "POST",
@@ -4584,14 +4925,108 @@
         const d = await res.json();
         if (!res.ok || d.error) throw new Error(d.error || "清空回收站失败");
         showToast("已清空云端回收站！");
-        loadTrashFiles();
       } catch (e) {
+        restoreTrashSnapshot(snapshot);
         alert("清空回收站失败: " + e.message);
       }
     }
 
     // ================= VIEW: FILES =================
     
+    function isFileSelected(key) {
+      if (selectedFileIds.has(key)) return true;
+      for (const id of selectedFileIds) {
+        if (String(id) === String(key)) return true;
+      }
+      return false;
+    }
+
+    function buildFileRowHtml(item, isChecked) {
+      const isDir = (item.resType === 2);
+      const icon = isDir ? getFolderIcon() : getFileIcon(item.fileName);
+      return `
+          <td onclick="if(event.target.tagName!=='INPUT'){const cb=this.querySelector('input');cb.checked=!cb.checked;cb.dispatchEvent(new Event('change'));}" style="cursor: pointer;">
+            <input type="checkbox" class="table-file-cb" data-fileid="${item.fileId}" ${isChecked ? 'checked' : ''}
+              style="width: 15px; height: 15px; accent-color: var(--brand); cursor: pointer;"
+              onchange="onFileCheckboxChange('${item.fileId}', this.checked); this.closest('tr').style.background = this.checked ? 'var(--bg-active)' : '';">
+          </td>
+          <td>
+            <div class="file-name-cell" onclick="${isDir ? `navigateTo('${item.fileId}', '${escapeJsAttr(item.fileName)}')` : `promptStartDownload('${item.fileId}', '${escapeJsAttr(item.fileName)}', 1, ${item.fileSize || 0})`}">
+              <span class="file-icon">${icon}</span>
+              <span class="file-name-text" title="${escapeHtml(item.fileName)}">${escapeHtml(item.fileName)}</span>
+            </div>
+          </td>
+          <td class="col-size">${isDir ? '--' : formatBytes(item.fileSize)}</td>
+          <td class="col-time">${formatDate(item.utime || item.ctime)}</td>
+          <td class="col-actions" style="text-align: right; width: 300px; white-space: nowrap;">
+            <div class="actions-cell">
+              ${isDir ? `<button class="btn-secondary btn-sm row-strm-btn" onclick="openQuickStrmModal('${item.fileId}', '${escapeJsAttr(item.fileName)}', true)" title="将该文件夹递归生成为本地 STRM 影视库">🎬<span class="desktop-text"> STRM</span></button>` : ''}
+              ${!isDir && isVideoFile(item.fileName) ? `<button class="btn-secondary btn-sm desktop-only-btn row-strm-btn" onclick="openQuickStrmModal('${item.fileId}', '${escapeJsAttr(item.fileName)}', false)" title="生成该视频的 .strm 流媒体文件">🎬<span class="desktop-text"> STRM</span></button>` : ''}
+              <button class="btn-secondary btn-sm" onclick="promptMoveItem('${item.fileId}', '${escapeJsAttr(item.fileName)}')" title="移动到网盘其它目录">📦</button>
+              <button class="btn-primary btn-sm" onclick="promptStartDownload('${item.fileId}', '${escapeJsAttr(item.fileName)}', ${isDir ? 2 : 1}, ${item.fileSize || 0})">⬇️<span class="desktop-text"> 下载到NAS</span><span class="mobile-text"> 下载</span></button>
+              ${!isDir ? `<button class="btn-secondary btn-sm desktop-only-btn" onclick="copyLink('${item.fileId}')">🔗 直链</button>` : ''}
+              <button class="btn-danger btn-sm" onclick="deleteFile('${item.fileId}', '${escapeJsAttr(item.fileName)}')">🗑️</button>
+            </div>
+          </td>
+        `;
+    }
+
+    function syncFileRowSelection(tr, key) {
+      if (!tr) return;
+      const selected = isFileSelected(key);
+      const cb = tr.querySelector ? tr.querySelector(".table-file-cb") : null;
+      if (cb && cb.checked !== selected) cb.checked = selected;
+      const bg = selected ? "var(--bg-active)" : "";
+      if (tr.style && tr.style.background !== bg) tr.style.background = bg;
+    }
+
+    function buildFileGridCardHtml(item, isChecked) {
+      const isDir = (item.resType === 2);
+      const icon = isDir ? getFolderIcon() : getFileIcon(item.fileName);
+      return `
+              <input type="checkbox" class="table-file-cb" data-fileid="${item.fileId}" ${isChecked ? 'checked' : ''}
+                style="position: absolute; top: 10px; left: 10px; width: 16px; height: 16px; accent-color: var(--brand); cursor: pointer;"
+                onclick="event.stopPropagation();" onchange="onFileCheckboxChange('${item.fileId}', this.checked); renderFileList();">
+              <div style="font-size: 38px; margin-bottom: 8px;">${icon}</div>
+              <div style="font-size: 12px; font-weight: 500; color: var(--text-main); width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(item.fileName)}">${escapeHtml(item.fileName)}</div>
+              <div style="font-size: 11px; color: var(--text-muted); margin-top: 4px;">${isDir ? '文件夹' : formatBytes(item.fileSize)}</div>
+            `;
+    }
+
+    function applyFileGridCard(card, item, key) {
+      const isDir = (item.resType === 2);
+      const isChecked = isFileSelected(key);
+      card.style.cssText = `background: ${isChecked ? 'var(--bg-active)' : 'var(--bg-card)'}; border: 1px solid ${isChecked ? 'var(--brand)' : 'var(--border)'}; border-radius: var(--radius-md); padding: 14px; display: flex; flex-direction: column; align-items: center; justify-content: center; cursor: pointer; text-align: center; transition: all 0.2s; position: relative;`;
+      card.onmouseenter = () => card.style.borderColor = 'var(--brand)';
+      card.onmouseleave = () => card.style.borderColor = isFileSelected(key) ? 'var(--brand)' : 'var(--border)';
+      card.onclick = () => {
+        if (isDir) navigateTo(item.fileId, item.fileName);
+        else promptStartDownload(item.fileId, item.fileName, 1, item.fileSize || 0);
+      };
+      card.innerHTML = buildFileGridCardHtml(item, isChecked);
+    }
+
+    function syncFileSelectionPass(container, isGrid) {
+      if (!container || !container.children) return;
+      Array.from(container.children).forEach(node => {
+        const key = incrementalNodeKey(node);
+        if (key === undefined) return;
+        if (isGrid) {
+          const selected = isFileSelected(key);
+          const cb = node.querySelector ? node.querySelector(".table-file-cb") : null;
+          if (cb && cb.checked !== selected) cb.checked = selected;
+          const bg = selected ? 'var(--bg-active)' : 'var(--bg-card)';
+          const border = `1px solid ${selected ? 'var(--brand)' : 'var(--border)'}`;
+          if (node.style) {
+            if (node.style.background !== bg) node.style.background = bg;
+            if (node.style.border !== border) node.style.border = border;
+          }
+        } else {
+          syncFileRowSelection(node, key);
+        }
+      });
+    }
+
     function renderFileList() {
       const tbody = document.getElementById("fileTableBody");
       const grid = document.getElementById("fileGridContainer");
@@ -4661,8 +5096,10 @@
             </td>
           </tr>
         `;
-        tbody.innerHTML = emptyHtml;
-        if (grid) grid.innerHTML = emptyHtml;
+        // D50: empty state is a keyed placeholder so re-rendering the same
+        // empty result does not re-write the table/grid.
+        incrementalKeyedPatch(tbody, [], { placeholder: emptyHtml });
+        if (grid) incrementalKeyedPatch(grid, [], { placeholder: emptyHtml });
         return;
       }
 
@@ -4670,29 +5107,17 @@
         if (tableWrap) tableWrap.style.display = 'none';
         if (grid) {
           grid.style.display = 'grid';
-          grid.innerHTML = '';
-          currentPageFiles.forEach(item => {
-            const isDir = (item.resType === 2);
-            const isChecked = selectedFileIds.has(item.fileId);
-            const icon = isDir ? getFolderIcon() : getFileIcon(item.fileName);
-            const card = document.createElement('div');
-            card.style.cssText = `background: ${isChecked ? 'var(--bg-active)' : 'var(--bg-card)'}; border: 1px solid ${isChecked ? 'var(--brand)' : 'var(--border)'}; border-radius: var(--radius-md); padding: 14px; display: flex; flex-direction: column; align-items: center; justify-content: center; cursor: pointer; text-align: center; transition: all 0.2s; position: relative;`;
-            card.onmouseenter = () => card.style.borderColor = 'var(--brand)';
-            card.onmouseleave = () => card.style.borderColor = selectedFileIds.has(item.fileId) ? 'var(--brand)' : 'var(--border)';
-            card.onclick = () => {
-              if (isDir) navigateTo(item.fileId, item.fileName);
-              else promptStartDownload(item.fileId, item.fileName, 1, item.fileSize || 0);
-            };
-            card.innerHTML = `
-              <input type="checkbox" class="table-file-cb" data-fileid="${item.fileId}" ${isChecked ? 'checked' : ''}
-                style="position: absolute; top: 10px; left: 10px; width: 16px; height: 16px; accent-color: var(--brand); cursor: pointer;"
-                onclick="event.stopPropagation();" onchange="onFileCheckboxChange('${item.fileId}', this.checked); renderFileList();">
-              <div style="font-size: 38px; margin-bottom: 8px;">${icon}</div>
-              <div style="font-size: 12px; font-weight: 500; color: var(--text-main); width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(item.fileName)}">${escapeHtml(item.fileName)}</div>
-              <div style="font-size: 11px; color: var(--text-muted); margin-top: 4px;">${isDir ? '文件夹' : formatBytes(item.fileSize)}</div>
-            `;
-            grid.appendChild(card);
+          // D50: keyed patch — unchanged cards keep their nodes/scroll state.
+          incrementalKeyedPatch(grid, currentPageFiles, {
+            keyOf: item => String(item.fileId),
+            create: (item, key) => {
+              const card = document.createElement('div');
+              applyFileGridCard(card, item, key);
+              return card;
+            },
+            update: (node, item, key) => applyFileGridCard(node, item, key),
           });
+          syncFileSelectionPass(grid, true);
         }
         return;
       }
@@ -4701,52 +5126,45 @@
       if (tableWrap) tableWrap.style.display = 'block';
       if (grid) grid.style.display = 'none';
 
-      tbody.innerHTML = "";
-      currentPageFiles.forEach(item => {
-        const tr = document.createElement("tr");
-        const isDir = (item.resType === 2);
-        const isChecked = selectedFileIds.has(item.fileId);
-        const icon = isDir ? getFolderIcon() : getFileIcon(item.fileName);
-        if (isChecked) {
-          tr.style.background = "var(--bg-active)";
-        }
-
-        tr.innerHTML = `
-          <td onclick="if(event.target.tagName!=='INPUT'){const cb=this.querySelector('input');cb.checked=!cb.checked;cb.dispatchEvent(new Event('change'));}" style="cursor: pointer;">
-            <input type="checkbox" class="table-file-cb" data-fileid="${item.fileId}" ${isChecked ? 'checked' : ''}
-              style="width: 15px; height: 15px; accent-color: var(--brand); cursor: pointer;"
-              onchange="onFileCheckboxChange('${item.fileId}', this.checked); this.closest('tr').style.background = this.checked ? 'var(--bg-active)' : '';">
-          </td>
-          <td>
-            <div class="file-name-cell" onclick="${isDir ? `navigateTo('${item.fileId}', '${escapeJsAttr(item.fileName)}')` : `promptStartDownload('${item.fileId}', '${escapeJsAttr(item.fileName)}', 1, ${item.fileSize || 0})`}">
-              <span class="file-icon">${icon}</span>
-              <span class="file-name-text" title="${escapeHtml(item.fileName)}">${escapeHtml(item.fileName)}</span>
-            </div>
-          </td>
-          <td class="col-size">${isDir ? '--' : formatBytes(item.fileSize)}</td>
-          <td class="col-time">${formatDate(item.utime || item.ctime)}</td>
-          <td class="col-actions" style="text-align: right; width: 300px; white-space: nowrap;">
-            <div class="actions-cell">
-              ${isDir ? `<button class="btn-secondary btn-sm row-strm-btn" onclick="openQuickStrmModal('${item.fileId}', '${escapeJsAttr(item.fileName)}', true)" title="将该文件夹递归生成为本地 STRM 影视库">🎬<span class="desktop-text"> STRM</span></button>` : ''}
-              ${!isDir && isVideoFile(item.fileName) ? `<button class="btn-secondary btn-sm desktop-only-btn row-strm-btn" onclick="openQuickStrmModal('${item.fileId}', '${escapeJsAttr(item.fileName)}', false)" title="生成该视频的 .strm 流媒体文件">🎬<span class="desktop-text"> STRM</span></button>` : ''}
-              <button class="btn-secondary btn-sm" onclick="promptMoveItem('${item.fileId}', '${escapeJsAttr(item.fileName)}')" title="移动到网盘其它目录">📦</button>
-              <button class="btn-primary btn-sm" onclick="promptStartDownload('${item.fileId}', '${escapeJsAttr(item.fileName)}', ${isDir ? 2 : 1}, ${item.fileSize || 0})">⬇️<span class="desktop-text"> 下载到NAS</span><span class="mobile-text"> 下载</span></button>
-              ${!isDir ? `<button class="btn-secondary btn-sm desktop-only-btn" onclick="copyLink('${item.fileId}')">🔗 直链</button>` : ''}
-              <button class="btn-danger btn-sm" onclick="deleteFile('${item.fileId}', '${escapeJsAttr(item.fileName)}')">🗑️</button>
-            </div>
-          </td>
-        `;
-        tbody.appendChild(tr);
+      // D50: keyed patch replaces the old `tbody.innerHTML = ""` rebuild; only
+      // added/removed/changed rows touch the DOM, so scroll and focus survive.
+      incrementalKeyedPatch(tbody, currentPageFiles, {
+        keyOf: item => String(item.fileId),
+        create: (item, key) => {
+          const tr = document.createElement("tr");
+          tr.innerHTML = buildFileRowHtml(item, isFileSelected(key));
+          syncFileRowSelection(tr, key);
+          return tr;
+        },
+        update: (node, item, key) => {
+          node.innerHTML = buildFileRowHtml(item, isFileSelected(key));
+          syncFileRowSelection(node, key);
+        },
       });
+      syncFileSelectionPass(tbody, false);
       if (typeof refreshStrmQuickActionVisibility === "function") refreshStrmQuickActionVisibility();
     }
 
-    async function loadFiles(parentId = currentParentId) {
+    async function loadFiles(parentId = currentParentId, options) {
+      const opts = options || {};
+      const prevParentId = currentParentId;
+      const sameDir = String(parentId) === String(prevParentId) && currentRawFiles.length > 0;
+      // D50: same-directory refreshes (upload finished, silent reconcile, …)
+      // keep the rendered rows, scroll position and selection; only a directory
+      // change (or an explicit reset) shows the loading placeholder.
+      const silent = opts.silent !== undefined ? !!opts.silent : sameDir;
+      const resetList = opts.reset === true || (!silent && !sameDir);
       currentParentId = parentId;
-      currentFilePage = 1;
-      selectedFileIds.clear();
+      if (resetList) {
+        currentFilePage = 1;
+        selectedFileIds.clear();
+      }
       const tbody = document.getElementById("fileTableBody");
-      tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; color: var(--text-muted); padding: 50px;">正在加载目录文件...</td></tr>`;
+      const keepDom = !resetList;
+      if (!keepDom && tbody) {
+        tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; color: var(--text-muted); padding: 50px;">正在加载目录文件...</td></tr>`;
+        if (tbody.dataset) tbody.dataset.incrementalPlaceholder = "";
+      }
 
       try {
         const res = await fetch(`/api/files?parentId=${encodeURIComponent(parentId)}`);
@@ -4755,15 +5173,27 @@
           currentRawFiles = [];
           currentFilteredFiles = [];
           currentPageFiles = [];
+          selectedFileIds.clear();
           renderFilePaginationBar();
           updateBatchSelectionUI();
-          tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; padding: 50px;"><div style="font-size: 15px; font-weight: 600; margin-bottom: 8px;">⚠️ 当前未登录光鸭网盘账号</div><div style="color: var(--text-muted); font-size: 13px; margin-bottom: 16px;">登录后即可查看网盘文件并开始疾速上传下载</div><button class="btn-primary" onclick="openLoginModal()">📱 立即扫码登录</button></td></tr>`;
+          if (tbody) {
+            tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; padding: 50px;"><div style="font-size: 15px; font-weight: 600; margin-bottom: 8px;">⚠️ 当前未登录光鸭网盘账号</div><div style="color: var(--text-muted); font-size: 13px; margin-bottom: 16px;">登录后即可查看网盘文件并开始疾速上传下载</div><button class="btn-primary" onclick="openLoginModal()">📱 立即扫码登录</button></td></tr>`;
+            if (tbody.dataset) tbody.dataset.incrementalPlaceholder = "";
+          }
           return;
         }
         currentRawFiles = json.list || [];
+        const existingIds = new Set(currentRawFiles.map(f => String(f.fileId)));
+        Array.from(selectedFileIds).forEach(id => {
+          if (!existingIds.has(String(id))) selectedFileIds.delete(id);
+        });
         renderFileList();
       } catch (e) {
-        tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; color: #f87171; padding: 40px;">加载失败: ${escapeHtml(e.message)}</td></tr>`;
+        if (keepDom) {
+          showToast("加载失败: " + e.message);
+        } else if (tbody) {
+          tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; color: #f87171; padding: 40px;">加载失败: ${escapeHtml(e.message)}</td></tr>`;
+        }
       }
     }
 
@@ -4907,7 +5337,18 @@
             updateTreeLocationDisplay();
             renderCloudFolderTree();
           } else {
-            loadFiles();
+            // D50: insert the new folder into the current list immediately
+            // instead of reloading the whole directory (no list flash).
+            const newId = (d.data && d.data.fileId) ? d.data.fileId : null;
+            if (newId) {
+              if (!currentRawFiles.some(f => String(f.fileId) === String(newId))) {
+                const nowSec = Math.floor(Date.now() / 1000);
+                currentRawFiles = [{ fileId: newId, fileName: name, resType: 2, fileSize: 0, utime: nowSec, ctime: nowSec }].concat(currentRawFiles);
+              }
+              renderFileList();
+            } else {
+              loadFiles(currentParentId, { silent: true });
+            }
           }
         } else {
           const errMsg = d.msg || d.error || (d.code === 159 ? "同名文件夹已存在" : "创建失败");
@@ -4937,8 +5378,42 @@
       openCreateFolderModal('files');
     }
 
+    function snapshotFileListState() {
+      return {
+        raw: currentRawFiles.slice(),
+        selected: new Set(selectedFileIds),
+        page: currentFilePage
+      };
+    }
+
+    function restoreFileListState(snapshot) {
+      if (!snapshot) return;
+      currentRawFiles = snapshot.raw;
+      selectedFileIds = snapshot.selected;
+      currentFilePage = snapshot.page;
+      renderFileList();
+    }
+
+    // D50: remove rows in place via the keyed patch and keep page/counts in
+    // sync. If the current page is emptied renderFileList clamps to the previous
+    // page and repaints from the already-loaded data — no loading placeholder,
+    // no full reload, scroll and the other rows' DOM nodes stay intact.
+    function removeFileRowsInPlace(ids) {
+      const snapshot = snapshotFileListState();
+      const idSet = new Set(ids.map(String));
+      currentRawFiles = currentRawFiles.filter(f => !idSet.has(String(f.fileId)));
+      Array.from(selectedFileIds).forEach(id => {
+        if (idSet.has(String(id))) selectedFileIds.delete(id);
+      });
+      renderFileList();
+      return snapshot;
+    }
+
     async function deleteFile(fileId, name) {
       if (!confirm(`确定要删除 "${name}" 吗？`)) return;
+      // D50: delete in place right away (no loadFiles / no loading placeholder);
+      // failure restores the exact previous rows, selection and page.
+      const snapshot = removeFileRowsInPlace([fileId]);
       try {
         const res = await fetch("/api/delete-file", {
           method: "POST",
@@ -4949,10 +5424,9 @@
         if (!res.ok || d.error || (d.code !== undefined && d.code !== 0)) {
           throw new Error(d.error || d.msg || `HTTP ${res.status}`);
         }
-        selectedFileIds.delete(fileId);
         showToast("已成功删除");
-        loadFiles();
       } catch (e) {
+        restoreFileListState(snapshot);
         alert("删除失败: " + e.message);
       }
     }
@@ -4995,7 +5469,13 @@
             return;
           }
           showToast(`📦 已移动 ${ids.length} 个项目到「${folderPath}」`);
-          loadFiles(currentParentId);
+          // D50: moved items leave the current directory — drop them in place.
+          const movedIds = new Set(ids.map(String));
+          currentRawFiles = currentRawFiles.filter(f => !movedIds.has(String(f.fileId)));
+          Array.from(selectedFileIds).forEach(id => {
+            if (movedIds.has(String(id))) selectedFileIds.delete(id);
+          });
+          renderFileList();
         } catch (e) {
           alert("移动失败: " + e.message);
         }
@@ -5009,6 +5489,8 @@
         return;
       }
       if (!confirm(`确定要批量删除已选中的 ${ids.length} 个项目吗？`)) return;
+      // D50: optimistically drop all selected rows in place; roll back on error.
+      const snapshot = removeFileRowsInPlace(ids);
       try {
         const res = await fetch("/api/delete-file", {
           method: "POST",
@@ -5019,10 +5501,9 @@
         if (!res.ok || d.error || (d.code !== undefined && d.code !== 0)) {
           throw new Error(d.error || d.msg || `HTTP ${res.status}`);
         }
-        selectedFileIds.clear();
         showToast(`🗑️ 已成功删除 ${ids.length} 个项目`);
-        loadFiles();
       } catch (e) {
+        restoreFileListState(snapshot);
         alert("批量删除失败: " + e.message);
       }
     }
@@ -5598,16 +6079,14 @@
       activeList.sort((a, b) => (a.startTime || 0) - (b.startTime || 0));
       doneList.sort((a, b) => (b.finishTime || b.startTime || 0) - (a.finishTime || a.startTime || 0));
 
-      const countActiveUp = document.getElementById("countActiveUp");
-      if (countActiveUp) countActiveUp.innerText = activeList.length;
-      const countDoneUp = document.getElementById("countDoneUp");
-      if (countDoneUp) countDoneUp.innerText = doneList.length;
+      setTextIfChanged(document.getElementById("countActiveUp"), activeList.length);
+      setTextIfChanged(document.getElementById("countDoneUp"), doneList.length);
 
       const badgeActiveUp = document.getElementById("badgeActiveUpCount");
       if (badgeActiveUp) {
         if (activeList.length > 0) {
           badgeActiveUp.style.display = "inline-flex";
-          badgeActiveUp.innerText = activeList.length;
+          setTextIfChanged(badgeActiveUp, activeList.length);
         } else {
           badgeActiveUp.style.display = "none";
         }
@@ -5625,65 +6104,75 @@
       if (railBadge) {
         if (totalActive > 0) {
           railBadge.style.display = "inline-flex";
-          railBadge.innerText = totalActive;
+          setTextIfChanged(railBadge, totalActive);
         } else {
           railBadge.style.display = "none";
         }
       }
 
       const displayList = (currentUploadTransferTab === 'active') ? activeList : doneList;
+      const placeholder = `<div style="text-align: center; color: var(--text-muted); padding: 50px;">暂无${currentUploadTransferTab === 'active' ? '正在进行的上传任务' : '已完成上传记录'}</div>`;
 
-      if (displayList.length === 0) {
-        c.innerHTML = `<div style="text-align: center; color: var(--text-muted); padding: 50px;">暂无${currentUploadTransferTab === 'active' ? '正在进行的上传任务' : '已完成上传记录'}</div>`;
-        return;
+      // D50: keyed patch — upload cards keep their nodes while polling and
+      // only the changed card is re-rendered.
+      incrementalKeyedPatch(c, displayList, {
+        keyOf: t => String(t.id || t.taskId || t.uploadId),
+        create: t => {
+          const div = document.createElement("div");
+          div.className = "transfer-card";
+          div.style.cssText = "padding: 14px 16px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-card); margin-bottom: 10px; display: flex; flex-direction: column; gap: 8px;";
+          div.innerHTML = buildUploadCardHtml(t);
+          return div;
+        },
+        update: (node, t) => {
+          node.innerHTML = buildUploadCardHtml(t);
+        },
+        placeholder,
+      });
+    }
+
+    function buildUploadCardHtml(t) {
+      const isFolder = (t.taskType === "folder");
+      const isDone = (t.status === "completed");
+      const isPartFailed = (t.status === "partially_failed");
+      const isFailed = (t.status === "failed");
+      const isCancelled = (t.status === "cancelled");
+      const isRunning = !isDone && !isPartFailed && !isFailed && !isCancelled;
+
+      let badgeClass = "status-active";
+      let statusText = "传输中";
+      if (isDone) { badgeClass = "status-success"; statusText = "已完成"; }
+      else if (isPartFailed) { badgeClass = "status-warning"; statusText = "部分成功"; }
+      else if (isCancelled) { badgeClass = "status-dim"; statusText = "已取消"; }
+      else if (isFailed) { badgeClass = "status-danger"; statusText = "失败"; }
+
+      const title = isFolder ? (t.name || "未命名文件夹") : (t.fileName || "未命名文件");
+      const icon = isFolder ? getFolderIcon() : getFileIcon(title);
+      const sourceBadge = isFolder ? (t.source === "nas" ? "🖥️ NAS 磁盘" : "💻 本机电脑") : "文件";
+
+      let pct = isFolder ? (t.overallPercent || 0) : (t.percent || 0);
+      if (isDone) pct = 100;
+
+      let infoLine = "";
+      if (isFolder) {
+        infoLine = `已同步: <strong>${t.finishedFiles || 0} / ${t.totalFiles || 0}</strong> 文件 (${formatBytes(t.finishedBytes || 0)} / ${formatBytes(t.totalBytes || 0)})`;
+        if (isRunning && t.speed && t.speed !== "0 KB/s") {
+          infoLine += ` · <span style="color: var(--primary); font-weight: 600;">⚡ ${t.speed}</span>`;
+        }
+        if (t.skippedFiles > 0) {
+          infoLine += ` · 秒传跳过: ${t.skippedFiles}`;
+        }
+        if (t.failedFiles > 0) {
+          infoLine += ` · <span style="color: #ef4444;">失败: ${t.failedFiles}</span>`;
+        }
+      } else {
+        infoLine = `${formatBytes(t.uploadedBytes || 0)} / ${formatBytes(t.fileSize || 0)}`;
+        if (t.stageText) {
+          infoLine += ` · ${escapeHtml(t.stageText)}`;
+        }
       }
 
-      c.innerHTML = "";
-      displayList.forEach(t => {
-        const isFolder = (t.taskType === "folder");
-        const isDone = (t.status === "completed");
-        const isPartFailed = (t.status === "partially_failed");
-        const isFailed = (t.status === "failed");
-        const isCancelled = (t.status === "cancelled");
-        const isRunning = !isDone && !isPartFailed && !isFailed && !isCancelled;
-
-        let badgeClass = "status-active";
-        let statusText = "传输中";
-        if (isDone) { badgeClass = "status-success"; statusText = "已完成"; }
-        else if (isPartFailed) { badgeClass = "status-warning"; statusText = "部分成功"; }
-        else if (isCancelled) { badgeClass = "status-dim"; statusText = "已取消"; }
-        else if (isFailed) { badgeClass = "status-danger"; statusText = "失败"; }
-
-        const title = isFolder ? (t.name || "未命名文件夹") : (t.fileName || "未命名文件");
-        const icon = isFolder ? getFolderIcon() : getFileIcon(title);
-        const sourceBadge = isFolder ? (t.source === "nas" ? "🖥️ NAS 磁盘" : "💻 本机电脑") : "文件";
-
-        let pct = isFolder ? (t.overallPercent || 0) : (t.percent || 0);
-        if (isDone) pct = 100;
-
-        let infoLine = "";
-        if (isFolder) {
-          infoLine = `已同步: <strong>${t.finishedFiles || 0} / ${t.totalFiles || 0}</strong> 文件 (${formatBytes(t.finishedBytes || 0)} / ${formatBytes(t.totalBytes || 0)})`;
-          if (isRunning && t.speed && t.speed !== "0 KB/s") {
-            infoLine += ` · <span style="color: var(--primary); font-weight: 600;">⚡ ${t.speed}</span>`;
-          }
-          if (t.skippedFiles > 0) {
-            infoLine += ` · 秒传跳过: ${t.skippedFiles}`;
-          }
-          if (t.failedFiles > 0) {
-            infoLine += ` · <span style="color: #ef4444;">失败: ${t.failedFiles}</span>`;
-          }
-        } else {
-          infoLine = `${formatBytes(t.uploadedBytes || 0)} / ${formatBytes(t.fileSize || 0)}`;
-          if (t.stageText) {
-            infoLine += ` · ${escapeHtml(t.stageText)}`;
-          }
-        }
-
-        const div = document.createElement("div");
-        div.className = "transfer-card";
-        div.style.cssText = "padding: 14px 16px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-card); margin-bottom: 10px; display: flex; flex-direction: column; gap: 8px;";
-        div.innerHTML = `
+      return `
           <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px;">
             <div style="display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1;">
               <span style="font-size: 22px; flex-shrink: 0;">${icon}</span>
@@ -5710,8 +6199,6 @@
             <span style="font-size: 11.5px; font-weight: 700; color: var(--primary); width: 36px; text-align: right;">${pct}%</span>
           </div>
         `;
-        c.appendChild(div);
-      });
     }
 
     async function cancelUploadTask(taskId) {
@@ -5780,86 +6267,24 @@
       }
     }
 
-    function renderTransfers() {
-      const c = document.getElementById("transfersListContainer");
-      const list = Object.values(localDownloadsMap);
+    function buildTransferCardHtml(t, queuePos) {
+      const isDone = (t.status === "completed");
+      const isFailed = (t.status === "failed");
+      const isCancelled = (t.status === "cancelled");
+      const isRunning = !isDone && !isFailed && !isCancelled;
 
-      const activeList = list.filter(t => t.status === "downloading" || t.status === "pending" || t.status === "getting_url");
-      const doneList = list.filter(t => t.status === "completed" || t.status === "failed" || t.status === "cancelled");
-
-      // Sort activeList: downloading/getting_url first, then pending in FIFO order (seq)
-      activeList.sort((a, b) => {
-        const aRunning = (a.status === "downloading" || a.status === "getting_url") ? 0 : 1;
-        const bRunning = (b.status === "downloading" || b.status === "getting_url") ? 0 : 1;
-        if (aRunning !== bRunning) return aRunning - bRunning;
-        return (a.seq || a.startTime || 0) - (b.seq || b.startTime || 0);
-      });
-
-      // Sort doneList: newest first
-      doneList.sort((a, b) => (b.seq || b.startTime || 0) - (a.seq || a.startTime || 0));
-
-      document.getElementById("countActiveDl").innerText = activeList.length;
-      document.getElementById("countDoneDl").innerText = doneList.length;
-
-      const badgeActiveDlCount = document.getElementById("badgeActiveDlCount");
-      if (badgeActiveDlCount) {
-        if (activeList.length > 0) {
-          badgeActiveDlCount.style.display = "inline-flex";
-          badgeActiveDlCount.innerText = activeList.length;
-        } else {
-          badgeActiveDlCount.style.display = "none";
-        }
+      let badgeClass = "status-active";
+      let statusText = "下载中";
+      if (isDone) { badgeClass = "status-success"; statusText = "已完成"; }
+      else if (isFailed) { badgeClass = "status-failed"; statusText = "下载失败"; }
+      else if (isCancelled) { badgeClass = "status-failed"; statusText = "已取消"; }
+      else if (t.status === "getting_url") { statusText = "获取直链中"; }
+      else if (t.status === "pending") {
+        badgeClass = "status-warning";
+        statusText = `排队中 (#${queuePos || 1})`;
       }
 
-      const cancelAllBtn = document.getElementById("cancelAllDlBtn");
-      if (cancelAllBtn) {
-        cancelAllBtn.style.display = (activeList.length > 0) ? "inline-flex" : "none";
-      }
-
-      // Update total rail transfers badge
-      const activeUpCount = Object.values(uploadTasksMap).filter(t => t.status === "running" || t.status === "pending" || t.status === "scanning" || t.status === "uploading").length;
-      const totalActive = activeList.length + activeUpCount;
-      const badge = document.getElementById("activeDlBadge");
-      if (badge) {
-        if (totalActive > 0) {
-          badge.style.display = "inline-flex";
-          badge.innerText = totalActive;
-        } else {
-          badge.style.display = "none";
-        }
-      }
-
-      const displayList = (currentTransferTab === 'active') ? activeList : doneList;
-
-      if (displayList.length === 0) {
-        c.innerHTML = `<div style="text-align: center; color: var(--text-muted); padding: 50px;">暂无${currentTransferTab === 'active' ? '正在进行的下载任务' : '已完成任务'}</div>`;
-        return;
-      }
-
-      let pendingIdx = 0;
-      c.innerHTML = "";
-      displayList.forEach(t => {
-        const isDone = (t.status === "completed");
-        const isFailed = (t.status === "failed");
-        const isCancelled = (t.status === "cancelled");
-        const isRunning = !isDone && !isFailed && !isCancelled;
-
-        let badgeClass = "status-active";
-        let statusText = "下载中";
-        if (isDone) { badgeClass = "status-success"; statusText = "已完成"; }
-        else if (isFailed) { badgeClass = "status-failed"; statusText = "下载失败"; }
-        else if (isCancelled) { badgeClass = "status-failed"; statusText = "已取消"; }
-        else if (t.status === "getting_url") { statusText = "获取直链中"; }
-        else if (t.status === "pending") {
-          pendingIdx++;
-          badgeClass = "status-warning";
-          statusText = `排队中 (#${pendingIdx})`;
-        }
-
-        const div = document.createElement("div");
-        div.className = "task-card";
-
-        div.innerHTML = `
+      return `
           <div class="task-card-header">
             <div class="task-title" title="${escapeHtml(t.fileName)}">
               <span style="margin-right: 6px;">${getFileIcon(t.fileName)}</span>
@@ -5889,7 +6314,85 @@
             </div>
           </div>
         `;
-        c.appendChild(div);
+    }
+
+    function renderTransfers() {
+      const c = document.getElementById("transfersListContainer");
+      if (!c) return;
+      const list = Object.values(localDownloadsMap);
+
+      const activeList = list.filter(t => t.status === "downloading" || t.status === "pending" || t.status === "getting_url");
+      const doneList = list.filter(t => t.status === "completed" || t.status === "failed" || t.status === "cancelled");
+
+      // Sort activeList: downloading/getting_url first, then pending in FIFO order (seq)
+      activeList.sort((a, b) => {
+        const aRunning = (a.status === "downloading" || a.status === "getting_url") ? 0 : 1;
+        const bRunning = (b.status === "downloading" || b.status === "getting_url") ? 0 : 1;
+        if (aRunning !== bRunning) return aRunning - bRunning;
+        return (a.seq || a.startTime || 0) - (b.seq || b.startTime || 0);
+      });
+
+      // Sort doneList: newest first
+      doneList.sort((a, b) => (b.seq || b.startTime || 0) - (a.seq || a.startTime || 0));
+
+      setTextIfChanged(document.getElementById("countActiveDl"), activeList.length);
+      setTextIfChanged(document.getElementById("countDoneDl"), doneList.length);
+
+      const badgeActiveDlCount = document.getElementById("badgeActiveDlCount");
+      if (badgeActiveDlCount) {
+        if (activeList.length > 0) {
+          badgeActiveDlCount.style.display = "inline-flex";
+          setTextIfChanged(badgeActiveDlCount, activeList.length);
+        } else {
+          badgeActiveDlCount.style.display = "none";
+        }
+      }
+
+      const cancelAllBtn = document.getElementById("cancelAllDlBtn");
+      if (cancelAllBtn) {
+        cancelAllBtn.style.display = (activeList.length > 0) ? "inline-flex" : "none";
+      }
+
+      // Update total rail transfers badge
+      const activeUpCount = Object.values(uploadTasksMap).filter(t => t.status === "running" || t.status === "pending" || t.status === "scanning" || t.status === "uploading").length;
+      const totalActive = activeList.length + activeUpCount;
+      const badge = document.getElementById("activeDlBadge");
+      if (badge) {
+        if (totalActive > 0) {
+          badge.style.display = "inline-flex";
+          setTextIfChanged(badge, totalActive);
+        } else {
+          badge.style.display = "none";
+        }
+      }
+
+      const displayList = (currentTransferTab === 'active') ? activeList : doneList;
+      const placeholder = `<div style="text-align: center; color: var(--text-muted); padding: 50px;">暂无${currentTransferTab === 'active' ? '正在进行的下载任务' : '已完成任务'}</div>`;
+
+      // D50: keyed patch — the 1.5s poll no longer rebuilds unchanged cards;
+      // only the changed task card (progress/speed/status) is updated in place.
+      let pendingIdx = 0;
+      const rows = displayList.map(t => {
+        let queuePos = "";
+        if (t.status === "pending") {
+          pendingIdx++;
+          queuePos = String(pendingIdx);
+        }
+        return { task: t, queuePos };
+      });
+      incrementalKeyedPatch(c, rows, {
+        keyOf: row => String(row.task.taskId),
+        signature: row => incrementalSignature(row.task) + "|" + row.queuePos,
+        create: row => {
+          const div = document.createElement("div");
+          div.className = "task-card";
+          div.innerHTML = buildTransferCardHtml(row.task, row.queuePos);
+          return div;
+        },
+        update: (node, row) => {
+          node.innerHTML = buildTransferCardHtml(row.task, row.queuePos);
+        },
+        placeholder,
       });
     }
 
@@ -6026,86 +6529,120 @@
       renderOfflineTasks();
     }
 
-    async function loadCloudTasks() {
-      try {
-        const res = await fetch("/api/cloud-add/tasks");
-        const json = await res.json();
-        allOfflineTasks = json.list || [];
+    function offlineTaskCounts() {
+      let doneCount = 0;
+      let failCount = 0;
+      let runCount = 0;
+      allOfflineTasks.forEach(t => {
+        if (t.status === 2 || !!t.fileId) doneCount++;
+        else if (t.status === 3 || !!t.errCode) failCount++;
+        else runCount++;
+      });
+      return { all: allOfflineTasks.length, done: doneCount, fail: failCount, run: runCount };
+    }
 
-        // Count categories accurately (status 2 = completed)
-        let doneCount = 0;
-        let failCount = 0;
-        let runCount = 0;
+    // D50: update counters/badges only when the value actually changed.
+    function updateOfflineSummary() {
+      const counts = offlineTaskCounts();
+      setTextIfChanged(document.getElementById("countOfflineAll"), counts.all);
+      setTextIfChanged(document.getElementById("countOfflineRunning"), counts.run);
+      setTextIfChanged(document.getElementById("countOfflineDone"), counts.done);
+      setTextIfChanged(document.getElementById("countOfflineFailed"), counts.fail);
 
-        allOfflineTasks.forEach(t => {
-          if (t.status === 2 || !!t.fileId) doneCount++;
-          else if (t.status === 3 || !!t.errCode) failCount++;
-          else runCount++;
-        });
-
-        document.getElementById("countOfflineAll").innerText = allOfflineTasks.length;
-        document.getElementById("countOfflineRunning").innerText = runCount;
-        document.getElementById("countOfflineDone").innerText = doneCount;
-        document.getElementById("countOfflineFailed").innerText = failCount;
-
-        const badge = document.getElementById("cloudTaskBadge");
-        if (badge) {
-          if (runCount > 0) {
-            badge.style.display = "inline-block";
-            badge.innerText = runCount;
-          } else {
-            badge.style.display = "none";
-          }
+      const badge = document.getElementById("cloudTaskBadge");
+      if (badge) {
+        if (counts.run > 0) {
+          badge.style.display = "inline-block";
+          setTextIfChanged(badge, counts.run);
+        } else {
+          badge.style.display = "none";
         }
-
-        renderOfflineTasks();
-      } catch (e) {
-        console.error("Failed to load cloud tasks:", e);
       }
     }
 
-    function renderOfflineTasks() {
-      const container = document.getElementById("offlineListContainer");
-      let list = allOfflineTasks;
+    async function loadCloudTasks(options) {
+      const opts = options || {};
+      try {
+        const res = await fetch("/api/cloud-add/tasks");
+        const json = await res.json();
+        const incoming = Array.isArray(json.list) ? json.list : [];
+        // D50: keep a just-submitted optimistic task until the server list
+        // confirms it (or 20s pass), so the immediate insert never flickers.
+        const incomingIds = new Set(incoming.map(t => String(t.taskId)));
+        const now = Date.now();
+        const carried = allOfflineTasks.filter(t => t && t._optimistic
+          && !incomingIds.has(String(t.taskId))
+          && (now - (t._optimisticAt || 0)) < 20000);
+        allOfflineTasks = incoming.concat(carried);
+        updateOfflineSummary();
+        renderOfflineTasks();
+      } catch (e) {
+        console.error("Failed to load cloud tasks:", e);
+        if (opts.showToastOnError) showToast("加载离线任务失败: " + e.message);
+      }
+    }
 
-      if (offlineFilter === 'running') {
-        list = allOfflineTasks.filter(t => t.status !== 2 && !t.fileId && t.status !== 3 && !t.errCode);
-      } else if (offlineFilter === 'done') {
-        list = allOfflineTasks.filter(t => t.status === 2 || !!t.fileId);
-      } else if (offlineFilter === 'failed') {
-        list = allOfflineTasks.filter(t => t.status === 3 || !!t.errCode);
+    function findOfflineTask(taskId) {
+      const key = String(taskId);
+      return allOfflineTasks.find(t => String(t.taskId) === key) || null;
+    }
+
+    // D50: insert/merge a single task locally and patch only its card.
+    function upsertOfflineTask(task) {
+      if (!task || task.taskId === undefined || task.taskId === null) return null;
+      const key = String(task.taskId);
+      const idx = allOfflineTasks.findIndex(t => String(t.taskId) === key);
+      if (idx >= 0) {
+        allOfflineTasks[idx] = Object.assign({}, allOfflineTasks[idx], task);
+      } else {
+        const next = Object.assign({ status: 0 }, task);
+        allOfflineTasks = [next].concat(allOfflineTasks);
+      }
+      updateOfflineSummary();
+      renderOfflineTasks();
+      return task;
+    }
+
+    function removeOfflineTaskLocal(taskId) {
+      const key = String(taskId);
+      const snapshot = allOfflineTasks.slice();
+      const idx = allOfflineTasks.findIndex(t => String(t.taskId) === key);
+      if (idx < 0) return { removed: null, snapshot };
+      const removed = allOfflineTasks[idx];
+      allOfflineTasks = allOfflineTasks.filter((_t, i) => i !== idx);
+      updateOfflineSummary();
+      renderOfflineTasks();
+      return { removed, snapshot };
+    }
+
+    function restoreOfflineTasks(snapshot) {
+      if (!snapshot) return;
+      allOfflineTasks = snapshot;
+      updateOfflineSummary();
+      renderOfflineTasks();
+    }
+
+    function buildOfflineTaskCardHtml(t) {
+      // Guangyapan status 2 = finished, 4 = paused, 3 = failed, 1 = downloading, 0 = waiting
+      const isDone = (t.status === 2 || !!t.fileId);
+      const isFailed = (t.status === 3 || !!t.errCode);
+      const isPaused = (t.status === 4);
+      const isRunning = !isDone && !isFailed && !isPaused;
+
+      let badgeClass = "status-active";
+      let badgeText = `下载中 ${t.progress || 0}%`;
+      if (isDone) {
+        badgeClass = "status-success";
+        badgeText = "已完成";
+      } else if (isPaused) {
+        badgeClass = "status-warning";
+        badgeText = `已暂停 ${t.progress || 0}%`;
+      } else if (isFailed) {
+        badgeClass = "status-failed";
+        badgeText = "任务失败";
       }
 
-      if (list.length === 0) {
-        container.innerHTML = `<div style="text-align: center; color: var(--text-muted); padding: 50px;">暂无该状态下的离线任务</div>`;
-        return;
-      }
-
-      container.innerHTML = "";
-      list.forEach(t => {
-        // Guangyapan status 2 = finished, 4 = paused, 3 = failed, 1 = downloading, 0 = waiting
-        const isDone = (t.status === 2 || !!t.fileId);
-        const isFailed = (t.status === 3 || !!t.errCode);
-        const isPaused = (t.status === 4);
-        const isRunning = !isDone && !isFailed && !isPaused;
-
-        let badgeClass = "status-active";
-        let badgeText = `下载中 ${t.progress || 0}%`;
-        if (isDone) {
-          badgeClass = "status-success";
-          badgeText = "已完成";
-        } else if (isPaused) {
-          badgeClass = "status-warning";
-          badgeText = `已暂停 ${t.progress || 0}%`;
-        } else if (isFailed) {
-          badgeClass = "status-failed";
-          badgeText = "任务失败";
-        }
-
-        const div = document.createElement("div");
-        div.className = "task-card";
-
-        div.innerHTML = `
+      return `
           <div class="task-card-header">
             <div class="task-title" title="${escapeHtml(t.fileName)}">
               <span style="margin-right: 6px;">⚡</span>
@@ -6135,7 +6672,36 @@
             </div>
           </div>
         `;
-        container.appendChild(div);
+    }
+
+    function renderOfflineTasks() {
+      const container = document.getElementById("offlineListContainer");
+      if (!container) return;
+      let list = allOfflineTasks;
+
+      if (offlineFilter === 'running') {
+        list = allOfflineTasks.filter(t => t.status !== 2 && !t.fileId && t.status !== 3 && !t.errCode);
+      } else if (offlineFilter === 'done') {
+        list = allOfflineTasks.filter(t => t.status === 2 || !!t.fileId);
+      } else if (offlineFilter === 'failed') {
+        list = allOfflineTasks.filter(t => t.status === 3 || !!t.errCode);
+      }
+
+      // D50: keyed patch keeps unchanged cards untouched (polling every 5s no
+      // longer rebuilds the whole list), only changed/new/removed cards touch
+      // the DOM, and the active filter/counts stay accurate.
+      incrementalKeyedPatch(container, list, {
+        keyOf: t => String(t.taskId),
+        create: (t) => {
+          const div = document.createElement("div");
+          div.className = "task-card";
+          div.innerHTML = buildOfflineTaskCardHtml(t);
+          return div;
+        },
+        update: (node, t) => {
+          node.innerHTML = buildOfflineTaskCardHtml(t);
+        },
+        placeholder: `<div style="text-align: center; color: var(--text-muted); padding: 50px;">暂无该状态下的离线任务</div>`,
       });
     }
 
@@ -6147,6 +6713,13 @@
       }
       const ok = confirm(`确定清理 ${records.length} 条已完成/失败的云添加任务记录吗？只删除任务记录，不会删除网盘中的文件。`);
       if (!ok) return;
+      // D50: remove the finished/failed cards in place immediately; roll back
+      // on failure so the list never flashes or empties.
+      const snapshot = allOfflineTasks.slice();
+      const recordIds = new Set(records.map(t => String(t.taskId)));
+      allOfflineTasks = allOfflineTasks.filter(t => !recordIds.has(String(t.taskId)));
+      updateOfflineSummary();
+      renderOfflineTasks();
       try {
         const res = await fetch("/api/cloud-add/clear-finished", {
           method: "POST",
@@ -6155,17 +6728,26 @@
         });
         const d = await res.json();
         if (d.error) {
+          restoreOfflineTasks(snapshot);
           alert("清理失败: " + d.error);
           return;
         }
         showToast(`🧹 已清理 ${d.cleared || 0} 条任务记录` + (d.failed ? `（${d.failed} 条失败）` : ""));
-        loadCloudTasks();
+        if (d.failed) loadCloudTasks();
       } catch (e) {
+        restoreOfflineTasks(snapshot);
         alert("清理失败: " + e.message);
       }
     }
 
     async function pauseOfflineTask(taskId) {
+      const prev = findOfflineTask(taskId);
+      const prevTask = prev ? Object.assign({}, prev) : null;
+      // D50: optimistically flip the card to paused in place; roll back on error.
+      if (prev) {
+        prev.status = 4;
+        upsertOfflineTask(prev);
+      }
       try {
         const res = await fetch("/api/cloud-add/pause", {
           method: "POST",
@@ -6174,19 +6756,30 @@
         });
         const d = await res.json();
         if (d.code === 128 || (d.error && d.error.includes("128"))) {
+          if (prevTask) upsertOfflineTask(prevTask);
           alert("光鸭网盘提示：该任务当前状态不支持客户端主动暂停");
         } else if (d.error) {
+          if (prevTask) upsertOfflineTask(prevTask);
           alert("暂停任务失败: " + d.error);
         } else {
           showToast("已发送暂停请求");
-          loadCloudTasks();
         }
       } catch (e) {
+        if (prevTask) upsertOfflineTask(prevTask);
         alert("网络异常: " + e.message);
       }
     }
 
     async function retryOfflineTask(taskId) {
+      const prev = findOfflineTask(taskId);
+      const prevTask = prev ? Object.assign({}, prev) : null;
+      // D50: optimistically mark the card as downloading again; roll back on error.
+      if (prev) {
+        prev.status = 1;
+        prev.errCode = 0;
+        prev.errMsg = "";
+        upsertOfflineTask(prev);
+      }
       try {
         const res = await fetch("/api/cloud-add/retry", {
           method: "POST",
@@ -6195,12 +6788,13 @@
         });
         const d = await res.json();
         if (d.error) {
+          if (prevTask) upsertOfflineTask(prevTask);
           alert("继续/重试任务失败: " + d.error);
         } else {
           showToast("已恢复下载任务");
-          loadCloudTasks();
         }
       } catch (e) {
+        if (prevTask) upsertOfflineTask(prevTask);
         alert("网络异常: " + e.message);
       }
     }
@@ -6220,6 +6814,8 @@
       const btn = document.getElementById("confirmDeleteCloudTaskBtn");
       btn.disabled = true;
       btn.innerText = "正在删除...";
+      // D50: remove the card in place immediately; restore on failure.
+      const removal = removeOfflineTaskLocal(pendingDeleteCloudTaskId);
       try {
         const res = await fetch("/api/cloud-add/delete", {
           method: "POST",
@@ -6228,13 +6824,15 @@
         });
         const d = await res.json();
         if (d.error) {
+          restoreOfflineTasks(removal.snapshot);
           alert("删除失败: " + d.error);
         } else {
           showToast("已成功删除离线任务" + (deleteFile ? "及网盘文件" : ""));
+          pendingDeleteCloudTaskId = null;
           closeModal("deleteCloudTaskModal");
-          loadCloudTasks();
         }
       } catch (e) {
+        restoreOfflineTasks(removal.snapshot);
         alert("网络异常: " + e.message);
       } finally {
         btn.disabled = false;
@@ -6269,6 +6867,11 @@
         if (d.file_page_size !== undefined && d.file_page_size !== null) {
           syncFilePageSizeInputs(d.file_page_size);
           if (currentRawFiles.length > 0) renderFileList();
+        }
+        if (d.download_buffer_kb !== undefined && d.download_buffer_kb !== null) {
+          downloadBufferKb = normalizeDownloadBufferKb(d.download_buffer_kb);
+          const bufEl = document.getElementById("settingDownloadBufferInput");
+          if (bufEl) bufEl.value = downloadBufferKb;
         }
         if (d.download_limit_kbps !== undefined || d.upload_limit_kbps !== undefined) {
           syncTransferLimitInputs(d.download_limit_kbps, d.upload_limit_kbps);
@@ -6405,10 +7008,30 @@
       updateTransferLimitStatus();
     }
 
+    function normalizeDownloadBufferKb(value) {
+      let n = parseInt(value, 10);
+      if (isNaN(n)) n = DOWNLOAD_BUFFER_KB_DEFAULT;
+      if (n < DOWNLOAD_BUFFER_KB_MIN) n = DOWNLOAD_BUFFER_KB_MIN;
+      if (n > DOWNLOAD_BUFFER_KB_MAX) n = DOWNLOAD_BUFFER_KB_MAX;
+      return n;
+    }
+
+    function parseDownloadBufferKbInput(raw) {
+      const text = String(raw === undefined || raw === null ? "" : raw).trim();
+      if (!/^\d+$/.test(text)) {
+        return { ok: false, value: DOWNLOAD_BUFFER_KB_DEFAULT, error: `下载缓冲上限必须为 ${DOWNLOAD_BUFFER_KB_MIN}-${DOWNLOAD_BUFFER_KB_MAX} 之间的整数 (KB)` };
+      }
+      const n = parseInt(text, 10);
+      if (n < DOWNLOAD_BUFFER_KB_MIN || n > DOWNLOAD_BUFFER_KB_MAX) {
+        return { ok: false, value: n, error: `下载缓冲上限范围 ${DOWNLOAD_BUFFER_KB_MIN}-${DOWNLOAD_BUFFER_KB_MAX} KB，当前输入 ${n} KB` };
+      }
+      return { ok: true, value: n, error: "" };
+    }
+
     function updateTransferLimitStatus() {
       const el = document.getElementById("settingTransferLimitStatus");
       if (el) {
-        el.innerText = `当前：下载 ${formatTransferLimit(downloadLimitKbps)} · 上传 ${formatTransferLimit(uploadLimitKbps)}`;
+        el.innerText = `当前：下载 ${formatTransferLimit(downloadLimitKbps)} · 上传 ${formatTransferLimit(uploadLimitKbps)} · 缓冲 ${downloadBufferKb} KB`;
       }
       const summary = document.getElementById("transferLimitSummary");
       if (summary) {
@@ -6428,13 +7051,22 @@
       openModal("transferLimitModal");
     }
 
-    async function applyTransferLimits(dl, ul) {
+    async function applyTransferLimits(dl, ul, bufferKb) {
+      const payload = { download_limit_kbps: dl, upload_limit_kbps: ul };
+      if (bufferKb !== undefined && bufferKb !== null) payload.download_buffer_kb = bufferKb;
       const res = await fetch("/api/settings", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ download_limit_kbps: dl, upload_limit_kbps: ul })
+        body: JSON.stringify(payload)
       });
       const d = await res.json();
+      if (bufferKb !== undefined && bufferKb !== null) {
+        downloadBufferKb = (d.download_buffer_kb !== undefined && d.download_buffer_kb !== null)
+          ? normalizeDownloadBufferKb(d.download_buffer_kb)
+          : normalizeDownloadBufferKb(bufferKb);
+        const bufEl = document.getElementById("settingDownloadBufferInput");
+        if (bufEl) bufEl.value = downloadBufferKb;
+      }
       syncTransferLimitInputs(
         d.download_limit_kbps !== undefined ? d.download_limit_kbps : dl,
         d.upload_limit_kbps !== undefined ? d.upload_limit_kbps : ul
@@ -6452,7 +7084,7 @@
       if (dl > 1048576) dl = 1048576;
       if (ul > 1048576) ul = 1048576;
       try {
-        await applyTransferLimits(dl, ul);
+        await applyTransferLimits(dl, ul, downloadBufferKb);
         closeModal("transferLimitModal");
         showToast(`限速已保存：下载 ${formatTransferLimit(dl)} / 上传 ${formatTransferLimit(ul)}`);
       } catch (e) {
@@ -6463,15 +7095,25 @@
     async function saveTransferLimitSetting() {
       const dlEl = document.getElementById("settingDownloadLimitInput");
       const ulEl = document.getElementById("settingUploadLimitInput");
+      const bufEl = document.getElementById("settingDownloadBufferInput");
       let dl = parseInt(dlEl ? dlEl.value : 0, 10);
       let ul = parseInt(ulEl ? ulEl.value : 0, 10);
       if (isNaN(dl) || dl < 0) dl = 0;
       if (isNaN(ul) || ul < 0) ul = 0;
       if (dl > 1048576) dl = 1048576;
       if (ul > 1048576) ul = 1048576;
+      // Validate the download buffer cap (64..8192 KB, default 512) before saving.
+      const bufCheck = parseDownloadBufferKbInput(bufEl ? bufEl.value : downloadBufferKb);
+      if (!bufCheck.ok) {
+        const statusEl = document.getElementById("settingTransferLimitStatus");
+        if (statusEl) statusEl.innerText = "❌ " + bufCheck.error;
+        alert(bufCheck.error);
+        return;
+      }
+      const bufferKb = bufCheck.value;
       try {
-        await applyTransferLimits(dl, ul);
-        showToast(`限速已保存：下载 ${formatTransferLimit(dl)} / 上传 ${formatTransferLimit(ul)}`);
+        await applyTransferLimits(dl, ul, bufferKb);
+        showToast(`限速已保存：下载 ${formatTransferLimit(dl)} / 上传 ${formatTransferLimit(ul)} · 缓冲 ${bufferKb} KB`);
       } catch (e) {
         alert("保存限速失败: " + e.message);
       }
@@ -7133,6 +7775,22 @@
       }
     }
 
+    function buildStrmRecentRowHtml(item) {
+      return `
+              <div style="min-width: 0; flex: 1;">
+                <div style="font-weight: 600; color: var(--text-main); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${escapeHtml(item.strmName)}">
+                  🎬 ${escapeHtml(item.strmName)}
+                </div>
+                <div style="font-size: 11px; color: var(--text-muted); font-family: monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px;" title="${escapeHtml(item.strmPath)}">
+                  ${escapeHtml(item.strmPath)}
+                </div>
+              </div>
+              <div style="display: flex; gap: 6px; flex-shrink: 0;">
+                <button class="btn-secondary btn-sm" style="padding: 3px 8px; font-size: 11.5px;" onclick="copyStrmUrl('${escapeJsAttr(item.streamUrl)}')" title="复制 302 播放地址 (可在 PotPlayer/VLC/浏览器测试)">🔗 复制串流</button>
+              </div>
+            `;
+    }
+
     function renderStrmStatus(data) {
       if (!data) return;
       const st = data.status || {};
@@ -7206,44 +7864,33 @@
       // Render Recent Files
       const recentList = st.recentFiles || [];
       const countEl = document.getElementById("countStrmRecent");
-      if (countEl) countEl.innerText = recentList.length;
+      setTextIfChanged(countEl, recentList.length);
 
       const rContainer = document.getElementById("strmRecentListContainer");
       if (rContainer) {
-        if (recentList.length === 0) {
-          rContainer.innerHTML = `<div style="text-align: center; color: var(--text-muted); padding: 36px 12px; font-size: 12.5px;">尚未生成 STRM 记录，点击「⚡ 立即同步 STRM 影视库」开始构建海报墙音源。</div>`;
-        } else {
-          rContainer.innerHTML = "";
-          recentList.forEach(item => {
+        // D50: keyed patch — the 1.5s poll leaves identical rows untouched.
+        incrementalKeyedPatch(rContainer, recentList, {
+          keyOf: item => String(item.strmPath || item.streamUrl || item.strmName || ""),
+          create: item => {
             const row = document.createElement("div");
             row.style.cssText = "display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 8px 12px; background: var(--bg-input); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); font-size: 12.5px;";
-            row.innerHTML = `
-              <div style="min-width: 0; flex: 1;">
-                <div style="font-weight: 600; color: var(--text-main); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${escapeHtml(item.strmName)}">
-                  🎬 ${escapeHtml(item.strmName)}
-                </div>
-                <div style="font-size: 11px; color: var(--text-muted); font-family: monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px;" title="${escapeHtml(item.strmPath)}">
-                  ${escapeHtml(item.strmPath)}
-                </div>
-              </div>
-              <div style="display: flex; gap: 6px; flex-shrink: 0;">
-                <button class="btn-secondary btn-sm" style="padding: 3px 8px; font-size: 11.5px;" onclick="copyStrmUrl('${escapeJsAttr(item.streamUrl)}')" title="复制 302 播放地址 (可在 PotPlayer/VLC/浏览器测试)">🔗 复制串流</button>
-              </div>
-            `;
-            rContainer.appendChild(row);
-          });
-        }
+            row.innerHTML = buildStrmRecentRowHtml(item);
+            return row;
+          },
+          update: (node, item) => {
+            node.innerHTML = buildStrmRecentRowHtml(item);
+          },
+          placeholder: `<div style="text-align: center; color: var(--text-muted); padding: 36px 12px; font-size: 12.5px;">尚未生成 STRM 记录，点击「⚡ 立即同步 STRM 影视库」开始构建海报墙音源。</div>`,
+        });
       }
-
-      // Render Logs
       const logs = st.logs || [];
       const lContainer = document.getElementById("strmLogsContainer");
       if (lContainer) {
         if (logs.length === 0) {
-          lContainer.innerText = "暂无执行日志";
+          setTextIfChanged(lContainer, "暂无执行日志");
         } else {
-          lContainer.innerText = logs.join("\n");
-          lContainer.scrollTop = lContainer.scrollHeight;
+          const changed = setTextIfChanged(lContainer, logs.join("\n"));
+          if (changed) lContainer.scrollTop = lContainer.scrollHeight;
         }
       }
     }
@@ -7552,9 +8199,26 @@
           } else {
             showToast(`离线任务添加成功！保存至: ${cloudAddTargetFolderPath}`);
           }
+          // D50: no full-list reload here. Insert the just-created task directly
+          // from the returned taskId + known resolve info so it appears at once,
+          // then switch to the offline view without triggering a second
+          // /api/cloud-add/tasks request (the 5s poll reconciles by key later).
+          const resolvedTitle = (resolvedCloudData && resolvedCloudData.title) || "";
+          const taskName = String(newName || d.data.fileName || d.wrapFolderName || resolvedTitle || "离线任务").trim() || "离线任务";
           closeModal("cloudAddModal");
-          switchView("offline");
-          loadCloudTasks();
+          switchView("offline", { skipLoad: true });
+          upsertOfflineTask({
+            taskId: d.data.taskId,
+            fileName: taskName,
+            status: 0,
+            progress: 0,
+            totalSize: (resolvedCloudData && resolvedCloudData.totalSize) || 0,
+            createTime: Math.floor(Date.now() / 1000),
+            _optimistic: true,
+            _optimisticAt: Date.now()
+          });
+          confirmBtn.disabled = false;
+          confirmBtn.innerText = "立即添加";
         } else {
           alert("添加离线任务失败: " + (d.msg || JSON.stringify(d)));
           confirmBtn.disabled = false;
@@ -9140,6 +9804,43 @@
     let allLoadedLogs = [];
     let lastLogMaxId = 0;
     let isLogsLoading = false;
+    let renderedLogViewKey = "";
+    let renderedLogIds = null;
+
+    function logMatchesFilters(item) {
+      if (activeLogCategory !== 'all' && (item.category || '').toLowerCase() !== activeLogCategory.toLowerCase()) return false;
+      if (activeLogLevel !== 'ALL' && (item.level || '').toUpperCase() !== activeLogLevel) return false;
+      if (logSearchKeyword) {
+        const m = (item.message || '').toLowerCase();
+        const d = (item.details || '').toLowerCase();
+        if (!m.includes(logSearchKeyword) && !d.includes(logSearchKeyword)) return false;
+      }
+      return true;
+    }
+
+    function buildLogEntryHtml(item) {
+      const catLabelMap = {
+        download: "下载",
+        cloud: "云端",
+        strm: "STRM",
+        system: "系统"
+      };
+      const catClass = `log-cat-${(item.category || 'system').toLowerCase()}`;
+      const catLabel = catLabelMap[(item.category || 'system').toLowerCase()] || item.category;
+      const lvlClass = `log-level-${(item.level || 'info').toLowerCase()}`;
+      const detailsHtml = item.details ? `<div class="log-entry-details">${escapeHtml(item.details)}</div>` : '';
+      return `
+          <div class="log-entry" id="log-item-${item.id}">
+            <span class="log-entry-time">${escapeHtml(item.time)}</span>
+            <span class="log-entry-cat ${catClass}">${escapeHtml(catLabel)}</span>
+            <span class="log-entry-level ${lvlClass}">${escapeHtml(item.level)}</span>
+            <div class="log-entry-msg">
+              <div>${escapeHtml(item.message)}</div>
+              ${detailsHtml}
+            </div>
+          </div>
+        `;
+    }
 
     function filterLogsByCategory(cat) {
       activeLogCategory = cat;
@@ -9223,6 +9924,28 @@
         if (useSince > 0 && incoming.length === 0) {
           return;
         }
+        // D50: incremental polls append only the new matching entries instead
+        // of re-rendering the whole console (keeps scroll position/selection
+        // and stops the visible flash on every 1.5s poll).
+        if (useSince > 0 && incoming.length > 0) {
+          const listEl = document.getElementById("logConsoleList");
+          const emptyEl = document.getElementById("logEmptyState");
+          const viewKey = `${activeLogCategory}|${activeLogLevel}|${logSearchKeyword}`;
+          const canAppend = listEl && renderedLogIds && renderedLogViewKey === viewKey && renderedLogIds.size < 2000;
+          if (canAppend) {
+            const fresh = incoming.filter(item => !renderedLogIds.has(String(item.id)) && logMatchesFilters(item));
+            if (fresh.length > 0) {
+              const html = fresh.map(item => buildLogEntryHtml(item)).join("");
+              if (typeof listEl.insertAdjacentHTML === "function") listEl.insertAdjacentHTML("beforeend", html);
+              else listEl.innerHTML = listEl.innerHTML + html;
+              fresh.forEach(item => renderedLogIds.add(String(item.id)));
+              if (emptyEl) emptyEl.style.display = "none";
+              const container = document.getElementById("logConsoleContainer");
+              if ((forceScroll || logAutoScroll) && container) container.scrollTop = container.scrollHeight;
+            }
+            return;
+          }
+        }
         renderLogs(forceScroll);
       } catch (e) {
         console.error("Failed to load logs:", e);
@@ -9263,38 +9986,19 @@
 
       if (filtered.length === 0) {
         listEl.innerHTML = "";
+        renderedLogViewKey = `${activeLogCategory}|${activeLogLevel}|${logSearchKeyword}`;
+        renderedLogIds = new Set();
         if (emptyEl) emptyEl.style.display = "block";
         return;
       }
 
       if (emptyEl) emptyEl.style.display = "none";
 
-      const catLabelMap = {
-        download: "下载",
-        cloud: "云端",
-        strm: "STRM",
-        system: "系统"
-      };
-
-      const html = filtered.map(item => {
-        const catClass = `log-cat-${(item.category || 'system').toLowerCase()}`;
-        const catLabel = catLabelMap[(item.category || 'system').toLowerCase()] || item.category;
-        const lvlClass = `log-level-${(item.level || 'info').toLowerCase()}`;
-        const detailsHtml = item.details ? `<div class="log-entry-details">${escapeHtml(item.details)}</div>` : '';
-        return `
-          <div class="log-entry" id="log-item-${item.id}">
-            <span class="log-entry-time">${escapeHtml(item.time)}</span>
-            <span class="log-entry-cat ${catClass}">${escapeHtml(catLabel)}</span>
-            <span class="log-entry-level ${lvlClass}">${escapeHtml(item.level)}</span>
-            <div class="log-entry-msg">
-              <div>${escapeHtml(item.message)}</div>
-              ${detailsHtml}
-            </div>
-          </div>
-        `;
-      }).join("");
+      const html = filtered.map(item => buildLogEntryHtml(item)).join("");
 
       listEl.innerHTML = html;
+      renderedLogViewKey = `${activeLogCategory}|${activeLogLevel}|${logSearchKeyword}`;
+      renderedLogIds = new Set(filtered.map(item => String(item.id)));
 
       if (forceScroll || logAutoScroll) {
         container.scrollTop = container.scrollHeight;
@@ -9444,6 +10148,17 @@
           loadCloudTasks();
         }
       }
+    });
+
+    // D50: close the files-view category drawer on outside click / Esc.
+    document.addEventListener("click", (e) => {
+      if (!categoryDrawerOpen) return;
+      const wrap = document.getElementById("categoryDrawerWrap");
+      if (wrap && e && e.target && typeof wrap.contains === "function" && wrap.contains(e.target)) return;
+      setCategoryDrawerOpen(false);
+    });
+    window.addEventListener("keydown", (e) => {
+      if (e && e.key === "Escape" && categoryDrawerOpen) setCategoryDrawerOpen(false);
     });
 
     // Desktop Keyboard Ergonomics

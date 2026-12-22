@@ -197,3 +197,113 @@ cargo test --locked --bin guangyapan-rs static_assets::tests
 - 未在真实 fnOS / 浏览器确认手机号框暗色背景、圆角、橙色聚焦与验证码框视觉一致；
   未在 8999 实机确认应用介绍地址、STRM 默认地址与开关切换后工具栏/行内按钮即时
   隐藏恢复。未改旧版/归档/后端，未推送、未发布、未触碰真实云/NAS。
+
+---
+
+## D50 · 无感增量更新 / 首页分类抽拉抽屉 / 设置页下载缓冲上限（`tests/ui_parity/`）
+
+### 背景
+
+用户反馈「云添加」提交成功后整页刷新闪烁，并且同类问题扩散到网盘文件删除、回收站、
+传输/上传队列轮询、日志、STRM 列表。原因统一是：操作成功后 `loadFiles()` /
+`loadTrashFiles()` / `loadCloudTasks()` 整表 `innerHTML = ""` 重建 + 显示加载占位，
+以及各轮询每 1.5s~5s 无条件重建全部卡片，导致闪烁、滚动位置/勾选/展开状态丢失。
+
+### 修复（仅 `assets/web/index.html`）
+
+- **共享 keyed 增量助手**：新增 `incrementalKeyedPatch(container, items, {keyOf, create, update, signature, placeholder})`
+  以及 `setTextIfChanged` / `setHtmlIfChanged` / `incrementalSignature` / `incrementalNodeKey` /
+  `incrementalRemoveNode`。未变化 key 不碰 DOM，变化 key 原地更新节点，新增按顺序插入，
+  消失的 key 删除；空态/加载占位同样按内容去重。所有渲染文本继续经 `escapeHtml` / `escapeJsAttr`，
+  无新增 HTML 注入面。
+- **云添加**：`confirmSubmitCloudAdd` 成功后立即用返回的 `d.data.taskId` + 已知 resolve
+  信息 `upsertOfflineTask(...)` 插入列表并 `switchView("offline", { skipLoad: true })`
+  （不再二次请求 `/api/cloud-add/tasks`、不再清空容器/显示占位）。`loadCloudTasks` 保留
+  20s 内的 `_optimistic` 任务直到服务端列表确认，随后按 key 合并。`renderOfflineTasks`
+  改为 keyed patch（`buildOfflineTaskCardHtml`）；计数/角标用 `setTextIfChanged`。
+  `pauseOfflineTask`/`retryOfflineTask`/`confirmDeleteCloudTask`/`clearOfflineTaskRecords`
+  先原地更新卡片（失败 `upsertOfflineTask(prevTask)` 或 `restoreOfflineTasks(snapshot)` 回滚 + 提示）；
+  `clear` 仅在 `d.failed` 时静默对账。
+- **网盘文件列表**：`renderFileList` 表格/网格改为 keyed patch（`buildFileRowHtml` /
+  `buildFileGridCardHtml` + 独立选中态同步，勾选不重建行）；`loadFiles(parentId, options)`
+  同目录刷新默认静默（不写“正在加载目录文件...”占位、不清选中/页码），换目录仍保留加载占位。
+  `deleteFile` / `promptBatchDelete` 先 `removeFileRowsInPlace(...)` 原地移除（同步
+  `currentRawFiles`/筛选/分页/选中），失败 `restoreFileListState(snapshot)` 回滚并提示；
+  删空当前页由 `renderFileList` 自动夹到上一页并用已加载数据补齐，不重新拉取。
+  移动成功后本地移走节点、新建文件夹本地插入节点；上传完成统一走静默 `loadFiles`。
+- **回收站**：`renderTrashList` keyed patch（`buildTrashRowHtml`，选中态独立同步）；
+  `loadTrashFiles` 仅首次显示“正在加载回收站文件...”占位并保留仍存在项的勾选；
+  还原/删除/批量/清空均先 `removeTrashItemsOptimistically` 原地移除，失败
+  `restoreTrashSnapshot(snapshot)` 回滚；清空才回到整体空态。
+- **传输/上传队列**：`renderTransfers`（`buildTransferCardHtml`，排队序号并入签名）与
+  `renderUploadTransfers`（`buildUploadCardHtml`）改 keyed patch，轮询相同数据零 DOM 写入。
+- **日志**：`loadLogs` 增量轮询时仅把新到的匹配条目 `insertAdjacentHTML("beforeend")`
+  追加（`buildLogEntryHtml`，维护 `renderedLogViewKey/renderedLogIds`），不再整段重建；
+  筛选/切分类/清空仍走 `renderLogs` 并按原 `forceScroll`/`logAutoScroll` 滚动。
+- **STRM**：`renderStrmStatus` 的 recent 列表改 keyed patch（`buildStrmRecentRowHtml`），
+  日志文本用 `setTextIfChanged` 并仅在变化时滚动到底；sync 取消/清空/轮询不再重建未变项。
+- **首页分类抽拉抽屉**：全局 header 内 `#categoryTabsNav` 移入 `#view-files` 工具条右侧，
+  新增入口按钮 `#categoryDrawerToggleBtn`（显示当前分类文案 `#categoryDrawerToggleLabel`，初始“全部 ▾”）、
+  抽屉 `#categoryDrawer`（`.cat-drawer` 默认收起、`opacity/transform/max-height` 过渡展开，
+  `.cat-drawer.open` 才可交互）。保留 7 个 `.cat-tab-item` 与 `switchCategory()` 语义；
+  `switchCategory` 调 `syncCategoryDrawerUI()` 并自动收起；空态“显示当前目录所有文件”同样同步。
+  点击抽屉外部 / `Esc` 自动关闭（`wrap.contains(target)` 判定内部点击不误关）。
+- **设置页下载缓冲上限**：`设置 → 传输限速` 卡片新增 `#settingDownloadBufferInput`
+  （`type=number`，`min=64 max=8192 value=512`，单位 KB，文案说明“仅限速时作为每任务批量扣桶上限…
+  越大越少限速器开销但内存和进度延迟增加”）。`loadSettings` 读取 `d.download_buffer_kb`；
+  `saveTransferLimitSetting` 校验 64-8192 整数（非法即 `alert` + 状态行 ❌ 提示且不 POST），
+  合法时随 `download_limit_kbps`/`upload_limit_kbps` 一起 POST `download_buffer_kb`；
+  `applyTransferLimits(dl, ul, bufferKb)` 兼容旧调用（弹窗路径带当前缓冲值），服务端回填值规范化后同步输入框。
+- `src/static_assets.rs`：`INDEX_HTML` 钉死长度/哈希更新为 `482_144` /
+  `sha256 a3825908e693b194249940d8a7d41402813ee99764acc195f90d62d7f06f1a64`；
+  新增 `d50_lists_patch_incrementally_with_category_drawer_and_download_buffer_field` 静态契约测试，
+  并同步 D31/D41 静态断言到新的行/卡片 builder；其余静态资源哈希不变。
+
+### 运行
+
+```bash
+node tests/ui_parity/test_d50_incremental_updates.mjs
+node tests/ui_parity/test_d41_inputs_strm_port.mjs
+node tests/ui_parity/test_folder_icon_rendering.mjs
+node tests/ui_parity/test_login_dropdown_binding.mjs
+cargo test --locked --bin guangyapan-rs static_assets::tests
+```
+
+### 覆盖（13 项 Node 检查 + 1 项 Rust 静态契约测试）
+
+| 用例 | 断言 |
+| --- | --- |
+| 标记契约 | 增量助手与各列表 keyed patch 存在、无 `container.innerHTML = ""` 重建；`confirmSubmitCloudAdd` 不调 `loadCloudTasks()`；`deleteFile`/`promptBatchDelete` 不含 `loadFiles(` 且带回滚 |
+| 云添加提交 | 仅 1 次 `/api/cloud-add/magnet` 请求；返回 `taskId` 立即插入为新卡；容器 `innerHTML` 写入 0；计数/角标同步 |
+| 云轮询 diff | 相同载荷二次 `loadCloudTasks` 卡片节点与文本写入均不变；仅进度变化的那张卡原地更新，容器写入 0 |
+| 筛选/计数/按钮 | 全部/下载中/已完成/失败计数正确；运行中卡保留⏸️暂停、已完成卡保留⬇️下载到 NAS；筛选切换复用原节点 |
+| 暂停/重试 | 暂停成功原地变“已暂停”+继续按钮；云端 128 失败回滚为下载中并提示；重试成功清 errCode，失败还原失败态 |
+| 删除/清空 | 删除成功原地移除卡片且保留其余节点；删除失败回滚并提示；清空仅移除完成/失败记录，失败整体回滚 |
+| 文件列表 | 相同数据重渲染零写入、节点不变；勾选不重建行；单删成功原地移除且不请求 `/api/files`；失败还原行与提示 |
+| 批量删除/分页 | 第 2 页唯一项删除后夹回第 1 页并用已加载数据补齐，无加载占位/容器清空；失败回滚选中态与行 |
+| 静默刷新 | 同目录 `loadFiles` 不写“正在加载目录文件...”占位且复用未变行节点 |
+| 回收站 | 相同数据零写入；删除成功原地移除；还原失败回滚并提示；容器未被清空 |
+| 传输/上传队列 | 相同数据轮询零写入、节点不变；仅进度变化的卡被重写 |
+| 分类抽屉 | header 不含 tabs；`#view-files` 内保留 7 个 `.cat-tab-item`；初始收起；点击展开、选类更新文案/active 并收起；外部点击/Esc 关闭，内部点击不关 |
+| 设置缓冲上限 | 输入标记 `min=64 max=8192 value=512`、卡片文案齐全；`loadSettings` 读 `d.download_buffer_kb`；合法保存 POST 含 `download_buffer_kb`；63/8193/非数字被拦截且不发请求；服务端回填 2048 同步输入与状态行 |
+
+### 本地验证结果
+
+- `node tests/ui_parity/test_d50_incremental_updates.mjs`：13/13 passed；
+  `test_d41_inputs_strm_port.mjs`：6/6；`test_folder_icon_rendering.mjs`：8/8；`test_login_dropdown_binding.mjs`：4/4。
+- `cargo test --locked --bin guangyapan-rs static_assets::tests`：8/8 passed；
+  `cargo test --locked --bin guangyapan-rs`：152 passed；`cargo fmt --all -- --check`：通过。
+
+### 保留的必要加载 / 待办
+
+- 首次进入、切换网盘目录（不同 `parentId`）、未登录态：保留“正在加载目录文件...”占位与选择清空。
+- 云文件夹树 `loadTreeFolderChildren(pid)` 仍按需重拉目标子树（节点保留展开状态，未改子树级 diff）；
+  文件夹选择器/NAS 选择器导航仍为按需加载（非整页刷新）。
+- `tests/ui_parity` 未在真实浏览器/真机复测：需用户在 8999 实机确认抽屉动画、云添加即时插入无闪动、
+  文件/回收站删除无闪动、队列进度平滑、下载缓冲上限保存与刷新回填。
+
+### 未验真机项
+
+- 未在真实 fnOS / 浏览器打开页面验证视觉动画与滚动位置；未推送、未发布、未触碰真实云/NAS；
+  未改动旧版 Python `guangyapan/web_server.py`、归档/其他分支/CI 与 `src/` 后端（`download_buffer_kb`
+  需 D49 后端字段配合生效）。

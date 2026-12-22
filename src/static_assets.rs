@@ -82,11 +82,17 @@ mod tests {
         // D41: + 2_700 bytes for the tel/email/url base input selector, theme
         // `--bg-tertiary`/`color-scheme` tokens, STRM quick-action visibility and
         // page-origin-derived access/STRM URLs (no hardcoded 8998).
-        // All non-HTML assets remain byte-identical to a422a06 responses.
-        assert_eq!(INDEX_HTML.len(), 448_768);
+        // D50: + 33_376 bytes for the incremental keyed DOM patcher
+        // (`incrementalKeyedPatch`) and the no-flash update paths (cloud add
+        // insert/diff, file/trash in-place remove + rollback, transfer/upload
+        // queue + STRM recent keyed patch, incremental log append), the
+        // files-view category drawer (tabs moved out of the header) and the
+        // settings `download_buffer_kb` field. All non-HTML assets remain
+        // byte-identical to a422a06 responses.
+        assert_eq!(INDEX_HTML.len(), 482_144);
         assert_eq!(
             sha(INDEX_HTML),
-            "d8a9ca695c4b0da87d2b8631eab5a8b17d1820dc2f6a78c21feac6f874f404a1"
+            "a3825908e693b194249940d8a7d41402813ee99764acc195f90d62d7f06f1a64"
         );
         assert_eq!(QRCODE_JS.len(), 19_927);
         assert_eq!(
@@ -199,12 +205,15 @@ mod tests {
 
         // File list (table + grid), trash list, cloud folder tree, upload
         // transfer list, download modal and STRM modal no longer emit 📁.
+        // D50 moved the file-row/card/upload-card markup into small builders
+        // used by the keyed patcher, so check the builders for those renders.
         for name in [
-            "renderFileList",
-            "renderTrashList",
+            "buildFileRowHtml",
+            "buildFileGridCardHtml",
+            "buildTrashRowHtml",
             "renderCloudFolderTree",
             "renderTreeChildrenHtml",
-            "renderUploadTransfers",
+            "buildUploadCardHtml",
             "openDownloadModalWithItems",
             "openQuickStrmModal",
             "loadNasFilePickerList",
@@ -219,6 +228,12 @@ mod tests {
                 "{name} must use getFolderIcon"
             );
         }
+        // The renderers themselves delegate to those builders.
+        let render_files = js_function(html, "renderFileList");
+        assert!(render_files.contains("buildFileRowHtml(item, isFileSelected(key))"));
+        assert!(render_files.contains("applyFileGridCard(card, item, key)"));
+        let render_uploads = js_function(html, "renderUploadTransfers");
+        assert!(render_uploads.contains("buildUploadCardHtml(t)"));
         // The NAS folder picker keeps the legacy-name 📁 prefix parsing but
         // renders the fixed SVG icon for folders.
         let picker = js_function(html, "loadFolderPickerList");
@@ -228,10 +243,11 @@ mod tests {
 
         // Other file-type icons are unchanged; D27 bindings are untouched.
         for (name, needle) in [
-            ("renderFileList", "getFileIcon(item.fileName)"),
-            ("renderTrashList", "getFileIcon(item.fileName)"),
+            ("buildFileRowHtml", "getFileIcon(item.fileName)"),
+            ("buildFileGridCardHtml", "getFileIcon(item.fileName)"),
+            ("buildTrashRowHtml", "getFileIcon(item.fileName)"),
             ("openDownloadModalWithItems", "getFileIcon(it.fileName)"),
-            ("renderUploadTransfers", "getFileIcon(title)"),
+            ("buildUploadCardHtml", "getFileIcon(title)"),
             ("loadNasFilePickerList", "getFileIcon(f.name)"),
             ("openQuickStrmModal", "\"🎬\""),
         ] {
@@ -366,18 +382,20 @@ mod tests {
                 .expect("toolbarQuickStrmBtn close tag");
         assert!(html[toolbar_pos..toolbar_end].contains("生成 STRM"));
 
-        // Folder and video row STRM buttons carry .row-strm-btn; renderFileList
-        // syncs visibility on entry and after rebuilding the table rows.
-        let render = js_function(html, "renderFileList");
+        // Folder and video row STRM buttons carry .row-strm-btn (in the row
+        // builder used by the keyed patcher); renderFileList syncs visibility
+        // on entry and after the rows are patched.
+        let row_builder = js_function(html, "buildFileRowHtml");
         assert_eq!(
-            render.matches("row-strm-btn").count(),
+            row_builder.matches("row-strm-btn").count(),
             2,
             "folder and video STRM row buttons must both carry .row-strm-btn"
         );
-        assert!(render.contains(
+        let render = js_function(html, "renderFileList");
+        assert!(row_builder.contains(
             "openQuickStrmModal('${item.fileId}', '${escapeJsAttr(item.fileName)}', true)"
         ));
-        assert!(render.contains(
+        assert!(row_builder.contains(
             "openQuickStrmModal('${item.fileId}', '${escapeJsAttr(item.fileName)}', false)"
         ));
         assert!(
@@ -521,5 +539,184 @@ mod tests {
                 "missing legacy HTML reference: {needle}"
             );
         }
+    }
+
+    #[test]
+    fn d50_lists_patch_incrementally_with_category_drawer_and_download_buffer_field() {
+        let html = std::str::from_utf8(INDEX_HTML).expect("HTML is UTF-8");
+
+        // Shared keyed patcher exists and every hot list render uses it instead
+        // of wiping its container.
+        let patch = js_function(html, "incrementalKeyedPatch");
+        assert!(patch.contains("incrementalKey"), "{patch}");
+        assert!(patch.contains("incrementalSignature"), "{patch}");
+        assert!(patch.contains("insertBefore"), "{patch}");
+
+        let cloud = js_function(html, "renderOfflineTasks");
+        assert!(cloud.contains("incrementalKeyedPatch(container"), "{cloud}");
+        assert!(
+            !cloud.contains("container.innerHTML = \"\""),
+            "cloud task list must not clear the container"
+        );
+        let cloud_load = js_function(html, "loadCloudTasks");
+        assert!(cloud_load.contains("carried"), "{cloud_load}");
+        assert!(cloud_load.contains("_optimistic"), "{cloud_load}");
+        let submit = js_function(html, "confirmSubmitCloudAdd");
+        assert!(
+            submit.contains("switchView(\"offline\", { skipLoad: true })"),
+            "{submit}"
+        );
+        assert!(submit.contains("upsertOfflineTask({"), "{submit}");
+        assert!(submit.contains("taskId: d.data.taskId"), "{submit}");
+        assert!(
+            !submit.contains("loadCloudTasks();"),
+            "cloud add submit must not fire a second list request"
+        );
+        // Cloud operations update the card in place with rollback.
+        let pause = js_function(html, "pauseOfflineTask");
+        assert!(pause.contains("upsertOfflineTask(prevTask)"), "{pause}");
+        let retry = js_function(html, "retryOfflineTask");
+        assert!(retry.contains("upsertOfflineTask(prevTask)"), "{retry}");
+        let delete_cloud = js_function(html, "confirmDeleteCloudTask");
+        assert!(
+            delete_cloud.contains("removeOfflineTaskLocal"),
+            "{delete_cloud}"
+        );
+        assert!(
+            delete_cloud.contains("restoreOfflineTasks(removal.snapshot)"),
+            "{delete_cloud}"
+        );
+        assert!(
+            !delete_cloud.contains("loadCloudTasks();"),
+            "cloud delete must patch locally"
+        );
+        let clear = js_function(html, "clearOfflineTaskRecords");
+        assert!(clear.contains("restoreOfflineTasks(snapshot)"), "{clear}");
+        assert!(
+            clear.contains("if (d.failed) loadCloudTasks();"),
+            "partial clear failure reconciles, success patches locally"
+        );
+        assert!(
+            clear.contains(
+                "allOfflineTasks = allOfflineTasks.filter(t => !recordIds.has(String(t.taskId)))"
+            ),
+            "clear removes finished/failed records in place"
+        );
+
+        // File list: keyed patch + in-place delete without loading placeholder.
+        let files = js_function(html, "renderFileList");
+        assert!(files.contains("incrementalKeyedPatch(tbody"), "{files}");
+        assert!(files.contains("incrementalKeyedPatch(grid"), "{files}");
+        assert!(
+            !files.contains("tbody.innerHTML = \"\";"),
+            "file table must not wipe the container"
+        );
+        let del = js_function(html, "deleteFile");
+        assert!(del.contains("removeFileRowsInPlace([fileId])"), "{del}");
+        assert!(del.contains("restoreFileListState(snapshot)"), "{del}");
+        assert!(!del.contains("loadFiles("), "deleteFile must not reload");
+        let batch_del = js_function(html, "promptBatchDelete");
+        assert!(
+            batch_del.contains("removeFileRowsInPlace(ids)"),
+            "{batch_del}"
+        );
+        assert!(
+            batch_del.contains("restoreFileListState(snapshot)"),
+            "{batch_del}"
+        );
+        assert!(
+            !batch_del.contains("loadFiles("),
+            "batch delete must not reload"
+        );
+        let load_files = js_function(html, "loadFiles");
+        assert!(
+            load_files.contains("const keepDom = !resetList;"),
+            "{load_files}"
+        );
+
+        // Trash: keyed rows, optimistic removal + rollback, no loadTrashFiles reload.
+        let trash = js_function(html, "renderTrashList");
+        assert!(trash.contains("incrementalKeyedPatch(tbody"), "{trash}");
+        for name in ["deleteSingleTrash", "restoreSingleTrash"] {
+            let src = js_function(html, name);
+            assert!(
+                src.contains("removeTrashItemsOptimistically"),
+                "{name}: {src}"
+            );
+            assert!(
+                src.contains("restoreTrashSnapshot(snapshot)"),
+                "{name}: {src}"
+            );
+            assert!(!src.contains("loadTrashFiles()"), "{name} must not reload");
+        }
+
+        // Queues and STRM recent rows patch by key; logs append incrementally.
+        let transfers = js_function(html, "renderTransfers");
+        assert!(
+            transfers.contains("incrementalKeyedPatch(c, rows"),
+            "{transfers}"
+        );
+        let uploads = js_function(html, "renderUploadTransfers");
+        assert!(
+            uploads.contains("incrementalKeyedPatch(c, displayList"),
+            "{uploads}"
+        );
+        let strm = js_function(html, "renderStrmStatus");
+        assert!(strm.contains("incrementalKeyedPatch(rContainer"), "{strm}");
+        let logs = js_function(html, "loadLogs");
+        assert!(logs.contains("insertAdjacentHTML(\"beforeend\""), "{logs}");
+
+        // Category drawer moved out of the header into the files view.
+        assert!(
+            !html.contains("<div class=\"header-center\">\n        <div class=\"cat-tabs\""),
+            "legacy header category tabs still present"
+        );
+        let drawer_tag = element_tag(html, "categoryDrawer");
+        assert!(drawer_tag.contains("role=\"menu\""), "{drawer_tag}");
+        let toggle_tag = element_tag(html, "categoryDrawerToggleBtn");
+        assert!(
+            toggle_tag.contains("toggleCategoryDrawer(event)"),
+            "{toggle_tag}"
+        );
+        assert!(
+            toggle_tag.contains("aria-expanded=\"false\""),
+            "{toggle_tag}"
+        );
+        assert_eq!(html.matches("class=\"cat-tab-item").count(), 7);
+        let switch_cat = js_function(html, "switchCategory");
+        assert!(
+            switch_cat.contains("syncCategoryDrawerUI();"),
+            "{switch_cat}"
+        );
+        assert!(
+            switch_cat.contains("setCategoryDrawerOpen(false);"),
+            "{switch_cat}"
+        );
+        assert!(html.contains(".cat-drawer.open"), "missing drawer open CSS");
+
+        // Settings: download_buffer_kb input, validation and POST wiring.
+        let buf_tag = element_tag(html, "settingDownloadBufferInput");
+        assert!(buf_tag.contains("min=\"64\""), "{buf_tag}");
+        assert!(buf_tag.contains("max=\"8192\""), "{buf_tag}");
+        assert!(buf_tag.contains("value=\"512\""), "{buf_tag}");
+        let apply = js_function(html, "applyTransferLimits");
+        assert!(
+            apply.contains("payload.download_buffer_kb = bufferKb"),
+            "{apply}"
+        );
+        let save = js_function(html, "saveTransferLimitSetting");
+        assert!(save.contains("parseDownloadBufferKbInput"), "{save}");
+        assert!(
+            save.contains("applyTransferLimits(dl, ul, bufferKb)"),
+            "{save}"
+        );
+        let parse = js_function(html, "parseDownloadBufferKbInput");
+        assert!(parse.contains("DOWNLOAD_BUFFER_KB_MIN"), "{parse}");
+        assert!(parse.contains("DOWNLOAD_BUFFER_KB_MAX"), "{parse}");
+        let load_settings = js_function(html, "loadSettings");
+        assert!(
+            load_settings.contains("d.download_buffer_kb"),
+            "{load_settings}"
+        );
     }
 }
