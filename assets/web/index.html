@@ -411,21 +411,47 @@
       box-shadow: var(--shadow-sm);
     }
 
-    /* D50: the category tabs moved out of the global header into a pull-out
-       drawer inside the files view. Collapsed by default, slides open above the
-       toolbar; the same .cat-tab-item entries and switchCategory() wiring stay. */
+    /* D51: in-flow category drawer bar inside #view-files. The trigger bar is
+       always visible in normal document flow (it is never absolutely positioned
+       over the toolbar/table) and the chip panel expands in-flow via max-height/
+       opacity, so the surrounding .official-card overflow:hidden cannot clip it.
+       The same .cat-tab-item entries and switchCategory() wiring stay. */
     .cat-drawer-wrap {
-      position: relative;
-      display: inline-block;
+      display: block;
+      position: static;
+      width: 100%;
+      box-sizing: border-box;
+      padding: 10px 18px;
+      border-bottom: 1px solid var(--border-subtle);
+      background: var(--bg-card);
+      flex-shrink: 0;
     }
     .cat-drawer-toggle {
-      display: inline-flex;
+      display: flex;
       align-items: center;
       gap: 6px;
+      width: 100%;
+      padding: 9px 12px;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      color: var(--text-main);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      text-align: left;
+      transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+    }
+    .cat-drawer-toggle:hover {
+      border-color: var(--brand);
     }
     .cat-drawer-toggle.filtering {
       color: var(--brand);
       border-color: var(--brand-alpha-25, var(--brand));
+    }
+    .cat-drawer-toggle-text {
+      color: var(--text-secondary);
+      font-weight: 500;
     }
     .cat-drawer-caret {
       display: inline-block;
@@ -436,42 +462,37 @@
       transform: rotate(180deg);
     }
     .cat-drawer {
-      position: absolute;
-      top: calc(100% + 6px);
-      right: 0;
-      min-width: 260px;
-      max-width: min(92vw, 420px);
-      z-index: 120;
+      position: static;
+      display: block;
+      width: 100%;
+      max-height: 0;
+      margin-top: 0;
       opacity: 0;
-      transform: translateY(-8px) scaleY(0.96);
-      transform-origin: top right;
+      overflow: hidden;
       pointer-events: none;
-      transition: opacity 0.18s ease, transform 0.2s ease;
+      transition: max-height 0.24s ease, opacity 0.2s ease, margin-top 0.2s ease;
     }
     .cat-drawer.open {
+      max-height: 480px;
+      margin-top: 8px;
       opacity: 1;
-      transform: translateY(0) scaleY(1);
       pointer-events: auto;
     }
     .cat-drawer-inner {
       background: var(--bg-card);
       border: 1px solid var(--border);
       border-radius: var(--radius-md);
-      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.18);
-      padding: 0 8px;
-      max-height: 0;
-      overflow: hidden;
-      transition: max-height 0.22s ease, padding 0.22s ease;
-    }
-    .cat-drawer.open .cat-drawer-inner {
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.08);
       padding: 8px;
-      max-height: 240px;
+      max-height: none;
+      overflow: visible;
     }
     .cat-drawer .cat-tabs {
       background: transparent;
       padding: 0;
       flex-wrap: wrap;
       overflow: visible;
+      gap: 6px;
     }
     .cat-drawer .cat-tab-item {
       padding: 6px 12px;
@@ -1571,6 +1592,13 @@
         flex-direction: column;
         align-items: stretch;
       }
+      /* D51: keep the in-flow category drawer bar comfortable on phones */
+      .cat-drawer-wrap {
+        padding: 8px 12px;
+      }
+      .cat-drawer .cat-tab-item {
+        padding: 8px 12px;
+      }
       .toolbar-left, .toolbar-right {
         width: 100%;
         justify-content: space-between;
@@ -2063,29 +2091,6 @@
             </div>
 
             <div class="toolbar-right">
-              <!-- D50: category filter entry + pull-out drawer (moved from the header) -->
-              <div class="cat-drawer-wrap" id="categoryDrawerWrap">
-                <button type="button" class="btn-secondary cat-drawer-toggle" id="categoryDrawerToggleBtn" aria-expanded="false" aria-controls="categoryDrawer" onclick="toggleCategoryDrawer(event)" title="按类型筛选当前目录文件">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                    <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"></polygon>
-                  </svg>
-                  <span id="categoryDrawerToggleLabel">全部</span>
-                  <span class="cat-drawer-caret" id="categoryDrawerCaret">▾</span>
-                </button>
-                <div class="cat-drawer" id="categoryDrawer" role="menu" aria-label="文件分类筛选">
-                  <div class="cat-drawer-inner">
-                    <div class="cat-tabs" id="categoryTabsNav">
-                      <div class="cat-tab-item active" data-cat="all" onclick="switchCategory('all')">全部</div>
-                      <div class="cat-tab-item" data-cat="recent" onclick="switchCategory('recent')">最近</div>
-                      <div class="cat-tab-item" data-cat="video" onclick="switchCategory('video')">视频</div>
-                      <div class="cat-tab-item" data-cat="img" onclick="switchCategory('img')">图片</div>
-                      <div class="cat-tab-item" data-cat="doc" onclick="switchCategory('doc')">文档</div>
-                      <div class="cat-tab-item" data-cat="audio" onclick="switchCategory('audio')">音频</div>
-                      <div class="cat-tab-item" data-cat="installer" onclick="switchCategory('installer')">安装包</div>
-                    </div>
-                  </div>
-                </div>
-              </div>
               <!-- Search Box -->
               <div class="search-box">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="color: var(--text-muted);">
@@ -2108,6 +2113,30 @@
                   <rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/>
                 </svg>
               </button>
+            </div>
+          </div>
+
+          <!-- D51: always-visible in-flow category drawer bar: trigger row in
+               normal document flow + expandable panel with all 7 category chips -->
+          <div class="cat-drawer-wrap" id="categoryDrawerWrap">
+            <button type="button" class="cat-drawer-toggle" id="categoryDrawerToggleBtn" aria-expanded="false" aria-controls="categoryDrawer" onclick="toggleCategoryDrawer(event)" title="点击展开/收起文件分类筛选">
+              <span class="cat-drawer-toggle-icon" aria-hidden="true">🔽</span>
+              <span class="cat-drawer-toggle-text">文件分类：</span>
+              <span id="categoryDrawerToggleLabel">全部</span>
+              <span class="cat-drawer-caret" id="categoryDrawerCaret">▾</span>
+            </button>
+            <div class="cat-drawer" id="categoryDrawer" role="menu" aria-label="文件分类筛选">
+              <div class="cat-drawer-inner">
+                <div class="cat-tabs" id="categoryTabsNav">
+                  <div class="cat-tab-item active" data-cat="all" onclick="switchCategory('all')">全部</div>
+                  <div class="cat-tab-item" data-cat="recent" onclick="switchCategory('recent')">最近</div>
+                  <div class="cat-tab-item" data-cat="video" onclick="switchCategory('video')">视频</div>
+                  <div class="cat-tab-item" data-cat="img" onclick="switchCategory('img')">图片</div>
+                  <div class="cat-tab-item" data-cat="doc" onclick="switchCategory('doc')">文档</div>
+                  <div class="cat-tab-item" data-cat="audio" onclick="switchCategory('audio')">音频</div>
+                  <div class="cat-tab-item" data-cat="installer" onclick="switchCategory('installer')">安装包</div>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -4180,10 +4209,11 @@
       return VIDEO_EXTS.includes(ext);
     }
 
-    // D50: category tabs live in a pull-out drawer inside #view-files instead
-    // of the global header. The toggle button shows the current category; the
-    // drawer starts collapsed, animates open, and closes on pick / outside
-    // click / Esc. Filtering semantics stay in switchCategory().
+    // D51: the category tabs live in an always-visible in-flow drawer bar inside
+    // #view-files (below the file toolbar). The trigger bar shows the current
+    // category and the panel starts collapsed, expands in-flow via max-height/
+    // opacity, and closes on pick / trigger click / outside click / Esc.
+    // Filtering semantics stay in switchCategory().
     let categoryDrawerOpen = false;
     const CATEGORY_LABELS = { all: '全部', recent: '最近', video: '视频', img: '图片', doc: '文档', audio: '音频', installer: '安装包' };
 
@@ -10150,7 +10180,7 @@
       }
     });
 
-    // D50: close the files-view category drawer on outside click / Esc.
+    // D51: close the files-view category drawer on outside click / Esc.
     document.addEventListener("click", (e) => {
       if (!categoryDrawerOpen) return;
       const wrap = document.getElementById("categoryDrawerWrap");

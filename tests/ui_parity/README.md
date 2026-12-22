@@ -307,3 +307,88 @@ cargo test --locked --bin guangyapan-rs static_assets::tests
 - 未在真实 fnOS / 浏览器打开页面验证视觉动画与滚动位置；未推送、未发布、未触碰真实云/NAS；
   未改动旧版 Python `guangyapan/web_server.py`、归档/其他分支/CI 与 `src/` 后端（`download_buffer_kb`
   需 D49 后端字段配合生效）。
+
+---
+
+## D51 · 首页分类抽屉改为明显的页内正常文档流抽拉抽屉（`tests/ui_parity/`）
+
+### 背景与根因
+
+D50 把分类 tabs 从全局 header 移到 `#view-files` 工具条右侧 `.toolbar-right`，入口是一个
+`全部 ▾` 小按钮，抽屉面板 `.cat-drawer` 用 `position: absolute; top: calc(100% + 6px); right: 0;`
+叠加在工具条/表格之上，并受 `.official-card { overflow: hidden; }` 裁剪风险影响。用户真机反馈
+“抽屉坐哪去了，我抽不出来”：入口不显眼、面板被裁剪或无法展开，导致分类筛选实际不可发现/不可用。
+
+### 修复（仅 `assets/web/index.html`）
+
+- **移除**工具条右侧 `.toolbar-right` 内的 `全部 ▾` 绝对定位下拉入口与面板。
+- 在 `#view-files` 内、`.file-toolbar` 正下方（面包屑/文件表格上方）新增**正常文档流**分类抽屉栏
+  `#categoryDrawerWrap`（`.cat-drawer-wrap { display: block; position: static; width: 100%; }`）：
+  - 常驻可见触发条 `#categoryDrawerToggleBtn`：`🔽 文件分类：<当前分类> ▾`（`#categoryDrawerToggleLabel`
+    初始“全部”），整行可点，`aria-expanded` 同步开合状态。
+  - 展开面板 `#categoryDrawer.cat-drawer { position: static; max-height: 0; opacity: 0; overflow: hidden;
+    pointer-events: none; transition: max-height .24s ease, opacity .2s ease, margin-top .2s ease; }`，
+    `.cat-drawer.open { max-height: 480px; margin-top: 8px; opacity: 1; pointer-events: auto; }`；
+    `.cat-drawer-inner` 不再 `overflow: hidden`，`.cat-drawer .cat-tabs` 使用 `flex-wrap: wrap`，
+    7 个分类 chips（全部/最近/视频/图片/文档/音频/安装包）任意宽度都换行/可见、可点。
+  - 因触发条与面板都在 `.official-card` 的 flex 列正常流内，展开时表格区自动压缩滚动，不会被
+    `overflow: hidden` 裁剪，也不依赖绝对定位叠加在工具条/表格上。
+- 交互沿用既有 JS：`toggleCategoryDrawer()` 开合（再点触发条收起）、`switchCategory(cat)` 走原过滤
+  逻辑并 `syncCategoryDrawerUI()` 同步标签/active、选分类后自动收起；外部点击与 `Esc` 仍关闭
+  （`#categoryDrawerWrap.contains(target)` 内部点击不误关）；初始收起但触发条始终可见。
+- 移动端 `@media (max-width: 768px)` 补充 `.cat-drawer-wrap { padding: 8px 12px; }` 与
+  `.cat-drawer .cat-tab-item { padding: 8px 12px; }`。
+- 保留 D50 全部无感增量更新、设置页 `download_buffer_kb` 缓冲输入、所有数据/API/过滤语义不变。
+- `src/static_assets.rs`：`INDEX_HTML` 钉死长度/哈希更新为 `482_924` /
+  `sha256 34c2f7ca4cbe8b7f7b59b45093d9d22b18eb429b8a5dc37e6db7f60588ec4490`
+  （D50 的 `482_144` 上加 780 字节）；D50 静态契约测试新增/更新 D51 断言（抽屉栏在工具条之后、
+  面包屑之前且不嵌套在 `.file-toolbar`；`.cat-drawer-wrap`/`.cat-drawer` 为 `position: static`、
+  `max-height`/`opacity` 过渡与 `.cat-drawer.open` 展开；`.cat-drawer-inner` `overflow: visible`；
+  触发条含“文件分类：”；7 个 `.cat-tab-item`）。
+
+### 运行
+
+```bash
+node tests/ui_parity/test_d50_incremental_updates.mjs
+node tests/ui_parity/test_d41_inputs_strm_port.mjs
+node tests/ui_parity/test_folder_icon_rendering.mjs
+node tests/ui_parity/test_login_dropdown_binding.mjs
+cargo test --locked --bin guangyapan-rs static_assets::tests
+cargo fmt --all -- --check
+```
+
+隔离性：Node 测试仅读取真实 `assets/web/index.html` 并在 `vm` + 最小 DOM 桩中跑真实 JS，不启动
+服务、不访问网络/云/NAS/真实账号。
+
+### 覆盖（D50 Node 13 项中“分类抽屉”用例已更新；Rust 静态契约同步）
+
+| 用例 | 断言 |
+| --- | --- |
+| 抽屉结构 | header 无 tabs；`#view-files` 内保留 7 个 `.cat-tab-item` 与 `switchCategory()` 绑定；触发条含 `文件分类：` 与当前分类标签“全部” |
+| 正常流/不嵌套 | 用嵌套 `<div>` 计数取出 `.file-toolbar` 完整块：抽屉栏不在工具条内、`.toolbar-right` 不再有 `cat-drawer`；抽屉栏位于工具条之后、面包屑之前 |
+| 无裁剪风险 | `.cat-drawer-wrap`/`.cat-drawer` 均为 `position: static`、无 `absolute/fixed/top/right` 叠加；面板以 `max-height: 0`+`opacity: 0`+`pointer-events: none` 收起，`.cat-drawer.open` `max-height: 480px`+`opacity: 1` 展开；`.cat-drawer-inner` `overflow: visible`、`.cat-tabs` 换行；移动端抽屉栏有 padding |
+| 开合/过滤 | 初始收起；点触发条展开（`aria-expanded=true`）；再点触发条收起；`switchCategory('video')` 更新标签/active/`filtering` 并收起；`doc` 过滤只保留 `.pdf`、`all` 恢复全部；外部点击与 `Esc` 关闭，内部点击不关 |
+
+### 红绿证据
+
+- 红（对照 `origin/main` 即 D50 的 `c0d9e30` HTML 检查）：`.cat-drawer` 为 `position: absolute`
+  （`true`）、触发条无“文件分类：”文案（`false`）、入口嵌套在 `.toolbar-right`；新断言均不满足。
+- 绿（本次修改后）：
+  - `node tests/ui_parity/test_d50_incremental_updates.mjs`：13/13 passed；
+  - `test_d41_inputs_strm_port.mjs`：6/6；`test_folder_icon_rendering.mjs`：8/8；`test_login_dropdown_binding.mjs`：4/4；
+  - `cargo test --locked --bin guangyapan-rs`：162 passed（`static_assets::tests` 8/8）；
+  - `cargo fmt --all -- --check`：通过。
+
+### 真机复测步骤（待用户验证）
+
+1. 实机打开首页（文件列表页）：工具条下方应始终看到一条整行宽的分类触发条 `🔽 文件分类：全部 ▾`。
+2. 点击该触发条：下方平滑展开 7 个分类 chips（全部/最近/视频/图片/文档/音频/安装包），无被裁剪、
+   无被表格遮挡；再次点击触发条应收起。
+3. 点击“视频”等任一分类：列表按类型过滤，触发条文案变为对应分类且高亮（`.filtering`），面板自动收起；
+   点“全部”恢复。
+4. 分别拉到窄屏/手机宽度确认触发条与 chips 换行可点、可滚动；`Esc` 或点击页面别处应收起面板。
+
+### 未验真机项
+
+- 未在真实 fnOS/浏览器打开页面实测动画与不同宽度视觉；未推送、未发布、未部署、未触碰真实云/NAS；
+  未改动旧版 Python `guangyapan/web_server.py`、归档/其他分支/CI 与 `src/` 后端。
