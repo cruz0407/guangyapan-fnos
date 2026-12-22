@@ -608,9 +608,10 @@ def _http_get_json(port: int, path: str) -> dict[str, Any]:
     head, sep, body = raw.partition(b"\r\n\r\n")
     if not sep:
         raise ValueError(f"HTTP response for {path} has no header separator: {raw[:80]!r}")
-    status = head.split(b"\r\n", 1)[0].split()
+    first_line = head.split(b"\r\n", 1)[0]
+    status = first_line.split()
     if len(status) < 2 or status[1] != b"200":
-        raise ValueError(f"HTTP {path} returned {head.split(b'\r\n', 1)[0]!r}")
+        raise ValueError(f"HTTP {path} returned {first_line!r}")
     payload = json.loads(body.decode("utf-8"))
     if not isinstance(payload, dict):
         raise ValueError(f"HTTP {path} did not return a JSON object")
