@@ -60,3 +60,11 @@ Windows 临时导出基线 Cargo.toml、Cargo.lock、assets 和 src，复制本�
 - 汇总口径：下载 `downloading` 计速度、`downloading/pending/getting_url` 计剩余；单文件上传 `running/pending` 计速度与剩余（`totalBytes` 缺失时回退 `fileSize`）；文件夹上传仅 `running` 计入（NAS 与浏览器文件夹），剩余 = `totalBytes - finishedBytes - currentFileUploaded`；终态（completed/failed/cancelled/partially_failed）与非 running 的 scanning 不参与。下载/上传/文件夹速度采样补充旧版阈值（文件/浏览器文件夹 0.8s、NAS 文件夹 1.0s；完成时单文件清零）。
 - EMA 与 ETA：合计瞬时速度按旧版约 4s 时间常数 `alpha = 1 - exp(-dt/4)`（`dt >= 0.5s` 才更新，首次调用直接置位）平滑，`< 1` 归零；仅当 `remaining > 0 && smoothed > 0` 才给 `etaSeconds`，否则 `null` 并显示「预计计算中…」；`> 7 天` 显示「预计时间过长」；空/终态队列显示「当前无进行中的任务」且不伪造速度或 ETA。重启后中断任务由队列恢复为 `failed`，EMA 随宿主重建为 0，不会携带上次进程速度。
 - 自测（`cargo test --offline`）：`transfers::tests` 覆盖空队列、下载中、排队/上传/文件夹部分进度混合、完成/取消/失败/scanning 排除、重启恢复后归零、EMA 4s 序列与 `<0.5s` 快照复用、衰减到 0、`>7天` 边界、`format_speed/format_eta/format_size` 边界（期望值取自旧版真实运行）；`web::cloud_routes::tests` 覆盖上传/文件夹速度采样阈值与内部字段过滤；`web::tests::transfers_summary_route_matches_legacy_shape_auth_and_queue_state` 覆盖 HTTP 鉴权、`no-store`、9 字段、排队任务与取消后空队列。`cargo fmt --check`、`cargo clippy --offline --all-targets -- -D warnings` 通过。
+
+## D48 Web 队列下载限速（下载限速不生效修复）
+
+- 根因：`stage` 调用 `download::fetch_to_part` 时把 `PartOptions.rate_bps` 硬编码为 `None`，配置 `download_limit_kbps` 从未传入下载引擎，用户设置 4.9 MB/s 实测仍为 61.4 MB/s。
+- `Scheduler` 持有进程/队列内共享的 `Arc<download::RateLimiter>`（`Scheduler` clone 共享同一实例），新增 `with_download_limit_provider(F)`；`transfer_host::build` 注入读取 `ConfigStore::download_limit_kbps`（KB/s → `kbps * 1024` bytes/s；0/缺失 = 不限速）的 provider，构造时设置一次、每次下载开始前及下载进行中每 ≤250ms/每 chunk 刷新 `set_limit`。`Scheduler::unavailable` 也同样接线，覆盖仅联动下载场景。
+- 并发任务共用同一 limiter，因此两并发任务合计不超限，而非各自限速；上传限速不在本次范围。
+- 单测（`cargo test --offline --bin guangyapan-rs transfers::exec::tests`）：`download_limit_provider_limits_single_task_and_zero_lifts_mid_run`、`download_limit_provider_lowering_mid_run_slows_active_task`、`download_limit_provider_is_shared_across_concurrent_tasks`、`cancel_while_waiting_for_download_limit_is_prompt`；`transfer_host::tests::download_limit_kbps_uses_shared_aggregate_bytes_per_second` 覆盖 0/缺失/5000 KB/s/字符串/上限钳制换算。
+- 既有 D37 下载/续传/队列/持久化回归与 `cargo fmt --check`、`cargo clippy --offline --all-targets -- -D warnings` 通过；未验证真实云直链与 NAS 真机。

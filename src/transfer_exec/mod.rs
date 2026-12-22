@@ -53,6 +53,10 @@ pub struct Scheduler {
     summary_ema: Arc<Mutex<EtaState>>,
     /// D44 P2: shared structured logger (download/transfer events).
     logs: Option<LogStore>,
+    /// D48: one aggregate limiter shared by every concurrent download task.
+    download_limiter: Arc<download::RateLimiter>,
+    /// D48: live `download_limit_kbps` reader (bytes/second, None = unlimited).
+    download_limit_provider: Option<download::LimitProvider>,
 }
 impl Scheduler {
     /// Resolver receives fileId and returns signedURL, never exposed in snapshots.
@@ -90,6 +94,8 @@ impl Scheduler {
             integration_cloud: None,
             summary_ema: Arc::new(Mutex::new(EtaState::default())),
             logs: None,
+            download_limiter: Arc::new(download::RateLimiter::new(None)),
+            download_limit_provider: None,
         }
     }
     /// Install the shared `LogStore` so download/transfer actions appear in
@@ -123,7 +129,21 @@ impl Scheduler {
             integration_cloud: None,
             summary_ema: Arc::new(Mutex::new(EtaState::default())),
             logs: None,
+            download_limiter: Arc::new(download::RateLimiter::new(None)),
+            download_limit_provider: None,
         }
+    }
+    /// D48: read the current configured download limit (bytes/second) so the
+    /// Web settings page's "all tasks combined" limit applies to every task,
+    /// including changes saved while a download is already running.
+    pub fn with_download_limit_provider<F>(mut self, provider: F) -> Self
+    where
+        F: Fn() -> Option<u64> + Send + Sync + 'static,
+    {
+        let provider: download::LimitProvider = Arc::new(provider);
+        self.download_limiter.set_limit(provider());
+        self.download_limit_provider = Some(provider);
+        self
     }
     /// Legacy `/api/transfers/summary`: download queue + upload/folder snapshots
     /// aggregated with the shared 4 s EMA. Pure reads, never invents progress.
@@ -637,6 +657,10 @@ impl Scheduler {
                 .as_ref()
                 .map(|s| s.url.as_str())
                 .unwrap_or_default();
+            let limiter = Arc::clone(&self.download_limiter);
+            if let Some(provider) = &self.download_limit_provider {
+                limiter.set_limit(provider());
+            }
             let result = download::fetch_to_part(
                 url,
                 part,
@@ -644,6 +668,8 @@ impl Scheduler {
                 download::PartOptions {
                     expected,
                     rate_bps: None,
+                    limiter: Some(limiter),
+                    limit_provider: self.download_limit_provider.clone(),
                 },
                 token.clone(),
                 Duration::from_secs(86400),

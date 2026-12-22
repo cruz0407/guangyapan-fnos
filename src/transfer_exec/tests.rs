@@ -1026,3 +1026,138 @@ async fn d46_download_and_transfer_events_are_logged() {
     assert!(!exported.contains("http://"));
     assert!(!exported.contains("access_token"));
 }
+
+#[tokio::test]
+async fn download_limit_provider_limits_single_task_and_zero_lifts_mid_run() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let url = source().await;
+    let kbps = Arc::new(AtomicU64::new(64));
+    let read = kbps.clone();
+    let exec = Scheduler::new(q.clone(), 1, move |_| {
+        let url = url.clone();
+        async move { Some(url) }
+    })
+    .with_download_limit_provider(move || {
+        let value = read.load(Ordering::Relaxed);
+        (value > 0).then_some(value * 1024)
+    });
+    let start = std::time::Instant::now();
+    let id = exec.enqueue("f", "movie", dir.path().to_str().unwrap(), 1048576);
+    wait(&q, &id, "downloading").await;
+    sleep(Duration::from_millis(350)).await;
+    // 64 KiB/s would need ~15s; saving 0 must lift the shared limiter promptly.
+    kbps.store(0, Ordering::Relaxed);
+    let done = wait(&q, &id, "completed").await;
+    assert_eq!(done["percent"], 100);
+    assert!(
+        start.elapsed() < Duration::from_secs(4),
+        "setting limit to 0 did not apply promptly: {:?}",
+        start.elapsed()
+    );
+    assert_eq!(
+        fs::read(dir.path().join("movie")).unwrap(),
+        vec![7; 1048576]
+    );
+}
+
+#[tokio::test]
+async fn download_limit_provider_lowering_mid_run_slows_active_task() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let url = source().await;
+    let kbps = Arc::new(AtomicU64::new(0));
+    let read = kbps.clone();
+    let exec = Scheduler::new(q.clone(), 1, move |_| {
+        let url = url.clone();
+        async move { Some(url) }
+    })
+    .with_download_limit_provider(move || {
+        let value = read.load(Ordering::Relaxed);
+        (value > 0).then_some(value * 1024)
+    });
+    let start = std::time::Instant::now();
+    let id = exec.enqueue("f", "movie", dir.path().to_str().unwrap(), 1048576);
+    wait(&q, &id, "downloading").await;
+    sleep(Duration::from_millis(150)).await;
+    kbps.store(256, Ordering::Relaxed); // lower to 256 KiB/s mid-transfer
+    let done = wait(&q, &id, "completed").await;
+    assert_eq!(done["percent"], 100);
+    assert!(
+        start.elapsed() >= Duration::from_millis(1200),
+        "lowered limit was not applied to running task: {:?}",
+        start.elapsed()
+    );
+    assert_eq!(
+        fs::read(dir.path().join("movie")).unwrap(),
+        vec![7; 1048576]
+    );
+}
+
+#[tokio::test]
+async fn download_limit_provider_is_shared_across_concurrent_tasks() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let url = source().await;
+    let kbps = Arc::new(AtomicU64::new(512)); // 512 KiB/s total across tasks
+    let read = kbps.clone();
+    let exec = Scheduler::new(q.clone(), 2, move |_| {
+        let url = url.clone();
+        async move { Some(url) }
+    })
+    .with_download_limit_provider(move || {
+        let value = read.load(Ordering::Relaxed);
+        (value > 0).then_some(value * 1024)
+    });
+    let start = std::time::Instant::now();
+    let a = exec.enqueue("a", "a", dir.path().to_str().unwrap(), 1048576);
+    let b = exec.enqueue("b", "b", dir.path().to_str().unwrap(), 1048576);
+    wait(&q, &a, "completed").await;
+    wait(&q, &b, "completed").await;
+    assert!(
+        start.elapsed() >= Duration::from_secs(2),
+        "concurrent tasks were not capped by the shared aggregate limit: {:?}",
+        start.elapsed()
+    );
+    assert_eq!(fs::read(dir.path().join("a")).unwrap(), vec![7; 1048576]);
+    assert_eq!(fs::read(dir.path().join("b")).unwrap(), vec![7; 1048576]);
+}
+
+#[tokio::test]
+async fn cancel_while_waiting_for_download_limit_is_prompt() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let url = source().await;
+    let kbps = Arc::new(AtomicU64::new(16)); // 16 KiB/s
+    let read = kbps.clone();
+    let exec = Scheduler::new(q.clone(), 1, move |_| {
+        let url = url.clone();
+        async move { Some(url) }
+    })
+    .with_download_limit_provider(move || {
+        let value = read.load(Ordering::Relaxed);
+        (value > 0).then_some(value * 1024)
+    });
+    let id = exec.enqueue("f", "movie", dir.path().to_str().unwrap(), 1048576);
+    wait(&q, &id, "downloading").await;
+    sleep(Duration::from_millis(250)).await;
+    let cancelled_at = std::time::Instant::now();
+    assert!(exec.cancel(&id));
+    timeout(Duration::from_secs(2), async {
+        loop {
+            if exec.lock().active.is_empty() {
+                break;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("download worker stayed stuck behind limiter after cancel");
+    assert!(cancelled_at.elapsed() < Duration::from_secs(1));
+    assert_eq!(q.snapshot()[&id]["status"], "cancelled");
+    assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+}

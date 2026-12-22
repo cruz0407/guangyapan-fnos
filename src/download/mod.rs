@@ -1,9 +1,10 @@
 //! Single-attempt HTTP adapter. Queue owns retries and destination reservations.
+pub use gosh_dl::RateLimiter;
 use gosh_dl::{
     EngineConfig, EngineError, NetworkErrorKind,
     http::{ConnectionPool, HttpDownloader},
 };
-use std::{path::Path, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
 use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
 #[cfg(test)]
@@ -41,11 +42,48 @@ impl From<EngineError> for DownloadError {
         }
     }
 }
-#[derive(Default, Clone, Copy)]
+/// Reads the current configured download limit in bytes/second
+/// (`None` or `Some(0)` = unlimited).
+pub type LimitProvider = Arc<dyn Fn() -> Option<u64> + Send + Sync>;
+
+#[derive(Default, Clone)]
 pub struct PartOptions {
     /// Expected total representation length from the cloud listing; required for resume.
     pub expected: Option<u64>,
+    /// Per-call limit used when no shared `limiter` is supplied.
     pub rate_bps: Option<u64>,
+    /// Shared aggregate limiter: every concurrent task using the same `Arc`
+    /// draws from one bucket, so the configured limit caps their total rate.
+    pub limiter: Option<Arc<RateLimiter>>,
+    /// Optional live configuration reader; refreshed before each chunk and at
+    /// most every 250 ms while waiting for limiter credit.
+    pub limit_provider: Option<LimitProvider>,
+}
+
+/// Acquire `bytes` from `limiter` while still reacting to cancellation and
+/// live limit changes. The acquire future is created once so bytes are booked
+/// exactly once even when a refresh tick interrupts the wait.
+async fn acquire_with_limit(
+    limiter: &RateLimiter,
+    bytes: u64,
+    token: &CancellationToken,
+    refresh: &mut tokio::time::Interval,
+    provider: Option<&LimitProvider>,
+) -> Result<(), DownloadError> {
+    let acquire = limiter.acquire(bytes);
+    tokio::pin!(acquire);
+    loop {
+        tokio::select! {
+            biased;
+            _ = token.cancelled() => return Err(DownloadError::Cancelled),
+            _ = refresh.tick(), if provider.is_some() => {
+                if let Some(provider) = provider {
+                    limiter.set_limit(provider());
+                }
+            }
+            _ = &mut acquire => return Ok(()),
+        }
+    }
 }
 
 fn parse_content_range(value: &str) -> Option<(u64, u64, u64)> {
@@ -77,6 +115,7 @@ pub async fn fetch_to_part(
     if resume_from > 0 && opt.expected.is_none_or(|expected| resume_from >= expected) {
         return Err(DownloadError::Range);
     }
+    let expected = opt.expected;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let transfer = fetch_body(url, part, resume_from, opt, token.clone(), tx);
     tokio::pin!(transfer);
@@ -90,7 +129,7 @@ pub async fn fetch_to_part(
         r=&mut transfer=>break r,
         }
     };
-    let total = result.as_ref().ok().copied().or(opt.expected);
+    let total = result.as_ref().ok().copied().or(expected);
     match result {
         Ok(n) => {
             notify(Progress {
@@ -115,7 +154,23 @@ async fn fetch_body(
     config.http.max_retries = 0;
     config.http.accept_invalid_certs = false;
     config.global_download_limit = opt.rate_bps.filter(|n| *n > 0);
-    let pool = ConnectionPool::with_limits(&config.http, config.global_download_limit, None)?;
+    let limiter = match opt.limiter.clone() {
+        Some(limiter) => limiter,
+        None => Arc::new(RateLimiter::new(config.global_download_limit)),
+    };
+    if let Some(provider) = &opt.limit_provider {
+        limiter.set_limit(provider());
+    }
+    // A shared limiter replaces the pool's private budget, never adds to it.
+    let pool_limit = if opt.limiter.is_some() {
+        None
+    } else {
+        config.global_download_limit
+    };
+    let pool = ConnectionPool::with_limits(&config.http, pool_limit, None)?;
+    let mut refresh = tokio::time::interval(Duration::from_millis(250));
+    refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    refresh.tick().await;
     let mut request = pool
         .client()
         .get(url)
@@ -232,7 +287,17 @@ async fn fetch_body(
                 actual: next,
             });
         }
-        pool.acquire_download(n).await;
+        if let Some(provider) = &opt.limit_provider {
+            limiter.set_limit(provider());
+        }
+        acquire_with_limit(
+            &limiter,
+            n,
+            &token,
+            &mut refresh,
+            opt.limit_provider.as_ref(),
+        )
+        .await?;
         file.write_all(&chunk).await?;
         received += n;
         let _ = tx.send((offset + received, expected));

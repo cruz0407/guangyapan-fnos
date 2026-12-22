@@ -76,15 +76,20 @@ fn build(
             .is_some_and(|value| !value.trim().is_empty())
     });
     let integration_enabled = snapshot["integration"]["enabled"] == true;
+    let limit_config = config.clone();
+    let with_download_limit = |scheduler: Scheduler| {
+        let config = limit_config.clone();
+        scheduler.with_download_limit_provider(move || download_limit_bps(&config))
+    };
     let with_logs = |scheduler: Scheduler| match &logs {
         Some(logs) => scheduler.with_logs(logs.clone()),
         None => scheduler,
     };
     if !has_account && !integration_enabled {
-        return with_logs(Scheduler::unavailable(queue, slots));
+        return with_download_limit(with_logs(Scheduler::unavailable(queue, slots)));
     }
     let Ok(client) = CloudClient::from_env(&snapshot) else {
-        return with_logs(Scheduler::unavailable(queue, slots));
+        return with_download_limit(with_logs(Scheduler::unavailable(queue, slots)));
     };
     // Merge only the rotation patch into current settings, never the startup snapshot.
     let client = client.with_persistence(move |patch| {
@@ -119,7 +124,18 @@ fn build(
     if integration_enabled {
         scheduler.integration_cloud = Some(client);
     }
-    scheduler
+    with_download_limit(scheduler)
+}
+
+/// D48: configured download limit in bytes/second. The Web settings store
+/// `download_limit_kbps` in KB/s (0 = unlimited); the queue shares one
+/// aggregate limiter across all concurrent tasks.
+fn download_limit_bps(config: &Arc<Mutex<ConfigStore>>) -> Option<u64> {
+    let store = config.lock().unwrap_or_else(|error| error.into_inner());
+    let kbps = web::settings_payload(&store)["download_limit_kbps"]
+        .as_u64()
+        .unwrap_or(0);
+    (kbps > 0).then_some(kbps * 1024)
 }
 
 pub(crate) async fn resolve_download(
@@ -148,4 +164,33 @@ pub(crate) async fn resolve_download(
         url: url.to_owned(),
         request_id,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Map, json};
+
+    fn store_with(values: Value) -> Arc<Mutex<ConfigStore>> {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::initialize(dir.path().join("config.json")).unwrap();
+        let config = Arc::new(Mutex::new(store));
+        let updates: Map<String, Value> = values.as_object().cloned().unwrap_or_default();
+        config.lock().unwrap().update(updates).unwrap();
+        config
+    }
+
+    #[test]
+    fn download_limit_kbps_uses_shared_aggregate_bytes_per_second() {
+        let missing = store_with(json!({}));
+        assert_eq!(download_limit_bps(&missing), None);
+        let zero = store_with(json!({"download_limit_kbps": 0}));
+        assert_eq!(download_limit_bps(&zero), None);
+        let set = store_with(json!({"download_limit_kbps": 5000}));
+        assert_eq!(download_limit_bps(&set), Some(5000 * 1024));
+        let text = store_with(json!({"download_limit_kbps": "2048"}));
+        assert_eq!(download_limit_bps(&text), Some(2048 * 1024));
+        let clamped = store_with(json!({"download_limit_kbps": 99999999}));
+        assert_eq!(download_limit_bps(&clamped), Some(1024 * 1024 * 1024));
+    }
 }

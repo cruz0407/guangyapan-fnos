@@ -50,3 +50,10 @@ serde_json = "1" # 仅探针
 | 跟随重定向（Skill 为 `redirect: error`） | 维持现有 HTTP 客户端重定向策略，避免破坏真实 CDN 直链 | 保留（有意差异） |
 
 验证：`cargo test --offline`（lib 99 + bin 110）、`cargo clippy --offline --all-targets -- -D warnings`、`cargo fmt --check`、`tests.queue_persistence.test_queue_restart`（3/3）、`tests.download_parity`（19 项，仅历史 LEGACY-DEFECT-01 `E-R2 legacy-builtin` 失败，`E-R1` 因未配置 `DOWNLOAD_PARITY_ENGINE_CMD` 跳过）、`tests.cli_audit.test_external`（8/8）。未验证：真实云直链、真实 NAS/fnOS 实机、浏览器下载队列 UI。
+
+## D48 Web 队列下载限速接线（共享合计限速）
+
+- `PartOptions` 新增 `limiter: Option<Arc<RateLimiter>>` 与 `limit_provider: Option<LimitProvider>`；`fetch_to_part` 在共享 limiter 存在时不再使用 `ConnectionPool` 的私有预算，chunk 写盘前经共享 `gosh_dl::RateLimiter::acquire`，同一 `Arc` 的所有并发任务共用一个令牌桶，保证「所有任务合计」不超限。`limiter`/`rate_bps` 均为 `None` 时保持不限速且行为与旧调用完全一致。
+- `limit_provider` 每次读取当前配置（bytes/s；`None`/0 不限速）：每个 chunk 前刷新，并在等待限速额度时以 250ms 周期调用 `limiter.set_limit`，因此运行中调低、调高、设 0 均在约 250–500ms 内生效。
+- 限速等待与 `CancellationToken` 用 `select!` 竞争，取消立即返回 `Cancelled`，不会被 limiter 的内部 sleep 拖住；`fetch_to_part` 既有的 Range/206 校验、200 reset、断点、取消/超时清理行为不变。
+- 新增单测：`fetch_to_part_default_is_unlimited`、`fetch_to_part_shared_limiter_caps_aggregate_and_cancels_promptly`、`fetch_to_part_limit_provider_applies_live_and_zero_lifts`。

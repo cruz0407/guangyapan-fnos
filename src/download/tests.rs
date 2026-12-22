@@ -434,3 +434,151 @@ async fn errors_surface_and_retry_is_caller_owned() {
     .unwrap();
     assert_eq!(std::fs::read(path).unwrap(), bytes());
 }
+
+#[tokio::test]
+async fn fetch_to_part_default_is_unlimited() {
+    let tmp = tempfile::tempdir().unwrap();
+    let part = tmp.path().join("out.part");
+    let src = source(Reply::Full).await;
+    let start = std::time::Instant::now();
+    let n = fetch_to_part(
+        &src.url,
+        &part,
+        0,
+        PartOptions {
+            expected: Some(SIZE as u64),
+            ..Default::default()
+        },
+        CancellationToken::new(),
+        LIMIT,
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(n, SIZE as u64);
+    assert!(start.elapsed() < Duration::from_secs(2));
+    assert_eq!(std::fs::read(&part).unwrap(), bytes());
+}
+
+#[tokio::test]
+async fn fetch_to_part_shared_limiter_caps_aggregate_and_cancels_promptly() {
+    // Two concurrent fetches share one limiter at 1 MiB/s for 2 MiB total.
+    // The first chunk burst is one second of budget (1 MiB), so the second
+    // task must wait about one second; per-task limiters would both finish
+    // immediately.
+    let limiter = Arc::new(RateLimiter::new(Some(SIZE as u64)));
+    let tmp = tempfile::tempdir().unwrap();
+    let src = source(Reply::Full).await;
+    let start = std::time::Instant::now();
+    let mut handles = Vec::new();
+    for i in 0..2 {
+        let limiter = limiter.clone();
+        let url = src.url.clone();
+        let part = tmp.path().join(format!("out{i}.part"));
+        let token = CancellationToken::new();
+        handles.push(tokio::spawn(async move {
+            fetch_to_part(
+                &url,
+                &part,
+                0,
+                PartOptions {
+                    expected: Some(SIZE as u64),
+                    limiter: Some(limiter),
+                    ..Default::default()
+                },
+                token,
+                LIMIT,
+                |_| {},
+            )
+            .await
+            .map(|n| (part, n))
+        }));
+    }
+    for handle in handles {
+        let (part, n) = handle.await.unwrap().unwrap();
+        assert_eq!(n, SIZE as u64);
+        assert_eq!(std::fs::read(part).unwrap(), bytes());
+    }
+    assert!(
+        start.elapsed() >= Duration::from_millis(700),
+        "shared limiter did not cap aggregate: {:?}",
+        start.elapsed()
+    );
+
+    // A task waiting for limiter credit must still cancel promptly.
+    let slow = Arc::new(RateLimiter::new(Some(16 * 1024)));
+    let tmp = tempfile::tempdir().unwrap();
+    let part = tmp.path().join("cancel.part");
+    let token = CancellationToken::new();
+    let child = token.clone();
+    let url = src.url.clone();
+    let job = tokio::spawn(async move {
+        fetch_to_part(
+            &url,
+            &part,
+            0,
+            PartOptions {
+                expected: Some(SIZE as u64),
+                limiter: Some(slow),
+                ..Default::default()
+            },
+            child,
+            LIMIT,
+            |_| {},
+        )
+        .await
+    });
+    sleep(Duration::from_millis(200)).await;
+    let cancelled_at = std::time::Instant::now();
+    token.cancel();
+    let result = tokio::time::timeout(Duration::from_secs(1), job)
+        .await
+        .expect("cancel stuck behind limiter")
+        .unwrap();
+    assert!(matches!(result, Err(DownloadError::Cancelled)));
+    assert!(cancelled_at.elapsed() < Duration::from_millis(500));
+}
+
+#[tokio::test]
+async fn fetch_to_part_limit_provider_applies_live_and_zero_lifts() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let kbps = Arc::new(AtomicU64::new(16)); // 16 KiB/s -> ~3 s for first chunk
+    let read = kbps.clone();
+    let provider: LimitProvider = Arc::new(move || {
+        let value = read.load(Ordering::Relaxed);
+        (value > 0).then_some(value * 1024)
+    });
+    let limiter = Arc::new(RateLimiter::new(None));
+    let tmp = tempfile::tempdir().unwrap();
+    let part = tmp.path().join("live.part");
+    let src = source(Reply::Full).await;
+    let url = src.url.clone();
+    let token = CancellationToken::new();
+    let job = tokio::spawn(async move {
+        fetch_to_part(
+            &url,
+            &part,
+            0,
+            PartOptions {
+                expected: Some(SIZE as u64),
+                limiter: Some(limiter),
+                limit_provider: Some(provider),
+                ..Default::default()
+            },
+            token,
+            LIMIT,
+            |_| {},
+        )
+        .await
+        .map(|n| (part, n))
+    });
+    sleep(Duration::from_millis(300)).await;
+    kbps.store(0, Ordering::Relaxed); // save settings to 0 mid-wait
+    let (part, n) = tokio::time::timeout(Duration::from_secs(2), job)
+        .await
+        .expect("limiter did not lift to unlimited promptly")
+        .unwrap()
+        .unwrap();
+    assert_eq!(n, SIZE as u64);
+    assert_eq!(std::fs::read(part).unwrap(), bytes());
+}
