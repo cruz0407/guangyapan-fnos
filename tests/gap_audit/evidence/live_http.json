@@ -5,7 +5,7 @@
       "path": "/api/web-auth/status",
       "status": 200,
       "headers": {
-        "content-type": "application/json",
+        "content-type": "application/json; charset=utf-8",
         "content-length": "41",
         "cache-control": "no-store"
       },
@@ -15,33 +15,33 @@
     {
       "method": "GET",
       "path": "/api/transfers/summary",
-      "status": 404,
+      "status": 200,
       "headers": {
-        "content-type": "application/json",
-        "content-length": "21",
+        "content-type": "application/json; charset=utf-8",
+        "content-length": "202",
         "cache-control": "no-store"
       },
-      "body_len": 21,
-      "body_prefix": "{\"error\":\"Not Found\"}"
+      "body_len": 202,
+      "body_prefix": "{\"downloadBytes\":0,\"downloadSpeed\":\"0 KB/s\",\"etaSeconds\":null,\"etaText\":\"当前无进行中的任务\",\"remainingBytes\":0,\"remainingText\":\"\",\"smoothedSpeedBytes\""
     },
     {
       "method": "GET",
       "path": "/api/settings",
       "status": 200,
       "headers": {
-        "content-type": "application/json",
+        "content-type": "application/json; charset=utf-8",
         "content-length": "379",
         "cache-control": "no-store"
       },
       "body_len": 379,
-      "body_prefix": "{\"config_path\":\"C:/Users/CRUZ/AppData/Local/Temp/d30-live-v0xphhe4/rust.json\",\"download_dir\":\"C:/Users/CRUZ/Downloads/光鸭网盘\",\"download_limit_kbps\":0,\"fil"
+      "body_prefix": "{\"config_path\":\"C:/Users/CRUZ/AppData/Local/Temp/d30-live-qf74bizm/rust.json\",\"download_dir\":\"C:/Users/CRUZ/Downloads/光鸭网盘\",\"download_limit_kbps\":0,\"fil"
     },
     {
       "method": "GET",
       "path": "/api/logs?limit=1",
       "status": 200,
       "headers": {
-        "content-type": "application/json",
+        "content-type": "application/json; charset=utf-8",
         "content-length": "322",
         "cache-control": "no-store"
       },
@@ -53,7 +53,7 @@
       "path": "/api/fs/browse",
       "status": 200,
       "headers": {
-        "content-type": "application/json",
+        "content-type": "application/json; charset=utf-8",
         "content-length": "148",
         "cache-control": "no-store"
       },
@@ -65,7 +65,7 @@
       "path": "/api/transfers",
       "status": 200,
       "headers": {
-        "content-type": "application/json",
+        "content-type": "application/json; charset=utf-8",
         "content-length": "2",
         "cache-control": "no-store"
       },
@@ -77,7 +77,7 @@
       "path": "/api/transfers/uploads",
       "status": 200,
       "headers": {
-        "content-type": "application/json",
+        "content-type": "application/json; charset=utf-8",
         "content-length": "2",
         "cache-control": "no-store"
       },
@@ -89,7 +89,7 @@
       "path": "/api/upload/status?uploadId=nope",
       "status": 404,
       "headers": {
-        "content-type": "application/json",
+        "content-type": "application/json; charset=utf-8",
         "content-length": "33",
         "cache-control": "no-store"
       },
@@ -101,7 +101,7 @@
       "path": "/api/strm/config",
       "status": 200,
       "headers": {
-        "content-type": "application/json",
+        "content-type": "application/json; charset=utf-8",
         "content-length": "709",
         "cache-control": "no-store"
       },
@@ -113,7 +113,7 @@
       "path": "/api/nonexistent",
       "status": 404,
       "headers": {
-        "content-type": "application/json",
+        "content-type": "application/json; charset=utf-8",
         "content-length": "21",
         "cache-control": "no-store"
       },
@@ -123,10 +123,9 @@
     {
       "method": "OPTIONS",
       "path": "/api/settings",
-      "status": 405,
+      "status": 200,
       "headers": {
-        "content-length": "0",
-        "allow": "GET,HEAD,POST"
+        "content-length": "0"
       },
       "body_len": 0,
       "body_prefix": ""
@@ -147,9 +146,7 @@
       "path": "/api/settings",
       "status": 200,
       "headers": {
-        "content-type": "application/json",
-        "content-length": "379",
-        "cache-control": "no-store"
+        "content-length": "0"
       },
       "body_len": 0,
       "body_prefix": ""
@@ -159,9 +156,7 @@
       "path": "/qrcode.min.js",
       "status": 200,
       "headers": {
-        "content-type": "application/javascript; charset=utf-8",
-        "content-length": "19927",
-        "cache-control": "public, max-age=86400"
+        "content-length": "0"
       },
       "body_len": 0,
       "body_prefix": ""
@@ -195,7 +190,7 @@
       "path": "/api/integration/health",
       "status": 404,
       "headers": {
-        "content-type": "application/json",
+        "content-type": "application/json; charset=utf-8",
         "content-length": "51",
         "cache-control": "no-store"
       },
@@ -250,7 +245,7 @@
         "cache-control": "no-store"
       },
       "body_len": 353,
-      "body_prefix": "{\"logs\": [{\"id\": 2, \"time\": \"2026-12-22 16:23:46\", \"ts\": 1797927826.5424683, \"level\": \"INFO\", \"category\": \"system\", \"message\": \"⚙️ 配置文件持久化保�"
+      "body_prefix": "{\"logs\": [{\"id\": 2, \"time\": \"2026-12-22 16:54:47\", \"ts\": 1797929687.8887568, \"level\": \"INFO\", \"category\": \"system\", \"message\": \"⚙️ 配置文件持久化保�"
     },
     {
       "method": "GET",

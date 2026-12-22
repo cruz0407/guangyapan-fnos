@@ -97,9 +97,12 @@ fn authorized(state: &LocalAdmin, headers: &HeaderMap, query: &HashMap<String, S
 fn json_response(status: StatusCode, body: Value) -> Response {
     let mut response = Json(body).into_response();
     *response.status_mut() = status;
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
 }
 
@@ -156,6 +159,79 @@ fn optional_string(body: &Map<String, Value>, key: &str) -> Result<Option<String
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(text)) => Ok(Some(text.clone())),
         Some(_) => Err(json!({"error": format!("请求格式无效: 字段 {key} 必须是字符串")})),
+    }
+}
+
+/// Legacy `level` is uppercased before logging, so a present non-string value
+/// raised `AttributeError` -> 500 there and is rejected as 400 here (approved
+/// tightening).
+fn report_level(body: &Map<String, Value>) -> Result<String, Value> {
+    match body.get("level") {
+        None => Ok("ERROR".to_string()),
+        Some(Value::String(text)) => Ok(text.clone()),
+        Some(_) => Err(json!({"error": "请求格式无效: 字段 level 必须是字符串"})),
+    }
+}
+
+/// Legacy `category` resolved falsy values (null, false, 0, "", [], {}) to
+/// "system" via `(category or "system").lower()`, while truthy non-strings
+/// raised `AttributeError` -> 500. Keep falsy inputs compatible and reject
+/// truthy non-strings with 400 (approved tightening).
+fn report_category(body: &Map<String, Value>) -> Result<String, Value> {
+    match body.get("category") {
+        None => Ok("system".to_string()),
+        Some(Value::String(text)) => Ok(text.clone()),
+        Some(value) if !python_truthy(value) => Ok("system".to_string()),
+        Some(_) => Err(json!({"error": "请求格式无效: 字段 category 必须是字符串"})),
+    }
+}
+
+fn python_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(flag) => *flag,
+        Value::Number(number) => number.as_f64().map(|n| n != 0.0).unwrap_or(true),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(map) => !map.is_empty(),
+    }
+}
+
+/// Legacy `f"{value}"` / `str(value)` conversion used by `/api/logs/report`
+/// for `message` and `details` (e.g. `message=123` logged as `123`).
+fn legacy_text(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Null => "None".to_string(),
+        Value::Bool(true) => "True".to_string(),
+        Value::Bool(false) => "False".to_string(),
+        Value::Number(number) => number.to_string(),
+        Value::Array(_) | Value::Object(_) => legacy_repr(value),
+    }
+}
+
+fn legacy_repr(value: &Value) -> String {
+    match value {
+        Value::String(text) => format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'")),
+        Value::Null => "None".to_string(),
+        Value::Bool(true) => "True".to_string(),
+        Value::Bool(false) => "False".to_string(),
+        Value::Number(number) => number.to_string(),
+        Value::Array(items) => format!(
+            "[{}]",
+            items.iter().map(legacy_repr).collect::<Vec<_>>().join(", ")
+        ),
+        Value::Object(map) => format!(
+            "{{{}}}",
+            map.iter()
+                .map(|(key, value)| format!(
+                    "{}: {}",
+                    legacy_repr(&Value::String(key.clone())),
+                    legacy_repr(value)
+                ))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
     }
 }
 
@@ -238,22 +314,25 @@ async fn logs_report(
         Ok(body) => body,
         Err(error) => return json_response(StatusCode::BAD_REQUEST, error),
     };
-    let category = match optional_string(&body, "category") {
-        Ok(value) => value.unwrap_or_else(|| "system".to_string()),
+    let category = match report_category(&body) {
+        Ok(value) => value,
         Err(error) => return json_response(StatusCode::BAD_REQUEST, error),
     };
-    let level = match optional_string(&body, "level") {
-        Ok(value) => value.unwrap_or_else(|| "ERROR".to_string()),
+    let level = match report_level(&body) {
+        Ok(value) => value,
         Err(error) => return json_response(StatusCode::BAD_REQUEST, error),
     };
-    let message = match optional_string(&body, "message") {
-        Ok(value) => value.unwrap_or_else(|| "前端运行异常".to_string()),
-        Err(error) => return json_response(StatusCode::BAD_REQUEST, error),
-    };
-    let details = match optional_string(&body, "details") {
-        Ok(value) => value.unwrap_or_default(),
-        Err(error) => return json_response(StatusCode::BAD_REQUEST, error),
-    };
+    // Legacy f-string/str() conversion: message and details accept scalar JSON
+    // values (and containers via Python repr) instead of rejecting them.
+    let message = body
+        .get("message")
+        .map(legacy_text)
+        .unwrap_or_else(|| "前端运行异常".to_string());
+    let details = body
+        .get("details")
+        .filter(|value| python_truthy(value))
+        .map(legacy_text)
+        .unwrap_or_default();
     state.logs.log(
         &level,
         &category,

@@ -120,3 +120,31 @@ REMAINING_TARGET_EXE="$PWD/target/debug/guangyapan-rs.exe" REMAINING_TARGET_ARGS
 - `tests/gap_audit/probe_routes.py`（静态路由/前端双向对账，只读）
 - `tests/gap_audit/probe_live_http.py`（隔离实机对拍，回环 + 临时配置）
 - `tests/gap_audit/evidence/routes.json`、`live_http.json`、`local_web_parity_rust.out`、`remaining_parity_rust.out`
+---
+
+## D32 收尾记录（P1/P2 兼容缺口处理）
+
+- 分支：`cruz0407/d32-gap-closure`（基于 `origin/main=45d3b92` 新建）。
+- 范围：仅改相关路由协议层（`src/web.rs`）、本地管理接口与自测（`src/local_admin/*`）、审计文档与证据；未改旧版/归档、CI、既有裁判断言、其他分支，未推送发布、未访问真实云/NAS。
+- 前置：P1-1 `GET /api/transfers/summary` 已由 D29 在基线实现；本次 `probe_routes` 显示双向缺失集合为空。
+
+### 逐项结论
+
+| 项 | 分类 | 处理 | 最小复现 / 证据 |
+| --- | --- | --- | --- |
+| P1-2 非对象 JSON 请求体 | 已批准安全收紧 | 保留 Rust `400 {"error":"请求格式无效: JSON 请求体必须是对象"}`，不复制旧版按 `{}` 静默 200；Rust 自测固定 400，D5/D9 旧版基线断言仍保留为历史裁判断言 | `POST /api/logs/report` body `[1,2,3]`：Rust 400 vs 旧版 200（`remaining_parity` HTTP-11 / `local_web_parity` malformed 子项；见下表） |
+| P1-3 `/api/logs/report` 字段类型 | 兼容修复 + 安全收紧 | `message`/`details` 恢复旧版 Python `f-string`/`str()` 字符串化（数字/布尔/null/容器；`details` 假值归一为 `""`）；`category` 假值按旧版回退 `system`；`level` 缺失 `ERROR`、空串 `INFO`；非字符串 truthy `category` / 非字符串或 null `level` 旧版 500 → 保留安全 `400` | 最小复现：`{"message":123}` 旧版 200 且日志 `🌐 [Web 前端] 123`，修复前 Rust 400、修复后 Rust 200 且日志一致；`{"details":456}` 同理；`{"category":null}` 旧版 200 默认 system，修复后一致；`{"level":123}` 旧版 500 / Rust 400（批准差异） |
+| P1-3 `/api/fs/mkdir` 字段/边界 | 合法行为已兼容 + 安全收紧 | 字符串 `path` 按旧版 `strip()` 后创建、幂等 200、空/缺失/空白 400 `Empty path`、文件冲突 500；NUL/非字符串 `path` 旧版 500 → 保留安全 `400` | `{"path":"  <dir>  "}` 返回裁剪路径并创建；`{"path":"bad\\u0000path"}` Rust 400 vs 旧版 500（批准差异）；`{"path":123}` Rust 400 vs 旧版 500（批准差异） |
+| P2-1 HEAD 非根路径 | 协议修复 | 宿主顶层协议中间件（位于 axum MethodRouter 外层）：`/`、`/index.html` 保留真实长度，`/strm/*`、`/api/strm/stream` 保持网关行为，其余路径统一空 200 + `Content-Length: 0`（旧版 `do_HEAD`） | 最小复现：`HEAD /api/settings`、`HEAD /qrcode.min.js` 修复前 Rust 返回 GET 长度 379/19927，修复后均 `Content-Length: 0`；`HEAD /` 两侧均等于 GET 长度。`probe_live_http.py` 已无 HEAD 头差异；`remaining_parity` HTTP-07 与 `local_web_parity` HEAD 子项转绿 |
+| P2-2 通用 OPTIONS | 协议修复（CORS 安全保持） | 顶层协议中间件对所有路径返 200 空体 + `Access-Control-Allow-Methods: GET, POST, HEAD, OPTIONS` + `Access-Control-Allow-Headers: Content-Type, Range, X-Web-Session`；仅 `/strm/*` 与 `/api/strm/stream` 加 `Access-Control-Allow-Origin: *`；非 STRM 无 `Allow-Origin`、响应不泄漏 axum `Allow` 头 | 最小复现：`OPTIONS /api/settings` 修复前 405，修复后 200 且头完全对齐；`OPTIONS /strm/f1/movie.mp4` 两侧 200 + `Allow-Origin: *`；`probe_live_http.py` 已无 OPTIONS 差异；`remaining_parity` HTTP-08 转绿 |
+| P2-3 JSON `charset=utf-8` | 协议修复 | 统一 `web::json_response`、`web_auth_status` 与 `local_admin::json_response` 为 `application/json; charset=utf-8`，保留 `Cache-Control: no-store` 与现有鉴权/CORS | 最小复现：`GET /api/settings`、`GET /api/definitely-not-a-route`、`GET /api/web-auth/status` 修复前 `application/json`，修复后带 charset；`probe_live_http.py` 已无 content-type 差异 |
+| P2-4 `mkdir` NUL 路径 | 已批准安全收紧 | 保留 `400 {"error":"Invalid path"}`，不复制旧版 `os.makedirs` 500 崩溃 | `POST /api/fs/mkdir` `{"path":"bad\u0000path"}`：Rust 400 vs 旧版 500（`local_web_parity` NUL 子项） |
+
+### D32 验证结果（本机隔离回环）
+
+- `python tests/gap_audit/probe_routes.py --out tests/gap_audit/evidence/routes.json`：Rust GET 32 / POST 48 / HEAD 4，`legacy_routes_missing_in_rust` 为空，前端 58 无缺失。
+- `python tests/gap_audit/probe_live_http.py --out tests/gap_audit/evidence/live_http.json`：17 组对拍状态码、JSON Content-Type、HEAD/OPTIONS 头差异均消除（除响应体长度因 JSON 空格/平台路径不同）。
+- 旧版基线：`local_web_parity` 14/14 OK；`remaining_parity` 23/23 OK。
+- Rust 目标：`local_web_parity` 11/14 通过，3 项失败均为已批准安全收紧（非 dict 400、非字符串 level 400、NUL mkdir 400）；`remaining_parity` 22/23 通过，1 项为同一非 dict 批准差异。证据：`tests/gap_audit/evidence/local_web_parity_rust.out`、`tests/gap_audit/evidence/remaining_parity_rust.out`。
+- 其他回归：`cargo fmt --all -- --check`、`cargo clippy --locked --offline --all-targets -- -D warnings`、`cargo test --locked --offline` 全绿（库 96、二进制 106、集成 1）；`tests/auth_parity`（11+6）、`tests/cli_d21`（4）、`tests/queue_persistence`（D15，3）、`tests/packaging_ci`（30）、`tests/packaging_parity`（12）全部 OK。
+- `tests/parity` 指向 Rust 时 37 项中 7 项 `test_integration_http` 502 为既有 Windows Schannel `--cacert` 平台限制（见 `docs/cloud-web-routes.md` 既有记录），非本次改动；旧版基线 10/10 OK。4 项 skipped 为既有平台条件。

@@ -94,3 +94,10 @@ REMAINING_TARGET_CWD=/optional/cwd \
 - `evidence/baseline_legacy.out`：本轮 23 用例旧版全绿输出（Ran 23 tests ... OK）。
 - `evidence/baseline_legacy_local.out`：首组 10 用例旧版全绿输出。
 - `evidence/negative_control_results.json`：10/10 负对照命中记录。
+## D32 复核更新（基于 `origin/main=45d3b92`）
+
+- 旧版基线保持 **23/23 OK**。
+- Rust 目标现为 **22/23 通过、1 项批准差异失败**（证据 `tests/gap_audit/evidence/remaining_parity_rust.out`）：
+  - `test_HTTP_06_08_head_options_unknown_404` **转绿**：HEAD 非根路径空 200 + `Content-Length: 0`，通用 OPTIONS 200 + 旧版 Allow-Methods/Headers（仅 STRM 加 `Allow-Origin: *`），JSON 响应头带 `charset=utf-8`。
+  - `test_HTTP_11_12_malformed_and_non_dict_json_body` 仍为批准差异：非 dict JSON 旧版按 `{}` 200，Rust 保留安全 400，避免静默伪造默认日志。
+  - `test_field_type_handling_on_report_and_mkdir`（D9 套件）中 `message/details` 数值字符串化、`category` 假值回退已恢复旧版兼容；仅旧版 500 崩溃类输入保留安全 400。

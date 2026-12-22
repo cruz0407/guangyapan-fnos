@@ -19,7 +19,7 @@ FILE-11: empty path 400; nested mkdir succeeds/idempotent; file conflict 500. ..
 test_HTTP_01_ui_shell_and_static_assets_contract (test_local_http_contract.LocalHttpParityTest.test_HTTP_01_ui_shell_and_static_assets_contract)
 HTTP-01..05: embedded UI shell and canonical static asset headers/bytes. ... ok
 test_HTTP_06_08_head_options_unknown_404 (test_local_http_contract.LocalHttpParityTest.test_HTTP_06_08_head_options_unknown_404)
-HTTP-06..09/19: HEAD, OPTIONS, CORS and unknown GET/POST 404 contract. ... FAIL
+HTTP-06..09/19: HEAD, OPTIONS, CORS and unknown GET/POST 404 contract. ... ok
 test_HTTP_11_12_malformed_and_non_dict_json_body (test_local_http_contract.LocalHttpParityTest.test_HTTP_11_12_malformed_and_non_dict_json_body)
 HTTP-11: malformed JSON -> 400; list/non-dict body -> {}; JSON UTF-8 shape. ... FAIL
 test_LOG_01_03_logs_startup_filters_and_tail (test_local_http_contract.LocalHttpParityTest.test_LOG_01_03_logs_startup_filters_and_tail)
@@ -46,27 +46,15 @@ test_UP_02_06_upload_nas_folder_validation_and_tree (test_version_upload_contrac
 UP-02/06: folder validation, cloud tree creation, file upload, status. ... ok
 
 ======================================================================
-FAIL: test_HTTP_06_08_head_options_unknown_404 (test_local_http_contract.LocalHttpParityTest.test_HTTP_06_08_head_options_unknown_404)
-HTTP-06..09/19: HEAD, OPTIONS, CORS and unknown GET/POST 404 contract.
-----------------------------------------------------------------------
-Traceback (most recent call last):
-  File "C:\Users\CRUZ\orca\workspaces\guangyapan-fnos-migration\squid\tests\remaining_parity\test_local_http_contract.py", line 128, in test_HTTP_06_08_head_options_unknown_404
-    self.assertEqual(head_other.header("Content-Length"), "0",
-AssertionError: '420' != '0'
-- 420
-+ 0
- : HTTP-07: HEAD other path sets Content-Length 0
-
-======================================================================
 FAIL: test_HTTP_11_12_malformed_and_non_dict_json_body (test_local_http_contract.LocalHttpParityTest.test_HTTP_11_12_malformed_and_non_dict_json_body)
 HTTP-11: malformed JSON -> 400; list/non-dict body -> {}; JSON UTF-8 shape.
 ----------------------------------------------------------------------
 Traceback (most recent call last):
-  File "C:\Users\CRUZ\orca\workspaces\guangyapan-fnos-migration\squid\tests\remaining_parity\test_local_http_contract.py", line 190, in test_HTTP_11_12_malformed_and_non_dict_json_body
+  File "C:\Users\CRUZ\orca\workspaces\guangyapan-fnos-migration\bullhead\tests\remaining_parity\test_local_http_contract.py", line 190, in test_HTTP_11_12_malformed_and_non_dict_json_body
     self.assertEqual(non_dict.status, 200,
 AssertionError: 400 != 200 : HTTP-11: non-dict JSON body is treated as empty object
 
 ----------------------------------------------------------------------
-Ran 23 tests in 32.955s
+Ran 23 tests in 32.451s
 
-FAILED (failures=2)
+FAILED (failures=1)

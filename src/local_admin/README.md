@@ -17,16 +17,20 @@
 ### 鉴权与错误格式
 
 - 所有 7 个端点都在处理前调用宿主注入的 `AdminAuth` 判定；`AdminAuth::new` 接收与 `web.rs::is_authenticated(&state, headers, query)` 一致的闭包（支持 `X-Web-Session`、`gyp_web_session` Cookie、`?web_session=`；未启用 Web 密码时恒真）。
-- 未授权统一返回 `401`，`Content-Type: application/json`，`Cache-Control: no-store`，体为旧版/现行一致的 `{"error":"需要验证 Web 访问密码","web_auth_required":true}`，且不产生任何副作用（例如未授权 `mkdir` 不会建目录）。
-- 成功 JSON 响应同样带 `Cache-Control: no-store`；坏 JSON/非对象/字段非字符串返回 `400 {"error":"请求格式无效: ..."}`；`fs/mkdir` 非字符串 `path` 返回 `400 {"error":"Invalid path"}`；坏 `limit/since_id` 按旧版回退默认值。
+- 未授权统一返回 `401`，`Content-Type: application/json; charset=utf-8`，`Cache-Control: no-store`，体为旧版/现行一致的 `{"error":"需要验证 Web 访问密码","web_auth_required":true}`，且不产生任何副作用（例如未授权 `mkdir` 不会建目录）。
+- 成功 JSON 响应同样带 `Content-Type: application/json; charset=utf-8` 与 `Cache-Control: no-store`；坏 JSON/非对象返回 `400 {"error":"请求格式无效: ..."}`；`fs/mkdir` 非字符串 `path` 返回 `400 {"error":"Invalid path"}`；坏 `limit/since_id` 按旧版回退默认值。
 
 ### 与旧版的已知差异（均属收紧或平台限制）
 
 1. `logs` 条目 `time`/导出时间用 **UTC** 而非 Python `localtime`（无时区库依赖，文本格式一致）。
 2. `freeBytes`/`totalBytes` 固定 `0`：不引入 `libc/statvfs` FFI；旧版在 `shutil.disk_usage` 失败时同样为 `0`。
-3. 坏输入更严格：旧版 `/api/logs/report` 非对象按 `{}` 处理、字段非字符串抛 500；本模块返回 `400`，避免静默伪造默认日志。
+3. **已批准安全收紧（D32）**：坏输入仍比旧版严格，不复制旧版崩溃——
+   - 非对象 JSON 请求体：旧版 `_read_json_body` 当 `{}` 继续（200），本模块返回 `400 {"error":"请求格式无效: JSON 请求体必须是对象"}`，避免静默伪造默认日志。
+   - `/api/logs/report` 的 `category`/`level` 为非字符串真值（如 `123`、`[1]`）或 `level` 为 `null`：旧版抛 `AttributeError`→500，本模块返回 `400`。`category` 的假值（`null/false/0/""/[]/{}`）按旧版 `(category or "system")` 语义回退 `system`（200）。
+   - 合法字段类型已恢复旧版兼容（D32）：`message`/`details` 接受数字、布尔、null、数组/对象并按 Python `f-string`/`str()` 语义字符串化（如 `message=123` → `🌐 [Web 前端] 123`，`details=456` → `456`，假值 `details` → `""`）；`message` 缺失默认 `前端运行异常`，`level` 缺失默认 `ERROR`，空字符串 `level` 落为 `INFO`。
 4. `/api/fs/mkdir` 不做旧版 `fix_permissions` 的 0777/0666 递归改权，避免在非 NAS 测试环境产生副作用。
-5. `POST /api/fs/mkdir` 拒绝含 NUL 路径（400）；`fs/browse` 不跟随越界语义变化（仅 `fs::metadata` 跟随符号链接，与旧版 `follow_symlinks=True` 一致）。
+5. **已批准安全收紧（D32）**：`POST /api/fs/mkdir` 拒绝含 NUL 路径（400；旧版 `os.makedirs` 抛异常→500），非字符串 `path`（数字/null/对象）返回 400（旧版 `.strip()` 抛异常→500），空/缺失/纯空白仍按旧版返回 `400 {"error":"Empty path"}`，合法路径按旧版 `strip()` 后创建并幂等返回 200；`fs/browse` 不跟随越界语义变化（仅 `fs::metadata` 跟随符号链接，与旧版 `follow_symlinks=True` 一致）。
+6. JSON 响应头已对齐旧版 `application/json; charset=utf-8`（D32）。
 
 ## 仅列契约（未实现，不伪造数据）
 
@@ -94,3 +98,12 @@
    `tests/local_web_parity` 中 `test_check_file_exact_dotdot_suggestion_format` 与
    `test_large_json_body_within_legacy_10mib_limit` 对真实 Rust 二进制转绿（其余 6 个方法仍为
    已批准差异：HEAD Content-Length、非 dict/字段类型收紧、NUL mkdir 400、STRM 路由 404）；旧版基线仍 14/14 通过。
+
+## D32 兼容性收尾记录
+
+基线 `origin/main=45d3b92`；对照封存 `a422a06:guangyapan/web_server.py`。
+
+- **恢复旧版合法字段行为**：`/api/logs/report` 的 `message`/`details` 现支持旧版可转换的 JSON 值（数字/布尔/null/容器，Python 文本语义），`category` 假值回退 `system`；`/api/fs/mkdir` 的字符串 `path` 保持旧版 `strip()` + 创建 + 幂等/空路径/文件冲突语义，合法路径带首尾空白时返回裁剪后的路径。
+- **保留安全收紧（已批准差异，不复制旧崩溃）**：非 dict JSON → 400；`mkdir` NUL/非字符串 `path` → 400；`report` 的 truthy 非字符串 `category`、非字符串/null `level` → 400。旧版对应请求为 200 默认值或未捕获异常 500。
+- **协议头/方法**：本地管理 JSON 响应带 `application/json; charset=utf-8`；宿主 `HEAD` 非根/非 STRM 路径按旧版返回空 200 + `Content-Length: 0`，通用 `OPTIONS` 返回 200 + 旧版 `Access-Control-Allow-Methods/Headers`（仅 STRM 路径加 `Access-Control-Allow-Origin: *`）。
+- **自测**：`src/local_admin/tests.rs` 覆盖数值 `message/details` 字符串化、`category` 假值、非字符串 `level`/`category` 400、NUL `path` 400、路径裁剪；`src/web.rs::tests::protocol_head_options_and_json_charset_match_legacy` 覆盖 HEAD/OPTIONS/charset 与无 `Allow` 泄漏；`cargo test --locked --offline` 全绿。

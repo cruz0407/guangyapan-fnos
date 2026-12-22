@@ -108,6 +108,7 @@
       "/api/strm/status",
       "/api/strm/stream",
       "/api/transfers",
+      "/api/transfers/summary",
       "/api/transfers/uploads",
       "/api/trash",
       "/api/upload/folder/status",
@@ -184,9 +185,7 @@
     ]
   },
   "legacy_routes_missing_in_rust": {
-    "GET": [
-      "/api/transfers/summary"
-    ],
+    "GET": [],
     "POST": []
   },
   "rust_routes_missing_in_legacy": {
@@ -318,16 +317,14 @@
     ],
     "legacy_ui_only": [],
     "rust_ui_only": [],
-    "rust_ui_fetches_without_rust_route": [
-      "/api/transfers/summary"
-    ],
+    "rust_ui_fetches_without_rust_route": [],
     "legacy_ui_fetches_without_legacy_route": []
   },
   "counts": {
     "legacy_get": 31,
     "legacy_post": 48,
     "legacy_head": 2,
-    "rust_get": 31,
+    "rust_get": 32,
     "rust_post": 48,
     "rust_head": 4,
     "rust_ui_fetches": 58,

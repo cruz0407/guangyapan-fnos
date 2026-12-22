@@ -152,3 +152,19 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONIOENCODING=utf-8 \
    真实 fnOS 路径、服务重启或 `deploy_to_nas.py`。
 7. **Rust 实现 bug 修复**：本轮按边界只复核不改业务代码；`split_extension` 与 body limit
    两项待单独修复并回归本套测试（修复后对应失败应转绿，旧版基线保持全绿）。
+## D32 复核更新（基于 `origin/main=45d3b92`）
+
+本节更新上述 D9 历史状态；旧版基线断言与负对照未改。Rust 目标现为 **11/14 通过、3 项批准差异失败**，证据见
+`tests/gap_audit/evidence/local_web_parity_rust.out`。
+
+| 测试方法 | D32 Rust 结果 | 说明 |
+| --- | --- | --- |
+| `test_head_content_length_legacy_contract` | ok（转绿） | 宿主协议层对非根/非 STRM HEAD 返回空 200 + `Content-Length: 0`，`HEAD /` 仍等于 GET 长度 |
+| `test_malformed_and_non_dict_json_bodies` | 批准差异（失败） | 旧版非 dict JSON 按 `{}` 200；Rust 保留安全 `400 {"error":"请求格式无效: JSON 请求体必须是对象"}` |
+| `test_field_type_handling_on_report_and_mkdir` | 批准差异（失败） | `message=123` 已恢复旧版 200/字符串化，`mkdir path=123` 的 400 被测试接受；仅 `level=123` 旧版崩溃 500 → Rust 安全 `400` 仍失败 |
+| `test_nul_inputs_browse_mkdir_and_check_file` | 批准差异（失败） | browse NUL 两侧 400；NUL `mkdir` 旧版 500 → Rust 保留安全 `400 {"error":"Invalid path"}` |
+| 其余 10 项（含 STRM/大 body/check-file/鉴权等） | ok | 既有修复保持通过 |
+
+D32 另修复了 JSON 响应头 `application/json; charset=utf-8`（旧版契约）并恢复 `/api/logs/report`
+`message/details` 的旧版合法字段类型字符串化；旧版字段类型边界已逐项对拍，差异仅保留旧版未捕获异常
+500 的安全 400 收紧（见 `docs/rust-function-gap-audit.md`「D32 收尾记录」）。

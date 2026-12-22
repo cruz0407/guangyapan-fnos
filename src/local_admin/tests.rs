@@ -168,7 +168,7 @@ async fn unauthorized_all_management_endpoints_use_legacy_error_and_auth_forms_w
         assert_eq!(response.status, 401, "{method} {path}");
         assert_eq!(
             response.headers.get("content-type").map(String::as_str),
-            Some("application/json")
+            Some("application/json; charset=utf-8")
         );
         assert_eq!(
             response.headers.get("cache-control").map(String::as_str),
@@ -356,15 +356,71 @@ async fn logs_report_filter_export_and_clear_contract() {
     )
     .await;
     assert_eq!(array_body.status, 400);
-    let bad_type = request(
+    // Legacy-compatible coercions for message/details (numbers become text).
+    let numeric = request(
         addr,
         "POST",
         "/api/logs/report",
         &auth_headers(),
-        Some(r#"{"message":123}"#),
+        Some(r#"{"message":123,"details":456}"#),
     )
     .await;
-    assert_eq!(bad_type.status, 400);
+    assert_eq!(numeric.status, 200);
+    assert_eq!(numeric.json(), json!({"ok": true}));
+    assert_eq!(
+        numeric.headers.get("content-type").map(String::as_str),
+        Some("application/json; charset=utf-8")
+    );
+    let after_numeric = request(addr, "GET", "/api/logs?limit=1", &auth_headers(), None)
+        .await
+        .json();
+    assert_eq!(after_numeric["logs"][0]["message"], "🌐 [Web 前端] 123");
+    assert_eq!(after_numeric["logs"][0]["details"], "456");
+
+    // Falsy category values defaulted to "system" in legacy and stay compatible.
+    for payload in [
+        r#"{"category":null,"message":"cat-null"}"#,
+        r#"{"category":false,"message":"cat-false"}"#,
+        r#"{"category":0,"message":"cat-zero"}"#,
+        r#"{"category":[],"message":"cat-empty"}"#,
+    ] {
+        let accepted = request(
+            addr,
+            "POST",
+            "/api/logs/report",
+            &auth_headers(),
+            Some(payload),
+        )
+        .await;
+        assert_eq!(accepted.status, 200, "{payload}");
+    }
+    // Non-string category (truthy) / level raised in legacy (500); keep safe 400.
+    for payload in [
+        r#"{"level":123}"#,
+        r#"{"category":123}"#,
+        r#"{"level":null}"#,
+        r#"{"category":[1]}"#,
+    ] {
+        let rejected = request(
+            addr,
+            "POST",
+            "/api/logs/report",
+            &auth_headers(),
+            Some(payload),
+        )
+        .await;
+        assert_eq!(rejected.status, 400, "{payload}");
+    }
+    // Non-dict JSON stays a deliberate 400 (approved tightening).
+    let array_body_again = request(
+        addr,
+        "POST",
+        "/api/logs/report",
+        &auth_headers(),
+        Some("[1,2]"),
+    )
+    .await;
+    assert_eq!(array_body_again.status, 400);
 }
 
 #[tokio::test]
@@ -436,6 +492,22 @@ async fn fs_check_file_mkdir_browse_contract() {
     assert_eq!(mkdir.json(), json!({"success": true, "path": created}));
     assert!(Path::new(&created).is_dir());
 
+    let trimmed = format!("  {created}-trimmed  ");
+    let trimmed_path = format!("{created}-trimmed");
+    let trimmed_resp = request(
+        addr,
+        "POST",
+        "/api/fs/mkdir",
+        &auth_headers(),
+        Some(&json!({"path": trimmed}).to_string()),
+    )
+    .await;
+    assert_eq!(trimmed_resp.status, 200);
+    assert_eq!(
+        trimmed_resp.json(),
+        json!({"success": true, "path": trimmed_path})
+    );
+    assert!(Path::new(&trimmed_path).is_dir());
     let empty = request(
         addr,
         "POST",
@@ -457,6 +529,16 @@ async fn fs_check_file_mkdir_browse_contract() {
     )
     .await;
     assert_eq!(wrong_type.status, 400);
+    let nul_path = request(
+        addr,
+        "POST",
+        "/api/fs/mkdir",
+        &auth_headers(),
+        Some(r#"{"path":"bad\u0000path"}"#),
+    )
+    .await;
+    assert_eq!(nul_path.status, 400);
+    assert_eq!(nul_path.json(), json!({"error": "Invalid path"}));
     let bad_json = request(
         addr,
         "POST",
@@ -502,7 +584,7 @@ async fn fs_check_file_mkdir_browse_contract() {
         .iter()
         .filter_map(|item| item["name"].as_str())
         .collect();
-    assert_eq!(names, vec!["新目录", "用户空间 (1000)"]);
+    assert_eq!(names, vec!["新目录", "新目录-trimmed", "用户空间 (1000)"]);
 
     let with_files = request(
         addr,

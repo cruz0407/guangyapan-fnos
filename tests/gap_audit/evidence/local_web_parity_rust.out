@@ -3,10 +3,7 @@ test_auth_header_cookie_query_and_logout_revocation (test_local_admin_contract.L
 test_check_file_exact_dotdot_suggestion_format (test_local_admin_contract.LocalAdminParityTest.test_check_file_exact_dotdot_suggestion_format) ... ok
 test_field_type_handling_on_report_and_mkdir (test_local_admin_contract.LocalAdminParityTest.test_field_type_handling_on_report_and_mkdir) ... FAIL
 test_fs_browse_check_file_and_mkdir_contract (test_local_admin_contract.LocalAdminParityTest.test_fs_browse_check_file_and_mkdir_contract) ... ok
-test_head_content_length_legacy_contract (test_local_admin_contract.LocalAdminParityTest.test_head_content_length_legacy_contract) ... 
-  test_head_content_length_legacy_contract (test_local_admin_contract.LocalAdminParityTest.test_head_content_length_legacy_contract) (path='/api/settings') ... FAIL
-  test_head_content_length_legacy_contract (test_local_admin_contract.LocalAdminParityTest.test_head_content_length_legacy_contract) (path='/api/logs') ... FAIL
-  test_head_content_length_legacy_contract (test_local_admin_contract.LocalAdminParityTest.test_head_content_length_legacy_contract) (path='/api/fs/browse') ... FAIL
+test_head_content_length_legacy_contract (test_local_admin_contract.LocalAdminParityTest.test_head_content_length_legacy_contract) ... ok
 test_large_json_body_within_legacy_10mib_limit (test_local_admin_contract.LocalAdminParityTest.test_large_json_body_within_legacy_10mib_limit) ... ok
 test_logs_filters_report_export_clear_and_file_mirror (test_local_admin_contract.LocalAdminParityTest.test_logs_filters_report_export_clear_and_file_mirror) ... ok
 test_malformed_and_non_dict_json_bodies (test_local_admin_contract.LocalAdminParityTest.test_malformed_and_non_dict_json_bodies) ... FAIL
@@ -20,48 +17,15 @@ test_strm_gateway_missing_fileid_clear_cache_and_volume_guard (test_strm_local.S
 FAIL: test_field_type_handling_on_report_and_mkdir (test_local_admin_contract.LocalAdminParityTest.test_field_type_handling_on_report_and_mkdir)
 ----------------------------------------------------------------------
 Traceback (most recent call last):
-  File "C:\Users\CRUZ\orca\workspaces\guangyapan-fnos-migration\squid\tests\local_web_parity\test_local_admin_contract.py", line 524, in test_field_type_handling_on_report_and_mkdir
-    self.assertEqual(msg_int.status, 200, "legacy stringifies message")
-AssertionError: 400 != 200 : legacy stringifies message
-
-======================================================================
-FAIL: test_head_content_length_legacy_contract (test_local_admin_contract.LocalAdminParityTest.test_head_content_length_legacy_contract) (path='/api/settings')
-----------------------------------------------------------------------
-Traceback (most recent call last):
-  File "C:\Users\CRUZ\orca\workspaces\guangyapan-fnos-migration\squid\tests\local_web_parity\test_local_admin_contract.py", line 561, in test_head_content_length_legacy_contract
-    self.assertEqual(
-AssertionError: '418' != '0'
-- 418
-+ 0
- : HEAD /api/settings: legacy empty 200 advertises Content-Length 0
-
-======================================================================
-FAIL: test_head_content_length_legacy_contract (test_local_admin_contract.LocalAdminParityTest.test_head_content_length_legacy_contract) (path='/api/logs')
-----------------------------------------------------------------------
-Traceback (most recent call last):
-  File "C:\Users\CRUZ\orca\workspaces\guangyapan-fnos-migration\squid\tests\local_web_parity\test_local_admin_contract.py", line 561, in test_head_content_length_legacy_contract
-    self.assertEqual(
-AssertionError: '520' != '0'
-- 520
-+ 0
- : HEAD /api/logs: legacy empty 200 advertises Content-Length 0
-
-======================================================================
-FAIL: test_head_content_length_legacy_contract (test_local_admin_contract.LocalAdminParityTest.test_head_content_length_legacy_contract) (path='/api/fs/browse')
-----------------------------------------------------------------------
-Traceback (most recent call last):
-  File "C:\Users\CRUZ\orca\workspaces\guangyapan-fnos-migration\squid\tests\local_web_parity\test_local_admin_contract.py", line 561, in test_head_content_length_legacy_contract
-    self.assertEqual(
-AssertionError: '240' != '0'
-- 240
-+ 0
- : HEAD /api/fs/browse: legacy empty 200 advertises Content-Length 0
+  File "C:\Users\CRUZ\orca\workspaces\guangyapan-fnos-migration\bullhead\tests\local_web_parity\test_local_admin_contract.py", line 526, in test_field_type_handling_on_report_and_mkdir
+    self.assertEqual(level_int.status, 500, "legacy int level raises -> 500")
+AssertionError: 400 != 500 : legacy int level raises -> 500
 
 ======================================================================
 FAIL: test_malformed_and_non_dict_json_bodies (test_local_admin_contract.LocalAdminParityTest.test_malformed_and_non_dict_json_bodies)
 ----------------------------------------------------------------------
 Traceback (most recent call last):
-  File "C:\Users\CRUZ\orca\workspaces\guangyapan-fnos-migration\squid\tests\local_web_parity\test_local_admin_contract.py", line 494, in test_malformed_and_non_dict_json_bodies
+  File "C:\Users\CRUZ\orca\workspaces\guangyapan-fnos-migration\bullhead\tests\local_web_parity\test_local_admin_contract.py", line 494, in test_malformed_and_non_dict_json_bodies
     self.assertEqual(non_dict.status, 200, "legacy non-dict JSON -> defaults")
 AssertionError: 400 != 200 : legacy non-dict JSON -> defaults
 
@@ -69,11 +33,11 @@ AssertionError: 400 != 200 : legacy non-dict JSON -> defaults
 FAIL: test_nul_inputs_browse_mkdir_and_check_file (test_local_admin_contract.LocalAdminParityTest.test_nul_inputs_browse_mkdir_and_check_file)
 ----------------------------------------------------------------------
 Traceback (most recent call last):
-  File "C:\Users\CRUZ\orca\workspaces\guangyapan-fnos-migration\squid\tests\local_web_parity\test_local_admin_contract.py", line 544, in test_nul_inputs_browse_mkdir_and_check_file
+  File "C:\Users\CRUZ\orca\workspaces\guangyapan-fnos-migration\bullhead\tests\local_web_parity\test_local_admin_contract.py", line 544, in test_nul_inputs_browse_mkdir_and_check_file
     self.assertEqual(mkdir_nul.status, 500, "legacy NUL mkdir raises -> 500")
 AssertionError: 400 != 500 : legacy NUL mkdir raises -> 500
 
 ----------------------------------------------------------------------
-Ran 14 tests in 16.023s
+Ran 14 tests in 15.080s
 
-FAILED (failures=6)
+FAILED (failures=3)

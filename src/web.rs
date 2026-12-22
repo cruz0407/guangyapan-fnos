@@ -6,8 +6,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::body::{Body, Bytes};
-use axum::extract::{Query, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::extract::{Query, Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -200,7 +201,7 @@ pub fn routes(state: Arc<AppState>) -> Router {
     let admin = local_admin_state(&state);
     let strm_runtime = Arc::new(strm_routes::StrmRuntime::new(admin.logs.clone()));
     strm_routes::spawn_scheduler(&state, &strm_runtime);
-    Router::<Arc<AppState>>::new()
+    let router = Router::<Arc<AppState>>::new()
         .route("/", get(index).head(index_head))
         .route("/index.html", get(index).head(index_head))
         .route("/qrcode.min.js", get(qrcode_js))
@@ -228,7 +229,54 @@ pub fn routes(state: Arc<AppState>) -> Router {
         .route("/api/download-task", post(post_download_task))
         .fallback(not_found)
         .with_state(state)
-        .merge(local_admin::routes(admin))
+        .merge(local_admin::routes(admin));
+    // Mount the router as a fallback service so the protocol middleware runs
+    // outside axum's MethodRouter (which would otherwise append an `Allow`
+    // header to the intercepted OPTIONS response).
+    Router::new()
+        .fallback_service(router)
+        .layer(middleware::from_fn(protocol_compat))
+}
+
+/// Legacy protocol-level HEAD/OPTIONS behaviour (a422a06 do_HEAD/do_OPTIONS).
+///
+/// - OPTIONS answers 200 with an empty body and the legacy Allow-Methods/Headers
+///   lists; only STRM paths advertise `Access-Control-Allow-Origin: *`.
+/// - HEAD keeps the real Content-Length for `/` and `/index.html`, delegates STRM
+///   paths to the gateway, and returns an empty 200 with `Content-Length: 0` for
+///   every other path.
+async fn protocol_compat(request: Request, next: Next) -> Response {
+    let method = request.method().clone();
+    let path = request.uri().path().to_string();
+    if method == Method::OPTIONS {
+        let mut builder = Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_LENGTH, "0")
+            .header("Access-Control-Allow-Methods", "GET, POST, HEAD, OPTIONS")
+            .header(
+                "Access-Control-Allow-Headers",
+                "Content-Type, Range, X-Web-Session",
+            );
+        if path.starts_with("/strm/") || path == "/api/strm/stream" {
+            builder = builder.header("Access-Control-Allow-Origin", "*");
+        }
+        return builder
+            .body(Body::empty())
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    }
+    if method == Method::HEAD
+        && path != "/"
+        && path != "/index.html"
+        && !path.starts_with("/strm/")
+        && path != "/api/strm/stream"
+    {
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_LENGTH, "0")
+            .body(Body::empty())
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    }
+    next.run(request).await
 }
 
 fn local_admin_state(state: &Arc<AppState>) -> Arc<local_admin::LocalAdmin> {
@@ -285,6 +333,10 @@ fn json_response(status: StatusCode, body: Value, set_cookie: Option<&str>) -> R
     let mut response = Json(body).into_response();
     *response.status_mut() = status;
     let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     if let Some(cookie) = set_cookie
         && let Ok(value) = HeaderValue::from_str(cookie)
@@ -600,7 +652,7 @@ async fn web_auth_status(
     // Legacy clients also depend on json.dumps' spaces after separators.
     (
         [
-            (header::CONTENT_TYPE, "application/json"),
+            (header::CONTENT_TYPE, "application/json; charset=utf-8"),
             (header::CACHE_CONTROL, "no-store"),
         ],
         format!(r#"{{"enabled": {enabled}, "authenticated": {authenticated}}}"#),
@@ -1274,7 +1326,7 @@ mod tests {
             assert_eq!(response.status, 401, "{method} {path}");
             assert_eq!(
                 response.headers.get("content-type").map(String::as_str),
-                Some("application/json")
+                Some("application/json; charset=utf-8")
             );
             assert_eq!(
                 response.headers.get("cache-control").map(String::as_str),
@@ -1459,6 +1511,108 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn protocol_head_options_and_json_charset_match_legacy() {
+        let (dir, store) = temp_config(
+            "protocol-compat",
+            Some(json!({"web_session_secret": "s".repeat(64)})),
+        );
+        let state = test_state(store);
+        let addr = spawn_routes(state).await;
+
+        let settings = request(addr, "GET", "/api/settings", &[], None).await;
+        assert_eq!(settings.status, 200);
+        assert_eq!(
+            settings.headers.get("content-type").map(String::as_str),
+            Some("application/json; charset=utf-8")
+        );
+        assert_eq!(
+            settings.headers.get("cache-control").map(String::as_str),
+            Some("no-store")
+        );
+
+        let not_found = request(addr, "GET", "/api/definitely-not-a-route", &[], None).await;
+        assert_eq!(not_found.status, 404);
+        assert_eq!(
+            not_found.headers.get("content-type").map(String::as_str),
+            Some("application/json; charset=utf-8")
+        );
+
+        let root = request(addr, "GET", "/", &[], None).await;
+        let head_root = request(addr, "HEAD", "/", &[], None).await;
+        let expected_root_len = root.body.len().to_string();
+        assert_eq!(head_root.status, 200);
+        assert!(head_root.body.is_empty());
+        assert_eq!(
+            head_root.headers.get("content-length").map(String::as_str),
+            Some(expected_root_len.as_str())
+        );
+        assert_eq!(
+            head_root.headers.get("content-type").map(String::as_str),
+            Some("text/html; charset=utf-8")
+        );
+
+        for path in [
+            "/api/settings",
+            "/api/logs",
+            "/api/fs/browse",
+            "/qrcode.min.js",
+            "/api/definitely-not-a-route",
+        ] {
+            let head = request(addr, "HEAD", path, &[], None).await;
+            assert_eq!(head.status, 200, "HEAD {path}");
+            assert!(head.body.is_empty(), "HEAD {path}");
+            assert_eq!(
+                head.headers.get("content-length").map(String::as_str),
+                Some("0"),
+                "HEAD {path}"
+            );
+        }
+
+        let options = request(addr, "OPTIONS", "/api/settings", &[], None).await;
+        assert_eq!(options.status, 200);
+        assert!(options.body.is_empty());
+        assert_eq!(
+            options
+                .headers
+                .get("access-control-allow-methods")
+                .map(String::as_str),
+            Some("GET, POST, HEAD, OPTIONS")
+        );
+        assert_eq!(
+            options
+                .headers
+                .get("access-control-allow-headers")
+                .map(String::as_str),
+            Some("Content-Type, Range, X-Web-Session")
+        );
+        assert_eq!(
+            options.headers.get("content-length").map(String::as_str),
+            Some("0")
+        );
+        assert!(!options.headers.contains_key("allow"));
+        assert!(!options.headers.contains_key("access-control-allow-origin"));
+
+        let strm_options = request(addr, "OPTIONS", "/strm/f1/movie.mp4", &[], None).await;
+        assert_eq!(strm_options.status, 200);
+        assert_eq!(
+            strm_options
+                .headers
+                .get("access-control-allow-origin")
+                .map(String::as_str),
+            Some("*")
+        );
+        assert_eq!(
+            strm_options
+                .headers
+                .get("access-control-allow-methods")
+                .map(String::as_str),
+            Some("GET, POST, HEAD, OPTIONS")
+        );
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn transfers_summary_route_matches_legacy_shape_auth_and_queue_state() {
         let (dir, store) = temp_config(
             "summary-route",
@@ -1515,7 +1669,7 @@ mod tests {
         assert_eq!(pending.status, 200);
         assert_eq!(
             pending.headers.get("content-type").map(String::as_str),
-            Some("application/json")
+            Some("application/json; charset=utf-8")
         );
         assert_eq!(
             pending.headers.get("cache-control").map(String::as_str),
