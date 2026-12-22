@@ -99,6 +99,9 @@ fi
 
 export TRIM_APPDEST="$TARGET"
 export TRIM_PKGVAR="$DATA"
+# Preserve the expected port for assertions while ensuring cmd/main cannot
+# inherit an ambient APP_PORT/PORT/BIND_ADDR from the container environment.
+SMOKE_PORT="$PORT"
 unset APP_PORT PORT BIND_ADDR
 
 port_hex() { printf '%04X' "$1"; }
@@ -111,18 +114,18 @@ port_listen_addr() {
 
 START_OUT="$WORK/start.out"
 if bash "$OUTER/cmd/main" start >"$START_OUT" 2>&1; then
-    grep -q "启动成功" "$START_OUT" && pass "cmd/main start succeeded (port $PORT)" || fail "cmd/main start lacked success marker: $(cat "$START_OUT")"
+    grep -q "启动成功" "$START_OUT" && pass "cmd/main start succeeded (port $SMOKE_PORT)" || fail "cmd/main start lacked success marker: $(cat "$START_OUT")"
 else
     fail "cmd/main start failed: $(cat "$START_OUT")"
     tail -n 20 "$DATA/info.log" 2>/dev/null
 fi
 bash "$OUTER/cmd/main" status >/dev/null 2>&1 && pass "cmd/main status running" || fail "cmd/main status not running"
 
-LISTEN_ADDR="$(port_listen_addr "$PORT")"
-if [ "$LISTEN_ADDR" = "00000000:$(port_hex "$PORT")" ]; then
-    pass "default BIND_ADDR listens on 0.0.0.0:$PORT"
+LISTEN_ADDR="$(port_listen_addr "$SMOKE_PORT")"
+if [ "$LISTEN_ADDR" = "00000000:$(port_hex "$SMOKE_PORT")" ]; then
+    pass "default BIND_ADDR listens on 0.0.0.0:$SMOKE_PORT"
 else
-    fail "default listener expected 00000000:$(port_hex "$PORT"), got '${LISTEN_ADDR:-none}'"
+    fail "default listener expected 00000000:$(port_hex "$SMOKE_PORT"), got '${LISTEN_ADDR:-none}'"
 fi
 
 # LAN reachability: connect to a non-loopback container IPv4 address.
@@ -134,8 +137,8 @@ LAN_IPS=$(awk '
 ' /proc/net/fib_trie 2>/dev/null | grep -v '^127\.' | sort -u)
 LAN_OK=0
 for ip in $LAN_IPS; do
-    if (exec 3<>/dev/tcp/"$ip"/"$PORT") >/dev/null 2>&1; then
-        pass "LAN reachable via container IP $ip:$PORT"
+    if (exec 3<>/dev/tcp/"$ip"/"$SMOKE_PORT") >/dev/null 2>&1; then
+        pass "LAN reachable via container IP $ip:$SMOKE_PORT"
         LAN_OK=1
         break
     fi
@@ -144,10 +147,10 @@ done
 
 bash "$OUTER/cmd/main" stop >/dev/null 2>&1 && pass "cmd/main stop exit 0" || fail "cmd/main stop failed"
 sleep 0.3
-if (exec 3<>/dev/tcp/127.0.0.1/"$PORT") >/dev/null 2>&1; then
-    fail "port $PORT still listening after stop"
+if (exec 3<>/dev/tcp/127.0.0.1/"$SMOKE_PORT") >/dev/null 2>&1; then
+    fail "port $SMOKE_PORT still listening after stop"
 else
-    pass "port $PORT released after stop"
+    pass "port $SMOKE_PORT released after stop"
 fi
 
 # 2. BIND_ADDR=127.0.0.1 override binds loopback only.
@@ -157,11 +160,11 @@ if BIND_ADDR=127.0.0.1 bash "$OUTER/cmd/main" start >"$WORK/start-loopback.out" 
 else
     fail "cmd/main start with BIND_ADDR=127.0.0.1 failed: $(cat "$WORK/start-loopback.out")"
 fi
-LOOPBACK_ADDR="$(port_listen_addr "$PORT")"
-if [ "$LOOPBACK_ADDR" = "0100007F:$(port_hex "$PORT")" ]; then
-    pass "BIND_ADDR=127.0.0.1 override listens on 127.0.0.1:$PORT only"
+LOOPBACK_ADDR="$(port_listen_addr "$SMOKE_PORT")"
+if [ "$LOOPBACK_ADDR" = "0100007F:$(port_hex "$SMOKE_PORT")" ]; then
+    pass "BIND_ADDR=127.0.0.1 override listens on 127.0.0.1:$SMOKE_PORT only"
 else
-    fail "loopback override expected 0100007F:$(port_hex "$PORT"), got '${LOOPBACK_ADDR:-none}'"
+    fail "loopback override expected 0100007F:$(port_hex "$SMOKE_PORT"), got '${LOOPBACK_ADDR:-none}'"
 fi
 bash "$OUTER/cmd/main" stop >/dev/null 2>&1
 sleep 0.3
@@ -188,5 +191,5 @@ if [ "$FAILURES" -ne 0 ]; then
     echo "RESULT: FAIL ($FAILURES failures)"
     exit 1
 fi
-echo "RESULT: PASS (Debian 12 container smoke, port $PORT)"
+echo "RESULT: PASS (Debian 12 container smoke, port $SMOKE_PORT)"
 exit 0

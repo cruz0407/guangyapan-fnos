@@ -2029,7 +2029,11 @@ mod tests {
     }
 
     fn account_config(cfg: &mut Value, token: &str) {
-        cfg["access_token"] = json!(token);
+        // D26: production CloudClient would attempt real HTTPS requests to the
+        // official API. These scheduler tests only need an immediate, honest
+        // sync/poll failure without any network; a control character in the
+        // bearer token makes Session::new reject it before an HTTP request.
+        cfg["access_token"] = json!(format!("{token}\n-test-only-invalid-header"));
         cfg["refresh_token"] = json!(format!("{token}-refresh"));
         cfg["expires_at"] = json!(4_102_444_800_i64);
     }
