@@ -70,6 +70,70 @@ impl PendingUpload {
         Ok(self.task)
     }
 }
+fn transfer_text(value: &str, secrets: &[&str]) -> String {
+    let text: String = value.chars().take(256).collect();
+    let lower = text.to_ascii_lowercase();
+    let unsafe_text = secrets
+        .iter()
+        .any(|secret| !secret.is_empty() && text.contains(secret))
+        || text.chars().any(char::is_control)
+        || [
+            "http://",
+            "https://",
+            "magnet:",
+            "bearer ",
+            "access_token",
+            "refresh_token",
+            "signature=",
+            "sessiontoken",
+        ]
+        .iter()
+        .any(|marker| lower.contains(marker));
+    if unsafe_text {
+        "request rejected".to_owned()
+    } else {
+        text
+    }
+}
+
+fn transfer_envelope(raw: Value, secrets: &[&str]) -> Value {
+    let mut data = serde_json::Map::new();
+    if let Some(source) = raw["data"].as_object() {
+        for key in [
+            "taskId",
+            "provider",
+            "fileId",
+            "bucketName",
+            "endPoint",
+            "fullEndPoint",
+            "objectPath",
+        ] {
+            if let Some(value) = source.get(key)
+                && (value.is_string() || value.is_number() || value.is_boolean())
+            {
+                data.insert(key.to_owned(), value.clone());
+            }
+        }
+        if let Some(creds) = source.get("creds").and_then(Value::as_object) {
+            let mut selected = serde_json::Map::new();
+            for key in ["accessKeyID", "secretAccessKey", "sessionToken"] {
+                if let Some(value) = creds.get(key).and_then(Value::as_str) {
+                    selected.insert(key.to_owned(), json!(value));
+                }
+            }
+            if !selected.is_empty() {
+                data.insert("creds".to_owned(), Value::Object(selected));
+            }
+        }
+    }
+    let code = raw.get("code").cloned().unwrap_or(Value::Null);
+    let msg = raw["msg"]
+        .as_str()
+        .map(|text| transfer_text(text, secrets))
+        .unwrap_or_else(|| "request rejected".to_owned());
+    json!({"code": code, "msg": msg, "data": Value::Object(data)})
+}
+
 impl CloudClient {
     pub(super) async fn token_raw(
         &self,
@@ -86,6 +150,20 @@ impl CloudClient {
             body.to_string().into_bytes(),
         )
         .await
+    }
+    /// Internal transfer envelope: keeps only the fields the upload module needs
+    /// (task/provider/fileId, CNAME endpoint, bucket/object and STS credentials).
+    /// Never log, persist or return this value to Web/CLI callers; errors remain
+    /// sanitized by the upload module.
+    pub async fn upload_transfer_token(
+        &self,
+        name: &str,
+        parent: &str,
+        size: u64,
+        md5: &str,
+    ) -> Result<Value> {
+        let (raw, session) = self.token_raw(name, parent, size, md5).await?;
+        Ok(transfer_envelope(raw, &[&session.access, &session.refresh]))
     }
     pub async fn prepare_upload(
         &self,
@@ -118,5 +196,48 @@ impl CloudClient {
             Some(false) => PendingUpload::parse(task, data).map(UploadPlan::Transfer),
             None => Err(CloudError::InvalidResponse),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transfer_envelope_keeps_sts_fields_but_never_logs_account_secrets() {
+        let raw = json!({
+            "code": 0,
+            "msg": "Account bearer leak",
+            "data": {
+                "taskId": "t-1",
+                "provider": 1,
+                "bucketName": "test-bucket",
+                "endPoint": "oss.example.invalid",
+                "fullEndPoint": "https://oss.example.invalid",
+                "objectPath": "objects/a.bin",
+                "creds": {
+                    "accessKeyID": "AK",
+                    "secretAccessKey": "SK",
+                    "sessionToken": "STS"
+                },
+                "extra": "must-not-cross"
+            }
+        });
+        let envelope = transfer_envelope(raw, &["Account bearer leak"]);
+        assert_eq!(envelope["code"], 0);
+        assert_eq!(envelope["msg"], "request rejected");
+        assert_eq!(envelope["data"]["creds"]["secretAccessKey"], "SK");
+        assert_eq!(
+            envelope["data"]["fullEndPoint"],
+            "https://oss.example.invalid"
+        );
+        assert!(envelope["data"].get("extra").is_none());
+        assert!(!envelope["msg"].to_string().contains("Account"));
+
+        let denied = transfer_envelope(
+            json!({"code": 1, "msg": "token denied", "data": {}}),
+            &["SECRET"],
+        );
+        assert_eq!(denied["msg"], "token denied");
     }
 }

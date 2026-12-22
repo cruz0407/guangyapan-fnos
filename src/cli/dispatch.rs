@@ -3,7 +3,7 @@ use crate::{config::ConfigStore, transfer_host, transfers::sanitize_fs_name};
 use guangyapan_hash::{
     cloud::{CloudClient, CloudError},
     hash::CancelToken,
-    upload::{self, Progress, UploadCloud},
+    upload::{self, Progress},
 };
 use serde_json::Value;
 use std::{
@@ -15,27 +15,6 @@ use std::{
 };
 
 type CliResult = Result<(), Box<dyn Error>>;
-
-// The CLI only bridges the two shared ports. STS never crosses this boundary.
-struct Flash<'a>(&'a CloudClient);
-impl UploadCloud for Flash<'_> {
-    type Error = CloudError;
-    async fn upload_token(
-        &self,
-        name: &str,
-        parent: &str,
-        size: u64,
-        md5: &str,
-    ) -> Result<Value, CloudError> {
-        self.0.upload_token(name, parent, size, md5).await
-    }
-    async fn check_flash(&self, task: &str, gcid: &str, cid: &str) -> Result<Value, CloudError> {
-        self.0.check_flash(task, gcid, cid).await
-    }
-    async fn uploaded_file(&self, task: &str) -> Result<Value, CloudError> {
-        self.0.uploaded_file(task).await
-    }
-}
 
 fn progress(event: Progress) {
     match event {
@@ -205,6 +184,11 @@ pub async fn run(command: Command, store: ConfigStore) -> CliResult {
         }
         _ => (),
     }
+    let physical = if matches!(command, Command::Upload { .. }) {
+        Some(upload::wiring::physical_from_config(store.data()))
+    } else {
+        None
+    };
     let client = CloudClient::from_env(&Value::Object(store.data().clone()))?;
     let store = Mutex::new(store);
     let client = client.with_persistence(move |patch| {
@@ -263,12 +247,13 @@ pub async fn run(command: Command, store: ConfigStore) -> CliResult {
             dir,
             name,
         } => {
-            let info = upload::upload_flash(
-                &Flash(&client),
+            let info = upload::upload_file(
+                &client,
                 &file_path,
                 &dir,
                 name.as_deref(),
                 &CancelToken::new(),
+                physical,
                 progress,
             )
             .await

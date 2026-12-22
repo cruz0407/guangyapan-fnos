@@ -59,15 +59,15 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
         .route("/api/upload/folder", post(post_upload_folder))
         .route(
             "/api/upload/folder/init-browser",
-            post(post_upload_browser_unsupported),
+            post(post_upload_browser_init),
         )
         .route(
             "/api/upload/folder/browser-file",
-            post(post_upload_browser_unsupported),
+            post(post_upload_browser_file),
         )
         .route(
             "/api/upload/folder/finish-browser",
-            post(post_upload_browser_unsupported),
+            post(post_upload_browser_finish),
         )
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(Extension(uploads))
@@ -1514,13 +1514,17 @@ async fn run_file_upload(
             }
         });
     };
+    let physical = {
+        let store = lock_config(&state);
+        upload::wiring::physical_from_config(store.data())
+    };
     let result = upload::upload_file(
         &client,
         &path,
         &parent,
         Some(&file_name),
         &cancel,
-        None,
+        Some(physical),
         callback,
     )
     .await;
@@ -1744,6 +1748,10 @@ async fn run_folder_upload(
             return;
         }
     };
+    let physical = {
+        let store = lock_config(&state);
+        upload::wiring::physical_from_config(store.data())
+    };
     let target_parent = runtime
         .snapshot_task(&id)
         .and_then(|task| task["targetParentId"].as_str().map(str::to_owned))
@@ -1867,7 +1875,7 @@ async fn run_folder_upload(
             &target_id,
             Some(&file.name),
             &cancel,
-            None,
+            Some(physical.clone()),
             callback,
         )
         .await;
@@ -2222,18 +2230,525 @@ async fn post_upload_folder(
     )
 }
 
-async fn post_upload_browser_unsupported(
+async fn post_upload_browser_init(
     State(state): State<Arc<AppState>>,
+    Extension(runtime): Extension<Arc<UploadRuntime>>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
+    bytes: Bytes,
 ) -> Response {
     if let Some(response) = unauthorized(&state, &headers, &query) {
         return response;
     }
-    error_json(
-        StatusCode::NOT_IMPLEMENTED,
-        "本机浏览器文件夹上传端口尚未接线",
+    let Some(body) = parse_body(&bytes) else {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({"error": "请求格式无效"}),
+            None,
+        );
+    };
+    let folder_name = string_field(&body, "folderName");
+    let folder_name = if folder_name.is_empty() {
+        "新建文件夹".to_owned()
+    } else {
+        folder_name
+    };
+    let target_parent = string_field(&body, "parentId");
+    let files_meta = body
+        .get("files")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let total_files = body
+        .get("totalFiles")
+        .and_then(value_number)
+        .map(|value| value.max(0.0) as u64)
+        .unwrap_or(files_meta.len() as u64);
+    let total_bytes = body
+        .get("totalBytes")
+        .and_then(value_number)
+        .map(|value| value.max(0.0) as u64)
+        .unwrap_or(0);
+    let mut directories: Vec<String> = body
+        .get("directories")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    for file in &files_meta {
+        if let Some(dir) = file.get("dir").and_then(Value::as_str) {
+            let dir = dir.replace('\\', "/").trim_matches('/').to_owned();
+            if !dir.is_empty() {
+                directories.push(dir);
+            }
+        }
+    }
+    let client = match cloud_client(&state) {
+        Ok(client) => client,
+        Err(err) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    };
+    let root_id = match client
+        .get_or_create_folder(&folder_name, &target_parent)
+        .await
+    {
+        Ok(id) => id,
+        Err(err) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    };
+    let mut dir_map: HashMap<String, String> = HashMap::new();
+    dir_map.insert(String::new(), root_id.clone());
+    directories.sort_by(|a, b| {
+        a.matches('/')
+            .count()
+            .cmp(&b.matches('/').count())
+            .then_with(|| a.cmp(b))
+    });
+    for raw_dir in &directories {
+        let mut accumulated = String::new();
+        for part in raw_dir
+            .replace('\\', "/")
+            .trim_matches('/')
+            .split('/')
+            .filter(|part| !part.is_empty())
+        {
+            let parent_key = accumulated.clone();
+            accumulated = if accumulated.is_empty() {
+                part.to_owned()
+            } else {
+                format!("{accumulated}/{part}")
+            };
+            if dir_map.contains_key(&accumulated) {
+                continue;
+            }
+            let parent_id = dir_map
+                .get(&parent_key)
+                .cloned()
+                .unwrap_or_else(|| root_id.clone());
+            match client.get_or_create_folder(part, &parent_id).await {
+                Ok(child) => {
+                    dir_map.insert(accumulated.clone(), child);
+                }
+                Err(err) => {
+                    return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string());
+                }
+            }
+        }
+    }
+    let mut children_cache: HashMap<String, FolderChildren> = HashMap::new();
+    let mut skip_list: Vec<String> = Vec::new();
+    let mut skipped_bytes = 0u64;
+    for item in &files_meta {
+        let rel_path = item
+            .get("relPath")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+        if rel_path.is_empty() {
+            continue;
+        }
+        let dir_key = item
+            .get("dir")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .replace('\\', "/")
+            .trim_matches('/')
+            .to_owned();
+        let file_name = item
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| rel_path.rsplit('/').next().unwrap_or("").to_owned());
+        let size = item
+            .get("size")
+            .and_then(value_number)
+            .map(|value| value.max(0.0) as u64)
+            .unwrap_or(0);
+        let target_id = dir_map
+            .get(&dir_key)
+            .cloned()
+            .unwrap_or_else(|| root_id.clone());
+        if !children_cache.contains_key(&target_id) {
+            let (folders, files) = folder_children(&client, &target_id).await;
+            children_cache.insert(target_id.clone(), (folders, files));
+        }
+        let exists = children_cache
+            .get(&target_id)
+            .is_some_and(|(_, files)| files.get(&file_name) == Some(&size));
+        if exists {
+            skip_list.push(rel_path);
+            skipped_bytes = skipped_bytes.saturating_add(size);
+        }
+    }
+    let id = runtime.new_id("fup");
+    let cancel = CancelToken::new();
+    let finished_files = skip_list.len() as u64;
+    let overall = if total_bytes > 0 {
+        ((skipped_bytes as f64 / total_bytes as f64) * 100.0).min(100.0) as i64
+    } else {
+        0
+    };
+    let task = json!({
+        "id": id,
+        "type": "folder",
+        "source": "browser",
+        "name": folder_name,
+        "rootPath": folder_name,
+        "targetParentId": target_parent,
+        "status": "running",
+        "stage": "uploading",
+        "stageText": "正在从本机浏览器流水线接收文件...",
+        "totalFiles": total_files,
+        "finishedFiles": finished_files,
+        "skippedFiles": skip_list.len(),
+        "failedFiles": 0,
+        "totalBytes": total_bytes,
+        "finishedBytes": skipped_bytes,
+        "currentFile": "",
+        "currentFilePercent": 0,
+        "overallPercent": overall,
+        "speed": "0 KB/s",
+        "speedBytes": 0,
+        "startTime": now_secs(),
+        "finishTime": null,
+        "errors": [],
+        "_dir_map": dir_map.clone()
+    });
+    runtime.insert_folder(&id, task, cancel);
+    json_response(
+        StatusCode::OK,
+        json!({"uploadId": id, "dirMap": dir_map, "skipList": skip_list}),
+        None,
     )
+}
+
+type FolderChildren = (HashMap<String, String>, HashMap<String, u64>);
+
+async fn folder_children(client: &CloudClient, parent: &str) -> FolderChildren {
+    let mut folders = HashMap::new();
+    let mut files = HashMap::new();
+    if let Ok(items) = client.list_all_files(parent).await {
+        for item in items {
+            let name = item
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|value| !value.trim().is_empty())
+                .or_else(|| item.get("fileName").and_then(Value::as_str))
+                .unwrap_or("")
+                .trim();
+            if name.is_empty() {
+                continue;
+            }
+            let is_dir = item["resType"] == 2
+                || item["isDir"].as_bool().unwrap_or(false)
+                || item["isDir"].as_f64().is_some_and(|value| value != 0.0);
+            if is_dir {
+                if let Some(id) = item.get("fileId").and_then(Value::as_str)
+                    && !id.is_empty()
+                {
+                    folders.insert(name.to_owned(), id.to_owned());
+                }
+            } else {
+                let size = item
+                    .get("size")
+                    .or_else(|| item.get("fileSize"))
+                    .and_then(value_number)
+                    .map(|value| value.max(0.0) as u64)
+                    .unwrap_or(0);
+                files.insert(name.to_owned(), size);
+            }
+        }
+    }
+    (folders, files)
+}
+
+async fn post_upload_browser_file(
+    State(state): State<Arc<AppState>>,
+    Extension(runtime): Extension<Arc<UploadRuntime>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    bytes: Bytes,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers, &query) {
+        return response;
+    }
+    let raw_kind = content_type(&headers);
+    if !raw_kind
+        .to_ascii_lowercase()
+        .contains("multipart/form-data")
+    {
+        return error_json(StatusCode::BAD_REQUEST, "Expected multipart/form-data");
+    }
+    let Some(boundary) = multipart_boundary(&raw_kind) else {
+        return error_json(StatusCode::BAD_REQUEST, "Invalid multipart boundary");
+    };
+    let mut fields: HashMap<String, String> = HashMap::new();
+    let mut file: Option<(String, Vec<u8>)> = None;
+    for part in parse_multipart(&bytes, &boundary) {
+        if let Some(filename) = part.filename.clone().filter(|value| !value.is_empty()) {
+            if file.is_none() {
+                file = Some((filename, part.body));
+            }
+        } else {
+            fields.insert(
+                part.name,
+                String::from_utf8_lossy(&part.body).trim().to_owned(),
+            );
+        }
+    }
+    let Some((filename, data)) = file else {
+        return error_json(StatusCode::BAD_REQUEST, "未找到有效文件字段");
+    };
+    let upload_id = fields.get("uploadId").cloned().unwrap_or_default();
+    let rel_path = fields
+        .get("relPath")
+        .cloned()
+        .unwrap_or_else(|| filename.clone());
+    let Some(task_snapshot) = runtime.snapshot_task(&upload_id) else {
+        return error_json(StatusCode::NOT_FOUND, "Upload task expired or not found");
+    };
+    if task_snapshot["source"] != "browser" {
+        return error_json(StatusCode::NOT_FOUND, "Upload task expired or not found");
+    }
+    let cancel = runtime
+        .cancels
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .get(&upload_id)
+        .cloned()
+        .unwrap_or_else(CancelToken::new);
+    if cancel.is_cancelled() || task_snapshot["status"] == "cancelled" {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({"error": "Upload task cancelled", "cancelled": true}),
+            None,
+        );
+    }
+    let mut parent = fields.get("parentId").cloned().unwrap_or_default();
+    if parent.is_empty() {
+        let dir_key = rel_path
+            .rsplit_once('/')
+            .map(|(dir, _)| dir)
+            .unwrap_or("")
+            .replace('\\', "/")
+            .trim_matches('/')
+            .to_owned();
+        let dir_map = runtime
+            .folder_tasks
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .get(&upload_id)
+            .and_then(|task| task.get("_dir_map"))
+            .and_then(Value::as_object)
+            .cloned();
+        if let Some(map) = dir_map {
+            parent = map
+                .get(&dir_key)
+                .or_else(|| map.get(""))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+        }
+    }
+    let dest_dir = {
+        let store = lock_config(&state);
+        effective_download_dir(store.data())
+    };
+    if let Err(err) = fs::create_dir_all(&dest_dir) {
+        return error_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("创建临时目录失败: {err}"),
+        );
+    }
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0);
+    let temp_name = format!(
+        ".upload_tmp_{millis}_{}",
+        crate::crypto::hex_encode(&crate::crypto::random_bytes::<3>())
+    );
+    let temp_path = std::path::Path::new(&dest_dir).join(temp_name);
+    if let Err(err) = fs::write(&temp_path, &data) {
+        return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string());
+    }
+    let file_size = data.len() as u64;
+    let client = match cloud_client(&state) {
+        Ok(client) => client,
+        Err(err) => {
+            let _ = fs::remove_file(&temp_path);
+            return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string());
+        }
+    };
+    let physical = {
+        let store = lock_config(&state);
+        upload::wiring::physical_from_config(store.data())
+    };
+    let progress_runtime = runtime.clone();
+    let progress_id = upload_id.clone();
+    let progress_file = rel_path.clone();
+    let progress_cancel = cancel.clone();
+    let callback = move |event: Progress| {
+        progress_runtime.update_folder(&progress_id, |task| {
+            if task["status"] == "cancelled" || progress_cancel.is_cancelled() {
+                return;
+            }
+            match event {
+                Progress::Uploading {
+                    uploaded,
+                    total,
+                    percent,
+                } => {
+                    task["currentFile"] = json!(progress_file);
+                    task["currentFilePercent"] = json!(percent);
+                    task["currentFileUploaded"] = json!(uploaded);
+                    task["currentFileSize"] = json!(total);
+                }
+                Progress::Hashing { percent, .. } => {
+                    task["currentFilePercent"] = json!(percent);
+                }
+                Progress::FlashHit => {
+                    task["currentFilePercent"] = json!(100);
+                }
+                Progress::HashReady | Progress::Verifying => (),
+            }
+        });
+    };
+    let result = upload::upload_file(
+        &client,
+        &temp_path,
+        &parent,
+        Some(&filename),
+        &cancel,
+        Some(physical),
+        callback,
+    )
+    .await;
+    let _ = fs::remove_file(&temp_path);
+    match result {
+        Ok(_) => {
+            runtime.update_folder(&upload_id, |task| {
+                let finished = task["finishedFiles"].as_u64().unwrap_or(0) + 1;
+                let finished_bytes = task["finishedBytes"].as_u64().unwrap_or(0) + file_size;
+                task["finishedFiles"] = json!(finished);
+                task["finishedBytes"] = json!(finished_bytes);
+                task["currentFileUploaded"] = json!(0);
+                task["currentFile"] = json!(rel_path);
+                let total = task["totalBytes"].as_f64().unwrap_or(0.0);
+                let percent = if total > 0.0 {
+                    ((finished_bytes as f64 / total) * 100.0).min(100.0) as i64
+                } else {
+                    0
+                };
+                task["overallPercent"] = json!(percent);
+                task["stageText"] = json!(format!(
+                    "正在传输: {finished}/{} (已完成: {}/{})",
+                    task["totalFiles"].as_u64().unwrap_or(0),
+                    format_size(finished_bytes as f64),
+                    format_size(total)
+                ));
+            });
+            json_response(
+                StatusCode::OK,
+                json!({"ok": true, "fileName": filename, "relPath": rel_path}),
+                None,
+            )
+        }
+        Err(upload::UploadError::Cancelled) => {
+            runtime.update_folder(&upload_id, |task| {
+                task["status"] = json!("cancelled");
+                task["stage"] = json!("cancelled");
+                task["stageText"] = json!("任务已被用户取消");
+            });
+            json_response(
+                StatusCode::BAD_REQUEST,
+                json!({"ok": false, "cancelled": true, "error": "Upload task cancelled"}),
+                None,
+            )
+        }
+        Err(err) => {
+            let message = err.to_string();
+            if !cancel.is_cancelled() {
+                runtime.update_folder(&upload_id, |task| {
+                    let failed = task["failedFiles"].as_u64().unwrap_or(0) + 1;
+                    task["failedFiles"] = json!(failed);
+                    let mut errors = task["errors"].as_array().cloned().unwrap_or_default();
+                    errors.push(json!({"file": rel_path, "error": message}));
+                    task["errors"] = Value::Array(errors);
+                });
+            }
+            json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({"ok": false, "error": message}),
+                None,
+            )
+        }
+    }
+}
+
+async fn post_upload_browser_finish(
+    State(state): State<Arc<AppState>>,
+    Extension(runtime): Extension<Arc<UploadRuntime>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    bytes: Bytes,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers, &query) {
+        return response;
+    }
+    let Some(body) = parse_body(&bytes) else {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({"error": "请求格式无效"}),
+            None,
+        );
+    };
+    let upload_id = string_field(&body, "uploadId");
+    let cancel = runtime
+        .cancels
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .get(&upload_id)
+        .cloned();
+    let mut status = None;
+    runtime.update_folder(&upload_id, |task| {
+        if task["source"] != "browser" {
+            return;
+        }
+        task["finishTime"] = json!(now_secs());
+        task["speed"] = json!("0 KB/s");
+        let cancelled = cancel.as_ref().is_some_and(|token| token.is_cancelled());
+        let failed = task["failedFiles"].as_u64().unwrap_or(0);
+        if cancelled {
+            task["status"] = json!("cancelled");
+            task["stageText"] = json!("任务已被用户取消");
+        } else if failed > 0 {
+            task["status"] = json!("partially_failed");
+            task["stageText"] = json!(format!(
+                "上传完成，共 {} 个完成（跳过 {} 个），{failed} 个失败",
+                task["finishedFiles"].as_u64().unwrap_or(0),
+                task["skippedFiles"].as_u64().unwrap_or(0)
+            ));
+        } else {
+            task["status"] = json!("completed");
+            task["overallPercent"] = json!(100);
+            task["stageText"] = json!(format!(
+                "✅ 本机文件夹全部上传成功（共 {} 个文件，跳过 {} 个）",
+                task["finishedFiles"].as_u64().unwrap_or(0),
+                task["skippedFiles"].as_u64().unwrap_or(0)
+            ));
+        }
+        status = task["status"].as_str().map(str::to_owned);
+    });
+    match status {
+        Some(status) => json_response(StatusCode::OK, json!({"ok": true, "status": status}), None),
+        None => error_json(StatusCode::NOT_FOUND, "Task not found"),
+    }
 }
 
 #[cfg(test)]

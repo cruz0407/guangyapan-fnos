@@ -26,9 +26,10 @@
 ## 上传任务端口
 
 - 复用 `src/upload` 的 `UploadCloud` + `upload::upload_file`；`upload_token`/`check_flash`/`uploaded_file` 走共享 `CloudClient` 与轮换持久化。
-- 156 秒传由上传模块确认 `data.fileId` 后回调 `FlashHit`，任务才标记 `completed/isInstant=true`；token 失败标记 `failed` 且只保留安全错误前缀；物理 OSS 未注入 provider 时明确失败，不伪造成功。
+- 156 秒传由上传模块确认 `data.fileId` 后回调 `FlashHit`，任务才标记 `completed/isInstant=true`；token 失败标记 `failed` 且只保留安全错误前缀；物理传输通过 `upload::wiring::physical_from_config` 注入 D16 `OssHttpProvider`，批量上传也使用该端口，不再以“未注入 provider”占位失败，不伪造成功。
 - multipart `/api/upload` 解析文件名/父目录到下载目录 `.upload_tmp_*`，任务结束前先删除临时文件再落终态；NAS 文件夹上传忽略 `.DS_Store`/`@eaDir`/临时文件等，复用 `get_or_create_folder` 建目录树。
-- 浏览器文件夹流水线 `/api/upload/folder/init-browser|browser-file|finish-browser` 没有已接线端口，明确返回 `501`，不伪造成功。
+- 浏览器文件夹流水线 `/api/upload/folder/init-browser|browser-file|finish-browser` 已接线：初始化创建云端目录树并在返回 `dirMap/skipList` 前跳过同名同大小文件；`browser-file` 逐文件写入临时文件后走共享 `upload_file` 物理上传并更新任务进度/计数；`finish-browser` 落 `completed/partially_failed/cancelled` 终态，缺任务返回 404。仍受 60 MiB 单请求 body 上限约束。
+- 物理 OSS 配置见 `src/upload/README.md` 的 D18 节：`oss_allowed_hosts` / `GUANGYAPAN_OSS_ALLOWED_HOSTS` 精确白名单与 `upload_limit_kbps` 限速；缺配置明确失败为 `missing storage config: allowed hosts`，不回退为成功。
 
 ## 测试矩阵与实际结果（Windows 隔离）
 
@@ -47,8 +48,8 @@
 ## 未验 / 明确缺口
 
 1. `AUTH-01..04` 设备码/短信/令牌登录仍属后续组，本轮未接线。
-2. 浏览器文件夹上传 `UP-03/04/05`、并发上传上限 `UP-11`、真实上传完成轮询 `UP-12` 未覆盖；路由明确 `501` 失败。
+2. 浏览器文件夹上传 `UP-03/04/05` 路由已接线但尚无独立端到端裁判；并发上传上限 `UP-11` 与真实公网完成轮询 `UP-12` 未覆盖。
 3. `GET /api/version/check` 与 STRM 路由不在 D17 范围，未实现；D5 `HTTP-18` 未验。
 4. 真实生产传输：`CloudClient` 仍只接受回环代理 + 独立 CA；真实公网云、真实 CDN/OSS 签名、真实 GitHub、大文件/fnOS 权限未验。
 5. D10 既有差异 `NUM-FLOAT-01` 的 CLI 表格比较与 `ERR-DEBUG-01` 文案未改（CLI 代码不在 D17 可写范围）。
-6. 真实 NAS/FPK/服务重启与跨重启上传任务恢复未验；上传任务运行态为进程内内存，重启后不恢复（与旧版一致）。
+6. 真实 NAS/FPK/服务重启与跨重启上传任务恢复未验；上传任务运行态为进程内内存，重启后不恢复（与旧版一致）。D18 已接 D16 物理端口，但真实阿里云 OSS/STS/TLS 与 >60 MiB 浏览器文件夹上传未验。

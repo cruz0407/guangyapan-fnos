@@ -68,3 +68,23 @@ Rust 测试 `http_tests.rs` 直接断言上述向量，并在固定时间配置�
 - B13 裁判未修改：默认旧版契约 `python -m unittest discover -s tests/oss_parity -p "test_*.py"` 39/39 通过；安全交付契约 `audit_safety_contract` 在旧版 Python 上仍为已记录的 1/4 通过（SAFE-OSS-01..03 旧版缺陷基线，非回归）。Rust 侧以单元测试对应 SAFE-OSS-01..04：156 缺 fileId 拒绝且无完成事件（`direct_requires_id_before_success`）、flash 命中在 poll 确认前无 `FlashHit`（`flash_completion_event_only_after_poll_confirmation`）、flash poll 超时无 `FlashHit`（`pending_never_completes_before_timeout`）、物理上传后 poll 超时无 `FlashHit` 且字节确已上传（`instant_156_never_touches_oss_and_poll_timeout_never_fakes_completion`）。
 - 注错还原（临时改源码→目标测试失败→还原复绿）：M1 签名漏 canonical `x-oss-*` 头→签名向量失败；M2 `put` 接受缺失 ETag→ETag 测试失败；M3 分片失败不 abort→取消/失败 abort 测试失败；3/3 命中并还原通过。
 - 未验/边界：真实阿里云 OSS/STS 服务、真实 SDK、真实 TLS 握手与证书链、真实分片限制/ETag 规则、真实 `resumable` 并发（当前顺序实现）、>8GiB 分片公式、CLI/Web 入口接线与完整 B13 `OSS_PARITY_SAFE_DELIVERY=1` Python 适配器全量结果均未在本分支实跑；未触碰 NAS/真实云，未推送。
+
+## D18：D16 OSS 物理上传端口接入 D17 上传路由与 CLI
+
+本节在 `origin/main = 429a8b4` 之上接线，新增 `src/upload/wiring.rs`，未改 `oss_http.rs` 的签名、TLS 校验、重定向拒绝、重试或回环 HTTP 测试限制，也未改旧版、归档、CI 或任何 B13 裁判断言。
+
+### 配置与接线
+
+- 配置快照键 `oss_allowed_hosts`（精确主机名数组或逗号/空白分隔字符串），也可用环境变量 `GUANGYAPAN_OSS_ALLOWED_HOSTS` 追加；两者都只给 `OssConfig::new` 的精确白名单，不支持通配。缺失、空列表或含 scheme/路径/通配的非法项在物理上传真正开始前返回 `UploadError::Config("allowed hosts")`（`missing storage config: allowed hosts`），不发送任何 OSS 请求；秒传 156 与 flash 命中不需要 OSS 配置，仍可正常完成。
+- `upload_limit_kbps`（Web 既有设置）> 0 时构造与旧版同语义的阻塞令牌桶 `max(16 KiB, rate * 0.25 s)`，取消等待最多 50 ms 响应一次；`physical_from_config` 同时返回 `Arc<dyn StsProvider>` 与可选 `Arc<dyn RateLimiter>`，`Physical` 因此可跨文件夹多文件克隆复用。`wiring` 不改变 D16 已实现的单写 PUT / `?uploads` 分片 / 顺序 ETag 校验 / complete / abort / 重试边界。
+- `src/cloud/upload.rs` 新增内部 `upload_transfer_token`：只保留 `taskId/provider/fileId/bucketName/endPoint/fullEndPoint/objectPath` 与 `creds{accessKeyID,secretAccessKey,sessionToken}`，`msg` 只保留旧版白名单可读词且截断/脱敏账号令牌；该信封只进入 `UploadCloud`，不打印、不落盘、不返回给 Web/CLI 输出。`UploadCloud for CloudClient` 改用它，D17 单文件、NAS 文件夹与 CLI `upload` 的物理路径因此能拿到 STS 与对象寻址；成功判定仍只依据 poll 返回的非空 `fileId`。
+- `src/cloud/routes.rs` 的 `run_file_upload` 与 `run_folder_upload` 均改为 `Some(upload::wiring::physical_from_config(...))`；取消仍共享 `CancelToken` 并在阻塞池等待分片 abort。`/api/upload/folder/init-browser`、`/browser-file`、`/finish-browser` 由 501 改为真实实现：初始化创建云端目录树并返回 `dirMap/skipList`（同名同大小文件跳过）、逐文件接收 multipart 后经共享上传模块物理上传并更新任务进度/计数、结束时按取消/失败/成功落终态，不伪造完成。为保持边界，单请求仍受现有 60 MiB body 上限约束。
+- `src/cli/dispatch.rs` 删除仅秒传的本地适配器，`upload` 直接走 `CloudClient` 的 `UploadCloud` 与配置构造的物理端口；控制台 `[1/3]`/`[2/3]`/`[3/3]`/秒传文案与 B13 输出脱敏不变，缺文件仍先打印开始行并报 `FileNotFoundError` 退出 1。
+
+### 本地验证（Windows，回环模拟 OSS，无真实云/NAS）
+
+- `cargo fmt --all -- --check`、`cargo clippy --offline --all-targets -- -D warnings`、`cargo test --offline`：通过（lib 84 + bin 69 + doc 0；上传 lib 22 项含 D16 原有 19 + D18 新增 3 项与 cloud 信封单测）。
+- 新增回环接线断言（`src/upload/http_tests.rs` 内 `wiring_*`）：缺失/非法白名单在零 OSS 请求下报 `Config("allowed hosts")` 且不 poll；配置化 provider 的整对象 PUT 校验独立 `OSS` 签名头、`x-oss-security-token`、CNAME 路径、逐字节 body、`Verifying` 与 uploading 进度及 poll 一次；`upload_limit_kbps` 生效时走 `?uploads` + 3 个顺序分片（1 MiB/1 MiB/123 B）+ ETag complete XML 并逐字节还原；进度回调内取消触发 DELETE abort、无 complete、无 poll、对象为空。
+- 注错还原 2/2：M1 `physical_from_config` 丢弃 limiter → `wiring_rate_limit_uses_multipart_and_cancel_aborts_without_polling` 失败（分片数 0 != 3），还原复绿；M2 `transfer_envelope` 丢弃 `creds` → 信封单测失败（`secretAccessKey` 为 Null），还原复绿。
+- 既有裁判回归：D16 `cargo test --offline --lib upload::` 22/22；D17 `cargo test --offline` 路由与上传任务单测全通过；D5 `tests/remaining_parity/test_cloud_file_offline_contract` 4/4，`test_version_upload_contract` 上传 3/3 通过、版本检查 2/2 仍为 D17 已记录 404 缺口；D10 `run_audit.py --skip-build` Rust 23/23、旧版 23/23、负对照 10/10。D10 生成的证据文件改动已还原，未提交裁判文件变更。
+- 未验/边界：真实阿里云 OSS/STS 服务、真实 TLS 握手与证书链、真实公网代理/网络、浏览器文件夹大文件（>60 MiB）流式上传、真实 NAS/FPK/服务重启未实跑；`cargo test` 的 bin 目标中 `guangyapan_hash` 库按非 `cfg(test)` 编译，`http://` 回环 OSS 只在 lib 测试路径可用，因此路由/CLI 的物理 HTTP 字节未在本机 bin 进程内经回环复跑（接线共享同一 `physical_from_config` 与 `UploadCloud` 实现，路由/CLI 侧仅验证编译、既有 D5/D10 行为与单测）；未触碰旧版/归档/其他分支/CI/真实云/NAS，未推送。

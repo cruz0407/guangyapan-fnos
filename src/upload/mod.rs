@@ -7,6 +7,7 @@ pub mod oss;
 pub mod oss_http;
 #[cfg(test)]
 mod tests;
+pub mod wiring;
 
 /// Implement on the authenticated client. Return full envelopes; never log token data.
 pub trait UploadCloud: Sync {

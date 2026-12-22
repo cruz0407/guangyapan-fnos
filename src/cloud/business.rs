@@ -382,7 +382,7 @@ impl crate::upload::UploadCloud for CloudClient {
     type Error = CloudError;
 
     async fn upload_token(&self, name: &str, parent: &str, size: u64, md5: &str) -> Result<Value> {
-        CloudClient::upload_token(self, name, parent, size, md5).await
+        CloudClient::upload_transfer_token(self, name, parent, size, md5).await
     }
 
     async fn check_flash(&self, task: &str, gcid: &str, cid: &str) -> Result<Value> {

@@ -1112,3 +1112,181 @@ fn resumable_multipart_returns_confirmed_size_and_aborts_on_failure() {
     assert!(matches!(error, UploadError::Storage("part")));
     assert!(mock_fail.with_state(|state| state.aborted.len() == 1 && state.objects.is_empty()));
 }
+
+fn wiring_config(extra: Value) -> serde_json::Map<String, Value> {
+    let mut map = serde_json::Map::new();
+    map.insert("oss_allowed_hosts".into(), json!(["127.0.0.1"]));
+    if let Value::Object(items) = extra {
+        for (key, value) in items {
+            map.insert(key, value);
+        }
+    }
+    map
+}
+
+#[tokio::test]
+async fn wiring_missing_or_invalid_allowlist_fails_before_oss_requests() {
+    for config in [
+        serde_json::Map::new(),
+        serde_json::Map::from_iter([(
+            "oss_allowed_hosts".to_owned(),
+            json!(["https://oss.example.invalid"]),
+        )]),
+    ] {
+        let mock = MockOss::start();
+        let cloud = TestCloud::new(&mock);
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), b"no-config").unwrap();
+        let result = upload_file(
+            &cloud,
+            file.path(),
+            "",
+            None,
+            &CancelToken::new(),
+            Some(crate::upload::wiring::physical_from_config(&config)),
+            |_| {},
+        )
+        .await;
+        assert!(
+            matches!(result, Err(UploadError::Config("allowed hosts"))),
+            "result={result:?}"
+        );
+        assert!(mock.with_state(|state| state.requests.is_empty()));
+        assert_eq!(cloud.call_count("poll"), 0);
+    }
+}
+
+#[tokio::test]
+async fn wiring_configured_provider_puts_bytes_with_independent_signature_and_progress() {
+    let mock = MockOss::start();
+    let cloud = TestCloud::new(&mock);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wired.bin");
+    let original = write_file(&path, 4096);
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let record = events.clone();
+    let result = upload_file(
+        &cloud,
+        &path,
+        "",
+        None,
+        &CancelToken::new(),
+        Some(crate::upload::wiring::physical_from_config(&wiring_config(
+            json!({}),
+        ))),
+        move |event| record.lock().unwrap().push(event),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result["fileId"], "file-http");
+    let requests = mock.with_state(|state| state.requests.clone());
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].method, "PUT");
+    assert_eq!(requests[0].path, format!("/{OBJECT}"));
+    assert_eq!(requests[0].body, original);
+    assert_signed_request(&requests[0]);
+    assert!(
+        requests[0]
+            .headers
+            .get("authorization")
+            .unwrap()
+            .starts_with(&format!("OSS {ACCESS}:"))
+    );
+    assert!(
+        mock.with_state(|state| state.objects.get(OBJECT).cloned())
+            .unwrap()
+            == original
+    );
+    assert_eq!(cloud.call_count("poll"), 1);
+    let recorded = events.lock().unwrap();
+    assert!(matches!(recorded.last(), Some(Progress::Verifying)));
+    assert!(
+        recorded
+            .iter()
+            .any(|event| matches!(event, Progress::Uploading { uploaded, total, .. } if *total == 4096 && *uploaded <= 4096))
+    );
+}
+
+#[tokio::test]
+async fn wiring_rate_limit_uses_multipart_and_cancel_aborts_without_polling() {
+    let mock = MockOss::start();
+    let cloud = TestCloud::new(&mock);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wired-multipart.bin");
+    let original = write_file(&path, 2 * 1024 * 1024 + 123);
+    let result = upload_file(
+        &cloud,
+        &path,
+        "",
+        None,
+        &CancelToken::new(),
+        Some(crate::upload::wiring::physical_from_config(&wiring_config(
+            json!({"upload_limit_kbps": 1048576}),
+        ))),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(result["fileId"], "file-http");
+    let requests = mock.with_state(|state| state.requests.clone());
+    for request in &requests {
+        assert_signed_request(request);
+    }
+    let parts: Vec<&MockRequest> = requests
+        .iter()
+        .filter(|request| {
+            request.method == "PUT"
+                && request.query.contains_key("uploadId")
+                && request.query.contains_key("partNumber")
+        })
+        .collect();
+    assert_eq!(parts.len(), 3);
+    assert_eq!(
+        parts.iter().map(|part| part.body.len()).collect::<Vec<_>>(),
+        vec![1024 * 1024, 1024 * 1024, 123]
+    );
+    let complete = requests
+        .iter()
+        .find(|request| request.method == "POST" && request.query.contains_key("uploadId"))
+        .unwrap();
+    assert!(String::from_utf8_lossy(&complete.body).contains("<ETag>\"etag-1-1048576\"</ETag>"));
+    assert_eq!(
+        mock.with_state(|state| state.objects.get(OBJECT).cloned())
+            .unwrap(),
+        original
+    );
+
+    let mock_cancel = MockOss::start();
+    let cloud_cancel = TestCloud::new(&mock_cancel);
+    let cancel = CancelToken::new();
+    let progress_cancel = cancel.clone();
+    let result = upload_file(
+        &cloud_cancel,
+        &path,
+        "",
+        None,
+        &cancel,
+        Some(crate::upload::wiring::physical_from_config(&wiring_config(
+            json!({"upload_limit_kbps": 1048576}),
+        ))),
+        move |event| {
+            if matches!(event, Progress::Uploading { uploaded, .. } if uploaded > 0) {
+                progress_cancel.cancel();
+            }
+        },
+    )
+    .await;
+    assert!(
+        matches!(result, Err(UploadError::Cancelled)),
+        "result={result:?}"
+    );
+    let requests = mock_cancel.with_state(|state| state.requests.clone());
+    assert!(requests.iter().any(|request| request.method == "DELETE"));
+    assert!(
+        !requests
+            .iter()
+            .any(|request| request.method == "POST" && request.query.contains_key("uploadId"))
+    );
+    assert_eq!(cloud_cancel.call_count("poll"), 0);
+    assert!(mock_cancel.with_state(|state| state.objects.is_empty()));
+}

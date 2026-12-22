@@ -68,6 +68,7 @@ pub trait OssSession {
     fn abort(&mut self, id: &str) -> Result<()>;
 }
 
+#[derive(Clone)]
 pub struct Physical {
     pub provider: Arc<dyn StsProvider>,
     pub limiter: Option<Arc<dyn RateLimiter>>,
