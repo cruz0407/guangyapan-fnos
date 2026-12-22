@@ -76,9 +76,19 @@ fn build(config: Arc<Mutex<ConfigStore>>, queue_file: Option<PathBuf>) -> Schedu
     // This never grants unauthenticated Web queue entries a resolver.
     let mut scheduler = if has_account {
         let web_client = client.clone();
+        let list_client = client.clone();
         Scheduler::new_with_source(queue, slots, move |id, request_id| {
             let client = web_client.clone();
             async move { resolve_download(&client, &id, request_id.as_deref()).await }
+        })
+        .with_folder_lister(move |folder_id| {
+            let client = list_client.clone();
+            async move {
+                client
+                    .list_all_files(&folder_id)
+                    .await
+                    .map_err(|error| error.to_string())
+            }
         })
     } else {
         Scheduler::unavailable(queue, slots)

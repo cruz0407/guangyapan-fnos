@@ -145,16 +145,7 @@ impl TransferQueue {
         file_size: i64,
     ) -> String {
         let safe_name = sanitize_fs_name(file_name);
-        let target_dir_root = target_dir.starts_with(['/', '\\']);
-        let target_dir = target_dir
-            .replace('\\', "/")
-            .trim_end_matches('/')
-            .to_string();
-        let target_dir = if target_dir.is_empty() && target_dir_root {
-            "/".to_owned()
-        } else {
-            target_dir
-        };
+        let target_dir = normalize_target_dir(target_dir);
         let out_path = join_path(&target_dir, &safe_name);
         // Terminal reuse is limited to a verified completed delivery: the same
         // key never downloads twice while the receipt still matches the file.
@@ -709,6 +700,33 @@ fn join_path(target_dir: &str, name: &str) -> String {
         format!("/{name}")
     } else {
         format!("{target_dir}/{name}")
+    }
+}
+
+/// Canonical slash-separated target directory used by queue paths and batch
+/// folder expansion; a root-only target keeps its leading slash.
+pub(super) fn normalize_target_dir(target_dir: &str) -> String {
+    let target_dir_root = target_dir.starts_with(['/', '\\']);
+    let normalized = target_dir
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_string();
+    if normalized.is_empty() && target_dir_root {
+        "/".to_owned()
+    } else {
+        normalized
+    }
+}
+
+/// Append one already-sanitized folder segment without ever normalizing `..`.
+pub(super) fn join_child_dir(parent: &str, segment: &str) -> String {
+    let parent = normalize_target_dir(parent);
+    if parent.is_empty() {
+        segment.to_owned()
+    } else if parent == "/" {
+        format!("/{segment}")
+    } else {
+        format!("{parent}/{segment}")
     }
 }
 

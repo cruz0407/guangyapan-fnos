@@ -1716,4 +1716,126 @@ mod tests {
 
         fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[tokio::test]
+    async fn batch_download_route_accepts_mixed_folder_and_file_items() {
+        let (dir, store) = temp_config("batch-route", None);
+        let target = dir.join("downloads");
+        fs::create_dir_all(&target).unwrap();
+        let target_text = target.to_string_lossy().replace('\\', "/");
+        let config = Arc::new(Mutex::new(store));
+        let queue = Arc::new(crate::transfers::TransferQueue::new());
+        let transfers = Scheduler::unavailable(queue.clone(), 1).with_folder_lister(|folder_id| {
+            let children = match folder_id.as_str() {
+                "dir-1" => vec![
+                    json!({"fileId":"fa","fileName":"a.bin","resType":1,"fileSize":10}),
+                    json!({"fileId":"sub","fileName":"Sub","resType":2,"fileSize":0}),
+                    json!({"fileId":"safe","fileName":"保险箱","resType":2,"fileSize":0}),
+                ],
+                "sub" => vec![json!({"fileId":"fb","fileName":"b.bin","resType":1,"fileSize":20})],
+                _ => vec![],
+            };
+            async move { Ok(children) }
+        });
+        let state = Arc::new(AppState {
+            config,
+            auth: Mutex::new(AuthRuntime::new()),
+            integration: IntegrationRuntime::new(),
+            transfers,
+        });
+        let addr = spawn_routes(state).await;
+        let body = json!({
+            "items": [
+                {"fileId":"dir-1","fileName":"Movies","resType":2},
+                {"fileId":"direct","fileName":"top.bin","resType":1,"fileSize":5}
+            ],
+            "targetDir": target_text,
+            "conflictPolicy": "overwrite"
+        });
+        let response = request(
+            addr,
+            "POST",
+            "/api/batch-download-task",
+            &[],
+            Some(&body.to_string()),
+        )
+        .await;
+        assert_eq!(response.status, 200, "{}", response.text());
+        let payload = response.json();
+        assert_eq!(payload["success"], json!(true));
+        assert_eq!(payload["queuedCount"], json!(3));
+        assert_eq!(payload["skippedCount"], json!(0));
+        assert_eq!(payload["expandingFolders"], json!(false));
+        assert_eq!(payload["taskIds"].as_array().unwrap().len(), 3);
+        let snapshot = queue.snapshot();
+        let paths: HashSet<String> = snapshot
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|task| task["path"].as_str().unwrap().to_owned())
+            .collect();
+        assert!(paths.contains(&format!("{target_text}/Movies/a.bin")));
+        assert!(paths.contains(&format!("{target_text}/Movies/Sub/b.bin")));
+        assert!(paths.contains(&format!("{target_text}/top.bin")));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn batch_download_route_validates_fields_and_reports_missing_cloud() {
+        let (dir, store) = temp_config("batch-route-invalid", None);
+        let target = dir.join("downloads");
+        fs::create_dir_all(&target).unwrap();
+        let target_text = target.to_string_lossy().replace('\\', "/");
+        let addr = spawn_routes(test_state(store)).await;
+
+        for bad in [
+            json!({"items":[{"fileId":"f","fileName":"x","resType":3}],"targetDir":target_text}),
+            json!({"items":[{"fileId":"f","resType":1}],"targetDir":target_text}),
+            json!({"items":[{"fileId":"","fileName":"x","resType":1}],"targetDir":target_text}),
+            json!({"items":[],"targetDir":target_text}),
+        ] {
+            let response = request(
+                addr,
+                "POST",
+                "/api/batch-download-task",
+                &[],
+                Some(&bad.to_string()),
+            )
+            .await;
+            assert_eq!(response.status, 400, "body {bad}");
+        }
+
+        let folder = json!({
+            "items":[{"fileId":"dir-1","fileName":"Movies","resType":2}],
+            "targetDir": target_text,
+            "conflictPolicy": "skip"
+        });
+        let response = request(
+            addr,
+            "POST",
+            "/api/batch-download-task",
+            &[],
+            Some(&folder.to_string()),
+        )
+        .await;
+        assert_eq!(response.status, 400);
+        assert_eq!(response.json()["error"], json!("云端客户端不可用"));
+
+        let file = json!({
+            "items":[{"fileId":"f","fileName":"one.bin","resType":1,"fileSize":5}],
+            "targetDir": target_text
+        });
+        let response = request(
+            addr,
+            "POST",
+            "/api/batch-download-task",
+            &[],
+            Some(&file.to_string()),
+        )
+        .await;
+        assert_eq!(response.status, 200, "{}", response.text());
+        assert_eq!(response.json()["queuedCount"], json!(1));
+        assert_eq!(response.json()["expandingFolders"], json!(false));
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

@@ -1,4 +1,32 @@
 use super::*;
+use std::collections::{HashSet, VecDeque};
+
+/// One file or folder item submitted to `/api/batch-download-task`.
+#[derive(Clone, Debug)]
+pub struct BatchItem {
+    pub file_id: String,
+    pub file_name: String,
+    pub res_type: i64,
+    pub file_size: i64,
+}
+
+const SYNC_FOLDER_LIMIT: usize = 5;
+
+type PendingFile = (String, String, i64);
+type PendingFolder = (String, String);
+
+#[derive(Default)]
+struct BatchOutcome {
+    ids: Vec<String>,
+    skipped: usize,
+}
+
+struct CloudChild {
+    id: String,
+    name: String,
+    res_type: i64,
+    size: i64,
+}
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct Receipt {
@@ -121,6 +149,7 @@ impl Scheduler {
         self.queue.snapshot()
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn batch(
         &self,
         items: &[(String, String, i64)],
@@ -130,59 +159,139 @@ impl Scheduler {
         if !matches!(policy, "skip" | "rename" | "overwrite") {
             return Err("无效冲突策略");
         }
-        let mut ids = Vec::new();
-        let mut skipped = 0;
+        let dir = normalize_target_dir(dir);
+        let mut outcome = BatchOutcome::default();
+        self.enqueue_files(&dir, items, policy, &mut outcome);
+        self.schedule();
+        Ok(json!({
+            "success":true,
+            "queuedCount":outcome.ids.len(),
+            "skippedCount":outcome.skipped,
+            "taskIds":outcome.ids,
+            "expandingFolders":false
+        }))
+    }
+
+    fn enqueue_files(
+        &self,
+        dir: &str,
+        files: &[(String, String, i64)],
+        policy: &str,
+        outcome: &mut BatchOutcome,
+    ) {
+        if files.is_empty() {
+            return;
+        }
+        let dir = normalize_target_dir(dir);
         let mut state = self.lock();
-        let dir = dir.replace('\\', "/");
-        for (fid, name, size) in items {
-            let original = sanitize_fs_name(name);
-            let path = Path::new(&original);
-            let stem = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or(&original);
-            let suffix = &original[stem.len()..];
-            let mut candidate = original.clone();
-            let mut index = 0;
-            loop {
-                let target = Path::new(&dir).join(&candidate);
-                let reserved = state.tasks.values().find(|t| {
-                    live(t) && Path::new(t["path"].as_str().unwrap_or_default()) == target
-                });
-                if let Some(task) = reserved.filter(|t| t["fileId"] == *fid) {
-                    ids.push(task["taskId"].as_str().unwrap_or_default().to_owned());
-                    break;
-                }
-                let free = reserved.is_none()
-                    && match fs::symlink_metadata(&target) {
-                        Ok(_) => false,
-                        Err(e) if e.kind() == io::ErrorKind::NotFound => true,
-                        Err(_) if policy == "overwrite" => false,
-                        Err(_) => {
-                            skipped += 1;
-                            break;
-                        }
-                    };
-                if policy == "overwrite" || free {
-                    let id = TransferQueue::insert(&mut state, fid, &candidate, &dir, *size);
-                    if policy != "overwrite" {
-                        state.protected.insert(id.clone());
-                    }
-                    ids.push(id);
-                    break;
-                }
-                if policy == "skip" || index >= 10000 {
-                    skipped += 1;
-                    break;
-                }
-                index += 1;
-                candidate = format!("{stem} ({index}){suffix}");
-            }
+        for (fid, name, size) in files {
+            enqueue_one(&mut state, &dir, fid, name, *size, policy, outcome);
         }
         state.commit();
-        drop(state);
+    }
+
+    async fn list_folder(&self, folder_id: &str) -> Result<Vec<Value>, String> {
+        let Some(lister) = self.folder_lister.clone() else {
+            return Err("云端客户端不可用".to_owned());
+        };
+        lister(folder_id.to_owned()).await
+    }
+
+    /// `/api/batch-download-task`: top-level files plus `resType == 2` folders.
+    /// Up to five folders expand before the response (legacy behaviour); any
+    /// remaining deep tree continues on a background task that only enqueues.
+    pub async fn batch_download(
+        &self,
+        items: &[BatchItem],
+        dir: &str,
+        policy: &str,
+    ) -> Result<Value, &'static str> {
+        if !matches!(policy, "skip" | "rename" | "overwrite") {
+            return Err("无效冲突策略");
+        }
+        let base_dir = normalize_target_dir(dir);
+        let mut files = Vec::new();
+        let mut folders = VecDeque::new();
+        let mut visited = HashSet::new();
+        for item in items {
+            let fid = item.file_id.trim();
+            let fname = item.file_name.trim();
+            if fid.is_empty() || fname.is_empty() {
+                continue;
+            }
+            match item.res_type {
+                2 => {
+                    if fname == "保险箱" {
+                        continue;
+                    }
+                    let Some(segment) = safe_segment(fname) else {
+                        continue;
+                    };
+                    if visited.insert(fid.to_owned()) {
+                        folders.push_back((fid.to_owned(), join_child_dir(&base_dir, &segment)));
+                    }
+                }
+                1 => files.push((fid.to_owned(), fname.to_owned(), item.file_size)),
+                _ => return Err("仅支持带 fileId 和 fileName 的文件或文件夹"),
+            }
+        }
+        if !folders.is_empty() && self.folder_lister.is_none() {
+            return Err("云端客户端不可用");
+        }
+        let mut outcome = BatchOutcome::default();
+        self.enqueue_files(&base_dir, &files, policy, &mut outcome);
+        let mut processed = 0;
+        while processed < SYNC_FOLDER_LIMIT {
+            let Some((folder_id, local_dir)) = folders.pop_front() else {
+                break;
+            };
+            processed += 1;
+            let Ok(children) = self.list_folder(&folder_id).await else {
+                continue;
+            };
+            let (child_files, child_folders) =
+                collect_children(&children, &local_dir, &mut visited);
+            self.enqueue_files(&local_dir, &child_files, policy, &mut outcome);
+            folders.extend(child_folders);
+        }
         self.schedule();
-        Ok(json!({"success":true,"queuedCount":ids.len(),"skippedCount":skipped,"taskIds":ids}))
+        let expanding = !folders.is_empty();
+        if expanding {
+            let worker = self.clone();
+            let policy = policy.to_owned();
+            tokio::spawn(async move {
+                worker.expand_folders(folders, policy, visited).await;
+            });
+        }
+        Ok(json!({
+            "success":true,
+            "queuedCount":outcome.ids.len(),
+            "skippedCount":outcome.skipped,
+            "taskIds":outcome.ids,
+            "expandingFolders":expanding
+        }))
+    }
+
+    async fn expand_folders(
+        &self,
+        mut folders: VecDeque<(String, String)>,
+        policy: String,
+        mut visited: HashSet<String>,
+    ) {
+        while let Some((folder_id, local_dir)) = folders.pop_front() {
+            let Ok(children) = self.list_folder(&folder_id).await else {
+                continue;
+            };
+            let (files, subfolders) = collect_children(&children, &local_dir, &mut visited);
+            if !files.is_empty() {
+                let mut outcome = BatchOutcome::default();
+                self.enqueue_files(&local_dir, &files, &policy, &mut outcome);
+                if !outcome.ids.is_empty() {
+                    self.schedule();
+                }
+            }
+            folders.extend(subfolders);
+        }
     }
 
     /// None means clear completed. Never take a path from a deletion request.
@@ -226,4 +335,146 @@ impl Scheduler {
         }
         json!({"success":true,"deleted":!keys.is_empty(),"fileDeleted":files>0,"cleared":keys.len(),"filesDeleted":files})
     }
+}
+
+fn enqueue_one(
+    state: &mut QueueState,
+    dir: &str,
+    fid: &str,
+    name: &str,
+    size: i64,
+    policy: &str,
+    outcome: &mut BatchOutcome,
+) {
+    let original = sanitize_fs_name(name);
+    let stem = Path::new(&original)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(&original);
+    let suffix = &original[stem.len()..];
+    let mut candidate = original.clone();
+    let mut index = 0;
+    loop {
+        let target = Path::new(dir).join(&candidate);
+        let reserved = state
+            .tasks
+            .values()
+            .find(|t| live(t) && Path::new(t["path"].as_str().unwrap_or_default()) == target);
+        if let Some(task) = reserved.filter(|t| t["fileId"] == fid) {
+            outcome
+                .ids
+                .push(task["taskId"].as_str().unwrap_or_default().to_owned());
+            break;
+        }
+        let free = reserved.is_none()
+            && match fs::symlink_metadata(&target) {
+                Ok(_) => false,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => true,
+                Err(_) if policy == "overwrite" => false,
+                Err(_) => {
+                    outcome.skipped += 1;
+                    break;
+                }
+            };
+        if policy == "overwrite" || free {
+            let id = TransferQueue::insert(state, fid, &candidate, dir, size);
+            if policy != "overwrite" {
+                state.protected.insert(id.clone());
+            }
+            outcome.ids.push(id);
+            break;
+        }
+        if policy == "skip" || index >= 10000 {
+            outcome.skipped += 1;
+            break;
+        }
+        index += 1;
+        candidate = format!("{stem} ({index}){suffix}");
+    }
+}
+
+fn item_text(value: Option<&Value>) -> Option<String> {
+    match value? {
+        Value::Null => None,
+        Value::String(text) => {
+            let trimmed = text.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        }
+        Value::Number(number) => Some(number.to_string()),
+        Value::Bool(flag) => Some(flag.to_string()),
+        _ => None,
+    }
+}
+
+fn item_int(value: Option<&Value>) -> Option<i64> {
+    match value? {
+        Value::Number(number) => number
+            .as_i64()
+            .or_else(|| number.as_f64().filter(|v| v.is_finite()).map(|v| v as i64)),
+        Value::String(text) => text.trim().parse::<i64>().ok().or_else(|| {
+            text.trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite())
+                .map(|v| v as i64)
+        }),
+        Value::Bool(flag) => Some(i64::from(*flag)),
+        _ => None,
+    }
+}
+
+fn parse_cloud_child(item: &Value) -> Option<CloudChild> {
+    let id = item_text(item.get("fileId"))?;
+    let name = item_text(item.get("fileName"))?;
+    Some(CloudChild {
+        id,
+        name,
+        res_type: item_int(item.get("resType")).unwrap_or(1),
+        size: item_int(item.get("fileSize")).unwrap_or(0),
+    })
+}
+
+/// Reject names that could escape their parent directory (separators, NUL or
+/// dot segments); other filesystem-reserved characters are neutralized.
+fn safe_segment(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.chars().any(|ch| matches!(ch, '/' | '\\' | '\0'))
+    {
+        return None;
+    }
+    Some(sanitize_fs_name(trimmed))
+}
+
+fn collect_children(
+    children: &[Value],
+    local_dir: &str,
+    visited: &mut HashSet<String>,
+) -> (Vec<PendingFile>, Vec<PendingFolder>) {
+    let mut files = Vec::new();
+    let mut folders = Vec::new();
+    for item in children {
+        let Some(child) = parse_cloud_child(item) else {
+            continue;
+        };
+        if child.res_type == 2 {
+            if child.name == "保险箱" {
+                continue;
+            }
+            let Some(segment) = safe_segment(&child.name) else {
+                continue;
+            };
+            if visited.insert(child.id.clone()) {
+                folders.push((child.id, join_child_dir(local_dir, &segment)));
+            }
+        } else {
+            let Some(segment) = safe_segment(&child.name) else {
+                continue;
+            };
+            files.push((child.id, segment, child.size));
+        }
+    }
+    (files, folders)
 }

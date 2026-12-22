@@ -54,3 +54,13 @@
 4. 真实生产传输：`CloudClient` 仍只接受回环代理 + 独立 CA；真实公网云、真实 CDN/OSS 签名、真实 GitHub、大文件/fnOS 权限未验。
 5. D10 既有差异 `NUM-FLOAT-01` 的 CLI 表格比较与 `ERR-DEBUG-01` 文案未改（CLI 代码不在 D17 可写范围）。
 6. 真实 NAS/FPK/服务重启与跨重启上传任务恢复未验；上传任务运行态为进程内内存，重启后不恢复（与旧版一致）。D18 已接 D16 物理端口，但真实阿里云 OSS/STS/TLS 与 >60 MiB 浏览器文件夹上传未验。
+
+## D42 批量下载支持文件夹选择（resType=2 递归展开）
+
+- **根因**：`POST /api/batch-download-task` 原校验 `resType != 1` 直接返回 `400 仅支持带 fileId 和 fileName 的文件`，而文件页勾选文件夹会提交 `resType=2`；旧版 `a422a06:guangyapan/web_server.py::start_batch_download_tasks` 已支持文件夹递归展开并入队。
+- **请求校验**：`items` 非空；每项 `fileId`/`fileName` 去空白后非空；`resType` 缺省按 1，仅接受 1（文件）或 2（文件夹），其余返回 `400 仅支持带 fileId 和 fileName 的文件或文件夹`；非法 `conflictPolicy` 仍为 `400 无效冲突策略`。
+- **展开语义**：复用 Web 宿主同一个带轮换持久化的 `CloudClient::list_all_files`（多页合并去重）与队列，按旧版 BFS 顺序：顶层文件先入队，文件夹落到 `targetDir/<清洗后的一级目录>/...` 保持相对目录结构；同步最多展开 5 个文件夹后返回，剩余深层队列由 Tokio 后台任务继续展开并入队（不持队列锁跨 `await`）。响应固定含 `success/queuedCount/skippedCount/taskIds/expandingFolders`，与前端提示“深层子目录正在后台持续加入队列”对齐；单文件 `/api/download-task` 与 D37 下载协议/队列持久化格式未变。
+- **跳过与安全**：跳过顶层或子级的“保险箱”文件夹（不发起列表请求）、空目录、空 `fileId`/空名称；名称含 `/`、`\`、NUL 或为 `.`/`..` 的非法项直接跳过，其余保留旧版 `sanitize_fs_name`（`:` 等替换为 `_`）；目录访问按 `fileId` 去重，防循环/重复展开。无已登录云客户端时文件夹请求返回 `400 云端客户端不可用`，纯文件批量保持原行为。
+- **冲突策略**：沿用现有 Scheduler 逐目录判定 `skip`（计入 `skippedCount`）/`rename`（`name (1).ext`）/`overwrite`；非 `overwrite` 任务继续写入 `protected` 并在发布阶段以硬链接/排他复制拒绝覆盖既有目标，`overwrite` 维持原子替换；重复展开/重复提交命中同路径同 `fileId` 的活跃任务时复用 taskId，不重复入队。
+- **验证（Windows 离线/回环）**：`cargo fmt --check`、`cargo clippy --offline --all-targets -- -D warnings`、`cargo test --offline` 通过（二进制 119 项，含新增 6 项文件夹展开/冲突/路径安全/持久化执行单测与 2 项 HTTP 路由单测）；`tests.queue_persistence.test_queue_restart` 3/3、Rust 目标 `tests.parity.test_transfers`+`test_recovery` 6 通过（1 项 POSIX 权限跳过）、`tests.download_parity.test_dlp_queue` 8/8、`tests.auth_parity` 17/17、`tests.cli_audit.test_external` 8/8、`tests.packaging_parity.test_packaging_parity` 12/12；额外用 `tests/parity/mock_cloud.FakeCloud` 回环 TLS 实跑 Rust 二进制：文件夹（含子目录/“保险箱”）经真实 `CloudClient` 展开、下载到 `targetDir/Movies/...`，确认 `safe` 未被列表、文件字节一致、任务持久化。
+- **未验与真机复测**：未在真实云账号/fnOS NAS 写文件（按边界仅本地/回环），未做真机 UI 点击；真机复测：部署分支构建产物后，在文件页勾选含子目录的文件夹 → 批量下载 → 选择目标目录与冲突策略 → 确认响应 `queuedCount`/`expandingFolders` 正常、队列任务路径为 `targetDir/一级目录/...`、子目录文件完整落盘、“保险箱”未出现、同名文件按 skip/rename/overwrite 处理且既有文件未被非授权覆盖。

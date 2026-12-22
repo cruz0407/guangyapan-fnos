@@ -1,5 +1,6 @@
 //! Child module of web; reuse its auth, body parsing and error envelope.
 use super::*;
+use crate::transfers::exec::BatchItem;
 use axum::http::Uri;
 
 pub(super) fn routes() -> Router<Arc<AppState>> {
@@ -39,24 +40,30 @@ async fn control(
             else {
                 return error_json(StatusCode::BAD_REQUEST, "items 不能为空");
             };
-            let mut files = Vec::with_capacity(items.len());
+            let mut entries = Vec::with_capacity(items.len());
             for item in items {
                 let id = value_to_text(&item["fileId"]);
                 let name = value_to_text(&item["fileName"]);
-                if id.trim().is_empty()
-                    || name.trim().is_empty()
-                    || item["resType"].as_i64().is_some_and(|v| v != 1)
-                {
+                let res_type = match item.get("resType") {
+                    None | Some(Value::Null) => 1,
+                    Some(value) => match parse_int_value(value) {
+                        Some(1) => 1,
+                        Some(2) => 2,
+                        _ => 0,
+                    },
+                };
+                if id.trim().is_empty() || name.trim().is_empty() || !matches!(res_type, 1 | 2) {
                     return error_json(
                         StatusCode::BAD_REQUEST,
-                        "仅支持带 fileId 和 fileName 的文件",
+                        "仅支持带 fileId 和 fileName 的文件或文件夹",
                     );
                 }
-                files.push((
-                    id.trim().to_owned(),
-                    name.trim().to_owned(),
-                    parse_int_value(&item["fileSize"]).unwrap_or(0),
-                ));
+                entries.push(BatchItem {
+                    file_id: id.trim().to_owned(),
+                    file_name: name.trim().to_owned(),
+                    res_type,
+                    file_size: parse_int_value(&item["fileSize"]).unwrap_or(0),
+                });
             }
             let dir = body
                 .get("targetDir")
@@ -68,7 +75,7 @@ async fn control(
                 Some(v) => v.as_str().unwrap_or_default(),
                 None => "overwrite",
             };
-            match queue.batch(&files, &dir, policy) {
+            match queue.batch_download(&entries, &dir, policy).await {
                 Ok(v) => v,
                 Err(e) => return error_json(StatusCode::BAD_REQUEST, e),
             }

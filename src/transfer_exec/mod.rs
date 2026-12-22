@@ -9,6 +9,7 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 mod operations;
+pub use operations::BatchItem;
 pub(super) use operations::Receipt;
 #[cfg(test)]
 mod persistence_tests;
@@ -17,6 +18,8 @@ mod tests;
 
 type Resolution = Pin<Box<dyn Future<Output = Option<DownloadSource>> + Send>>;
 type Resolver = Arc<dyn Fn(String, Option<String>) -> Resolution + Send + Sync>;
+type FolderListing = Pin<Box<dyn Future<Output = Result<Vec<Value>, String>> + Send>>;
+type FolderLister = Arc<dyn Fn(String) -> FolderListing + Send + Sync>;
 
 /// Resolved download source: signed URL plus the cloud-provided transfer identity.
 #[derive(Clone, Debug)]
@@ -44,6 +47,7 @@ pub struct Scheduler {
     queue: Arc<TransferQueue>,
     slots: usize,
     resolve: Option<Resolver>,
+    folder_lister: Option<FolderLister>,
     pub(crate) integration_cloud: Option<guangyapan_hash::cloud::CloudClient>,
     summary_ema: Arc<Mutex<EtaState>>,
 }
@@ -79,9 +83,20 @@ impl Scheduler {
             resolve: Some(Arc::new(move |id, request_id| {
                 Box::pin(resolve(id, request_id))
             })),
+            folder_lister: None,
             integration_cloud: None,
             summary_ema: Arc::new(Mutex::new(EtaState::default())),
         }
+    }
+    /// Install the one authenticated cloud folder listing adapter used by
+    /// `/api/batch-download-task` to expand `resType == 2` selections.
+    pub fn with_folder_lister<F, Fut>(mut self, list: F) -> Self
+    where
+        F: Fn(String) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Vec<Value>, String>> + Send + 'static,
+    {
+        self.folder_lister = Some(Arc::new(move |id| Box::pin(list(id))));
+        self
     }
     /// Host without a cloud adapter: fail explicitly, never interpret a fileId as a URL.
     pub fn unavailable(queue: Arc<TransferQueue>, slots: usize) -> Self {
@@ -89,6 +104,7 @@ impl Scheduler {
             queue,
             slots: slots.max(1),
             resolve: None,
+            folder_lister: None,
             integration_cloud: None,
             summary_ema: Arc::new(Mutex::new(EtaState::default())),
         }

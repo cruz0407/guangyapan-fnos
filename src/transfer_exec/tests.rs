@@ -486,3 +486,400 @@ async fn protected_publish_conflict_keeps_existing_and_temp_identity_is_checked(
     assert_eq!(tampered["errorCode"], json!("LOCAL_TEMP_CONFLICT"));
     assert!(!target.exists());
 }
+
+fn batch_item(fid: &str, name: &str, res_type: i64) -> BatchItem {
+    BatchItem {
+        file_id: fid.into(),
+        file_name: name.into(),
+        res_type,
+        file_size: 8,
+    }
+}
+
+fn cloud_child(fid: &str, name: &str, res_type: i64) -> Value {
+    json!({"fileId": fid, "fileName": name, "resType": res_type, "fileSize": 8})
+}
+
+fn fake_lister(
+    folders: std::collections::HashMap<String, Vec<Value>>,
+    calls: Arc<Mutex<Vec<String>>>,
+) -> impl Fn(String) -> std::future::Ready<Result<Vec<Value>, String>> + Send + Sync + 'static {
+    move |folder_id: String| {
+        calls.lock().unwrap().push(folder_id.clone());
+        std::future::ready(Ok(folders.get(&folder_id).cloned().unwrap_or_default()))
+    }
+}
+
+fn task_paths(queue: &TransferQueue) -> Vec<String> {
+    let snapshot = queue.snapshot();
+    let mut paths: Vec<String> = snapshot
+        .as_object()
+        .unwrap()
+        .values()
+        .filter_map(|task| task["path"].as_str().map(str::to_owned))
+        .collect();
+    paths.sort();
+    paths
+}
+
+#[tokio::test]
+async fn batch_folder_single_mixed_and_nested_builds_relative_paths() {
+    let queue = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().to_str().unwrap().replace('\\', "/");
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let mut folders = std::collections::HashMap::new();
+    folders.insert(
+        "dir-1".to_owned(),
+        vec![
+            cloud_child("f-a", "a.bin", 1),
+            cloud_child("sub-1", "Sub", 2),
+            cloud_child("safe-1", "保险箱", 2),
+        ],
+    );
+    folders.insert("sub-1".to_owned(), vec![cloud_child("f-b", "b.bin", 1)]);
+    let exec = Scheduler::unavailable(queue.clone(), 2)
+        .with_folder_lister(fake_lister(folders, calls.clone()));
+    let result = exec
+        .batch_download(
+            &[
+                batch_item("dir-1", "Movies:2024", 2),
+                batch_item("direct-1", "top.bin", 1),
+                batch_item("safe-root", "保险箱", 2),
+            ],
+            &base,
+            "overwrite",
+        )
+        .await
+        .unwrap();
+    assert_eq!(result["success"], json!(true));
+    assert_eq!(result["queuedCount"], json!(3));
+    assert_eq!(result["skippedCount"], json!(0));
+    assert_eq!(result["expandingFolders"], json!(false));
+    assert_eq!(result["taskIds"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        *calls.lock().unwrap(),
+        vec!["dir-1".to_owned(), "sub-1".to_owned()],
+        "保险箱 must never be listed"
+    );
+    assert_eq!(
+        task_paths(&queue),
+        vec![
+            format!("{base}/Movies_2024/Sub/b.bin"),
+            format!("{base}/Movies_2024/a.bin"),
+            format!("{base}/top.bin"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn batch_folder_empty_and_illegal_names_never_escape_target() {
+    let queue = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().to_str().unwrap().replace('\\', "/");
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let mut folders = std::collections::HashMap::new();
+    folders.insert(
+        "dir-1".to_owned(),
+        vec![
+            cloud_child("e1", "", 1),
+            cloud_child("e2", "   ", 1),
+            cloud_child("e3", "..", 1),
+            cloud_child("e4", "../escape.bin", 1),
+            cloud_child("e5", "a/b.bin", 1),
+            cloud_child("d1", ".", 2),
+            cloud_child("d2", "..", 2),
+            cloud_child("d3", "bad/sub", 2),
+            cloud_child("ok", "good.bin", 1),
+            cloud_child("safe", "保险箱", 2),
+            cloud_child("weird", "剧集:2024", 2),
+        ],
+    );
+    folders.insert("weird".to_owned(), vec![cloud_child("w1", "inside.mkv", 1)]);
+    let exec =
+        Scheduler::unavailable(queue.clone(), 2).with_folder_lister(fake_lister(folders, calls));
+    let result = exec
+        .batch_download(&[batch_item("dir-1", "Root", 2)], &base, "overwrite")
+        .await
+        .unwrap();
+    assert_eq!(result["queuedCount"], json!(2));
+    assert_eq!(
+        task_paths(&queue),
+        vec![
+            format!("{base}/Root/good.bin"),
+            format!("{base}/Root/剧集_2024/inside.mkv"),
+        ]
+    );
+    for path in task_paths(&queue) {
+        assert!(path.starts_with(&format!("{base}/Root/")));
+        assert!(!path.contains("/../") && !path.contains("escape"));
+    }
+
+    // An empty selected folder queues nothing and is not reported as expanding.
+    let empty_queue = Arc::new(TransferQueue::new());
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let exec = Scheduler::unavailable(empty_queue.clone(), 1)
+        .with_folder_lister(fake_lister(std::collections::HashMap::new(), calls));
+    let empty = exec
+        .batch_download(&[batch_item("empty", "Empty", 2)], &base, "skip")
+        .await
+        .unwrap();
+    assert_eq!(
+        empty,
+        json!({
+            "success": true,
+            "queuedCount": 0,
+            "skippedCount": 0,
+            "taskIds": [],
+            "expandingFolders": false
+        })
+    );
+    assert!(empty_queue.snapshot().as_object().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn batch_folder_conflict_policies_apply_skip_rename_overwrite_and_protection() {
+    for (policy, expect_queued, expect_skipped, expect_name, expect_protected) in [
+        ("skip", 0, 1, "", false),
+        ("rename", 1, 0, "exists (1).bin", true),
+        ("overwrite", 1, 0, "exists.bin", false),
+    ] {
+        let queue = Arc::new(TransferQueue::new());
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().to_str().unwrap().replace('\\', "/");
+        let root = dir.path().join("Root");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("exists.bin"), b"old-content").unwrap();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let mut folders = std::collections::HashMap::new();
+        folders.insert("dir-1".to_owned(), vec![cloud_child("f1", "exists.bin", 1)]);
+        let exec = Scheduler::unavailable(queue.clone(), 1)
+            .with_folder_lister(fake_lister(folders, calls));
+        let result = exec
+            .batch_download(&[batch_item("dir-1", "Root", 2)], &base, policy)
+            .await
+            .unwrap();
+        assert_eq!(
+            result["queuedCount"],
+            json!(expect_queued),
+            "policy {policy}"
+        );
+        assert_eq!(
+            result["skippedCount"],
+            json!(expect_skipped),
+            "policy {policy}"
+        );
+        assert_eq!(fs::read(root.join("exists.bin")).unwrap(), b"old-content");
+        if expect_name.is_empty() {
+            assert_eq!(result["taskIds"], json!([]));
+            assert!(queue.snapshot().as_object().unwrap().is_empty());
+            continue;
+        }
+        let id = result["taskIds"][0].as_str().unwrap().to_owned();
+        let snapshot = queue.snapshot();
+        assert_eq!(
+            snapshot[&id]["fileName"],
+            json!(expect_name),
+            "policy {policy}"
+        );
+        assert_eq!(
+            snapshot[&id]["path"],
+            json!(format!("{base}/Root/{expect_name}"))
+        );
+        let state = queue.state.lock().unwrap();
+        assert_eq!(
+            state.protected.contains(&id),
+            expect_protected,
+            "policy {policy}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn batch_folder_deep_tree_background_expands_one_visit_per_folder() {
+    let queue = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().to_str().unwrap().replace('\\', "/");
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let mut folders = std::collections::HashMap::new();
+    let mut root_children = Vec::new();
+    for index in 0..6 {
+        let folder_id = format!("sub-{index}");
+        root_children.push(cloud_child(&folder_id, &format!("Sub{index}"), 2));
+        folders.insert(
+            folder_id,
+            vec![cloud_child(
+                &format!("file-{index}"),
+                &format!("file{index}.bin"),
+                1,
+            )],
+        );
+    }
+    // A malformed cloud listing that points back at its own root must not loop.
+    folders
+        .get_mut("sub-5")
+        .unwrap()
+        .push(cloud_child("root", "Root", 2));
+    folders.insert("root".to_owned(), root_children);
+    let exec = Scheduler::unavailable(queue.clone(), 1)
+        .with_folder_lister(fake_lister(folders, calls.clone()));
+    let result = exec
+        .batch_download(&[batch_item("root", "Root", 2)], &base, "overwrite")
+        .await
+        .unwrap();
+    assert_eq!(result["expandingFolders"], json!(true));
+    assert_eq!(
+        result["queuedCount"],
+        json!(4),
+        "five sync folders: root + four children"
+    );
+    timeout(Duration::from_secs(3), async {
+        loop {
+            if queue.snapshot().as_object().unwrap().len() == 6 {
+                return;
+            }
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let snapshot = queue.snapshot();
+    let names: std::collections::HashSet<String> = snapshot
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|task| task["fileName"].as_str().unwrap().to_owned())
+        .collect();
+    for index in 0..6 {
+        assert!(names.contains(&format!("file{index}.bin")));
+    }
+    let paths = task_paths(&queue);
+    assert!(paths.contains(&format!("{base}/Root/Sub4/file4.bin")));
+    assert!(paths.contains(&format!("{base}/Root/Sub5/file5.bin")));
+    assert_eq!(
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|id| *id == "root")
+            .count(),
+        1,
+        "root folder is listed exactly once even with a cycle back to it"
+    );
+    assert_eq!(
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|id| *id == "sub-5")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn batch_folder_errors_duplicates_and_missing_lister_are_explicit() {
+    // Duplicate selections and repeated folder listings reuse the live task.
+    let queue = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().to_str().unwrap().replace('\\', "/");
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let mut folders = std::collections::HashMap::new();
+    folders.insert("folder".to_owned(), vec![cloud_child("f1", "one.bin", 1)]);
+    let exec = Scheduler::new(queue.clone(), 1, |_| async {
+        std::future::pending::<Option<String>>().await
+    })
+    .with_folder_lister(fake_lister(folders, calls));
+    let first = exec
+        .batch_download(&[batch_item("folder", "Pack", 2)], &base, "overwrite")
+        .await
+        .unwrap();
+    let second = exec
+        .batch_download(&[batch_item("folder", "Pack", 2)], &base, "overwrite")
+        .await
+        .unwrap();
+    assert_eq!(first["taskIds"], second["taskIds"]);
+    assert_eq!(queue.snapshot().as_object().unwrap().len(), 1);
+
+    // A listing failure is skipped without failing the whole batch.
+    let queue = Arc::new(TransferQueue::new());
+    let exec = Scheduler::unavailable(queue.clone(), 1)
+        .with_folder_lister(|_| async { Err("listing failed".to_owned()) });
+    let failed = exec
+        .batch_download(&[batch_item("bad", "Bad", 2)], &base, "skip")
+        .await
+        .unwrap();
+    assert_eq!(failed["queuedCount"], json!(0));
+    assert_eq!(failed["skippedCount"], json!(0));
+    assert_eq!(failed["expandingFolders"], json!(false));
+    assert!(queue.snapshot().as_object().unwrap().is_empty());
+
+    // Folder items without an authenticated cloud client fail explicitly,
+    // while the single-file path remains unchanged.
+    let no_client = Scheduler::unavailable(Arc::new(TransferQueue::new()), 1);
+    assert_eq!(
+        no_client
+            .batch_download(&[batch_item("folder", "Pack", 2)], &base, "skip")
+            .await,
+        Err("云端客户端不可用")
+    );
+    let files_only = no_client
+        .batch_download(&[batch_item("f1", "one.bin", 1)], &base, "overwrite")
+        .await
+        .unwrap();
+    assert_eq!(files_only["queuedCount"], json!(1));
+    assert_eq!(files_only["expandingFolders"], json!(false));
+    assert_eq!(
+        exec.batch_download(&[batch_item("folder", "Pack", 2)], &base, "bogus")
+            .await,
+        Err("无效冲突策略")
+    );
+}
+
+#[tokio::test]
+async fn batch_folder_tasks_download_and_persist_in_nested_dirs() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("transfer_queue.json");
+    let out = dir.path().join("downloads");
+    fs::create_dir_all(&out).unwrap();
+    let out_text = out.to_str().unwrap().replace('\\', "/");
+    let url = source().await;
+    let queue = Arc::new(TransferQueue::open(store.clone()));
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let mut folders = std::collections::HashMap::new();
+    folders.insert(
+        "folder".to_owned(),
+        vec![cloud_child("f1", "nested.bin", 1)],
+    );
+    folders.get_mut("folder").unwrap()[0]["fileSize"] = json!(1048576);
+    let resolve_url = url.clone();
+    let exec = Scheduler::new(queue.clone(), 1, move |_| {
+        let url = resolve_url.clone();
+        async move { Some(url) }
+    })
+    .with_folder_lister(fake_lister(folders, calls));
+    let result = exec
+        .batch_download(&[batch_item("folder", "Pack", 2)], &out_text, "overwrite")
+        .await
+        .unwrap();
+    let id = result["taskIds"][0].as_str().unwrap().to_owned();
+    let completed = wait(&queue, &id, "completed").await;
+    assert_eq!(completed["percent"], json!(100));
+    assert_eq!(
+        completed["path"],
+        json!(format!("{out_text}/Pack/nested.bin"))
+    );
+    assert_eq!(
+        fs::metadata(out.join("Pack").join("nested.bin"))
+            .unwrap()
+            .len(),
+        1048576
+    );
+    let persisted = fs::read_to_string(&store).unwrap();
+    assert!(persisted.contains(&id));
+
+    // Reopening the durable store keeps the completed delivery (receipt still matches).
+    let reopened = TransferQueue::open(store);
+    assert_eq!(reopened.snapshot()[&id]["status"], json!("completed"));
+    assert_eq!(reopened.snapshot()[&id]["path"], completed["path"]);
+}
