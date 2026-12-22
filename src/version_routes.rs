@@ -9,6 +9,7 @@
 use super::*;
 use reqwest::Proxy;
 use reqwest::redirect::Policy;
+use std::cmp::Ordering;
 use std::net::SocketAddr;
 use std::sync::{Mutex, OnceLock};
 
@@ -99,25 +100,108 @@ fn github_client() -> Result<reqwest::Client, String> {
         .map_err(|_| "版本检查客户端不可用".to_string())
 }
 
-fn parse_version(value: &str) -> Vec<u64> {
-    let mut numbers = Vec::new();
-    let mut current = String::new();
-    for c in value.chars() {
-        if c.is_ascii_digit() {
-            current.push(c);
-        } else if !current.is_empty() {
-            if let Ok(number) = current.parse::<u64>() {
-                numbers.push(number);
-            }
-            current.clear();
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PrereleasePart {
+    Numeric(u64),
+    Alpha(String),
+}
+
+impl Ord for PrereleasePart {
+    fn cmp(&self, other: &Self) -> Ordering {
+        match (self, other) {
+            (Self::Numeric(left), Self::Numeric(right)) => left.cmp(right),
+            (Self::Numeric(_), Self::Alpha(_)) => Ordering::Less,
+            (Self::Alpha(_), Self::Numeric(_)) => Ordering::Greater,
+            (Self::Alpha(left), Self::Alpha(right)) => left.cmp(right),
         }
     }
-    if !current.is_empty()
-        && let Ok(number) = current.parse::<u64>()
-    {
-        numbers.push(number);
+}
+
+impl PartialOrd for PrereleasePart {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
     }
-    numbers
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedVersion {
+    core: Vec<u64>,
+    prerelease: Vec<PrereleasePart>,
+}
+
+impl Ord for ParsedVersion {
+    fn cmp(&self, other: &Self) -> Ordering {
+        match self.core.cmp(&other.core) {
+            Ordering::Equal => {}
+            ordering => return ordering,
+        }
+        match (self.prerelease.is_empty(), other.prerelease.is_empty()) {
+            (true, true) => Ordering::Equal,
+            (true, false) => Ordering::Greater,
+            (false, true) => Ordering::Less,
+            (false, false) => self.prerelease.cmp(&other.prerelease),
+        }
+    }
+}
+
+impl PartialOrd for ParsedVersion {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// D47: compare numeric release versions (preserving legacy tuple ordering,
+/// e.g. `1.2.19 < 1.2.19.0`) and semver pre-release/build suffixes such as
+/// `1.3.0-rust.1`. A pre-release sorts below its final release and above an
+/// older core version, so a Rust `1.3.0-rust.1` build never treats GitHub's
+/// `v1.2.19` as a newer release or downgrade.
+fn parse_version(value: &str) -> ParsedVersion {
+    let trimmed = value.trim();
+    let trimmed = trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed);
+    let start = trimmed
+        .find(|c: char| c.is_ascii_digit())
+        .unwrap_or(trimmed.len());
+    let rest = &trimmed[start..];
+    let bytes = rest.as_bytes();
+    let mut core = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() && bytes[index].is_ascii_digit() {
+        let begin = index;
+        while index < bytes.len() && bytes[index].is_ascii_digit() {
+            index += 1;
+        }
+        if let Ok(number) = rest[begin..index].parse::<u64>() {
+            core.push(number);
+        }
+        if index < bytes.len()
+            && bytes[index] == b'.'
+            && index + 1 < bytes.len()
+            && bytes[index + 1].is_ascii_digit()
+        {
+            index += 1;
+            continue;
+        }
+        break;
+    }
+    let remainder = rest[index..].split('+').next().unwrap_or("");
+    let remainder = remainder.trim_start_matches(['-', '+', '.']);
+    let prerelease = remainder
+        .split(['.', '-'])
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            if part.chars().all(|c| c.is_ascii_digit())
+                && let Ok(number) = part.parse::<u64>()
+            {
+                PrereleasePart::Numeric(number)
+            } else {
+                PrereleasePart::Alpha(part.to_ascii_lowercase())
+            }
+        })
+        .collect();
+    ParsedVersion { core, prerelease }
 }
 
 async fn fetch_latest_release(client: &reqwest::Client) -> Result<Value, String> {
@@ -145,10 +229,10 @@ async fn fetch_latest_release(client: &reqwest::Client) -> Result<Value, String>
     Ok(data)
 }
 
-fn base_payload() -> Value {
+fn base_payload_for(version: &str) -> Value {
     json!({
-        "current_version": APP_VERSION,
-        "latest_version": APP_VERSION,
+        "current_version": version,
+        "latest_version": version,
         "has_update": false,
         "release_url": format!("{GITHUB_REPO_URL}/releases"),
         "release_title": "",
@@ -158,7 +242,11 @@ fn base_payload() -> Value {
     })
 }
 
-fn apply_release(mut result: Value, data: &Value) -> Value {
+fn base_payload() -> Value {
+    base_payload_for(runtime_profile_version())
+}
+
+fn apply_release_for(mut result: Value, data: &Value, current_version: &str) -> Value {
     let tag = data["tag_name"]
         .as_str()
         .unwrap_or("")
@@ -175,8 +263,12 @@ fn apply_release(mut result: Value, data: &Value) -> Value {
             .and_then(Value::as_str)
             .unwrap_or("")
     );
-    result["has_update"] = json!(parse_version(&tag) > parse_version(APP_VERSION));
+    result["has_update"] = json!(parse_version(&tag) > parse_version(current_version));
     result
+}
+
+fn apply_release(result: Value, data: &Value) -> Value {
+    apply_release_for(result, data, runtime_profile_version())
 }
 
 async fn version_check(
@@ -222,11 +314,15 @@ async fn version_check(
     json_response(StatusCode::OK, result, None)
 }
 
-fn failure_payload(message: String) -> Value {
-    let mut result = base_payload();
+fn failure_payload_for(version: &str, message: String) -> Value {
+    let mut result = base_payload_for(version);
     result["error"] = json!(message);
     result["error_hint"] = json!(ERROR_HINT);
     result
+}
+
+fn failure_payload(message: String) -> Value {
+    failure_payload_for(runtime_profile_version(), message)
 }
 
 fn truthy_error(value: &Value) -> bool {
@@ -265,14 +361,14 @@ mod tests {
             "published_at": "2025-12-01T00:00:00Z"
         });
         let mapped = apply_release(base_payload(), &data);
-        assert_eq!(mapped["current_version"], json!(APP_VERSION));
+        assert_eq!(mapped["current_version"], json!(runtime_profile_version()));
         assert_eq!(mapped["latest_version"], json!("1.3.0"));
         assert_eq!(mapped["has_update"], json!(true));
         assert_eq!(mapped["release_title"], json!("Release 1.3.0"));
         assert_eq!(mapped["release_notes"], json!("synthetic notes"));
         assert_eq!(mapped["error"], Value::Null);
         let failed = failure_payload("无法连接 GitHub API".to_string());
-        assert_eq!(failed["latest_version"], json!(APP_VERSION));
+        assert_eq!(failed["latest_version"], json!(runtime_profile_version()));
         assert_eq!(failed["has_update"], json!(false));
         assert_eq!(
             failed["release_url"],
@@ -281,6 +377,54 @@ mod tests {
         assert_eq!(failed["error_hint"], json!(ERROR_HINT));
         assert!(truthy_error(&failed["error"]));
         assert!(!truthy_error(&Value::Null));
+    }
+
+    #[test]
+    fn d47_parse_version_handles_rust_profile_and_legacy_release_order() {
+        let legacy_release = parse_version("v1.2.19");
+        let injected = parse_version("1.3.0-rust.1");
+        assert!(injected > legacy_release);
+        assert!(!(legacy_release > injected));
+        assert_eq!(parse_version("1.3.0-rust.1"), injected);
+        assert_eq!(parse_version("v1.3.0-rust.1"), injected);
+        assert!(parse_version("1.3.0-rust.2") > injected);
+        assert!(parse_version("1.3.0-rust.10") > parse_version("1.3.0-rust.2"));
+        assert!(parse_version("1.3.0") > injected);
+        assert!(parse_version("1.3.0+build.7") == parse_version("1.3.0"));
+        assert!(parse_version("1.2.19") < parse_version("1.2.19.0"));
+        assert!(parse_version("1.2.19") > parse_version("1.2.9"));
+    }
+
+    #[test]
+    fn d47_injected_profile_version_drives_current_latest_and_update_compare() {
+        let injected = "1.3.0-rust.1";
+        let base = base_payload_for(injected);
+        assert_eq!(base["current_version"], json!(injected));
+        assert_eq!(base["latest_version"], json!(injected));
+        assert_eq!(base["has_update"], json!(false));
+
+        let failed = failure_payload_for(injected, "offline".to_string());
+        assert_eq!(failed["current_version"], json!(injected));
+        assert_eq!(failed["latest_version"], json!(injected));
+        assert_eq!(failed["has_update"], json!(false));
+
+        let legacy_tag = json!({
+            "tag_name": "v1.2.19",
+            "html_url": "https://github.com/lawzhougc/guangyapan-fnos/releases/tag/v1.2.19",
+            "name": "v1.2.19"
+        });
+        let mapped = apply_release_for(base_payload_for(injected), &legacy_tag, injected);
+        assert_eq!(mapped["current_version"], json!(injected));
+        assert_eq!(mapped["latest_version"], json!("1.2.19"));
+        assert_eq!(
+            mapped["has_update"],
+            json!(false),
+            "a 1.3.0-rust.1 runtime must not report GitHub v1.2.19 as an update/downgrade"
+        );
+
+        let newer_tag = json!({"tag_name": "v1.3.0"});
+        let newer = apply_release_for(base_payload_for(injected), &newer_tag, injected);
+        assert_eq!(newer["has_update"], json!(true));
     }
 
     #[test]

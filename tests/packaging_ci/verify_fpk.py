@@ -591,12 +591,39 @@ def _lan_ipv4_addresses() -> list[str]:
     return sorted(ip for ip in addresses if not ip.startswith("127."))
 
 
+def _http_get_json(port: int, path: str) -> dict[str, Any]:
+    with socket.create_connection(("127.0.0.1", port), timeout=3) as conn:
+        conn.sendall(
+            f"GET {path} HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n".encode(
+                "ascii"
+            )
+        )
+        chunks: list[bytes] = []
+        while True:
+            chunk = conn.recv(4096)
+            if not chunk:
+                break
+            chunks.append(chunk)
+    raw = b"".join(chunks)
+    head, sep, body = raw.partition(b"\r\n\r\n")
+    if not sep:
+        raise ValueError(f"HTTP response for {path} has no header separator: {raw[:80]!r}")
+    status = head.split(b"\r\n", 1)[0].split()
+    if len(status) < 2 or status[1] != b"200":
+        raise ValueError(f"HTTP {path} returned {head.split(b'\r\n', 1)[0]!r}")
+    payload = json.loads(body.decode("utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError(f"HTTP {path} did not return a JSON object")
+    return payload
+
+
 def _smoke_start(
     cmd_entries: dict[str, TarEntry],
     app_entries: dict[str, TarEntry],
     target: str,
     contract: dict[str, Any],
     service_port: int,
+    expected_version: str,
     errors: list[str],
     notes: list[str],
 ) -> None:
@@ -630,8 +657,42 @@ def _smoke_start(
         env = dict(os.environ)
         env["TRIM_APPDEST"] = str(target_dir)
         env["TRIM_PKGVAR"] = str(var_dir)
-        for key in ("PORT", "APP_PORT", "BIND_ADDR", "CONFIG_PATH"):
+        # Verify the build-time injected package version; do not let an
+        # ambient runtime override mask a missing packaging injection.
+        for key in (
+            "PORT",
+            "APP_PORT",
+            "BIND_ADDR",
+            "CONFIG_PATH",
+            "GYP_RUNTIME_VERSION",
+        ):
             env.pop(key, None)
+
+        binary_path = target_dir / "guangyapan-rs"
+        try:
+            version_proc = subprocess.run(
+                [str(binary_path), "--version"],
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=15,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            errors.append(f"smoke start: packaged binary --version failed: {exc}")
+        else:
+            version_text = (version_proc.stdout or "").strip()
+            if version_proc.returncode != 0 or expected_version not in version_text:
+                errors.append(
+                    "smoke start: packaged binary --version missing manifest version "
+                    f"{expected_version!r}; exit={version_proc.returncode} "
+                    f"stdout={version_text!r} stderr={version_proc.stderr.strip()!r}"
+                )
+            if expected_version != "1.2.19" and "1.2.19" in version_text:
+                errors.append(
+                    f"smoke start: packaged binary --version still reports legacy 1.2.19: {version_text!r}"
+                )
 
         def run_main(
             action: str, extra_env: dict[str, str] | None = None
@@ -679,6 +740,34 @@ def _smoke_start(
                         "smoke start: default BIND_ADDR did not listen on 0.0.0.0 "
                         f"for port {service_port}; /proc/net/tcp={listen!r}"
                     )
+                log_file = var_dir / "info.log"
+                init_line = ""
+                if log_file.is_file():
+                    for line in log_file.read_text(
+                        encoding="utf-8", errors="replace"
+                    ).splitlines():
+                        if "光鸭网盘客户端核心引擎初始化" in line:
+                            init_line = line
+                            break
+                if f"版本: {expected_version}" not in init_line:
+                    errors.append(
+                        "smoke start: startup log init line missing manifest version "
+                        f"{expected_version!r}; line={init_line!r}"
+                    )
+                if expected_version != "1.2.19" and "1.2.19" in init_line:
+                    errors.append(
+                        f"smoke start: startup log init line still reports legacy 1.2.19: {init_line!r}"
+                    )
+                try:
+                    settings = _http_get_json(service_port, "/api/settings")
+                except (OSError, ValueError, json.JSONDecodeError) as exc:
+                    errors.append(f"smoke start: GET /api/settings failed: {exc}")
+                else:
+                    if settings.get("version") != expected_version:
+                        errors.append(
+                            "smoke start: /api/settings version expected "
+                            f"{expected_version!r}, got {settings.get('version')!r}"
+                        )
                 lan_ok = False
                 for ip in _lan_ipv4_addresses():
                     try:
@@ -1079,7 +1168,14 @@ def verify(
             errors.append(f"rust manifest service_port is not numeric: {rust_port!r}")
         else:
             _smoke_start(
-                outer, app_entries, target, contract, service_port, errors, notes
+                outer,
+                app_entries,
+                target,
+                contract,
+                service_port,
+                version,
+                errors,
+                notes,
             )
 
     return errors, notes

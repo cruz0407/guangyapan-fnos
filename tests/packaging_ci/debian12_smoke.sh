@@ -87,6 +87,24 @@ chmod 755 "$TARGET/guangyapan-rs" 2>/dev/null || true
 cp "$APP/config.example.json" "$TARGET/config.example.json" 2>/dev/null || true
 cp -R "$APP/ui" "$TARGET/ui" 2>/dev/null || true
 
+# D47: the packaged binary must report the manifest runtime version (build-time
+# GYP_RUNTIME_VERSION injection) and never display the legacy 1.2.19 version.
+if [ -n "${MANIFEST_VERSION:-}" ]; then
+    VERSION_OUTPUT="$("$TARGET/guangyapan-rs" --version 2>/tmp/gyp_version.err | tr -d '\r')"
+    case "$VERSION_OUTPUT" in
+        *"$MANIFEST_VERSION"*) pass "packaged binary --version reports manifest version $MANIFEST_VERSION" ;;
+        *) fail "packaged binary --version expected $MANIFEST_VERSION, got '${VERSION_OUTPUT:-<empty>}'" ;;
+    esac
+    case "$MANIFEST_VERSION" in
+        *1.2.19*) ;;
+        *)
+            case "$VERSION_OUTPUT" in
+                *1.2.19*) fail "packaged binary --version still reports legacy 1.2.19: $VERSION_OUTPUT" ;;
+            esac
+            ;;
+    esac
+fi
+
 # Legacy Python package sentinel: D25 must never modify it.
 LEGACY_SENTINEL_DIR="/vol1/@appdata/guangyapan"
 LEGACY_SENTINEL="$LEGACY_SENTINEL_DIR/config.json"
@@ -105,6 +123,13 @@ SMOKE_PORT="$PORT"
 unset APP_PORT PORT BIND_ADDR
 
 port_hex() { printf '%04X' "$1"; }
+http_get() {
+    local path="$1" port="$2"
+    exec 3<>/dev/tcp/127.0.0.1/"$port" || return 1
+    printf 'GET %s HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n' "$path" >&3
+    cat <&3
+    exec 3<&- 3>&-
+}
 # Check /proc/net/tcp local address for a listening socket on $2 (state 0A).
 port_listen_addr() {
     local port="$1" hex
@@ -120,6 +145,29 @@ else
     tail -n 20 "$DATA/info.log" 2>/dev/null
 fi
 bash "$OUTER/cmd/main" status >/dev/null 2>&1 && pass "cmd/main status running" || fail "cmd/main status not running"
+
+# D47: runtime init log and settings API must expose the manifest version.
+if [ -n "${MANIFEST_VERSION:-}" ]; then
+    INIT_LINE=$(grep -m1 "光鸭网盘客户端核心引擎初始化" "$DATA/info.log" 2>/dev/null || true)
+    case "$INIT_LINE" in
+        *"版本: $MANIFEST_VERSION"*) pass "startup log init line reports manifest version $MANIFEST_VERSION" ;;
+        *) fail "startup log init line expected version $MANIFEST_VERSION, got '${INIT_LINE:-<missing>}'" ;;
+    esac
+    case "$MANIFEST_VERSION" in
+        *1.2.19*) ;;
+        *)
+            case "$INIT_LINE" in
+                *1.2.19*) fail "startup log init line still reports legacy 1.2.19: $INIT_LINE" ;;
+            esac
+            ;;
+    esac
+    SETTINGS_RESPONSE="$(http_get /api/settings "$SMOKE_PORT" 2>/dev/null || true)"
+    if printf '%s' "$SETTINGS_RESPONSE" | grep -Eq "\"version\"[[:space:]]*:[[:space:]]*\"$MANIFEST_VERSION\""; then
+        pass "GET /api/settings reports manifest version $MANIFEST_VERSION"
+    else
+        fail "GET /api/settings missing manifest version $MANIFEST_VERSION: $(printf '%s' "$SETTINGS_RESPONSE" | tail -c 200)"
+    fi
+fi
 
 LISTEN_ADDR="$(port_listen_addr "$SMOKE_PORT")"
 if [ "$LISTEN_ADDR" = "00000000:$(port_hex "$SMOKE_PORT")" ]; then

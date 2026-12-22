@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::body::{Body, Bytes};
@@ -40,13 +40,45 @@ use crate::static_assets;
 pub const APP_VERSION: &str = "1.2.19";
 pub const GITHUB_REPO_URL: &str = "https://github.com/lawzhougc/guangyapan-fnos";
 
-/// D44 P3: the Rust FPK package publishes `1.3.0-rust.1` while the legacy API
-/// contract (CLI/version check/settings `version`) is frozen at `1.2.19`.
-/// Packaging builds may inject the Rust profile version through the
-/// `GYP_RUNTIME_VERSION` compile-time environment variable; the default keeps
-/// the legacy runtime contract untouched.
+/// D47: the Rust FPK package publishes the version in `packaging/rust/manifest`
+/// (currently `1.3.0-rust.1`) and packaging builds inject it through the
+/// `GYP_RUNTIME_VERSION` compile-time environment variable. Build injection is
+/// preferred; when absent, a runtime `GYP_RUNTIME_VERSION` value is read once
+/// and cached. Without either injection the frozen legacy contract value
+/// (`1.2.19`) remains the default.
+const COMPILED_PROFILE_VERSION: Option<&str> = option_env!("GYP_RUNTIME_VERSION");
+
+fn cleaned_version(value: &str) -> Option<&str> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
+fn resolve_profile_version(compiled: Option<&str>, runtime: Option<&str>) -> String {
+    if let Some(version) = compiled.and_then(cleaned_version) {
+        return version.to_owned();
+    }
+    if let Some(version) = runtime.and_then(cleaned_version) {
+        return version.to_owned();
+    }
+    APP_VERSION.to_owned()
+}
+
 pub fn runtime_profile_version() -> &'static str {
-    option_env!("GYP_RUNTIME_VERSION").unwrap_or(APP_VERSION)
+    static RESOLVED: OnceLock<String> = OnceLock::new();
+    RESOLVED
+        .get_or_init(|| {
+            let runtime = std::env::var("GYP_RUNTIME_VERSION").ok();
+            resolve_profile_version(COMPILED_PROFILE_VERSION, runtime.as_deref())
+        })
+        .as_str()
+}
+
+fn init_log_message(profile_version: &str) -> String {
+    format!("🚀 光鸭网盘客户端核心引擎初始化 (版本: {profile_version})")
 }
 const SESSION_COOKIE: &str = "gyp_web_session";
 
@@ -304,17 +336,10 @@ fn local_admin_state(state: &Arc<AppState>) -> Arc<local_admin::LocalAdmin> {
         (download_dir, store.path().display().to_string())
     };
     let logs = state.logs.clone();
-    // Host startup lines mirror the legacy AppLogger initialization. When the
-    // Rust profile injects a distinct package version (D44 P3) it is shown
-    // alongside the frozen legacy API version.
-    let profile_version = runtime_profile_version();
-    let init_message = if profile_version == APP_VERSION {
-        format!("🚀 光鸭网盘客户端核心引擎初始化 (版本: {APP_VERSION})")
-    } else {
-        format!(
-            "🚀 光鸭网盘客户端核心引擎初始化 (版本: {APP_VERSION}, Rust 包版本: {profile_version})"
-        )
-    };
+    // Host startup lines mirror the legacy AppLogger initialization. D47:
+    // the Rust package reports its manifest/build-injected profile version as
+    // the single visible runtime version (no legacy 1.2.19 alongside it).
+    let init_message = init_log_message(runtime_profile_version());
     logs.log("INFO", "system", &init_message, "");
     logs.log(
         "INFO",
@@ -488,7 +513,7 @@ async fn integration_response(
             path: &path,
             token: &token,
             env_token: env_token.as_deref(),
-            app_version: APP_VERSION,
+            app_version: runtime_profile_version(),
         };
         integration_http::resolve(&input, &data)
     })
@@ -1022,6 +1047,14 @@ pub(crate) fn effective_download_dir(data: &Map<String, Value>) -> String {
 /// D46/G-17: `use_aria2` mirrors the runtime probe (legacy
 /// `use_aria2 and shutil.which("aria2c")`), not just the stored config flag.
 pub fn settings_payload_with_aria2(store: &ConfigStore, aria2_available: bool) -> Value {
+    settings_payload_with_version(store, aria2_available, runtime_profile_version())
+}
+
+fn settings_payload_with_version(
+    store: &ConfigStore,
+    aria2_available: bool,
+    version: &str,
+) -> Value {
     let data = store.data();
     let web_password_enabled = !config_string(data, "web_password_hash").is_empty();
     // Environment paths are normalized by resolve_config_path; keep explicit -c verbatim.
@@ -1040,7 +1073,7 @@ pub fn settings_payload_with_aria2(store: &ConfigStore, aria2_available: bool) -
         "use_aria2": configured_aria2 && aria2_available,
         "web_password_enabled": web_password_enabled,
         "config_path": path,
-        "version": APP_VERSION,
+        "version": version,
         "github_url": GITHUB_REPO_URL,
     })
 }
@@ -1449,7 +1482,7 @@ mod tests {
         assert_eq!(payload["upload_limit_kbps"], json!(2048));
         assert_eq!(payload["use_aria2"], json!(false));
         assert_eq!(payload["web_password_enabled"], json!(false));
-        assert_eq!(payload["version"], json!("1.2.19"));
+        assert_eq!(payload["version"], json!(runtime_profile_version()));
         assert_eq!(payload["github_url"], json!(GITHUB_REPO_URL));
         assert_eq!(
             payload["config_path"],
@@ -1697,7 +1730,7 @@ mod tests {
         )
         .await;
         assert_eq!(settings.status, 200);
-        assert_eq!(settings.json()["version"], json!(APP_VERSION));
+        assert_eq!(settings.json()["version"], json!(runtime_profile_version()));
         let transfers = request(
             addr,
             "GET",
@@ -2241,17 +2274,52 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
     #[test]
-    fn d46_runtime_profile_version_keeps_legacy_contract_and_allows_build_injection() {
+    fn d47_profile_version_resolution_prefers_build_injection_and_defaults_to_legacy() {
         assert_eq!(APP_VERSION, "1.2.19");
-        let injected = option_env!("GYP_RUNTIME_VERSION");
+        assert_eq!(resolve_profile_version(None, None), "1.2.19");
+        assert_eq!(resolve_profile_version(Some("  "), None), "1.2.19");
         assert_eq!(
-            runtime_profile_version(),
-            injected.unwrap_or(APP_VERSION),
-            "runtime profile version defaults to the legacy contract value"
+            resolve_profile_version(None, Some(" 1.3.0-rust.1 ")),
+            "1.3.0-rust.1"
         );
-        // API settings keep the legacy value regardless of injection.
-        let (dir, store) = temp_config("d46-version", None);
-        assert_eq!(settings_payload(&store)["version"], json!("1.2.19"));
+        assert_eq!(
+            resolve_profile_version(Some("1.3.0-rust.1"), Some("9.9.9")),
+            "1.3.0-rust.1",
+            "compile-time packaging injection wins over a runtime environment value"
+        );
+        assert_eq!(
+            resolve_profile_version(Some(""), Some("1.3.0-rust.1")),
+            "1.3.0-rust.1"
+        );
+        assert!(!runtime_profile_version().is_empty());
+    }
+
+    #[test]
+    fn d47_init_log_message_uses_profile_version_without_legacy_dual_display() {
+        assert_eq!(
+            init_log_message("1.3.0-rust.1"),
+            "🚀 光鸭网盘客户端核心引擎初始化 (版本: 1.3.0-rust.1)"
+        );
+        assert!(!init_log_message("1.3.0-rust.1").contains("1.2.19"));
+        assert_eq!(
+            init_log_message(APP_VERSION),
+            "🚀 光鸭网盘客户端核心引擎初始化 (版本: 1.2.19)",
+            "no-injection legacy startup log contract stays intact"
+        );
+    }
+
+    #[test]
+    fn d47_settings_payload_reports_injected_profile_version() {
+        let (dir, store) = temp_config("d47-version", None);
+        let legacy = settings_payload_with_version(&store, false, APP_VERSION);
+        assert_eq!(legacy["version"], json!("1.2.19"));
+        let injected = settings_payload_with_version(&store, false, "1.3.0-rust.1");
+        assert_eq!(injected["version"], json!("1.3.0-rust.1"));
+        assert!(!injected.to_string().contains("1.2.19"));
+        assert_eq!(
+            settings_payload(&store)["version"],
+            json!(runtime_profile_version())
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 }

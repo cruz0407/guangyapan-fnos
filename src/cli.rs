@@ -6,7 +6,8 @@ use std::path::PathBuf;
 #[command(
     bin_name = "cli.py",
     disable_help_subcommand = true,
-    args_override_self = true
+    args_override_self = true,
+    version = crate::web::runtime_profile_version()
 )]
 /// 光鸭网盘 (Guangyapan) 飞牛系统 fnOS 命令行客户端
 pub struct Cli {
@@ -111,7 +112,7 @@ pub fn parse() -> Command {
         // Preserve argparse's public diagnostic vocabulary and stream selection.
         let text = err.to_string().replace("Usage: ", "usage: ");
         let (original, legacy) = match err.kind() {
-            ErrorKind::DisplayHelp => {
+            ErrorKind::DisplayHelp | ErrorKind::DisplayVersion => {
                 print!("{text}");
                 std::process::exit(0);
             }
@@ -141,6 +142,17 @@ mod tests {
     #[test]
     fn schema_is_consistent() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn d47_version_flag_reports_runtime_profile_version() {
+        let err = match Cli::try_parse_from(["cli.py", "--version"]) {
+            Err(err) => err,
+            Ok(_) => panic!("--version must exit through clap DisplayVersion"),
+        };
+        assert_eq!(err.kind(), ErrorKind::DisplayVersion);
+        let rendered = err.to_string();
+        assert!(rendered.contains(crate::web::runtime_profile_version()));
     }
 
     #[test]

@@ -77,6 +77,10 @@
 # 最小 POSIX 入口（自动离线构建零依赖 crate 后转发参数）
 ./packaging/build_fpk.sh version
 ./packaging/build_fpk.sh build --repo . --profile legacy-python --arch all --out-dir dist
+# D47：构建 Rust 服务二进制时自动读取 packaging/rust/manifest 的 version
+# 并注入 GYP_RUNTIME_VERSION（额外的 cargo 参数如 --target/--offline 原样转发）
+./packaging/build_fpk.sh build-rust --offline
+./packaging/build_fpk.sh build-rust --target x86_64-unknown-linux-gnu
 ./packaging/build_fpk.sh build --repo . --profile rust --arch x86_64 \
   --binary target/x86_64-unknown-linux-gnu/release/guangyapan-rs \
   --scripts packaging/rust/cmd --out-dir dist
@@ -135,6 +139,14 @@ python -m tests.packaging_parity.run_negative_controls
 - **端口与旧配置兼容**：`packaging/rust/cmd/main` 默认 `APP_PORT=${APP_PORT:-8999}` 并导出 `PORT` 给二进制（二进制 CLI/配置默认端口仍保持 8998 以维持 a422a06 旧版 CLI 契约；Rust 包通过生命周期环境变量使用 8999）。`config.json` 字段结构保持与旧版兼容，旧配置可手动复制到新的 `@appdata/guangyapan-rust/config.json`，不会写回旧目录。`BIND_ADDR` 可覆盖监听地址（见下）。
 - **监听地址**：Rust 服务默认绑定 `0.0.0.0`（与旧 Python `run_server` 一致，飞牛桌面/手机/局域网浏览器可访问），`BIND_ADDR=127.0.0.1` 可显式回环覆盖用于隔离测试；不新增任何关闭鉴权/TLS 的开关，Web 密码/Cookie 会话与 cloud/version 的 rustls 证书校验保持原行为。
 - **构建/CI 门禁**：`package-verify` 保留 Rust 1.97.1 与 arm64 交叉工具链，运行在 `ubuntu-22.04`（glibc 2.35；arm64 交叉 libc 同代）确保产物 `GLIBC<=2.36`；新增 `tests/packaging_ci/check_glibc.py` 通过 `readelf --version-info`/`objdump -T` 检查构建二进制与 FPK 内 `guangyapan-rs` 的最大 GLIBC 版本 <= 2.36；新增 Debian 12 容器冒烟 `tests/packaging_ci/debian12_smoke.sh`（x86_64 原生、arm64 经 QEMU）验证二进制执行、FPK 解包/启动/停止、`0.0.0.0` 监听与容器 LAN IP 可达、`BIND_ADDR=127.0.0.1` 回环覆盖，以及旧 `@appdata/guangyapan` 哨兵不被修改。
+
+## 3.2 D47：Rust 包运行版本统一为 manifest 版本（`1.3.0-rust.1`）
+
+- **构建注入（优先）**：`packaging/build_fpk.sh build-rust` 从 `packaging/rust/manifest` 读取 `version`，以 `GYP_RUNTIME_VERSION` 编译 `guangyapan-rs`；`.github/workflows/packaging-ci.yml` 的 `package-verify` 构建步骤改用该入口。二进制通过 `option_env!("GYP_RUNTIME_VERSION")` 固化版本，打包产物无需依赖运行环境变量。
+- **运行时回落**：若构建时未注入，二进制首次读取并缓存进程环境 `GYP_RUNTIME_VERSION`（构建注入始终优先）；二者均缺失时保持旧契约默认 `1.2.19`。旧版 Python 归档（`guangyapan/1.2.19/8998`）不受影响。
+- **用户可见版本**：CLI `--version`、启动日志初始化行、`GET /api/settings.version`、`GET /api/version/check` 的 `current_version`/失败时 `latest_version`/`has_update` 比较、联动 `GET /api/integration/health.version` 均使用运行 profile 版本；启动日志不再同时显示旧版 1.2.19。
+- **版本比较**：`parse_version` 保留旧版数字分段顺序（如 `1.2.19 < 1.2.19.0`），并正确处理 `1.3.0-rust.1` 这类 semver 预发布后缀（低于正式 `1.3.0`、高于 `1.2.19`，构建元数据 `+` 忽略），因此 `1.3.0-rust.1` 运行包面对 GitHub `v1.2.19` 不会误报更新或降级。
+- **打包产物验证**：`tests/packaging_ci/verify_fpk.py --smoke-start`（同架构宿主）与 `tests/packaging_ci/debian12_smoke.sh`（Debian 12 容器 / arm64 QEMU）执行打包二进制 `--version`、启动日志初始化行与 `/api/settings` 版本断言，要求等于 FPK manifest 版本且不出现旧版 1.2.19。`tests/audit_fix_d47` 提供运行期端到端回归。
 
 ## 4. 未验证项（不得宣称可上线）
 

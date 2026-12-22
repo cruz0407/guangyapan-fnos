@@ -321,6 +321,24 @@ mod tests {
     }
 
     #[test]
+    fn d47_health_reports_injected_runtime_profile_version() {
+        let data = enabled_config(json!(TEST_HASH), json!(["/tmp/downloads/"]));
+        let input = RequestInput {
+            method: "GET",
+            path: "/api/integration/health",
+            token: TEST_TOKEN,
+            env_token: None,
+            app_version: "1.3.0-rust.1",
+        };
+        let (status, body) = respond(resolve(&input, &data));
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["version"], json!("1.3.0-rust.1"));
+        assert_eq!(body["api"], json!("guangyapan-download-integration/v1"));
+        assert_ne!(body["api"], body["version"]);
+        assert!(!body.to_string().contains("1.2.19"));
+    }
+
+    #[test]
     fn malformed_token_hash_never_authorizes() {
         let data = enabled_config(json!("not-a-hash"), json!([]));
         let (status, body) = respond(resolve(

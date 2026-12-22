@@ -253,6 +253,33 @@ class CiWiringTests(unittest.TestCase):
         self.assertIn("packaging/rust/manifest", workflow)
         self.assertIn("test_deploy_compat", workflow)
 
+    def test_d47_packaging_build_injects_manifest_runtime_version(self) -> None:
+        workflow = (REPO_ROOT / ".github" / "workflows" / "packaging-ci.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("GYP_RUNTIME_VERSION", workflow)
+        self.assertIn("./packaging/build_fpk.sh build-rust", workflow)
+        build_sh = (REPO_ROOT / "packaging" / "build_fpk.sh").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("GYP_RUNTIME_VERSION", build_sh)
+        self.assertIn('rust_manifest="$script_dir/rust/manifest"', build_sh)
+        self.assertIn("build-rust", build_sh)
+        web_rs = (REPO_ROOT / "src" / "web.rs").read_text(encoding="utf-8")
+        self.assertIn('option_env!("GYP_RUNTIME_VERSION")', web_rs)
+        self.assertIn('std::env::var("GYP_RUNTIME_VERSION")', web_rs)
+        smoke = (REPO_ROOT / "tests" / "packaging_ci" / "debian12_smoke.sh").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("--version", smoke)
+        self.assertIn("GET /api/settings", smoke)
+        self.assertIn("版本: $MANIFEST_VERSION", smoke)
+        verifier = (REPO_ROOT / "tests" / "packaging_ci" / "verify_fpk.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("expected_version", verifier)
+        self.assertIn("/api/settings", verifier)
+
     def test_deploy_scripts_are_lf_and_parse(self) -> None:
         for rel in (
             "tests/packaging_ci/debian12_smoke.sh",
