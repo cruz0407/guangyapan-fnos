@@ -26,6 +26,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -741,15 +742,21 @@ def _smoke_start(
                         "smoke start: default BIND_ADDR did not listen on 0.0.0.0 "
                         f"for port {service_port}; /proc/net/tcp={listen!r}"
                     )
-                log_file = var_dir / "info.log"
+                # D47: legacy AppLogger persists structured logs to app.log in
+                # the config directory (info.log is only process stdout/stderr).
+                log_file = var_dir / "app.log"
                 init_line = ""
-                if log_file.is_file():
-                    for line in log_file.read_text(
-                        encoding="utf-8", errors="replace"
-                    ).splitlines():
-                        if "光鸭网盘客户端核心引擎初始化" in line:
-                            init_line = line
-                            break
+                for _ in range(20):
+                    if log_file.is_file():
+                        for line in log_file.read_text(
+                            encoding="utf-8", errors="replace"
+                        ).splitlines():
+                            if "光鸭网盘客户端核心引擎初始化" in line:
+                                init_line = line
+                                break
+                    if init_line:
+                        break
+                    time.sleep(0.1)
                 if f"版本: {expected_version}" not in init_line:
                     errors.append(
                         "smoke start: startup log init line missing manifest version "

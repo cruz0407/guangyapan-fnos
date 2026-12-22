@@ -148,7 +148,12 @@ bash "$OUTER/cmd/main" status >/dev/null 2>&1 && pass "cmd/main status running" 
 
 # D47: runtime init log and settings API must expose the manifest version.
 if [ -n "${MANIFEST_VERSION:-}" ]; then
-    INIT_LINE=$(grep -m1 "光鸭网盘客户端核心引擎初始化" "$DATA/info.log" 2>/dev/null || true)
+    INIT_LINE=""
+    for _ in $(seq 1 20); do
+        INIT_LINE=$(grep -m1 "光鸭网盘客户端核心引擎初始化" "$DATA/app.log" 2>/dev/null || true)
+        [ -n "$INIT_LINE" ] && break
+        sleep 0.1
+    done
     case "$INIT_LINE" in
         *"版本: $MANIFEST_VERSION"*) pass "startup log init line reports manifest version $MANIFEST_VERSION" ;;
         *) fail "startup log init line expected version $MANIFEST_VERSION, got '${INIT_LINE:-<missing>}'" ;;
