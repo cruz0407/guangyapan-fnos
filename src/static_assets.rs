@@ -813,11 +813,11 @@ mod tests {
             html.contains("下载连接数（多连接 Range 分片）"),
             "missing connections row title"
         );
-        for needle in [
-            "多连接 Range 分片，仅支持 Range 的大文件生效，仍受总下载限速；连接越多占用更多连接/内存；0 自动（0-16，默认 0）",
-        ] {
-            assert!(html.contains(needle), "missing connections hint: {needle}");
-        }
+        let connections_hint = "多连接 Range 分片，仅支持 Range 的大文件生效，仍受总下载限速；连接越多占用更多连接/内存；0 自动（0-16，默认 0）";
+        assert!(
+            html.contains(connections_hint),
+            "missing connections hint: {connections_hint}"
+        );
         let normalize_conn = js_function(html, "normalizeDownloadConnections");
         assert!(
             normalize_conn.contains("DOWNLOAD_CONNECTIONS_MIN"),
