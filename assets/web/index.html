@@ -2705,6 +2705,16 @@
                   <span style="font-size: 12.5px; color: var(--text-secondary);">KB</span>
                 </div>
               </div>
+              <div style="margin-top: 8px; padding: 10px 12px; background: var(--bg-input); border-radius: var(--radius-sm); border: 1px solid var(--border-subtle); display: flex; align-items: center; justify-content: space-between; gap: 10px;">
+                <div>
+                  <div style="font-size: 13px; font-weight: 600; color: var(--text-main);">🔀 下载连接数（多连接 Range 分片）</div>
+                  <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 2px;">多连接 Range 分片，仅支持 Range 的大文件生效，仍受总下载限速；连接越多占用更多连接/内存；0 自动（0-16，默认 0）</div>
+                </div>
+                <div style="display: flex; align-items: center; gap: 6px; flex-shrink: 0;">
+                  <input type="number" class="form-input" id="settingDownloadConnectionsInput" min="0" max="16" step="1" value="0" style="width: 92px; height: 34px; text-align: center; font-weight: 700; color: var(--brand); padding: 0 6px;">
+                  <span style="font-size: 12.5px; color: var(--text-secondary);">连接</span>
+                </div>
+              </div>
               <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 8px; gap: 8px; flex-wrap: wrap;">
                 <span id="settingTransferLimitStatus" style="font-size: 11.5px; color: var(--text-muted);">当前：下载不限速 · 上传不限速</span>
                 <button class="btn-primary btn-sm" onclick="saveTransferLimitSetting()">保存限速</button>
@@ -4283,6 +4293,12 @@
     const DOWNLOAD_BUFFER_KB_MAX = 8192;
     const DOWNLOAD_BUFFER_KB_DEFAULT = 512;
     let downloadBufferKb = DOWNLOAD_BUFFER_KB_DEFAULT;
+    // D53 UI: multi-connection Range shard download count, sent as
+    // download_connections. 0 = auto, 1 = single connection, 2..16 = manual.
+    const DOWNLOAD_CONNECTIONS_MIN = 0;
+    const DOWNLOAD_CONNECTIONS_MAX = 16;
+    const DOWNLOAD_CONNECTIONS_DEFAULT = 0;
+    let downloadConnections = DOWNLOAD_CONNECTIONS_DEFAULT;
 
     function getTotalFilePages() {
       if (!filePageSize || filePageSize <= 0) return 1;
@@ -6903,6 +6919,12 @@
           const bufEl = document.getElementById("settingDownloadBufferInput");
           if (bufEl) bufEl.value = downloadBufferKb;
         }
+        // D53: missing/invalid download_connections falls back to 0 (auto).
+        downloadConnections = (d.download_connections !== undefined && d.download_connections !== null)
+          ? normalizeDownloadConnections(d.download_connections)
+          : DOWNLOAD_CONNECTIONS_DEFAULT;
+        const connEl = document.getElementById("settingDownloadConnectionsInput");
+        if (connEl) connEl.value = downloadConnections;
         if (d.download_limit_kbps !== undefined || d.upload_limit_kbps !== undefined) {
           syncTransferLimitInputs(d.download_limit_kbps, d.upload_limit_kbps);
         }
@@ -7058,10 +7080,39 @@
       return { ok: true, value: n, error: "" };
     }
 
+    // D53 UI: download_connections (0 auto / 1 single / 2..16 manual). Missing,
+    // null or non-numeric values fall back to 0 (auto); out-of-range clamps.
+    function normalizeDownloadConnections(value) {
+      if (value === undefined || value === null || value === "") return DOWNLOAD_CONNECTIONS_DEFAULT;
+      let n = parseInt(value, 10);
+      if (isNaN(n)) n = DOWNLOAD_CONNECTIONS_DEFAULT;
+      if (n < DOWNLOAD_CONNECTIONS_MIN) n = DOWNLOAD_CONNECTIONS_MIN;
+      if (n > DOWNLOAD_CONNECTIONS_MAX) n = DOWNLOAD_CONNECTIONS_MAX;
+      return n;
+    }
+
+    function parseDownloadConnectionsInput(raw) {
+      const text = String(raw === undefined || raw === null ? "" : raw).trim();
+      if (text === "") return { ok: true, value: DOWNLOAD_CONNECTIONS_DEFAULT, error: "" };
+      if (!/^\d+$/.test(text)) {
+        return { ok: false, value: DOWNLOAD_CONNECTIONS_DEFAULT, error: `下载连接数必须为 ${DOWNLOAD_CONNECTIONS_MIN}-${DOWNLOAD_CONNECTIONS_MAX} 之间的整数（0 自动）` };
+      }
+      const n = parseInt(text, 10);
+      if (n < DOWNLOAD_CONNECTIONS_MIN || n > DOWNLOAD_CONNECTIONS_MAX) {
+        return { ok: false, value: n, error: `下载连接数范围 ${DOWNLOAD_CONNECTIONS_MIN}-${DOWNLOAD_CONNECTIONS_MAX}，当前输入 ${n}` };
+      }
+      return { ok: true, value: n, error: "" };
+    }
+
+    function formatDownloadConnections(value) {
+      const n = normalizeDownloadConnections(value);
+      return n === 0 ? "自动" : String(n);
+    }
+
     function updateTransferLimitStatus() {
       const el = document.getElementById("settingTransferLimitStatus");
       if (el) {
-        el.innerText = `当前：下载 ${formatTransferLimit(downloadLimitKbps)} · 上传 ${formatTransferLimit(uploadLimitKbps)} · 缓冲 ${downloadBufferKb} KB`;
+        el.innerText = `当前：下载 ${formatTransferLimit(downloadLimitKbps)} · 上传 ${formatTransferLimit(uploadLimitKbps)} · 缓冲 ${downloadBufferKb} KB · 连接 ${formatDownloadConnections(downloadConnections)}`;
       }
       const summary = document.getElementById("transferLimitSummary");
       if (summary) {
@@ -7081,9 +7132,12 @@
       openModal("transferLimitModal");
     }
 
-    async function applyTransferLimits(dl, ul, bufferKb) {
+    async function applyTransferLimits(dl, ul, bufferKb, connections) {
       const payload = { download_limit_kbps: dl, upload_limit_kbps: ul };
       if (bufferKb !== undefined && bufferKb !== null) payload.download_buffer_kb = bufferKb;
+      if (connections !== undefined && connections !== null) {
+        payload.download_connections = normalizeDownloadConnections(connections);
+      }
       const res = await fetch("/api/settings", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -7096,6 +7150,13 @@
           : normalizeDownloadBufferKb(bufferKb);
         const bufEl = document.getElementById("settingDownloadBufferInput");
         if (bufEl) bufEl.value = downloadBufferKb;
+      }
+      if (connections !== undefined && connections !== null) {
+        downloadConnections = (d.download_connections !== undefined && d.download_connections !== null)
+          ? normalizeDownloadConnections(d.download_connections)
+          : normalizeDownloadConnections(connections);
+        const connEl = document.getElementById("settingDownloadConnectionsInput");
+        if (connEl) connEl.value = downloadConnections;
       }
       syncTransferLimitInputs(
         d.download_limit_kbps !== undefined ? d.download_limit_kbps : dl,
@@ -7114,7 +7175,7 @@
       if (dl > 1048576) dl = 1048576;
       if (ul > 1048576) ul = 1048576;
       try {
-        await applyTransferLimits(dl, ul, downloadBufferKb);
+        await applyTransferLimits(dl, ul, downloadBufferKb, downloadConnections);
         closeModal("transferLimitModal");
         showToast(`限速已保存：下载 ${formatTransferLimit(dl)} / 上传 ${formatTransferLimit(ul)}`);
       } catch (e) {
@@ -7126,6 +7187,7 @@
       const dlEl = document.getElementById("settingDownloadLimitInput");
       const ulEl = document.getElementById("settingUploadLimitInput");
       const bufEl = document.getElementById("settingDownloadBufferInput");
+      const connEl = document.getElementById("settingDownloadConnectionsInput");
       let dl = parseInt(dlEl ? dlEl.value : 0, 10);
       let ul = parseInt(ulEl ? ulEl.value : 0, 10);
       if (isNaN(dl) || dl < 0) dl = 0;
@@ -7141,9 +7203,18 @@
         return;
       }
       const bufferKb = bufCheck.value;
+      // Validate download_connections (0..16, 0 auto, default 0) before saving.
+      const connCheck = parseDownloadConnectionsInput(connEl ? connEl.value : downloadConnections);
+      if (!connCheck.ok) {
+        const statusEl = document.getElementById("settingTransferLimitStatus");
+        if (statusEl) statusEl.innerText = "❌ " + connCheck.error;
+        alert(connCheck.error);
+        return;
+      }
+      const connections = connCheck.value;
       try {
-        await applyTransferLimits(dl, ul, bufferKb);
-        showToast(`限速已保存：下载 ${formatTransferLimit(dl)} / 上传 ${formatTransferLimit(ul)} · 缓冲 ${bufferKb} KB`);
+        await applyTransferLimits(dl, ul, bufferKb, connections);
+        showToast(`限速已保存：下载 ${formatTransferLimit(dl)} / 上传 ${formatTransferLimit(ul)} · 缓冲 ${bufferKb} KB · 连接 ${formatDownloadConnections(connections)}`);
       } catch (e) {
         alert("保存限速失败: " + e.message);
       }

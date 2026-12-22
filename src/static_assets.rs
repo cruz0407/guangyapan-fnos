@@ -106,10 +106,15 @@ mod tests {
         // into an always-visible in-flow drawer bar below the file toolbar
         // (`文件分类：全部` trigger + max-height/opacity expandable panel with
         // the same 7 chips); no backend/API/filter changes.
-        assert_eq!(INDEX_HTML.len(), 482_924);
+        // D53 UI: + 4_695 bytes adding the settings `download_connections`
+        // control (0 auto / 1 single / 2..16 manual, 0-16, default 0) next to
+        // the download buffer cap, wired into loadSettings/saveTransferLimitSetting/
+        // applyTransferLimits (POST only when provided so old 3-arg callers keep
+        // their payload). Rust backend is implemented separately.
+        assert_eq!(INDEX_HTML.len(), 487_619);
         assert_eq!(
             sha(INDEX_HTML),
-            "34c2f7ca4cbe8b7f7b59b45093d9d22b18eb429b8a5dc37e6db7f60588ec4490"
+            "74a3f8a3921d8bbd80ed4aea2bded1910f887cf14ded7d0a038e208c587333aa"
         );
         assert_eq!(QRCODE_JS.len(), 19_927);
         assert_eq!(
@@ -785,7 +790,7 @@ mod tests {
         let save = js_function(html, "saveTransferLimitSetting");
         assert!(save.contains("parseDownloadBufferKbInput"), "{save}");
         assert!(
-            save.contains("applyTransferLimits(dl, ul, bufferKb)"),
+            save.contains("applyTransferLimits(dl, ul, bufferKb, connections)"),
             "{save}"
         );
         let parse = js_function(html, "parseDownloadBufferKbInput");
@@ -794,6 +799,54 @@ mod tests {
         let load_settings = js_function(html, "loadSettings");
         assert!(
             load_settings.contains("d.download_buffer_kb"),
+            "{load_settings}"
+        );
+
+        // D53 UI: download_connections control next to the buffer cap (0 auto,
+        // 0-16, default 0), validated, posted with the limits and backfilled.
+        let conn_tag = element_tag(html, "settingDownloadConnectionsInput");
+        assert!(conn_tag.contains("min=\"0\""), "{conn_tag}");
+        assert!(conn_tag.contains("max=\"16\""), "{conn_tag}");
+        assert!(conn_tag.contains("step=\"1\""), "{conn_tag}");
+        assert!(conn_tag.contains("value=\"0\""), "{conn_tag}");
+        assert!(
+            html.contains("下载连接数（多连接 Range 分片）"),
+            "missing connections row title"
+        );
+        for needle in [
+            "多连接 Range 分片，仅支持 Range 的大文件生效，仍受总下载限速；连接越多占用更多连接/内存；0 自动（0-16，默认 0）",
+        ] {
+            assert!(html.contains(needle), "missing connections hint: {needle}");
+        }
+        let normalize_conn = js_function(html, "normalizeDownloadConnections");
+        assert!(
+            normalize_conn.contains("DOWNLOAD_CONNECTIONS_MIN"),
+            "{normalize_conn}"
+        );
+        assert!(
+            normalize_conn.contains("DOWNLOAD_CONNECTIONS_MAX"),
+            "{normalize_conn}"
+        );
+        assert!(
+            normalize_conn.contains("DOWNLOAD_CONNECTIONS_DEFAULT"),
+            "{normalize_conn}"
+        );
+        let parse_conn = js_function(html, "parseDownloadConnectionsInput");
+        assert!(parse_conn.contains("下载连接数必须为"), "{parse_conn}");
+        assert!(parse_conn.contains("下载连接数范围"), "{parse_conn}");
+        assert!(
+            apply.contains(
+                "payload.download_connections = normalizeDownloadConnections(connections)"
+            ),
+            "{apply}"
+        );
+        assert!(save.contains("parseDownloadConnectionsInput"), "{save}");
+        assert!(
+            load_settings.contains("d.download_connections"),
+            "{load_settings}"
+        );
+        assert!(
+            load_settings.contains("settingDownloadConnectionsInput"),
             "{load_settings}"
         );
     }

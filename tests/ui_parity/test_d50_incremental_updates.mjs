@@ -228,6 +228,9 @@ const SETTINGS_FUNCS = [
   "formatTransferLimit",
   "normalizeDownloadBufferKb",
   "parseDownloadBufferKbInput",
+  "normalizeDownloadConnections",
+  "parseDownloadConnectionsInput",
+  "formatDownloadConnections",
   "updateTransferLimitStatus",
   "syncTransferLimitInputs",
   "applyTransferLimits",
@@ -363,6 +366,10 @@ function createRuntime() {
     DOWNLOAD_BUFFER_KB_MIN: 64,
     DOWNLOAD_BUFFER_KB_MAX: 8192,
     DOWNLOAD_BUFFER_KB_DEFAULT: 512,
+    downloadConnections: 0,
+    DOWNLOAD_CONNECTIONS_MIN: 0,
+    DOWNLOAD_CONNECTIONS_MAX: 16,
+    DOWNLOAD_CONNECTIONS_DEFAULT: 0,
     resolvedCloudData: null,
     cloudAddTargetParentId: "",
     cloudAddTargetFolderPath: "全部文件",
@@ -916,12 +923,18 @@ await check("category drawer: D51 always-visible in-flow drawer bar in files vie
   assert.equal(getEl("categoryDrawer").classList.contains("open"), false, "Esc closes drawer");
 });
 
-await check("settings: download_buffer_kb field, default 512, validation 64-8192, POST includes it", async () => {
+await check("settings: download_buffer_kb (512, 64-8192) + download_connections (0 auto, 0-16) fields, validation, POST and backfill", async () => {
   const tag = tagFor("settingDownloadBufferInput");
   assert.ok(tag.includes('type="number"'), tag);
   assert.ok(tag.includes('min="64"'), tag);
   assert.ok(tag.includes('max="8192"'), tag);
   assert.ok(tag.includes('value="512"'), tag);
+  const connTag = tagFor("settingDownloadConnectionsInput");
+  assert.ok(connTag.includes('type="number"'), connTag);
+  assert.ok(connTag.includes('min="0"'), connTag);
+  assert.ok(connTag.includes('max="16"'), connTag);
+  assert.ok(connTag.includes('step="1"'), connTag);
+  assert.ok(connTag.includes('value="0"'), connTag);
   const cardStart = html.indexOf("🚦 传输限速");
   const cardEnd = html.indexOf("<!-- Setting 2", cardStart);
   const card = html.slice(cardStart, cardEnd);
@@ -929,14 +942,31 @@ await check("settings: download_buffer_kb field, default 512, validation 64-8192
   assert.ok(card.includes("下载缓冲上限"));
   assert.ok(card.includes("64-8192"));
   assert.ok(card.includes("默认 512"));
+  assert.ok(card.includes("settingDownloadConnectionsInput"), "connections input lives in the transfer-limit card");
+  assert.ok(card.includes("下载连接数"), "connections row has a visible title");
+  assert.ok(card.includes("多连接 Range 分片"), "connections hint explains Range sharding");
+  assert.ok(card.includes("仅支持 Range 的大文件生效"), "connections hint explains Range-only scope");
+  assert.ok(card.includes("仍受总下载限速"), "connections hint explains total limit still applies");
+  assert.ok(card.includes("连接越多占用更多连接/内存"), "connections hint warns about resource usage");
+  assert.ok(card.includes("0 自动"), "connections hint explains 0 = auto");
+  assert.ok(card.includes("0-16"), "connections hint shows the 0-16 range");
   assert.ok(card.includes("saveTransferLimitSetting()"), "existing save button path kept");
   const loadSettingsSrc = html.slice(html.indexOf("async function loadSettings("), html.indexOf("async function loadSettings(") + 4000);
   assert.ok(loadSettingsSrc.includes("d.download_buffer_kb"), "loadSettings reads download_buffer_kb");
-  assert.ok(functionSource("applyTransferLimits").includes("payload.download_buffer_kb = bufferKb"));
-  assert.ok(functionSource("saveTransferLimitSetting").includes("parseDownloadBufferKbInput"));
+  assert.ok(loadSettingsSrc.includes("d.download_connections"), "loadSettings reads download_connections");
+  assert.ok(loadSettingsSrc.includes("settingDownloadConnectionsInput"), "loadSettings backfills the connections input");
+  const applySrc = functionSource("applyTransferLimits");
+  assert.ok(applySrc.includes("payload.download_buffer_kb = bufferKb"));
+  assert.ok(applySrc.includes("payload.download_connections = normalizeDownloadConnections(connections)"), "applyTransferLimits posts download_connections");
+  const saveSrc = functionSource("saveTransferLimitSetting");
+  assert.ok(saveSrc.includes("parseDownloadBufferKbInput"));
+  assert.ok(saveSrc.includes("parseDownloadConnectionsInput"), "save validates download_connections");
 
   const { sandbox, getEl, calls } = createRuntime();
   assert.equal(sandbox.DOWNLOAD_BUFFER_KB_DEFAULT, 512);
+  assert.equal(sandbox.DOWNLOAD_CONNECTIONS_DEFAULT, 0);
+  assert.equal(sandbox.DOWNLOAD_CONNECTIONS_MIN, 0);
+  assert.equal(sandbox.DOWNLOAD_CONNECTIONS_MAX, 16);
   vm.runInContext("syncDownloadBufferDefault = normalizeDownloadBufferKb(undefined)", sandbox);
   assert.equal(vm.runInContext("normalizeDownloadBufferKb(undefined)", sandbox), 512);
   assert.equal(vm.runInContext("normalizeDownloadBufferKb(10)", sandbox), 64);
@@ -945,11 +975,29 @@ await check("settings: download_buffer_kb field, default 512, validation 64-8192
   assert.equal(vm.runInContext("parseDownloadBufferKbInput('63').ok", sandbox), false);
   assert.equal(vm.runInContext("parseDownloadBufferKbInput('8193').ok", sandbox), false);
   assert.equal(vm.runInContext("parseDownloadBufferKbInput('abc').ok", sandbox), false);
-  // Valid save posts download_buffer_kb together with the limits.
+  // download_connections normalization: missing/invalid -> 0, out-of-range clamps.
+  assert.equal(vm.runInContext("normalizeDownloadConnections(undefined)", sandbox), 0);
+  assert.equal(vm.runInContext("normalizeDownloadConnections(null)", sandbox), 0);
+  assert.equal(vm.runInContext("normalizeDownloadConnections('')", sandbox), 0);
+  assert.equal(vm.runInContext("normalizeDownloadConnections('abc')", sandbox), 0);
+  assert.equal(vm.runInContext("normalizeDownloadConnections(-3)", sandbox), 0);
+  assert.equal(vm.runInContext("normalizeDownloadConnections(99)", sandbox), 16);
+  assert.equal(vm.runInContext("normalizeDownloadConnections(4)", sandbox), 4);
+  assert.equal(vm.runInContext("parseDownloadConnectionsInput('0').ok", sandbox), true);
+  assert.equal(vm.runInContext("parseDownloadConnectionsInput('1').ok", sandbox), true);
+  assert.equal(vm.runInContext("parseDownloadConnectionsInput('16').ok", sandbox), true);
+  assert.equal(vm.runInContext("parseDownloadConnectionsInput('').value", sandbox), 0, "blank input falls back to 0 auto");
+  assert.equal(vm.runInContext("parseDownloadConnectionsInput('17').ok", sandbox), false);
+  assert.equal(vm.runInContext("parseDownloadConnectionsInput('-1').ok", sandbox), false);
+  assert.equal(vm.runInContext("parseDownloadConnectionsInput('abc').ok", sandbox), false);
+  assert.equal(vm.runInContext("formatDownloadConnections(0)", sandbox), "自动");
+  assert.equal(vm.runInContext("formatDownloadConnections(8)", sandbox), "8");
+  // Valid save posts download_buffer_kb + download_connections together with the limits.
   getEl("settingDownloadLimitInput").value = "100";
   getEl("settingUploadLimitInput").value = "50";
   getEl("settingDownloadBufferInput").value = "1024";
-  sandbox.__fetchHandler = async () => okJson({ download_limit_kbps: 100, upload_limit_kbps: 50, download_buffer_kb: 1024 });
+  getEl("settingDownloadConnectionsInput").value = "8";
+  sandbox.__fetchHandler = async () => okJson({ download_limit_kbps: 100, upload_limit_kbps: 50, download_buffer_kb: 1024, download_connections: 8 });
   await vm.runInContext("saveTransferLimitSetting()", sandbox);
   const post = calls.fetch.find((f) => f.url === "/api/settings");
   assert.ok(post, "expected POST /api/settings");
@@ -957,9 +1005,12 @@ await check("settings: download_buffer_kb field, default 512, validation 64-8192
   assert.equal(body.download_limit_kbps, 100);
   assert.equal(body.upload_limit_kbps, 50);
   assert.equal(body.download_buffer_kb, 1024);
+  assert.equal(body.download_connections, 8, "POST body includes download_connections");
   assert.equal(getEl("settingDownloadBufferInput").value, 1024);
+  assert.equal(getEl("settingDownloadConnectionsInput").value, 8);
   assert.ok(calls.toasts.some((t) => t.includes("缓冲 1024 KB")));
-  // Invalid input: blocked before request with an error message.
+  assert.ok(calls.toasts.some((t) => t.includes("连接 8")));
+  // Invalid buffer input: blocked before request with an error message.
   const fetchCount = calls.fetch.length;
   getEl("settingDownloadBufferInput").value = "10";
   await vm.runInContext("saveTransferLimitSetting()", sandbox);
@@ -968,12 +1019,35 @@ await check("settings: download_buffer_kb field, default 512, validation 64-8192
   getEl("settingDownloadBufferInput").value = "9000";
   await vm.runInContext("saveTransferLimitSetting()", sandbox);
   assert.equal(calls.fetch.length, fetchCount);
-  // Server-provided value syncs back into the input via applyTransferLimits.
-  sandbox.__fetchHandler = async () => okJson({ download_limit_kbps: 0, upload_limit_kbps: 0, download_buffer_kb: 2048 });
-  await vm.runInContext("applyTransferLimits(0, 0, 512)", sandbox);
+  // Invalid download_connections input: blocked with the same ❌ status style.
+  getEl("settingDownloadBufferInput").value = "1024";
+  getEl("settingDownloadConnectionsInput").value = "17";
+  await vm.runInContext("saveTransferLimitSetting()", sandbox);
+  assert.equal(calls.fetch.length, fetchCount, "out-of-range connections must not POST settings");
+  assert.ok(calls.alerts.some((a) => a.includes("下载连接数范围 0-16")));
+  assert.ok(getEl("settingTransferLimitStatus").innerText.startsWith("❌ "));
+  getEl("settingDownloadConnectionsInput").value = "abc";
+  await vm.runInContext("saveTransferLimitSetting()", sandbox);
+  assert.equal(calls.fetch.length, fetchCount, "non-numeric connections must not POST settings");
+  assert.ok(calls.alerts.some((a) => a.includes("下载连接数必须为 0-16")));
+  // Server-provided values sync back into the inputs via applyTransferLimits.
+  sandbox.__fetchHandler = async () => okJson({ download_limit_kbps: 0, upload_limit_kbps: 0, download_buffer_kb: 2048, download_connections: 4 });
+  await vm.runInContext("applyTransferLimits(0, 0, 512, 2)", sandbox);
   assert.equal(getEl("settingDownloadBufferInput").value, 2048);
   assert.equal(sandbox.downloadBufferKb, 2048);
+  assert.equal(getEl("settingDownloadConnectionsInput").value, 4, "server download_connections backfills input");
+  assert.equal(sandbox.downloadConnections, 4);
   assert.ok(getEl("settingTransferLimitStatus").innerText.includes("缓冲 2048 KB"));
+  assert.ok(getEl("settingTransferLimitStatus").innerText.includes("连接 4"));
+  // Old 3-arg API call keeps working and omits download_connections from the payload.
+  const beforeLegacy = calls.fetch.length;
+  sandbox.__fetchHandler = async () => okJson({ download_limit_kbps: 0, upload_limit_kbps: 0, download_buffer_kb: 2048 });
+  await vm.runInContext("applyTransferLimits(0, 0, 512)", sandbox);
+  const legacyPost = calls.fetch[calls.fetch.length - 1];
+  assert.equal(calls.fetch.length, beforeLegacy + 1);
+  const legacyBody = JSON.parse(legacyPost.opts.body);
+  assert.equal(legacyBody.download_buffer_kb, 512);
+  assert.equal("download_connections" in legacyBody, false, "legacy 3-arg call must not send download_connections");
 });
 
 console.log("");

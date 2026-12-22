@@ -341,7 +341,7 @@ D50 把分类 tabs 从全局 header 移到 `#view-files` 工具条右侧 `.toolb
 - 保留 D50 全部无感增量更新、设置页 `download_buffer_kb` 缓冲输入、所有数据/API/过滤语义不变。
 - `src/static_assets.rs`：`INDEX_HTML` 钉死长度/哈希更新为 `482_924` /
   `sha256 34c2f7ca4cbe8b7f7b59b45093d9d22b18eb429b8a5dc37e6db7f60588ec4490`
-  （D50 的 `482_144` 上加 780 字节）；D50 静态契约测试新增/更新 D51 断言（抽屉栏在工具条之后、
+  （D50 的 `482_144` 上加 780 字节；追加 download_connections 后的新哈希见下一节）；D50 静态契约测试新增/更新 D51 断言（抽屉栏在工具条之后、
   面包屑之前且不嵌套在 `.file-toolbar`；`.cat-drawer-wrap`/`.cat-drawer` 为 `position: static`、
   `max-height`/`opacity` 过渡与 `.cat-drawer.open` 展开；`.cat-drawer-inner` `overflow: visible`；
   触发条含“文件分类：”；7 个 `.cat-tab-item`）。
@@ -392,3 +392,83 @@ cargo fmt --all -- --check
 
 - 未在真实 fnOS/浏览器打开页面实测动画与不同宽度视觉；未推送、未发布、未部署、未触碰真实云/NAS；
   未改动旧版 Python `guangyapan/web_server.py`、归档/其他分支/CI 与 `src/` 后端。
+
+---
+
+## D51 追加 · 设置页多连接分片下载配置 `download_connections`（`tests/ui_parity/`）
+
+### 背景
+
+用户批准多连接分片下载能力（后端由 D53 在 `src/` 实现）。本任务只做设置页 UI 与 Rust-only 配置
+字段 `download_connections` 的前端读写：整数 `0..16`，`0` 自动（默认）、`1` 单连接、`2..16`
+手动连接数，超过 clamp；非法/缺失按 `0`。旧字段 `download_limit_kbps` / `upload_limit_kbps` /
+`download_buffer_kb` 与旧 3 参数 `applyTransferLimits(dl, ul, bufferKb)` 调用语义保持不变。
+
+### 修复（仅 `assets/web/index.html`）
+
+- 「设置 → 🚦 传输限速」卡片内、`🧮 下载缓冲上限` 行下方新增一行
+  `🔀 下载连接数（多连接 Range 分片）`：数字输入 `#settingDownloadConnectionsInput`
+  （`type=number min=0 max=16 step=1 value=0`，单位“连接”），提示文案为
+  “多连接 Range 分片，仅支持 Range 的大文件生效，仍受总下载限速；连接越多占用更多连接/内存；0 自动（0-16，默认 0）”。
+- 新增常量/状态 `DOWNLOAD_CONNECTIONS_MIN=0`、`DOWNLOAD_CONNECTIONS_MAX=16`、
+  `DOWNLOAD_CONNECTIONS_DEFAULT=0`、`downloadConnections`。
+- 新增助手：`normalizeDownloadConnections(value)`（`undefined/null/''/非数字` → `0`，小于 0 clamp 到
+  0，超过 16 clamp 到 16）、`parseDownloadConnectionsInput(raw)`（空串 → 0；非整数提示
+  “下载连接数必须为 0-16 之间的整数（0 自动）”；越界提示“下载连接数范围 0-16，当前输入 N”）、
+  `formatDownloadConnections(value)`（0 → “自动”，否则数字）。
+- `saveTransferLimitSetting()`：在原有缓冲校验后用同样风格校验连接数（失败 `alert` + 状态行
+  `❌ ...` 且不 POST），成功 toast 追加 `· 连接 <自动|N>`，并随
+  `applyTransferLimits(dl, ul, bufferKb, connections)` 一起 POST `download_connections`。
+- `applyTransferLimits(dl, ul, bufferKb, connections)`：仅当 `connections` 传入时在 payload 写
+  `download_connections`（旧 3 参数调用不发该字段，保持旧 API 行为）；响应/回退值经
+  `normalizeDownloadConnections` 后回填 `#settingDownloadConnectionsInput` 与 `downloadConnections`。
+- `loadSettings()`：读取 `d.download_connections` 并回填；缺失/非法按 `0`（自动）写回输入框。
+- `updateTransferLimitStatus()`：状态行追加 `· 连接 <自动|N>`（保留原下载/上传/缓冲文案）；
+  `saveTransferLimitFromModal()` 继续传当前 `downloadBufferKb` 与 `downloadConnections`。
+- `src/static_assets.rs`：`INDEX_HTML` 钉死长度/哈希更新为 `487_619` /
+  `sha256 74a3f8a3921d8bbd80ed4aea2bded1910f887cf14ded7d0a038e208c587333aa`
+  （D51 的 `482_924` 上加 4_695 字节）；D50 静态契约测试同步断言 `settingDownloadConnectionsInput`
+  属性/提示文案、`normalizeDownloadConnections`/`parseDownloadConnectionsInput` 常量与错误文案、
+  `applyTransferLimits` 的 `download_connections` payload、`saveTransferLimitSetting` 校验与 4 参调用、
+  `loadSettings` 回填；并更新原 `applyTransferLimits(dl, ul, bufferKb)` 断言为 4 参调用。
+- 未改 `src/` 后端、旧版 Python、CI、其它分支；未推送/未部署。
+
+### 运行
+
+```bash
+node tests/ui_parity/test_d50_incremental_updates.mjs
+node tests/ui_parity/test_d41_inputs_strm_port.mjs
+node tests/ui_parity/test_folder_icon_rendering.mjs
+node tests/ui_parity/test_login_dropdown_binding.mjs
+cargo test --locked --bin guangyapan-rs static_assets::tests
+cargo fmt --all -- --check
+```
+
+### 覆盖（D50 Node 13 项中 settings 用例已扩展；仍为 13/13）
+
+| 断言 | 内容 |
+| --- | --- |
+| 字段标记 | `#settingDownloadConnectionsInput` 为 number、`min=0`/`max=16`/`step=1`/`value=0`，位于传输限速卡片；标题/提示包含多连接 Range 分片、仅大文件、仍受限速、资源占用、0 自动、0-16 |
+| 归一化/解析 | `normalizeDownloadConnections`：`undefined/null/''/abc/-3` → 0、`99` → 16、`4` → 4；`parseDownloadConnectionsInput`：`0/1/16` 通过、空串 → 0、`17/-1/abc` 失败 |
+| 保存 POST | 合法保存时 POST 同时包含 `download_limit_kbps`/`upload_limit_kbps`/`download_buffer_kb`/`download_connections`；缓冲与连接数非法都会被拦截且不 POST（`alert` + `❌` 状态行）；toast 含 `缓冲 1024 KB` 与 `连接 8` |
+| 回填/兼容 | `applyTransferLimits(0,0,512,2)` 响应 `download_connections:4` 回填输入与状态行 `连接 4`；旧 3 参数调用 payload 不含 `download_connections`；`loadSettings` 读取并回填 `d.download_connections`（缺失按 0） |
+
+### 本地验证结果
+
+- `node tests/ui_parity/test_d50_incremental_updates.mjs`：13/13 passed；
+  `test_d41_inputs_strm_port.mjs`：6/6；`test_folder_icon_rendering.mjs`：8/8；`test_login_dropdown_binding.mjs`：4/4。
+- `cargo test --locked --bin guangyapan-rs`：162 passed（`static_assets::tests` 8/8）；
+  `cargo fmt --all -- --check`：通过。
+
+### 真机复测步骤（待用户验证）
+
+1. 打开 8999 实机设置页 →「传输限速」卡片：在“下载缓冲上限”下方应看到“🔀 下载连接数（多连接 Range 分片）”
+   数字框，默认显示 0（自动），提示文案完整。
+2. 将连接数改为 4 并点“保存限速”：应提示保存成功（toast 含“连接 4”）；刷新页面后数字框仍回填 4。
+3. 输入 17 或 abc 点保存：应弹出范围/整数提示、状态行显示 ❌，且不保存；清空后保存按 0 自动处理。
+4. 结合 D53 后端观察大文件 Range 下载是否按连接数分片、是否仍受总下载限速（本任务未改后端）。
+
+### 未验真机项
+
+- 未在真实 fnOS/浏览器实测控件视觉与保存回填；`download_connections` 后端行为待 D53 落地后配合验证；
+  未推送、未发布、未部署、未触碰真实云/NAS。
