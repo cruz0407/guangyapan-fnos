@@ -232,10 +232,10 @@ class CloudFileOfflineParityTest(unittest.TestCase):
 
         self.cloud.delete_error = "delete-denied"
         delete_err = server.request("POST", "/api/delete-file", body={"fileId": "f9"})
-        self.assertEqual(delete_err.status, 500,
-                         "FILE-07: cloud delete failure must return 500")
+        self.assertEqual(delete_err.status, 400,
+                         "FILE-07: cloud business delete failure must return 400 (D43 G-06)")
         self.assertIn("delete-denied", delete_err.json.get("error", ""),
-                      "FILE-07: cloud delete error must be surfaced")
+                      "FILE-07: cloud business delete error message must be surfaced")
         self.cloud.delete_error = None
 
     def test_FILE_03_08_trash_list_restore_delete_clear(self):

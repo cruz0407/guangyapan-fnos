@@ -606,3 +606,72 @@ async fn download_url_accepts_missing_null_string_codes_and_empty_file_envelopes
     assert!(checked_download(json!({"code":"0","data":"wrong"})).is_err());
     assert!(checked_download(json!(null)).is_err());
 }
+
+#[test]
+fn btih_extraction_and_subfiles_cache_match_legacy() {
+    assert_eq!(
+        extract_btih("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=x"),
+        "0123456789ABCDEF0123456789ABCDEF01234567"
+    );
+    assert_eq!(extract_btih("magnet:?xt=urn:btih:short"), "");
+    assert_eq!(extract_btih("http://example.invalid/a"), "");
+
+    let url = "magnet:?xt=urn:btih:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    let no_subfiles = json!({"btResInfo": {"infoHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "subfilesNum": 0, "subfiles": []}});
+    assert!(!record_resolved_subfiles(url, &no_subfiles));
+    assert_eq!(subfiles_cache_get(url), Some(false));
+    assert_eq!(
+        subfiles_cache_get("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"),
+        Some(false)
+    );
+    let with_subfiles = json!({"btResInfo": {"infoHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "subfilesNum": 1, "subfiles": [{"fileIndex": 0}]}});
+    assert!(record_resolved_subfiles(
+        "http://example.invalid/with-subfiles",
+        &with_subfiles
+    ));
+    assert_eq!(
+        subfiles_cache_get("BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"),
+        Some(true)
+    );
+}
+
+#[tokio::test]
+async fn magnet_without_subfiles_drops_file_indexes_before_create_task() {
+    // Seed the legacy subfiles cache for a unique URL across both cases.
+    let empty_url = "magnet:?xt=urn:btih:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
+    let empty_data = json!({"btResInfo": {"infoHash": "cccccccccccccccccccccccccccccccccccccccc", "subfilesNum": 0, "subfiles": []}});
+    record_resolved_subfiles(empty_url, &empty_data);
+
+    let (observed, _) = capture_client_call(
+        r#"{"code":0,"msg":"ok","data":{"taskId":"ct-1"}}"#,
+        |client| async move {
+            client
+                .cloud_add_magnet(empty_url, "p1", Some(&[0, 1]), None)
+                .await
+        },
+    )
+    .await;
+    let (_, body) = observed.split_once("\r\n\r\n").expect("body separator");
+    let body: Value = serde_json::from_str(body.trim()).expect("json body");
+    assert_eq!(body, json!({"url": empty_url, "parentId": "p1"}));
+    assert!(body.get("fileIndexes").is_none());
+
+    let multi_url = "magnet:?xt=urn:btih:DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD";
+    let multi_data = json!({"btResInfo": {"infoHash": "dddddddddddddddddddddddddddddddddddddddd", "subfilesNum": 2, "subfiles": [{"fileIndex": 0}, {"fileIndex": 1}]}});
+    record_resolved_subfiles(multi_url, &multi_data);
+    let (observed, _) = capture_client_call(
+        r#"{"code":0,"msg":"ok","data":{"taskId":"ct-2"}}"#,
+        |client| async move {
+            client
+                .cloud_add_magnet(multi_url, "p2", Some(&[1]), Some("Name"))
+                .await
+        },
+    )
+    .await;
+    let (_, body) = observed.split_once("\r\n\r\n").expect("body separator");
+    let body: Value = serde_json::from_str(body.trim()).expect("json body");
+    assert_eq!(
+        body,
+        json!({"url": multi_url, "parentId": "p2", "fileIndexes": [1], "newName": "Name"})
+    );
+}

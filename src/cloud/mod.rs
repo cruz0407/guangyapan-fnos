@@ -11,9 +11,11 @@ mod auth_flows;
 mod business;
 mod upload;
 use account::{Persistence, Session};
+pub use business::DeleteFileError;
 use tokio::sync::Mutex;
 pub use upload::{PendingUpload, UploadPlan};
 pub mod contracts;
+pub mod logging;
 #[cfg(test)]
 mod tests;
 
@@ -392,10 +394,12 @@ impl CloudClient {
     }
 
     pub async fn resolve_res(&self, url: &str) -> Result<Value> {
-        checked(
+        let data = checked(
             self.post("/cloudcollection/v1/resolve_res", json!({"url":url.trim()}))
                 .await?,
-        )
+        )?;
+        record_resolved_subfiles(url.trim(), &data);
+        Ok(data)
     }
 
     pub async fn cloud_add_magnet(
@@ -405,7 +409,27 @@ impl CloudClient {
         indexes: Option<&[u32]>,
         name: Option<&str>,
     ) -> Result<Value> {
-        let mut body = json!({"url":url.trim(),"parentId":parent});
+        let clean_url = url.trim();
+        let mut indexes: Option<Vec<u32>> = indexes.map(<[u32]>::to_vec);
+        if indexes.is_some() {
+            let btih = extract_btih(clean_url);
+            let mut cached = subfiles_cache_get(clean_url);
+            if cached.is_none() && !btih.is_empty() {
+                cached = subfiles_cache_get(&btih);
+            }
+            let has_subfiles = match cached {
+                Some(value) => value,
+                None => match self.resolve_res(clean_url).await {
+                    Ok(data) => record_resolved_subfiles(clean_url, &data),
+                    // Legacy keeps `fileIndexes` when the resolver call fails.
+                    Err(_) => true,
+                },
+            };
+            if !has_subfiles {
+                indexes = None;
+            }
+        }
+        let mut body = json!({"url":clean_url,"parentId":parent});
         if let Some(indexes) = indexes {
             body["fileIndexes"] = json!(indexes);
         }
@@ -435,13 +459,19 @@ impl CloudClient {
             .filter(|s| !s.is_empty())
             .or_else(|| bt["title"].as_str().filter(|s| !s.is_empty()))
             .or_else(|| bt["fileName"].as_str());
-        self.cloud_add_magnet(
-            &format!("magnet:?xt=urn:btih:{hash}"),
-            parent,
-            indexes.filter(|_| has_files),
-            name,
-        )
-        .await
+        // Legacy `cloud_add_torrent` builds the create_task body directly from
+        // the torrent resolution (`has_subfiles` gate) instead of calling the
+        // magnet `fileIndexes` cache path, so a short/uncached infoHash can
+        // never make it drop the submitted selection.
+        let magnet_url = format!("magnet:?xt=urn:btih:{hash}");
+        let mut body = json!({"url": magnet_url, "parentId": parent});
+        if let Some(indexes) = indexes.filter(|_| has_files) {
+            body["fileIndexes"] = json!(indexes);
+        }
+        if let Some(name) = name {
+            body["newName"] = json!(name);
+        }
+        self.post("/cloudcollection/v1/create_task", body).await
     }
 
     /// Return the non-secret preflight fields only. STS use is a separate port.
@@ -491,6 +521,101 @@ impl CloudClient {
             &["fileId", "fileName", "fileSize", "resType", "parentId"],
         ))
     }
+}
+
+/// Legacy `client.py::_extract_btih`: find `urn:btih:` and take the next
+/// 32..=40 alphanumeric characters, uppercased.
+fn extract_btih(url: &str) -> String {
+    let lower = url.to_ascii_lowercase();
+    let Some(start) = lower.find("urn:btih:") else {
+        return String::new();
+    };
+    let rest = &url[start + "urn:btih:".len()..];
+    let taken: String = rest
+        .chars()
+        .take_while(|ch| ch.is_ascii_alphanumeric())
+        .take(40)
+        .collect();
+    if (32..=40).contains(&taken.len()) {
+        taken.to_ascii_uppercase()
+    } else {
+        String::new()
+    }
+}
+
+struct SubfilesCache {
+    entries: std::collections::HashMap<String, bool>,
+    order: std::collections::VecDeque<String>,
+}
+
+fn subfiles_cache() -> &'static std::sync::Mutex<SubfilesCache> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<SubfilesCache>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| {
+        std::sync::Mutex::new(SubfilesCache {
+            entries: std::collections::HashMap::new(),
+            order: std::collections::VecDeque::new(),
+        })
+    })
+}
+
+fn put_subfiles_cache(key: &str, value: bool) {
+    let key = key.trim();
+    if key.is_empty() {
+        return;
+    }
+    let mut cache = subfiles_cache()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    cache.entries.insert(key.to_owned(), value);
+    cache.order.retain(|item| item != key);
+    cache.order.push_back(key.to_owned());
+    while cache.order.len() > 512 {
+        if let Some(oldest) = cache.order.pop_front() {
+            cache.entries.remove(&oldest);
+        }
+    }
+}
+
+fn subfiles_cache_get(key: &str) -> Option<bool> {
+    let key = key.trim();
+    if key.is_empty() {
+        return None;
+    }
+    let mut cache = subfiles_cache()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    let value = cache.entries.get(key).copied()?;
+    cache.order.retain(|item| item != key);
+    cache.order.push_back(key.to_owned());
+    Some(value)
+}
+
+/// Legacy `client.py::_record_resolved_subfiles`: cache whether the resolved
+/// resource has subfiles under the URL, its btih and the returned infoHash.
+fn record_resolved_subfiles(url: &str, data: &Value) -> bool {
+    let bt = &data["btResInfo"];
+    let has_subfiles = match &bt["subfilesNum"] {
+        Value::Null => false,
+        Value::Bool(flag) => *flag,
+        Value::Number(number) => number.as_f64().is_some_and(|value| value != 0.0),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(map) => !map.is_empty(),
+    } && bt["subfiles"]
+        .as_array()
+        .is_some_and(|items| !items.is_empty());
+    let clean_url = url.trim();
+    if !clean_url.is_empty() {
+        put_subfiles_cache(clean_url, has_subfiles);
+        let btih = extract_btih(clean_url);
+        if !btih.is_empty() {
+            put_subfiles_cache(&btih, has_subfiles);
+        }
+    }
+    if let Some(info_hash) = bt["infoHash"].as_str().filter(|value| !value.is_empty()) {
+        put_subfiles_cache(&info_hash.to_ascii_uppercase(), has_subfiles);
+    }
+    has_subfiles
 }
 
 fn project(mut envelope: Value, fields: &[&str]) -> Value {

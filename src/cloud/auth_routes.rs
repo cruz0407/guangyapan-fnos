@@ -7,6 +7,7 @@ use super::{
     AppState, error_json, is_authenticated, json_response, lock_config, parse_body,
     unauthorized_response,
 };
+use axum::Extension;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Query, State};
@@ -14,6 +15,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::post;
 use guangyapan_hash::cloud::CloudClient;
+use guangyapan_hash::cloud::logging;
+use guangyapan_hash::local_admin::LogStore;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -71,6 +74,13 @@ fn cloud_error_message(err: guangyapan_hash::cloud::CloudError) -> String {
     }
 }
 
+fn cloud_error_text(err: &guangyapan_hash::cloud::CloudError) -> String {
+    match err {
+        guangyapan_hash::cloud::CloudError::Isolation => "云端请求失败".to_owned(),
+        other => other.to_string(),
+    }
+}
+
 fn cloud_error(err: guangyapan_hash::cloud::CloudError) -> Response {
     error_json(StatusCode::INTERNAL_SERVER_ERROR, &cloud_error_message(err))
 }
@@ -102,8 +112,30 @@ fn bad_body() -> Response {
     )
 }
 
+fn payload_message(payload: &Value) -> String {
+    payload
+        .get("error")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            payload
+                .get("message")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+        })
+        .or_else(|| {
+            payload
+                .get("msg")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+        })
+        .unwrap_or("")
+        .to_owned()
+}
+
 async fn post_device_code(
     State(state): State<Arc<AppState>>,
+    Extension(logs): Extension<LogStore>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
     _body: Bytes,
@@ -113,17 +145,36 @@ async fn post_device_code(
     }
     let client = match cloud_client(&state) {
         Ok(client) => client,
-        Err(err) => return cloud_error(err),
+        Err(err) => {
+            logging::system(
+                &logs,
+                "WARN",
+                "❌ 创建设备扫码登录授权失败",
+                &format!("错误: {}", logging::error_details(&cloud_error_text(&err))),
+            );
+            return cloud_error(err);
+        }
     };
-    json_response(
-        StatusCode::OK,
-        client.create_device_authorization().await,
-        None,
-    )
+    let payload = client.create_device_authorization().await;
+    if payload.get("error").is_some() {
+        logging::system(
+            &logs,
+            "WARN",
+            "❌ 创建设备扫码登录授权失败",
+            &format!(
+                "原因: {}",
+                logging::error_details(&payload_message(&payload))
+            ),
+        );
+    } else {
+        logging::system(&logs, "INFO", "📱 已创建设备扫码登录授权", "");
+    }
+    json_response(StatusCode::OK, payload, None)
 }
 
 async fn post_poll_login(
     State(state): State<Arc<AppState>>,
+    Extension(logs): Extension<LogStore>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
     body: Bytes,
@@ -140,13 +191,27 @@ async fn post_poll_login(
         Err(err) => return cloud_error(err),
     };
     match client.poll_device_token(&device_code).await {
-        Ok(payload) => json_response(StatusCode::OK, payload, None),
-        Err(err) => cloud_error(err),
+        Ok(payload) => {
+            if payload.get("status").and_then(Value::as_str) == Some("success") {
+                logging::system(&logs, "SUCCESS", "🔑 用户扫码授权成功登录网盘", "");
+            }
+            json_response(StatusCode::OK, payload, None)
+        }
+        Err(err) => {
+            logging::system(
+                &logs,
+                "WARN",
+                "❌ 用户扫码登录失败",
+                &format!("错误: {}", logging::error_details(&cloud_error_text(&err))),
+            );
+            cloud_error(err)
+        }
     }
 }
 
 async fn post_send_sms(
     State(state): State<Arc<AppState>>,
+    Extension(logs): Extension<LogStore>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
     body: Bytes,
@@ -166,15 +231,34 @@ async fn post_send_sms(
         Ok(client) => client,
         Err(err) => return cloud_error(err),
     };
-    json_response(
-        StatusCode::OK,
-        client.send_sms_code(&phone, &prefix).await,
-        None,
-    )
+    let payload = client.send_sms_code(&phone, &prefix).await;
+    if payload.get("status").and_then(Value::as_str) == Some("success") {
+        logging::system(
+            &logs,
+            "INFO",
+            &format!(
+                "📲 已向手机号 {} 发送登录短信验证码",
+                logging::mask_phone(&phone)
+            ),
+            "",
+        );
+    } else {
+        logging::system(
+            &logs,
+            "WARN",
+            "❌ 发送短信验证码失败",
+            &format!(
+                "原因: {}",
+                logging::error_details(&payload_message(&payload))
+            ),
+        );
+    }
+    json_response(StatusCode::OK, payload, None)
 }
 
 async fn post_sms_login(
     State(state): State<Arc<AppState>>,
+    Extension(logs): Extension<LogStore>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
     body: Bytes,
@@ -201,13 +285,45 @@ async fn post_sms_login(
         .login_with_sms_code(&phone, &code, &verification_id, is_user, &prefix)
         .await
     {
-        Ok(payload) => json_response(StatusCode::OK, payload, None),
-        Err(err) => cloud_error(err),
+        Ok(payload) => {
+            if payload.get("status").and_then(Value::as_str) == Some("success") {
+                logging::system(
+                    &logs,
+                    "SUCCESS",
+                    &format!(
+                        "🔑 用户通过手机号 ({}) 短信验证码成功登录网盘",
+                        logging::mask_phone(&phone)
+                    ),
+                    "",
+                );
+            } else {
+                logging::system(
+                    &logs,
+                    "WARN",
+                    "❌ 用户手机验证码登录失败",
+                    &format!(
+                        "错误: {}",
+                        logging::error_details(&payload_message(&payload))
+                    ),
+                );
+            }
+            json_response(StatusCode::OK, payload, None)
+        }
+        Err(err) => {
+            logging::system(
+                &logs,
+                "WARN",
+                "❌ 用户手机验证码登录失败",
+                &format!("错误: {}", logging::error_details(&cloud_error_text(&err))),
+            );
+            cloud_error(err)
+        }
     }
 }
 
 async fn post_token_login(
     State(state): State<Arc<AppState>>,
+    Extension(logs): Extension<LogStore>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
     body: Bytes,
@@ -225,13 +341,39 @@ async fn post_token_login(
         Err(err) => return cloud_error(err),
     };
     match client.login_with_tokens(&access, &refresh).await {
-        Ok(payload) => json_response(StatusCode::OK, payload, None),
-        Err(err) => cloud_error(err),
+        Ok(payload) => {
+            let ok = payload.get("status").and_then(Value::as_str) == Some("success")
+                || payload["code"].as_f64() == Some(0.0);
+            if ok {
+                logging::system(&logs, "SUCCESS", "🔑 用户使用 Token 成功登录网盘", "");
+            } else {
+                logging::system(
+                    &logs,
+                    "WARN",
+                    "❌ 用户 Token 登录失败",
+                    &format!(
+                        "错误: {}",
+                        logging::error_details(&payload_message(&payload))
+                    ),
+                );
+            }
+            json_response(StatusCode::OK, payload, None)
+        }
+        Err(err) => {
+            logging::system(
+                &logs,
+                "WARN",
+                "❌ 用户 Token 登录失败",
+                &format!("错误: {}", logging::error_details(&cloud_error_text(&err))),
+            );
+            cloud_error(err)
+        }
     }
 }
 
 async fn post_logout(
     State(state): State<Arc<AppState>>,
+    Extension(logs): Extension<LogStore>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
     _body: Bytes,
@@ -244,12 +386,23 @@ async fn post_logout(
         Err(err) => return cloud_error(err),
     };
     match client.logout().await {
-        Ok(()) => json_response(
-            StatusCode::OK,
-            json!({"code": 0, "msg": "已退出登录"}),
-            None,
-        ),
-        Err(err) => cloud_error(err),
+        Ok(()) => {
+            logging::system(&logs, "INFO", "🚪 用户退出网盘账号登录", "");
+            json_response(
+                StatusCode::OK,
+                json!({"code": 0, "msg": "已退出登录"}),
+                None,
+            )
+        }
+        Err(err) => {
+            logging::system(
+                &logs,
+                "WARN",
+                "❌ 用户退出网盘账号登录失败",
+                &format!("错误: {}", logging::error_details(&cloud_error_text(&err))),
+            );
+            cloud_error(err)
+        }
     }
 }
 

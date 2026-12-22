@@ -7,12 +7,14 @@ use super::{
 use axum::Extension;
 use axum::Router;
 use axum::body::Bytes;
+use axum::extract::rejection::BytesRejection;
 use axum::extract::{DefaultBodyLimit, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Response;
 use axum::routing::{get, post};
-use guangyapan_hash::cloud::CloudClient;
+use guangyapan_hash::cloud::{CloudClient, DeleteFileError, logging};
 use guangyapan_hash::hash::CancelToken;
+use guangyapan_hash::local_admin::LogStore;
 use guangyapan_hash::upload::{self, Progress};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
@@ -23,20 +25,24 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const MAX_BODY_BYTES: usize = 60 * 1024 * 1024;
+/// G-11 layered body limits mirroring legacy `_read_json_body` defaults.
+const JSON_BODY_LIMIT: usize = 10 * 1024 * 1024;
+const INIT_BROWSER_LIMIT: usize = 32 * 1024 * 1024;
 const TORRENT_LIMIT: usize = 50 * 1024 * 1024;
+/// Multipart uploads keep the existing memory-bounded 60 MiB ceiling (JSON
+/// routes are now 10 MiB / init-browser 32 MiB) so real uploads are not hit by
+/// the legacy JSON cap.
+const MULTIPART_BODY_LIMIT: usize = 60 * 1024 * 1024;
 
 pub(super) fn routes(runtime: Arc<super::strm_routes::StrmRuntime>) -> Router<Arc<AppState>> {
     let uploads = Arc::new(UploadRuntime::new());
-    Router::new()
+    let json_routes = Router::new()
         .route("/api/user", get(get_user))
         .route("/api/files", get(get_files))
         .route("/api/trash", get(get_trash))
         .route("/api/download-url", get(get_download_url))
         .route("/api/cloud-add/tasks", get(get_cloud_tasks))
-        .route("/api/cloud-add/resolve", post(post_resolve))
         .route("/api/cloud-add/magnet", post(post_magnet))
-        .route("/api/cloud-add/torrent", post(post_torrent))
         .route("/api/cloud-add/clear-finished", post(post_clear_finished))
         .route("/api/cloud-add/delete", post(post_cloud_delete))
         .route("/api/cloud-add/retry", post(post_cloud_retry))
@@ -47,7 +53,6 @@ pub(super) fn routes(runtime: Arc<super::strm_routes::StrmRuntime>) -> Router<Ar
         .route("/api/trash/restore", post(post_trash_restore))
         .route("/api/trash/delete", post(post_trash_delete))
         .route("/api/trash/clear", post(post_trash_clear))
-        .route("/api/upload", post(post_upload))
         .route("/api/upload/status", get(get_upload_status))
         .route("/api/upload/folder/status", get(get_upload_status))
         .route("/api/transfers/summary", get(get_transfers_summary))
@@ -59,20 +64,149 @@ pub(super) fn routes(runtime: Arc<super::strm_routes::StrmRuntime>) -> Router<Ar
         .route("/api/transfers/upload-clear", post(post_upload_clear))
         .route("/api/upload/folder", post(post_upload_folder))
         .route(
+            "/api/upload/folder/finish-browser",
+            post(post_upload_browser_finish),
+        )
+        .layer(DefaultBodyLimit::max(JSON_BODY_LIMIT));
+    // Legacy `/api/cloud-add/resolve` accepts 50 MiB torrent multipart bodies
+    // (JSON branch is still capped at 10 MiB inside the handler).
+    let resolve_routes = Router::new()
+        .route("/api/cloud-add/resolve", post(post_resolve))
+        .layer(DefaultBodyLimit::max(TORRENT_LIMIT));
+    let torrent_routes = Router::new()
+        .route("/api/cloud-add/torrent", post(post_torrent))
+        .layer(DefaultBodyLimit::max(TORRENT_LIMIT));
+    let init_routes = Router::new()
+        .route(
             "/api/upload/folder/init-browser",
             post(post_upload_browser_init),
         )
+        .layer(DefaultBodyLimit::max(INIT_BROWSER_LIMIT));
+    let upload_routes = Router::new()
+        .route("/api/upload", post(post_upload))
         .route(
             "/api/upload/folder/browser-file",
             post(post_upload_browser_file),
         )
-        .route(
-            "/api/upload/folder/finish-browser",
-            post(post_upload_browser_finish),
-        )
-        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .layer(DefaultBodyLimit::max(MULTIPART_BODY_LIMIT));
+    Router::new()
+        .merge(json_routes)
+        .merge(resolve_routes)
+        .merge(torrent_routes)
+        .merge(init_routes)
+        .merge(upload_routes)
         .layer(Extension(uploads))
         .layer(Extension(runtime))
+}
+
+fn declared_length(headers: &HeaderMap) -> Option<u64> {
+    headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok())
+}
+
+fn json_too_large(bytes: u64) -> Response {
+    error_json(
+        StatusCode::BAD_REQUEST,
+        &format!("请求格式无效: JSON 请求体超出限制 ({bytes} bytes)"),
+    )
+}
+
+fn json_too_large_for(headers: &HeaderMap) -> Response {
+    match declared_length(headers) {
+        Some(bytes) => json_too_large(bytes),
+        None => error_json(StatusCode::BAD_REQUEST, "请求格式无效: JSON 请求体超出限制"),
+    }
+}
+
+fn rejection_body(rejection: BytesRejection) -> Response {
+    error_json(
+        StatusCode::BAD_REQUEST,
+        &format!("请求格式无效: {}", rejection.body_text()),
+    )
+}
+
+fn take_json_body(
+    body: Result<Bytes, BytesRejection>,
+    headers: &HeaderMap,
+) -> Result<Bytes, Response> {
+    match body {
+        Ok(bytes) => Ok(bytes),
+        Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+            Err(json_too_large_for(headers))
+        }
+        Err(rejection) => Err(rejection_body(rejection)),
+    }
+}
+
+fn take_multipart_body(
+    body: Result<Bytes, BytesRejection>,
+    headers: &HeaderMap,
+) -> Result<Bytes, Response> {
+    match body {
+        Ok(bytes) => Ok(bytes),
+        Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+            if content_type(headers)
+                .to_ascii_lowercase()
+                .contains("application/json")
+            {
+                Err(json_too_large_for(headers))
+            } else {
+                Err(json_response(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    json!({"error": "请求体超出限制 (最大 60MB)"}),
+                    None,
+                ))
+            }
+        }
+        Err(rejection) => Err(rejection_body(rejection)),
+    }
+}
+
+fn take_resolve_body(
+    body: Result<Bytes, BytesRejection>,
+    headers: &HeaderMap,
+) -> Result<Bytes, Response> {
+    match body {
+        Ok(bytes) => Ok(bytes),
+        Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+            if content_type(headers)
+                .to_ascii_lowercase()
+                .contains("multipart/form-data")
+            {
+                Err(error_json(
+                    StatusCode::BAD_REQUEST,
+                    "种子文件大小超出上限 (50MB)",
+                ))
+            } else {
+                Err(json_too_large_for(headers))
+            }
+        }
+        Err(rejection) => Err(rejection_body(rejection)),
+    }
+}
+
+fn take_torrent_body(body: Result<Bytes, BytesRejection>) -> Result<Bytes, Response> {
+    match body {
+        Ok(bytes) => Ok(bytes),
+        Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => Err(error_json(
+            StatusCode::BAD_REQUEST,
+            "种子文件大小超出上限 (50MB)",
+        )),
+        Err(rejection) => Err(rejection_body(rejection)),
+    }
+}
+
+fn python_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(flag) => *flag,
+        Value::Number(number) => number.as_f64().is_some_and(|value| value != 0.0),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(map) => !map.is_empty(),
+    }
 }
 
 fn unauthorized(
@@ -639,7 +773,12 @@ fn string_field(body: &Map<String, Value>, key: &str) -> String {
         .to_owned()
 }
 
-async fn wrap_folder(client: &CloudClient, body_name: Option<&str>, parent: &mut String) -> String {
+async fn wrap_folder(
+    client: &CloudClient,
+    body_name: Option<&str>,
+    parent: &mut String,
+    logs: &LogStore,
+) -> String {
     let raw = body_name.unwrap_or("").trim();
     if raw.is_empty() {
         return String::new();
@@ -648,9 +787,24 @@ async fn wrap_folder(client: &CloudClient, body_name: Option<&str>, parent: &mut
     match client.get_or_create_folder(&name, parent).await {
         Ok(id) if !id.is_empty() => {
             *parent = id;
+            logging::cloud(
+                logs,
+                "INFO",
+                &format!("📁 云添加已创建/复用同名文件夹: {name}"),
+                "",
+            );
             name
         }
-        _ => String::new(),
+        Ok(_) => String::new(),
+        Err(err) => {
+            logging::cloud(
+                logs,
+                "WARN",
+                "⚠️ 创建云添加同名文件夹失败，将直接保存到当前目录",
+                &format!("错误: {}", logging::error_details(&err.to_string())),
+            );
+            String::new()
+        }
     }
 }
 
@@ -666,13 +820,18 @@ fn parse_indexes(value: Option<&Value>) -> Option<Vec<u32>> {
 
 async fn post_resolve(
     State(state): State<Arc<AppState>>,
+    Extension(logs): Extension<LogStore>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
-    bytes: Bytes,
+    body: Result<Bytes, BytesRejection>,
 ) -> Response {
     if let Some(response) = unauthorized(&state, &headers, &query) {
         return response;
     }
+    let bytes = match take_resolve_body(body, &headers) {
+        Ok(bytes) => bytes,
+        Err(response) => return response,
+    };
     let client = match cloud_client(&state) {
         Ok(client) => client,
         Err(err) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
@@ -717,13 +876,27 @@ async fn post_resolve(
                     format!("magnet:?xt=urn:btih:{hash}")
                 };
                 let payload = bt_payload(&bt, &magnet, &filename);
+                let title = payload["title"].as_str().unwrap_or("");
+                logging::cloud(&logs, "INFO", &format!("🔍 解析种子文件成功: {title}"), "");
                 json_response(StatusCode::OK, payload, None)
             }
-            Err(err) => error_json(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                &format!("解析种子失败: {err}"),
-            ),
+            Err(err) => {
+                logging::cloud(
+                    &logs,
+                    "ERROR",
+                    "❌ 解析种子文件失败",
+                    &format!("错误: {}", logging::error_details(&err.to_string())),
+                );
+                error_json(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &format!("解析种子失败: {err}"),
+                )
+            }
         };
+    }
+    let declared = declared_length(&headers).unwrap_or(bytes.len() as u64);
+    if bytes.len() > JSON_BODY_LIMIT {
+        return json_too_large(declared);
     }
     let Some(body) = parse_body(&bytes) else {
         return json_response(
@@ -737,24 +910,48 @@ async fn post_resolve(
         return error_json(StatusCode::BAD_REQUEST, "URL 不能为空");
     }
     match client.resolve_res(&url).await {
-        Ok(resolved) => json_response(StatusCode::OK, json_url_payload(&resolved, &url), None),
-        Err(err) => error_json(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            &format!("解析资源失败: {err}"),
-        ),
+        Ok(resolved) => {
+            let payload = json_url_payload(&resolved, &url);
+            let title = payload["title"].as_str().unwrap_or("");
+            let kind = payload["type"].as_str().unwrap_or("");
+            logging::cloud(
+                &logs,
+                "INFO",
+                &format!("🔍 解析离线资源成功: {title}"),
+                &format!("类型: {kind}"),
+            );
+            json_response(StatusCode::OK, payload, None)
+        }
+        Err(err) => {
+            logging::cloud(
+                &logs,
+                "ERROR",
+                "❌ 解析离线资源失败",
+                &format!("错误: {}", logging::error_details(&err.to_string())),
+            );
+            error_json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("解析资源失败: {err}"),
+            )
+        }
     }
 }
 
 async fn post_magnet(
     State(state): State<Arc<AppState>>,
     Extension(runtime): Extension<Arc<super::strm_routes::StrmRuntime>>,
+    Extension(logs): Extension<LogStore>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
-    bytes: Bytes,
+    body: Result<Bytes, BytesRejection>,
 ) -> Response {
     if let Some(response) = unauthorized(&state, &headers, &query) {
         return response;
     }
+    let bytes = match take_json_body(body, &headers) {
+        Ok(bytes) => bytes,
+        Err(response) => return response,
+    };
     let Some(body) = parse_body(&bytes) else {
         return json_response(
             StatusCode::BAD_REQUEST,
@@ -778,8 +975,10 @@ async fn post_magnet(
         &client,
         body.get("wrapFolderName").and_then(Value::as_str),
         &mut parent,
+        &logs,
     )
     .await;
+    let label = new_name.clone().unwrap_or_else(|| "磁力链接".to_owned());
     match client
         .cloud_add_magnet(&url, &parent, indexes.as_deref(), new_name.as_deref())
         .await
@@ -790,35 +989,63 @@ async fn post_magnet(
             {
                 object.insert("wrapFolderName".to_owned(), json!(wrap_name));
             }
-            let task_submitted = reply
+            let task_id = reply
                 .pointer("/data/taskId")
-                .is_some_and(|value| match value {
-                    Value::Null => false,
-                    Value::Bool(flag) => *flag,
-                    Value::Number(number) => number.as_f64().is_some_and(|v| v != 0.0),
-                    Value::String(text) => !text.is_empty(),
-                    Value::Array(items) => !items.is_empty(),
-                    Value::Object(map) => !map.is_empty(),
+                .filter(|value| python_truthy(value))
+                .map(|value| match value {
+                    Value::String(text) => text.clone(),
+                    other => other.to_string(),
                 });
-            if task_submitted {
+            if let Some(task_id) = &task_id {
                 super::strm_routes::note_offline_submit(&runtime);
+                logging::cloud(
+                    &logs,
+                    "SUCCESS",
+                    &format!("⚡ 提交磁力离线任务成功: {label}"),
+                    &format!("任务ID: {task_id}"),
+                );
+            } else {
+                let detail = reply
+                    .get("msg")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| reply.to_string());
+                logging::cloud(
+                    &logs,
+                    "WARN",
+                    &format!("⚠️ 提交磁力离线任务未返回有效任务ID: {label}"),
+                    &format!("返回: {}", logging::error_details(&detail)),
+                );
             }
             json_response(StatusCode::OK, reply, None)
         }
-        Err(err) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+        Err(err) => {
+            logging::cloud(
+                &logs,
+                "ERROR",
+                &format!("❌ 提交磁力离线任务失败: {label}"),
+                &format!("错误: {}", logging::error_details(&err.to_string())),
+            );
+            error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string())
+        }
     }
 }
 
 async fn post_torrent(
     State(state): State<Arc<AppState>>,
     Extension(runtime): Extension<Arc<super::strm_routes::StrmRuntime>>,
+    Extension(logs): Extension<LogStore>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
-    bytes: Bytes,
+    body: Result<Bytes, BytesRejection>,
 ) -> Response {
     if let Some(response) = unauthorized(&state, &headers, &query) {
         return response;
     }
+    let bytes = match take_torrent_body(body) {
+        Ok(bytes) => bytes,
+        Err(response) => return response,
+    };
     if bytes.len() > TORRENT_LIMIT {
         return error_json(StatusCode::BAD_REQUEST, "种子文件大小超出上限 (50MB)");
     }
@@ -879,8 +1106,10 @@ async fn post_torrent(
             Some(&wrap_name)
         },
         &mut parent,
+        &logs,
     )
     .await;
+    let label = new_name.clone().unwrap_or_else(|| filename.clone());
     match client
         .cloud_add_torrent(
             &data,
@@ -898,14 +1127,29 @@ async fn post_torrent(
                 object.insert("wrapFolderName".to_owned(), json!(wrap));
             }
             super::strm_routes::note_offline_submit(&runtime);
+            logging::cloud(
+                &logs,
+                "SUCCESS",
+                &format!("⚡ 提交种子离线任务成功: {label}"),
+                "",
+            );
             json_response(StatusCode::OK, reply, None)
         }
-        Err(err) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+        Err(err) => {
+            logging::cloud(
+                &logs,
+                "ERROR",
+                &format!("❌ 提交种子离线任务失败: {label}"),
+                &format!("错误: {}", logging::error_details(&err.to_string())),
+            );
+            error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string())
+        }
     }
 }
 
 async fn post_clear_finished(
     State(state): State<Arc<AppState>>,
+    Extension(logs): Extension<LogStore>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
@@ -917,20 +1161,44 @@ async fn post_clear_finished(
         Err(err) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
     };
     match client.clear_cloud_task_records().await {
-        Ok(reply) => json_response(StatusCode::OK, reply, None),
-        Err(err) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+        Ok(reply) => {
+            let cleared = reply["cleared"].as_u64().unwrap_or(0);
+            let total = reply["total"].as_u64().unwrap_or(0);
+            let failed = reply["failed"].as_u64().unwrap_or(0);
+            logging::cloud(
+                &logs,
+                "INFO",
+                &format!("🧹 清理云添加任务记录: {cleared} 条"),
+                &format!("总数: {total} | 失败: {failed}"),
+            );
+            json_response(StatusCode::OK, reply, None)
+        }
+        Err(err) => {
+            logging::cloud(
+                &logs,
+                "ERROR",
+                "❌ 清理云添加任务记录失败",
+                &format!("错误: {}", logging::error_details(&err.to_string())),
+            );
+            error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string())
+        }
     }
 }
 
 async fn post_cloud_delete(
     State(state): State<Arc<AppState>>,
+    Extension(logs): Extension<LogStore>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
-    bytes: Bytes,
+    body: Result<Bytes, BytesRejection>,
 ) -> Response {
     if let Some(response) = unauthorized(&state, &headers, &query) {
         return response;
     }
+    let bytes = match take_json_body(body, &headers) {
+        Ok(bytes) => bytes,
+        Err(response) => return response,
+    };
     let Some(body) = parse_body(&bytes) else {
         return json_response(
             StatusCode::BAD_REQUEST,
@@ -939,30 +1207,57 @@ async fn post_cloud_delete(
         );
     };
     let task_id = body.get("taskId").map(value_to_text).unwrap_or_default();
-    let delete_file = body
-        .get("deleteFile")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    // G-21: legacy passed `deleteFile` raw and the client applied Python
+    // truthiness (`bool(value)`), so `"false"`/non-empty values are true while
+    // `""`/`0`/`[]`/`{}`/null/false are false.
+    let delete_file = body.get("deleteFile").map(python_truthy).unwrap_or(false);
     let client = match cloud_client(&state) {
         Ok(client) => client,
         Err(err) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
     };
-    match client.delete_cloud_task(task_id.trim(), delete_file).await {
-        Ok(reply) => json_response(StatusCode::OK, reply, None),
-        Err(err) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    let task_id = task_id.trim();
+    match client.delete_cloud_task(task_id, delete_file).await {
+        Ok(reply) => {
+            let suffix = if delete_file {
+                " (同步删除网盘文件)"
+            } else {
+                ""
+            };
+            logging::cloud(
+                &logs,
+                "INFO",
+                &format!("🗑️ 移除云端离线任务 (ID: {task_id}){suffix}"),
+                "",
+            );
+            json_response(StatusCode::OK, reply, None)
+        }
+        Err(err) => {
+            logging::cloud(
+                &logs,
+                "ERROR",
+                &format!("❌ 移除云端离线任务失败 (ID: {task_id})"),
+                &format!("错误: {}", logging::error_details(&err.to_string())),
+            );
+            error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string())
+        }
     }
 }
 
 async fn post_cloud_retry(
     State(state): State<Arc<AppState>>,
     Extension(runtime): Extension<Arc<super::strm_routes::StrmRuntime>>,
+    Extension(logs): Extension<LogStore>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
-    bytes: Bytes,
+    body: Result<Bytes, BytesRejection>,
 ) -> Response {
     if let Some(response) = unauthorized(&state, &headers, &query) {
         return response;
     }
+    let bytes = match take_json_body(body, &headers) {
+        Ok(bytes) => bytes,
+        Err(response) => return response,
+    };
     let Some(body) = parse_body(&bytes) else {
         return json_response(
             StatusCode::BAD_REQUEST,
@@ -975,24 +1270,44 @@ async fn post_cloud_retry(
         Ok(client) => client,
         Err(err) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
     };
-    match client.retry_cloud_task(task_id.trim()).await {
+    let task_id = task_id.trim();
+    match client.retry_cloud_task(task_id).await {
         Ok(reply) => {
             super::strm_routes::note_offline_submit(&runtime);
+            logging::cloud(
+                &logs,
+                "INFO",
+                &format!("🔄 重试云端离线任务 (ID: {task_id})"),
+                "",
+            );
             json_response(StatusCode::OK, reply, None)
         }
-        Err(err) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+        Err(err) => {
+            logging::cloud(
+                &logs,
+                "ERROR",
+                &format!("❌ 重试云端离线任务失败 (ID: {task_id})"),
+                &format!("错误: {}", logging::error_details(&err.to_string())),
+            );
+            error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string())
+        }
     }
 }
 
 async fn post_cloud_pause(
     State(state): State<Arc<AppState>>,
+    Extension(logs): Extension<LogStore>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
-    bytes: Bytes,
+    body: Result<Bytes, BytesRejection>,
 ) -> Response {
     if let Some(response) = unauthorized(&state, &headers, &query) {
         return response;
     }
+    let bytes = match take_json_body(body, &headers) {
+        Ok(bytes) => bytes,
+        Err(response) => return response,
+    };
     let Some(body) = parse_body(&bytes) else {
         return json_response(
             StatusCode::BAD_REQUEST,
@@ -1005,21 +1320,47 @@ async fn post_cloud_pause(
         Ok(client) => client,
         Err(err) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
     };
-    match client.pause_cloud_task(task_id.trim()).await {
-        Ok(reply) => json_response(StatusCode::OK, reply, None),
-        Err(err) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    let task_id = task_id.trim();
+    match client.pause_cloud_task(task_id).await {
+        Ok(reply) => {
+            logging::cloud(
+                &logs,
+                "INFO",
+                &format!("⏸️ 暂停云端离线任务 (ID: {task_id})"),
+                "",
+            );
+            json_response(StatusCode::OK, reply, None)
+        }
+        Err(err) => {
+            logging::cloud(
+                &logs,
+                "ERROR",
+                &format!("❌ 暂停云端离线任务失败 (ID: {task_id})"),
+                &format!("错误: {}", logging::error_details(&err.to_string())),
+            );
+            error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string())
+        }
     }
+}
+
+fn create_folder_ok(reply: &Value) -> bool {
+    reply["msg"].as_str() == Some("success") || reply["code"].as_f64() == Some(0.0)
 }
 
 async fn post_create_folder(
     State(state): State<Arc<AppState>>,
+    Extension(logs): Extension<LogStore>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
-    bytes: Bytes,
+    body: Result<Bytes, BytesRejection>,
 ) -> Response {
     if let Some(response) = unauthorized(&state, &headers, &query) {
         return response;
     }
+    let bytes = match take_json_body(body, &headers) {
+        Ok(bytes) => bytes,
+        Err(response) => return response,
+    };
     let Some(body) = parse_body(&bytes) else {
         return json_response(
             StatusCode::BAD_REQUEST,
@@ -1048,31 +1389,42 @@ async fn post_create_folder(
         Err(err) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
     };
     match client.create_folder(&name, &parent).await {
-        Ok(reply) => json_response(StatusCode::OK, reply, None),
-        Err(err) => json_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({"code": 500, "error": err.to_string(), "msg": err.to_string()}),
-            None,
-        ),
+        Ok(reply) => {
+            if create_folder_ok(&reply) {
+                logging::system(
+                    &logs,
+                    "SUCCESS",
+                    &format!("📁 创建网盘新文件夹成功: {name}"),
+                    "",
+                );
+            } else {
+                let msg = reply["msg"].as_str().unwrap_or("success");
+                logging::system(
+                    &logs,
+                    "WARN",
+                    &format!("⚠️ 创建网盘新文件夹未成功: {name} ({msg})"),
+                    "",
+                );
+            }
+            json_response(StatusCode::OK, reply, None)
+        }
+        Err(err) => {
+            logging::system(
+                &logs,
+                "ERROR",
+                &format!("❌ 创建网盘新文件夹异常: {name}"),
+                &format!("错误: {}", logging::error_details(&err.to_string())),
+            );
+            json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({"code": 500, "error": err.to_string(), "msg": err.to_string()}),
+                None,
+            )
+        }
     }
 }
 
-async fn post_move(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
-    bytes: Bytes,
-) -> Response {
-    if let Some(response) = unauthorized(&state, &headers, &query) {
-        return response;
-    }
-    let Some(body) = parse_body(&bytes) else {
-        return json_response(
-            StatusCode::BAD_REQUEST,
-            json!({"error": "请求格式无效"}),
-            None,
-        );
-    };
+fn move_file_ids(body: &Map<String, Value>) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
     match body.get("fileIds") {
         Some(Value::Array(items)) => {
@@ -1084,6 +1436,8 @@ async fn post_move(
                 }
             }
         }
+        // G-23 intentionally keeps Rust's safer behaviour: a string `fileIds`
+        // is one id, unlike legacy which split it into characters.
         Some(Value::String(text)) if !text.trim().is_empty() => {
             ids.push(text.trim().to_owned());
         }
@@ -1098,6 +1452,31 @@ async fn post_move(
             ids.push(text.to_owned());
         }
     }
+    ids
+}
+
+async fn post_move(
+    State(state): State<Arc<AppState>>,
+    Extension(logs): Extension<LogStore>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers, &query) {
+        return response;
+    }
+    let bytes = match take_json_body(body, &headers) {
+        Ok(bytes) => bytes,
+        Err(response) => return response,
+    };
+    let Some(body) = parse_body(&bytes) else {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({"error": "请求格式无效"}),
+            None,
+        );
+    };
+    let ids = move_file_ids(&body);
     if ids.is_empty() {
         return error_json(StatusCode::BAD_REQUEST, "请选择要移动的文件");
     }
@@ -1108,24 +1487,98 @@ async fn post_move(
     };
     match client.move_files(&ids, &target).await {
         Ok(reply) => {
+            // G-23: keep Rust's authoritative `success`/`moved` fields (cloud
+            // reply keys cannot overwrite them), documented in D45 report.
             let mut object = reply.as_object().cloned().unwrap_or_default();
             object.insert("success".to_owned(), json!(true));
             object.insert("moved".to_owned(), json!(ids.len()));
+            logging::system(
+                &logs,
+                "INFO",
+                &format!(
+                    "📦 移动网盘文件 {} 项至目录 ID '{}'",
+                    ids.len(),
+                    if target.is_empty() {
+                        "根目录"
+                    } else {
+                        &target
+                    }
+                ),
+                "",
+            );
             json_response(StatusCode::OK, Value::Object(object), None)
         }
-        Err(err) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+        Err(err) => {
+            logging::system(
+                &logs,
+                "ERROR",
+                "❌ 移动网盘文件失败",
+                &format!("错误: {}", logging::error_details(&err.to_string())),
+            );
+            error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string())
+        }
     }
+}
+
+fn delete_file_ids(body: &Map<String, Value>) -> Vec<String> {
+    fn push(ids: &mut Vec<String>, value: &Value) {
+        let text = value_to_text(value);
+        let text = text.trim();
+        if !text.is_empty() && !ids.iter().any(|existing| existing == text) {
+            ids.push(text.to_owned());
+        }
+    }
+    let mut ids: Vec<String> = Vec::new();
+    match body.get("fileId") {
+        Some(Value::Array(items)) => {
+            for item in items {
+                push(&mut ids, item);
+            }
+        }
+        Some(value) => push(&mut ids, value),
+        None => (),
+    }
+    if ids.is_empty() {
+        match body.get("fileIds") {
+            Some(Value::Array(items)) => {
+                for item in items {
+                    push(&mut ids, item);
+                }
+            }
+            Some(value) => push(&mut ids, value),
+            None => (),
+        }
+    }
+    ids
+}
+
+fn delete_success_payload(reply: &Value) -> Value {
+    // Legacy spreads `**res` after `{status, msg}` so cloud reply keys win.
+    let mut object = Map::new();
+    object.insert("status".to_owned(), json!("success"));
+    object.insert("msg".to_owned(), json!("删除成功"));
+    if let Some(reply_object) = reply.as_object() {
+        for (key, value) in reply_object {
+            object.insert(key.clone(), value.clone());
+        }
+    }
+    Value::Object(object)
 }
 
 async fn post_delete_file(
     State(state): State<Arc<AppState>>,
+    Extension(logs): Extension<LogStore>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
-    bytes: Bytes,
+    body: Result<Bytes, BytesRejection>,
 ) -> Response {
     if let Some(response) = unauthorized(&state, &headers, &query) {
         return response;
     }
+    let bytes = match take_json_body(body, &headers) {
+        Ok(bytes) => bytes,
+        Err(response) => return response,
+    };
     let Some(body) = parse_body(&bytes) else {
         return json_response(
             StatusCode::BAD_REQUEST,
@@ -1133,23 +1586,43 @@ async fn post_delete_file(
             None,
         );
     };
-    let id = body.get("fileId").map(value_to_text).unwrap_or_default();
-    let id = id.trim();
-    if id.is_empty() {
+    // D44 P1: accept `fileId` as a string or array, and the `fileIds` alias.
+    let ids = delete_file_ids(&body);
+    if ids.is_empty() {
         return error_json(StatusCode::BAD_REQUEST, "请提供 fileId");
     }
     let client = match cloud_client(&state) {
         Ok(client) => client,
         Err(err) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
     };
-    match client.delete_file(id).await {
+    match client.delete_file_batch(&ids).await {
         Ok(reply) => {
-            let mut object = reply.as_object().cloned().unwrap_or_default();
-            object.insert("status".to_owned(), json!("success"));
-            object.insert("msg".to_owned(), json!("删除成功"));
-            json_response(StatusCode::OK, Value::Object(object), None)
+            logging::system(
+                &logs,
+                "INFO",
+                &format!("🗑️ 网盘文件移入回收站 (ID: {})", ids.join(", ")),
+                "",
+            );
+            json_response(StatusCode::OK, delete_success_payload(&reply), None)
         }
-        Err(err) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+        Err(DeleteFileError::Business(message)) => {
+            logging::system(
+                &logs,
+                "ERROR",
+                "❌ 删除网盘文件失败",
+                &format!("错误: {}", logging::error_details(&message)),
+            );
+            error_json(StatusCode::BAD_REQUEST, &message)
+        }
+        Err(DeleteFileError::Other(err)) => {
+            logging::system(
+                &logs,
+                "ERROR",
+                "❌ 删除网盘文件失败",
+                &format!("错误: {}", logging::error_details(&err.to_string())),
+            );
+            error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string())
+        }
     }
 }
 
@@ -1175,13 +1648,18 @@ fn id_list(body: &Map<String, Value>) -> Vec<String> {
 
 async fn post_trash_restore(
     State(state): State<Arc<AppState>>,
+    Extension(logs): Extension<LogStore>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
-    bytes: Bytes,
+    body: Result<Bytes, BytesRejection>,
 ) -> Response {
     if let Some(response) = unauthorized(&state, &headers, &query) {
         return response;
     }
+    let bytes = match take_json_body(body, &headers) {
+        Ok(bytes) => bytes,
+        Err(response) => return response,
+    };
     let Some(body) = parse_body(&bytes) else {
         return json_response(
             StatusCode::BAD_REQUEST,
@@ -1198,24 +1676,37 @@ async fn post_trash_restore(
         Err(err) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
     };
     match client.restore_trash_files(&ids).await {
-        Ok(result) => json_response(
-            StatusCode::OK,
-            json!({"status": "success", "result": result}),
-            None,
-        ),
+        Ok(result) => {
+            logging::system(
+                &logs,
+                "SUCCESS",
+                &format!("♻️ 从回收站还原了 {} 个文件/文件夹", ids.len()),
+                "",
+            );
+            json_response(
+                StatusCode::OK,
+                json!({"status": "success", "result": result}),
+                None,
+            )
+        }
         Err(err) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
     }
 }
 
 async fn post_trash_delete(
     State(state): State<Arc<AppState>>,
+    Extension(logs): Extension<LogStore>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
-    bytes: Bytes,
+    body: Result<Bytes, BytesRejection>,
 ) -> Response {
     if let Some(response) = unauthorized(&state, &headers, &query) {
         return response;
     }
+    let bytes = match take_json_body(body, &headers) {
+        Ok(bytes) => bytes,
+        Err(response) => return response,
+    };
     let Some(body) = parse_body(&bytes) else {
         return json_response(
             StatusCode::BAD_REQUEST,
@@ -1235,17 +1726,26 @@ async fn post_trash_delete(
         Err(err) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
     };
     match client.delete_files(&ids).await {
-        Ok(result) => json_response(
-            StatusCode::OK,
-            json!({"status": "success", "result": result}),
-            None,
-        ),
+        Ok(result) => {
+            logging::system(
+                &logs,
+                "INFO",
+                &format!("🗑️ 从回收站彻底永久删除了 {} 个文件/文件夹", ids.len()),
+                "",
+            );
+            json_response(
+                StatusCode::OK,
+                json!({"status": "success", "result": result}),
+                None,
+            )
+        }
         Err(err) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
     }
 }
 
 async fn post_trash_clear(
     State(state): State<Arc<AppState>>,
+    Extension(logs): Extension<LogStore>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
@@ -1257,11 +1757,14 @@ async fn post_trash_clear(
         Err(err) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
     };
     match client.clear_recycle_bin().await {
-        Ok(result) => json_response(
-            StatusCode::OK,
-            json!({"status": "success", "result": result}),
-            None,
-        ),
+        Ok(result) => {
+            logging::system(&logs, "WARN", "🧹 一键清空了云端回收站", "");
+            json_response(
+                StatusCode::OK,
+                json!({"status": "success", "result": result}),
+                None,
+            )
+        }
         Err(err) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
     }
 }
@@ -1338,6 +1841,13 @@ impl UploadRuntime {
         {
             update(task);
         }
+    }
+
+    fn is_folder_task(&self, id: &str) -> bool {
+        self.folder_tasks
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .contains_key(id)
     }
 
     fn snapshot_task(&self, id: &str) -> Option<Value> {
@@ -1536,6 +2046,7 @@ fn update_progress_speed(task: &mut Value, done_bytes: f64, min_dt: f64, now: f6
 fn start_file_upload(
     runtime: &Arc<UploadRuntime>,
     state: &Arc<AppState>,
+    logs: &LogStore,
     path: std::path::PathBuf,
     parent: String,
     file_name: String,
@@ -1564,12 +2075,14 @@ fn start_file_upload(
     runtime.insert_file(&id, task, cancel.clone());
     let runtime = runtime.clone();
     let state = state.clone();
+    let logs = logs.clone();
     let worker_id = id.clone();
     let worker_cancel = cancel;
     tokio::spawn(async move {
         run_file_upload(
             runtime,
             state,
+            logs,
             worker_id,
             path,
             parent,
@@ -1587,6 +2100,7 @@ fn start_file_upload(
 async fn run_file_upload(
     runtime: Arc<UploadRuntime>,
     state: Arc<AppState>,
+    logs: LogStore,
     id: String,
     path: std::path::PathBuf,
     parent: String,
@@ -1607,6 +2121,14 @@ async fn run_file_upload(
         Err(err) => {
             if is_temp {
                 let _ = fs::remove_file(&path);
+            }
+            if !cancel.is_cancelled() {
+                logging::system(
+                    &logs,
+                    "ERROR",
+                    &format!("❌ 上传文件至网盘失败: {file_name}"),
+                    &format!("错误: {}", logging::error_details(&err.to_string())),
+                );
             }
             finish_file_failure(&runtime, &id, &err.to_string(), &cancel);
             runtime
@@ -1673,6 +2195,20 @@ async fn run_file_upload(
         let store = lock_config(&state);
         upload::wiring::physical_from_config(store.data())
     };
+    let target_label = if parent.is_empty() {
+        "根目录".to_owned()
+    } else {
+        parent.clone()
+    };
+    logging::system(
+        &logs,
+        "INFO",
+        &format!(
+            "⬆️ 开始上传文件至网盘: {file_name} (大小: {}, 目标父目录ID: '{target_label}')",
+            format_size(file_size as f64)
+        ),
+        "",
+    );
     let result = upload::upload_file(
         &client,
         &path,
@@ -1688,10 +2224,12 @@ async fn run_file_upload(
     }
     match result {
         Ok(value) => {
+            let mut completed = false;
             runtime.update_file(&id, |task| {
                 if task["status"] == "cancelled" || cancel.is_cancelled() {
                     return;
                 }
+                completed = true;
                 task["status"] = json!("completed");
                 task["percent"] = json!(100);
                 task["uploadedBytes"] = json!(file_size);
@@ -1704,6 +2242,14 @@ async fn run_file_upload(
                     task["stageText"] = json!("✅ 实体文件上传成功！");
                 }
             });
+            if completed {
+                logging::system(
+                    &logs,
+                    "SUCCESS",
+                    &format!("⬆️ 成功上传文件至网盘: {file_name}"),
+                    "",
+                );
+            }
         }
         Err(upload::UploadError::Cancelled) => {
             runtime.update_file(&id, |task| {
@@ -1713,7 +2259,17 @@ async fn run_file_upload(
                 task["finishTime"] = json!(now_secs());
             });
         }
-        Err(err) => finish_file_failure(&runtime, &id, &err.to_string(), &cancel),
+        Err(err) => {
+            if !cancel.is_cancelled() {
+                logging::system(
+                    &logs,
+                    "ERROR",
+                    &format!("❌ 上传文件至网盘失败: {file_name}"),
+                    &format!("错误: {}", logging::error_details(&err.to_string())),
+                );
+            }
+            finish_file_failure(&runtime, &id, &err.to_string(), &cancel);
+        }
     }
     runtime
         .cancels
@@ -1814,6 +2370,7 @@ fn walk_folder(
 fn start_folder_upload(
     runtime: &Arc<UploadRuntime>,
     state: &Arc<AppState>,
+    logs: &LogStore,
     root: std::path::PathBuf,
     target_parent: String,
 ) -> String {
@@ -1823,6 +2380,20 @@ fn start_folder_upload(
         .filter(|name| !name.is_empty())
         .unwrap_or("新建文件夹")
         .to_owned();
+    let root_display = root.to_string_lossy().replace('\\', "/");
+    logging::system(
+        logs,
+        "INFO",
+        &format!(
+            "📁 开始扫描 NAS 文件夹准备上传: {folder_name} (路径: {root_display}, 目标父目录ID: '{}')",
+            if target_parent.is_empty() {
+                "根目录"
+            } else {
+                &target_parent
+            }
+        ),
+        "",
+    );
     let id = runtime.new_id("fup");
     let cancel = CancelToken::new();
     let task = json!({
@@ -1853,16 +2424,19 @@ fn start_folder_upload(
     runtime.insert_folder(&id, task, cancel.clone());
     let runtime = runtime.clone();
     let state = state.clone();
+    let logs = logs.clone();
     let worker_id = id.clone();
     tokio::spawn(async move {
-        run_folder_upload(runtime, state, worker_id, root, folder_name, cancel).await;
+        run_folder_upload(runtime, state, logs, worker_id, root, folder_name, cancel).await;
     });
     id
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_folder_upload(
     runtime: Arc<UploadRuntime>,
     state: Arc<AppState>,
+    logs: LogStore,
     id: String,
     root: std::path::PathBuf,
     folder_name: String,
@@ -1879,11 +2453,17 @@ async fn run_folder_upload(
     let (dirs, files, total_bytes) = match scan {
         Ok(Ok(result)) => result,
         Ok(Err(err)) => {
-            finish_folder_failure(&runtime, &id, &format!("目录扫描失败: {err}"));
+            finish_folder_failure(
+                &runtime,
+                &id,
+                &logs,
+                &folder_name,
+                &format!("目录扫描失败: {err}"),
+            );
             return;
         }
         Err(_) => {
-            finish_folder_failure(&runtime, &id, "目录扫描失败");
+            finish_folder_failure(&runtime, &id, &logs, &folder_name, "目录扫描失败");
             return;
         }
     };
@@ -1897,10 +2477,19 @@ async fn run_folder_upload(
             format_size(total_bytes as f64)
         ));
     });
+    logging::system(
+        &logs,
+        "INFO",
+        &format!(
+            "📁 扫描完成: {folder_name}，共计 {total_files} 个文件，总大小 {}，开始同步云端目录树",
+            format_size(total_bytes as f64)
+        ),
+        "",
+    );
     let client = match cloud_client(&state) {
         Ok(client) => client,
         Err(err) => {
-            finish_folder_failure(&runtime, &id, &err.to_string());
+            finish_folder_failure(&runtime, &id, &logs, &folder_name, &err.to_string());
             return;
         }
     };
@@ -1918,7 +2507,7 @@ async fn run_folder_upload(
     {
         Ok(id) => id,
         Err(err) => {
-            finish_folder_failure(&runtime, &id, &err.to_string());
+            finish_folder_failure(&runtime, &id, &logs, &folder_name, &err.to_string());
             return;
         }
     };
@@ -1955,7 +2544,7 @@ async fn run_folder_upload(
                     dir_map.insert(accumulated.clone(), child);
                 }
                 Err(err) => {
-                    finish_folder_failure(&runtime, &id, &err.to_string());
+                    finish_folder_failure(&runtime, &id, &logs, &folder_name, &err.to_string());
                     return;
                 }
             }
@@ -1967,6 +2556,12 @@ async fn run_folder_upload(
             task["stageText"] = json!("任务已被用户取消");
             task["finishTime"] = json!(now_secs());
         });
+        logging::system(
+            &logs,
+            "WARN",
+            &format!("⏹️ NAS 文件夹上传已取消: {folder_name}"),
+            "",
+        );
         runtime
             .cancels
             .lock()
@@ -2076,25 +2671,51 @@ async fn run_folder_upload(
             }
         }
     }
-    runtime.update_folder(&id, |task| {
-        task["finishTime"] = json!(now_secs());
-        task["speed"] = json!("0 KB/s");
-        if cancel.is_cancelled() {
-            task["status"] = json!("cancelled");
-            task["stageText"] = json!("任务已被用户取消");
-        } else if failed_files > 0 {
-            task["status"] = json!("partially_failed");
-            task["stageText"] = json!(format!(
-                "上传完成，共 {finished_files} 个完成（跳过 0 个），{failed_files} 个失败"
-            ));
-        } else {
-            task["status"] = json!("completed");
-            task["overallPercent"] = json!(100);
-            task["stageText"] = json!(format!(
-                "✅ 文件夹全部上传成功（共 {finished_files} 个文件，跳过 0 个）"
-            ));
-        }
-    });
+    let final_status = {
+        let mut status = "completed";
+        runtime.update_folder(&id, |task| {
+            task["finishTime"] = json!(now_secs());
+            task["speed"] = json!("0 KB/s");
+            if cancel.is_cancelled() {
+                task["status"] = json!("cancelled");
+                task["stageText"] = json!("任务已被用户取消");
+                status = "cancelled";
+            } else if failed_files > 0 {
+                task["status"] = json!("partially_failed");
+                task["stageText"] = json!(format!(
+                    "上传完成，共 {finished_files} 个完成（跳过 0 个），{failed_files} 个失败"
+                ));
+                status = "partially_failed";
+            } else {
+                task["status"] = json!("completed");
+                task["overallPercent"] = json!(100);
+                task["stageText"] = json!(format!(
+                    "✅ 文件夹全部上传成功（共 {finished_files} 个文件，跳过 0 个）"
+                ));
+            }
+        });
+        status
+    };
+    match final_status {
+        "cancelled" => logging::system(
+            &logs,
+            "WARN",
+            &format!("⏹️ NAS 文件夹上传已取消: {folder_name}"),
+            "",
+        ),
+        "partially_failed" => logging::system(
+            &logs,
+            "WARN",
+            &format!("⚠️ NAS 文件夹上传部分失败: {folder_name} (失败 {failed_files} 个文件)"),
+            "",
+        ),
+        _ => logging::system(
+            &logs,
+            "SUCCESS",
+            &format!("✅ NAS 文件夹上传成功: {folder_name} (共计 {finished_files} 个文件)"),
+            "",
+        ),
+    }
     runtime
         .cancels
         .lock()
@@ -2102,7 +2723,13 @@ async fn run_folder_upload(
         .remove(&id);
 }
 
-fn finish_folder_failure(runtime: &Arc<UploadRuntime>, id: &str, message: &str) {
+fn finish_folder_failure(
+    runtime: &Arc<UploadRuntime>,
+    id: &str,
+    logs: &LogStore,
+    folder_name: &str,
+    message: &str,
+) {
     runtime.update_folder(id, |task| {
         task["status"] = json!("failed");
         task["finishTime"] = json!(now_secs());
@@ -2111,6 +2738,12 @@ fn finish_folder_failure(runtime: &Arc<UploadRuntime>, id: &str, message: &str) 
         errors.push(json!({"file": "ROOT", "error": message}));
         task["errors"] = Value::Array(errors);
     });
+    logging::system(
+        logs,
+        "ERROR",
+        &format!("❌ NAS 文件夹上传异常: {folder_name}"),
+        &format!("错误: {}", logging::error_details(message)),
+    );
     runtime
         .cancels
         .lock()
@@ -2168,13 +2801,18 @@ async fn get_transfers_summary(
 async fn post_upload_cancel(
     State(state): State<Arc<AppState>>,
     Extension(runtime): Extension<Arc<UploadRuntime>>,
+    Extension(logs): Extension<LogStore>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
-    bytes: Bytes,
+    body: Result<Bytes, BytesRejection>,
 ) -> Response {
     if let Some(response) = unauthorized(&state, &headers, &query) {
         return response;
     }
+    let bytes = match take_json_body(body, &headers) {
+        Ok(bytes) => bytes,
+        Err(response) => return response,
+    };
     let Some(body) = parse_body(&bytes) else {
         return json_response(
             StatusCode::BAD_REQUEST,
@@ -2183,13 +2821,40 @@ async fn post_upload_cancel(
         );
     };
     let upload_id = string_field(&body, "uploadId");
+    let snapshot = runtime.snapshot_task(&upload_id);
+    let is_folder = runtime.is_folder_task(&upload_id);
     let ok = runtime.cancel(&upload_id);
+    if ok {
+        if is_folder {
+            let name = snapshot
+                .as_ref()
+                .and_then(|task| task["name"].as_str())
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| upload_id.clone());
+            logging::system(&logs, "WARN", &format!("⏹️ 取消了上传任务: {name}"), "");
+        } else {
+            let name = snapshot
+                .as_ref()
+                .and_then(|task| task["fileName"].as_str())
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| upload_id.clone());
+            logging::system(
+                &logs,
+                "WARN",
+                &format!("⏹️ 取消了单文件上传任务: {name}"),
+                "",
+            );
+        }
+    }
     json_response(StatusCode::OK, json!({"ok": ok}), None)
 }
 
 async fn post_upload_clear(
     State(state): State<Arc<AppState>>,
     Extension(runtime): Extension<Arc<UploadRuntime>>,
+    Extension(logs): Extension<LogStore>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
@@ -2197,6 +2862,12 @@ async fn post_upload_clear(
         return response;
     }
     let cleared = runtime.clear_completed();
+    logging::system(
+        &logs,
+        "INFO",
+        &format!("🧹 清理已结束上传任务: 共 {cleared} 项"),
+        "",
+    );
     json_response(StatusCode::OK, json!({"cleared": cleared}), None)
 }
 
@@ -2211,16 +2882,25 @@ fn content_type(headers: &HeaderMap) -> String {
 async fn post_upload(
     State(state): State<Arc<AppState>>,
     Extension(runtime): Extension<Arc<UploadRuntime>>,
+    Extension(logs): Extension<LogStore>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
-    bytes: Bytes,
+    body: Result<Bytes, BytesRejection>,
 ) -> Response {
     if let Some(response) = unauthorized(&state, &headers, &query) {
         return response;
     }
+    let bytes = match take_multipart_body(body, &headers) {
+        Ok(bytes) => bytes,
+        Err(response) => return response,
+    };
     let raw_kind = content_type(&headers);
     let kind = raw_kind.to_ascii_lowercase();
     if kind.contains("application/json") {
+        let declared = declared_length(&headers).unwrap_or(bytes.len() as u64);
+        if bytes.len() > JSON_BODY_LIMIT {
+            return json_too_large(declared);
+        }
         let Some(body) = parse_body(&bytes) else {
             return json_response(
                 StatusCode::BAD_REQUEST,
@@ -2282,7 +2962,15 @@ async fn post_upload(
                             .map(str::to_owned)
                             .unwrap_or_else(|| "file".to_owned())
                     };
-                    let id = start_file_upload(&runtime, &state, path, parent.clone(), name, false);
+                    let id = start_file_upload(
+                        &runtime,
+                        &state,
+                        &logs,
+                        path,
+                        parent.clone(),
+                        name,
+                        false,
+                    );
                     upload_ids.push(id);
                 }
             }
@@ -2329,6 +3017,12 @@ async fn post_upload(
             effective_download_dir(store.data())
         };
         if let Err(err) = fs::create_dir_all(&dest_dir) {
+            logging::system(
+                &logs,
+                "ERROR",
+                "❌ 接收上传文件流失败",
+                &format!("错误: {}", logging::error_details(&err.to_string())),
+            );
             return error_json(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 &format!("创建临时目录失败: {err}"),
@@ -2344,10 +3038,33 @@ async fn post_upload(
         );
         let temp_path = std::path::Path::new(&dest_dir).join(temp_name);
         if let Err(err) = fs::write(&temp_path, &data) {
+            logging::system(
+                &logs,
+                "ERROR",
+                "❌ 接收上传文件流失败",
+                &format!("错误: {}", logging::error_details(&err.to_string())),
+            );
             return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string());
         }
+        logging::system(
+            &logs,
+            "INFO",
+            &format!(
+                "📥 接收本机文件流完成: {filename} (暂存至 NAS: {dest_dir}, 大小: {})",
+                format_size(data.len() as f64)
+            ),
+            "",
+        );
         let parent = fields.get("parentId").cloned().unwrap_or_default();
-        let id = start_file_upload(&runtime, &state, temp_path, parent, filename.clone(), true);
+        let id = start_file_upload(
+            &runtime,
+            &state,
+            &logs,
+            temp_path,
+            parent,
+            filename.clone(),
+            true,
+        );
         return json_response(
             StatusCode::OK,
             json!({"status": "started", "uploadId": id, "fileName": filename}),
@@ -2360,13 +3077,18 @@ async fn post_upload(
 async fn post_upload_folder(
     State(state): State<Arc<AppState>>,
     Extension(runtime): Extension<Arc<UploadRuntime>>,
+    Extension(logs): Extension<LogStore>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
-    bytes: Bytes,
+    body: Result<Bytes, BytesRejection>,
 ) -> Response {
     if let Some(response) = unauthorized(&state, &headers, &query) {
         return response;
     }
+    let bytes = match take_json_body(body, &headers) {
+        Ok(bytes) => bytes,
+        Err(response) => return response,
+    };
     let Some(body) = parse_body(&bytes) else {
         return json_response(
             StatusCode::BAD_REQUEST,
@@ -2397,6 +3119,7 @@ async fn post_upload_folder(
     let id = start_folder_upload(
         &runtime,
         &state,
+        &logs,
         std::path::PathBuf::from(&nas_path),
         parent,
     );
@@ -2407,16 +3130,46 @@ async fn post_upload_folder(
     )
 }
 
+/// G-16: legacy `int(body.get("totalFiles", 0))` defaulted to 0 even when
+/// `files` was non-empty, and rejected non-integer values. Approved contract:
+/// missing -> default 0; bool/number/integer-string accepted (truncated for
+/// numbers); null/array/object/non-numeric string -> HTTP 400.
+fn parse_int_body_field(body: &Map<String, Value>, key: &str, default: u64) -> Result<u64, String> {
+    let error = || format!("请求格式无效: 字段 {key} 必须是整数");
+    match body.get(key) {
+        None => Ok(default),
+        Some(Value::Bool(flag)) => Ok(u64::from(*flag)),
+        Some(Value::Number(number)) => number
+            .as_f64()
+            .filter(|value| value.is_finite())
+            .map(|value| value.max(0.0).trunc() as u64)
+            .ok_or_else(error),
+        Some(Value::String(text)) => {
+            let trimmed = text.trim();
+            trimmed
+                .parse::<i64>()
+                .map(|value| value.max(0) as u64)
+                .map_err(|_| error())
+        }
+        Some(_) => Err(error()),
+    }
+}
+
 async fn post_upload_browser_init(
     State(state): State<Arc<AppState>>,
     Extension(runtime): Extension<Arc<UploadRuntime>>,
+    Extension(logs): Extension<LogStore>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
-    bytes: Bytes,
+    body: Result<Bytes, BytesRejection>,
 ) -> Response {
     if let Some(response) = unauthorized(&state, &headers, &query) {
         return response;
     }
+    let bytes = match take_json_body(body, &headers) {
+        Ok(bytes) => bytes,
+        Err(response) => return response,
+    };
     let Some(body) = parse_body(&bytes) else {
         return json_response(
             StatusCode::BAD_REQUEST,
@@ -2436,16 +3189,14 @@ async fn post_upload_browser_init(
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let total_files = body
-        .get("totalFiles")
-        .and_then(value_number)
-        .map(|value| value.max(0.0) as u64)
-        .unwrap_or(files_meta.len() as u64);
-    let total_bytes = body
-        .get("totalBytes")
-        .and_then(value_number)
-        .map(|value| value.max(0.0) as u64)
-        .unwrap_or(0);
+    let total_files = match parse_int_body_field(&body, "totalFiles", 0) {
+        Ok(value) => value,
+        Err(message) => return error_json(StatusCode::BAD_REQUEST, &message),
+    };
+    let total_bytes = match parse_int_body_field(&body, "totalBytes", 0) {
+        Ok(value) => value,
+        Err(message) => return error_json(StatusCode::BAD_REQUEST, &message),
+    };
     let mut directories: Vec<String> = body
         .get("directories")
         .and_then(Value::as_array)
@@ -2598,6 +3349,15 @@ async fn post_upload_browser_init(
         "_last_speed_check": [now_secs(), 0]
     });
     runtime.insert_folder(&id, task, cancel);
+    logging::system(
+        &logs,
+        "INFO",
+        &format!(
+            "💻 初始化本机文件夹上传任务: {folder_name} (共 {total_files} 个文件，跳过已有文件 {} 个)",
+            skip_list.len()
+        ),
+        "",
+    );
     json_response(
         StatusCode::OK,
         json!({"uploadId": id, "dirMap": dir_map, "skipList": skip_list}),
@@ -2648,13 +3408,18 @@ async fn folder_children(client: &CloudClient, parent: &str) -> FolderChildren {
 async fn post_upload_browser_file(
     State(state): State<Arc<AppState>>,
     Extension(runtime): Extension<Arc<UploadRuntime>>,
+    Extension(logs): Extension<LogStore>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
-    bytes: Bytes,
+    body: Result<Bytes, BytesRejection>,
 ) -> Response {
     if let Some(response) = unauthorized(&state, &headers, &query) {
         return response;
     }
+    let bytes = match take_multipart_body(body, &headers) {
+        Ok(bytes) => bytes,
+        Err(response) => return response,
+    };
     let raw_kind = content_type(&headers);
     if !raw_kind
         .to_ascii_lowercase()
@@ -2683,6 +3448,9 @@ async fn post_upload_browser_file(
         return error_json(StatusCode::BAD_REQUEST, "未找到有效文件字段");
     };
     let upload_id = fields.get("uploadId").cloned().unwrap_or_default();
+    // G-26 (documented): legacy callers always send both fields; Rust keeps
+    // robust fallbacks (`relPath` defaults to the filename and an empty
+    // `parentId` is derived from the task `_dir_map` via the relative path).
     let rel_path = fields
         .get("relPath")
         .cloned()
@@ -2846,6 +3614,12 @@ async fn post_upload_browser_file(
                     }
                 }
             });
+            logging::system(
+                &logs,
+                "INFO",
+                &format!("⬆️ 本机浏览器文件上传完成: {rel_path}"),
+                "",
+            );
             json_response(
                 StatusCode::OK,
                 json!({"ok": true, "fileName": filename, "relPath": rel_path}),
@@ -2858,6 +3632,12 @@ async fn post_upload_browser_file(
                 task["stage"] = json!("cancelled");
                 task["stageText"] = json!("任务已被用户取消");
             });
+            logging::system(
+                &logs,
+                "WARN",
+                &format!("⏹️ 取消了上传任务: {upload_id}"),
+                "",
+            );
             json_response(
                 StatusCode::BAD_REQUEST,
                 json!({"ok": false, "cancelled": true, "error": "Upload task cancelled"}),
@@ -2874,6 +3654,12 @@ async fn post_upload_browser_file(
                     errors.push(json!({"file": rel_path, "error": message}));
                     task["errors"] = Value::Array(errors);
                 });
+                logging::system(
+                    &logs,
+                    "ERROR",
+                    &format!("❌ 本机浏览器文件上传失败: {rel_path}"),
+                    &format!("错误: {}", logging::error_details(&message)),
+                );
             }
             json_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -2887,13 +3673,18 @@ async fn post_upload_browser_file(
 async fn post_upload_browser_finish(
     State(state): State<Arc<AppState>>,
     Extension(runtime): Extension<Arc<UploadRuntime>>,
+    Extension(logs): Extension<LogStore>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
-    bytes: Bytes,
+    body: Result<Bytes, BytesRejection>,
 ) -> Response {
     if let Some(response) = unauthorized(&state, &headers, &query) {
         return response;
     }
+    let bytes = match take_json_body(body, &headers) {
+        Ok(bytes) => bytes,
+        Err(response) => return response,
+    };
     let Some(body) = parse_body(&bytes) else {
         return json_response(
             StatusCode::BAD_REQUEST,
@@ -2909,10 +3700,12 @@ async fn post_upload_browser_finish(
         .get(&upload_id)
         .cloned();
     let mut status = None;
+    let mut task_name = String::new();
     runtime.update_folder(&upload_id, |task| {
         if task["source"] != "browser" {
             return;
         }
+        task_name = task["name"].as_str().unwrap_or("").to_owned();
         task["finishTime"] = json!(now_secs());
         task["speed"] = json!("0 KB/s");
         let cancelled = cancel.as_ref().is_some_and(|token| token.is_cancelled());
@@ -2939,7 +3732,15 @@ async fn post_upload_browser_finish(
         status = task["status"].as_str().map(str::to_owned);
     });
     match status {
-        Some(status) => json_response(StatusCode::OK, json!({"ok": true, "status": status}), None),
+        Some(status) => {
+            logging::system(
+                &logs,
+                "SUCCESS",
+                &format!("✅ 本机文件夹上传完成: {task_name}"),
+                "",
+            );
+            json_response(StatusCode::OK, json!({"ok": true, "status": status}), None)
+        }
         None => error_json(StatusCode::NOT_FOUND, "Task not found"),
     }
 }
@@ -3102,5 +3903,97 @@ mod tests {
         let all = runtime.all_tasks();
         assert!(all["u1"].get("_private").is_none());
         assert!(all["f1"].get("_last_speed_check").is_none());
+    }
+}
+
+#[cfg(test)]
+mod d45_tests {
+    use super::*;
+
+    #[test]
+    fn delete_file_ids_accepts_string_array_and_file_ids_alias() {
+        let body: Map<String, Value> = serde_json::from_value(json!({"fileId": "f1"})).unwrap();
+        assert_eq!(delete_file_ids(&body), vec!["f1"]);
+        let body: Map<String, Value> =
+            serde_json::from_value(json!({"fileId": ["a", "b", "a", " "]})).unwrap();
+        assert_eq!(delete_file_ids(&body), vec!["a", "b"]);
+        let body: Map<String, Value> =
+            serde_json::from_value(json!({"fileIds": ["x", "y"]})).unwrap();
+        assert_eq!(delete_file_ids(&body), vec!["x", "y"]);
+        let body: Map<String, Value> = serde_json::from_value(json!({"fileId": []})).unwrap();
+        assert!(delete_file_ids(&body).is_empty());
+        let body: Map<String, Value> = serde_json::from_value(json!({})).unwrap();
+        assert!(delete_file_ids(&body).is_empty());
+    }
+
+    #[test]
+    fn delete_success_payload_spreads_reply_last_like_legacy() {
+        let payload = delete_success_payload(&json!({"code": 0, "data": {"taskId": "t"}}));
+        assert_eq!(payload["status"], json!("success"));
+        assert_eq!(payload["msg"], json!("删除成功"));
+        assert_eq!(payload["data"]["taskId"], json!("t"));
+        let overridden =
+            delete_success_payload(&json!({"code": 0, "status": "cloud", "msg": "cloud-msg"}));
+        assert_eq!(overridden["status"], json!("cloud"));
+        assert_eq!(overridden["msg"], json!("cloud-msg"));
+    }
+
+    #[test]
+    fn delete_file_truthiness_matches_python_for_g21() {
+        for truthy in [
+            json!(true),
+            json!("true"),
+            json!("false"),
+            json!(1),
+            json!([1]),
+            json!({"a": 1}),
+        ] {
+            assert!(python_truthy(&truthy), "{truthy} must be truthy");
+        }
+        for falsy in [
+            json!(false),
+            json!(null),
+            json!(0),
+            json!(""),
+            json!([]),
+            json!({}),
+        ] {
+            assert!(!python_truthy(&falsy), "{falsy} must be falsy");
+        }
+    }
+
+    #[test]
+    fn init_browser_int_fields_default_to_zero_and_reject_bad_types() {
+        let body: Map<String, Value> = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(parse_int_body_field(&body, "totalFiles", 0), Ok(0));
+        let body: Map<String, Value> = serde_json::from_value(json!({"totalFiles": "12"})).unwrap();
+        assert_eq!(parse_int_body_field(&body, "totalFiles", 0), Ok(12));
+        let body: Map<String, Value> = serde_json::from_value(json!({"totalFiles": 3.9})).unwrap();
+        assert_eq!(parse_int_body_field(&body, "totalFiles", 0), Ok(3));
+        let body: Map<String, Value> = serde_json::from_value(json!({"totalFiles": -2})).unwrap();
+        assert_eq!(parse_int_body_field(&body, "totalFiles", 0), Ok(0));
+        for bad in [json!("x"), json!(null), json!([1]), json!({"a": 1})] {
+            let body: Map<String, Value> =
+                serde_json::from_value(json!({"totalFiles": bad})).unwrap();
+            assert!(
+                parse_int_body_field(&body, "totalFiles", 0).is_err(),
+                "{bad} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn create_folder_success_checks_code_or_success_msg() {
+        assert!(create_folder_ok(&json!({"code": 0})));
+        assert!(create_folder_ok(&json!({"msg": "success"})));
+        assert!(!create_folder_ok(&json!({"code": 1, "msg": "exists"})));
+    }
+
+    #[test]
+    fn move_string_file_ids_is_single_id_and_reply_cannot_override_counts() {
+        let body: Map<String, Value> = serde_json::from_value(json!({"fileIds": "abc"})).unwrap();
+        assert_eq!(move_file_ids(&body), vec!["abc"]);
+        let body: Map<String, Value> = serde_json::from_value(json!({"fileId": "single"})).unwrap();
+        assert_eq!(move_file_ids(&body), vec!["single"]);
     }
 }

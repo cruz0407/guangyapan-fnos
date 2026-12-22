@@ -5,6 +5,39 @@ use super::*;
 use std::collections::HashSet;
 use std::time::Duration;
 
+/// Result of the legacy `/api/delete-file` call: business `code != 0` maps to
+/// HTTP 400 with the legacy text, while transport/polling failures stay 500.
+#[derive(Debug)]
+pub enum DeleteFileError {
+    Business(String),
+    Other(CloudError),
+}
+
+impl DeleteFileError {
+    pub fn message(&self) -> String {
+        match self {
+            DeleteFileError::Business(message) => message.clone(),
+            DeleteFileError::Other(error) => error.to_string(),
+        }
+    }
+}
+
+impl From<CloudError> for DeleteFileError {
+    fn from(error: CloudError) -> Self {
+        DeleteFileError::Other(error)
+    }
+}
+
+fn legacy_code_text(code: &Value) -> String {
+    match code {
+        Value::Null => "None".to_owned(),
+        Value::Bool(true) => "True".to_owned(),
+        Value::Bool(false) => "False".to_owned(),
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
 fn code_ok(envelope: &Value) -> bool {
     match &envelope["code"] {
         Value::Null => true,
@@ -120,10 +153,12 @@ impl CloudClient {
     /// Public resolver for torrent files: returns the cleaned `data` object.
     pub async fn resolve_torrent(&self, bytes: &[u8], filename: &str) -> Result<Value> {
         let (content_type, body) = torrent_form(bytes, filename)?;
-        checked(
+        let data = checked(
             self.send("/cloudcollection/v1/resolve_torrent", &content_type, body)
                 .await?,
-        )
+        )?;
+        record_resolved_subfiles("", &data);
+        Ok(data)
     }
 
     pub async fn create_folder_existing(&self, name: &str, parent: &str) -> Result<String> {
@@ -207,6 +242,35 @@ impl CloudClient {
 
     pub async fn delete_file(&self, id: &str) -> Result<Value> {
         self.delete_files(&[id.to_owned()]).await
+    }
+
+    /// `/api/delete-file` legacy contract: a cloud business error is reported as
+    /// `DeleteFileError::Business` (HTTP 400 + legacy text) while transport and
+    /// task-polling failures stay `Other` (HTTP 500).
+    pub async fn delete_file_batch(
+        &self,
+        ids: &[String],
+    ) -> std::result::Result<Value, DeleteFileError> {
+        let reply = self
+            .post("/userres/v1/file/delete_file", json!({"fileIds": ids}))
+            .await?;
+        if !code_ok(&reply) {
+            let message = reply["msg"]
+                .as_str()
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    format!("删除失败 (错误码: {})", legacy_code_text(&reply["code"]))
+                });
+            return Err(DeleteFileError::Business(
+                message.chars().take(256).collect(),
+            ));
+        }
+        if let Some(task) = reply["data"]["taskId"].as_str().filter(|s| !s.is_empty()) {
+            self.poll_task_status(task, 16, Duration::from_millis(500))
+                .await?;
+        }
+        Ok(reply)
     }
 
     pub async fn move_files(&self, ids: &[String], parent: &str) -> Result<Value> {

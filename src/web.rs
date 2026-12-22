@@ -229,6 +229,7 @@ pub fn routes(state: Arc<AppState>) -> Router {
         .route("/api/download-task", post(post_download_task))
         .fallback(not_found)
         .with_state(state)
+        .layer(axum::Extension(admin.logs.clone()))
         .merge(local_admin::routes(admin));
     // Mount the router as a fallback service so the protocol middleware runs
     // outside axum's MethodRouter (which would otherwise append an `Allow`
