@@ -632,16 +632,42 @@ async fn large_source(total: usize) -> Source {
 }
 
 #[test]
-fn batch_budget_adapts_to_limit_and_stays_bounded() {
-    // Unlimited transfers flush every chunk as before.
-    assert_eq!(batch_budget(None), 1);
-    // 0.25 s of data clamped to [16 KiB, 512 KiB].
-    assert_eq!(batch_budget(Some(16 * 1024)), 16 * 1024);
-    assert_eq!(batch_budget(Some(64 * 1024)), 16 * 1024);
-    assert_eq!(batch_budget(Some(512 * 1024)), 128 * 1024);
-    assert_eq!(batch_budget(Some(2 * 1024 * 1024)), 512 * 1024);
-    assert_eq!(batch_budget(Some(50 * 1024 * 1024)), 512 * 1024);
-    assert_eq!(batch_budget(Some(1 << 40)), 512 * 1024);
+fn batch_budget_is_rate_quarter_bounded_by_user_buffer_cap() {
+    // Unlimited transfers flush every chunk; the cap does not apply.
+    assert_eq!(batch_budget(None, DEFAULT_BUFFER_CAP), 1);
+    assert_eq!(batch_budget(None, MAX_BUFFER_CAP), 1);
+    // 0.25 s of data floored at 16 KiB; a large cap never enlarges a batch.
+    assert_eq!(batch_budget(Some(16 * 1024), MAX_BUFFER_CAP), 16 * 1024);
+    assert_eq!(batch_budget(Some(64 * 1024), MAX_BUFFER_CAP), 16 * 1024);
+    assert_eq!(batch_budget(Some(512 * 1024), MAX_BUFFER_CAP), 128 * 1024);
+    assert_eq!(
+        batch_budget(Some(2 * 1024 * 1024), MAX_BUFFER_CAP),
+        512 * 1024
+    );
+    // D50: the cap only bounds a high-rate batch (default 512 KiB).
+    assert_eq!(
+        batch_budget(Some(50 * 1024 * 1024), DEFAULT_BUFFER_CAP),
+        512 * 1024
+    );
+    assert_eq!(
+        batch_budget(Some(50 * 1024 * 1024), 2 * 1024 * 1024),
+        2 * 1024 * 1024
+    );
+    assert_eq!(batch_budget(Some(50 * 1024 * 1024), 64 * 1024), 64 * 1024);
+    assert_eq!(
+        batch_budget(Some(50 * 1024 * 1024), MAX_BUFFER_CAP),
+        8192 * 1024
+    );
+    assert_eq!(batch_budget(Some(1 << 40), DEFAULT_BUFFER_CAP), 512 * 1024);
+    // The cap itself is clamped to the user range 64 KiB..=8 MiB.
+    assert_eq!(batch_budget(Some(50 * 1024 * 1024), 1024), 64 * 1024);
+    assert_eq!(
+        batch_budget(Some(50 * 1024 * 1024), 64 * 1024 * 1024),
+        8192 * 1024
+    );
+    // Low-rate batches stay at rate/4 even when a small cap is configured.
+    assert_eq!(batch_budget(Some(256 * 1024), 64 * 1024), 64 * 1024);
+    assert_eq!(batch_budget(Some(256 * 1024), MAX_BUFFER_CAP), 64 * 1024);
 }
 
 #[tokio::test]
@@ -726,5 +752,90 @@ async fn fetch_to_part_raising_limit_mid_run_reaches_new_rate() {
         burst_done.elapsed() <= Duration::from_secs(2),
         "post-raise throughput took too long: {:?}",
         burst_done.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn fetch_to_part_buffer_cap_sizes_batches_and_applies_live() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    // D50: at 16 MiB/s the throttled batch is min(cap, max(16 KiB, rate/4)).
+    // Start with a 64 KiB cap, then raise it to 4 MiB while the transfer is
+    // still running; the flush granularity must follow the raised cap.
+    const TOTAL: usize = 24 * 1024 * 1024;
+    let kbps = Arc::new(AtomicU64::new(16384)); // 16 MiB/s -> rate/4 = 4 MiB
+    let read = kbps.clone();
+    let limit_provider: LimitProvider = Arc::new(move || {
+        let value = read.load(Ordering::Relaxed);
+        (value > 0).then_some(value * 1024)
+    });
+    let cap_kb = Arc::new(AtomicU64::new(64));
+    let cap_read = cap_kb.clone();
+    let cap_provider: LimitProvider =
+        Arc::new(move || Some(cap_read.load(Ordering::Relaxed) * 1024));
+    let limiter = Arc::new(RateLimiter::new(None));
+    let tmp = tempfile::tempdir().unwrap();
+    let part = tmp.path().join("cap.part");
+    let src = large_source(TOTAL).await;
+    let url = src.url.clone();
+    let token = CancellationToken::new();
+    let flushes = Arc::new(Mutex::new(Vec::<u64>::new()));
+    let sink = flushes.clone();
+    let job = tokio::spawn(async move {
+        fetch_to_part(
+            &url,
+            &part,
+            0,
+            PartOptions {
+                expected: Some(TOTAL as u64),
+                limiter: Some(limiter),
+                limit_provider: Some(limit_provider),
+                buffer_cap_provider: Some(cap_provider),
+                ..Default::default()
+            },
+            token,
+            Duration::from_secs(60),
+            |p| sink.lock().unwrap().push(p.downloaded),
+        )
+        .await
+        .map(|n| (part, n))
+    });
+    // Wait for the first flush (64 KiB cap) then raise the cap to 4 MiB.
+    let mut first = None;
+    for _ in 0..2000 {
+        if let Some(value) = flushes.lock().unwrap().first().copied() {
+            first = Some(value);
+            break;
+        }
+        sleep(Duration::from_millis(1)).await;
+    }
+    let first = first.expect("transfer never flushed");
+    cap_kb.store(4096, Ordering::Relaxed);
+    let (part, n) = tokio::time::timeout(Duration::from_secs(10), job)
+        .await
+        .expect("transfer did not finish")
+        .unwrap()
+        .unwrap();
+    assert_eq!(n, TOTAL as u64);
+    assert_eq!(std::fs::metadata(&part).unwrap().len(), TOTAL as u64);
+    // First flush honours the 64 KiB cap (plus at most one HTTP chunk of slack).
+    assert!(
+        first <= 1024 * 1024,
+        "initial cap was not applied to the first batch: {first}"
+    );
+    // After the live raise at least one flush reaches the 4 MiB budget.
+    let flushes = flushes.lock().unwrap();
+    let max_delta = flushes
+        .windows(2)
+        .map(|pair| pair[1].saturating_sub(pair[0]))
+        .chain(flushes.first().copied())
+        .max()
+        .unwrap_or(0);
+    assert!(
+        max_delta >= 3 * 1024 * 1024,
+        "raised buffer cap was not applied to running task batches: {max_delta}"
+    );
+    assert!(
+        max_delta <= 4 * 1024 * 1024 + 1024 * 1024,
+        "batch exceeded the 4 MiB user cap: {max_delta}"
     );
 }

@@ -1028,6 +1028,30 @@ pub(crate) fn download_limit_kbps(data: &Map<String, Value>) -> u64 {
     clamp_setting(data, "download_limit_kbps", 0, 1024 * 1024, 0) as u64
 }
 
+/// D50 (Rust-only setting): upper bound for one throttled download batch.
+/// Default 512 KiB; valid range 64 KiB..=8 MiB. Missing, `0` ("default/auto"),
+/// negative and non-numeric values fall back to the default; other values are
+/// clamped into the range. The legacy Python settings payload has no such
+/// field.
+pub const DOWNLOAD_BUFFER_DEFAULT_KB: u64 = 512;
+pub const DOWNLOAD_BUFFER_MIN_KB: u64 = 64;
+pub const DOWNLOAD_BUFFER_MAX_KB: u64 = 8192;
+
+fn normalize_download_buffer_kb(value: Option<i64>) -> u64 {
+    match value {
+        Some(parsed) if parsed > 0 => {
+            parsed.clamp(DOWNLOAD_BUFFER_MIN_KB as i64, DOWNLOAD_BUFFER_MAX_KB as i64) as u64
+        }
+        _ => DOWNLOAD_BUFFER_DEFAULT_KB,
+    }
+}
+
+/// D50: read only the clamped `download_buffer_kb` (KB). Same hot-path rules as
+/// `download_limit_kbps`: one locked config field, no payload/directory probes.
+pub(crate) fn download_buffer_kb(data: &Map<String, Value>) -> u64 {
+    normalize_download_buffer_kb(data.get("download_buffer_kb").and_then(parse_int_value))
+}
+
 fn parse_limit(value: Option<&Value>) -> i64 {
     let parsed = match value {
         Some(Value::Number(number)) => number.as_f64().map(|float| float as i64),
@@ -1078,6 +1102,8 @@ fn settings_payload_with_version(
         "file_page_size": clamp_setting(data, "file_page_size", 0, 5000, 20),
         "download_limit_kbps": clamp_setting(data, "download_limit_kbps", 0, 1024 * 1024, 0),
         "upload_limit_kbps": clamp_setting(data, "upload_limit_kbps", 0, 1024 * 1024, 0),
+        // D50 (Rust-only): adaptive download batch cap in KB, default 512.
+        "download_buffer_kb": download_buffer_kb(data),
         "use_aria2": configured_aria2 && aria2_available,
         "web_password_enabled": web_password_enabled,
         "config_path": path,
@@ -1134,6 +1160,15 @@ fn apply_settings(store: &mut ConfigStore, body: &Map<String, Value>) -> io::Res
         };
         updates.insert("download_limit_kbps".to_string(), Value::from(download));
         updates.insert("upload_limit_kbps".to_string(), Value::from(upload));
+    }
+    // D50 (Rust-only): persist the normalized batch cap so GET and the config
+    // file always agree (0/missing/invalid -> default 512, others clamped).
+    if let Some(value) = body.get("download_buffer_kb") {
+        let normalized = normalize_download_buffer_kb(parse_int_value(value));
+        updates.insert(
+            "download_buffer_kb".to_string(),
+            Value::from(normalized as i64),
+        );
     }
     if updates.is_empty() {
         return Ok(());
@@ -1237,6 +1272,7 @@ async fn post_settings(
             "file_page_size": payload["file_page_size"],
             "download_limit_kbps": payload["download_limit_kbps"],
             "upload_limit_kbps": payload["upload_limit_kbps"],
+            "download_buffer_kb": payload["download_buffer_kb"],
         }),
         None,
     )
@@ -1488,6 +1524,8 @@ mod tests {
         assert_eq!(payload["file_page_size"], json!(0));
         assert_eq!(payload["download_limit_kbps"], json!(1024 * 1024));
         assert_eq!(payload["upload_limit_kbps"], json!(2048));
+        // D50 Rust-only setting: default 512 KiB when the config has no value.
+        assert_eq!(payload["download_buffer_kb"], json!(512));
         assert_eq!(payload["use_aria2"], json!(false));
         assert_eq!(payload["web_password_enabled"], json!(false));
         assert_eq!(payload["version"], json!(runtime_profile_version()));
@@ -1496,6 +1534,128 @@ mod tests {
             payload["config_path"],
             json!(store.path().to_string_lossy())
         );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn d50_download_buffer_kb_defaults_and_clamps() {
+        for (stored, expected) in [
+            (None, 512),
+            (Some(json!(0)), 512),
+            (Some(json!(-7)), 512),
+            (Some(json!("abc")), 512),
+            (Some(json!(null)), 512),
+            (Some(json!(1)), 64),
+            (Some(json!(63)), 64),
+            (Some(json!(64)), 64),
+            (Some(json!(512)), 512),
+            (Some(json!("2048")), 2048),
+            (Some(json!(8192)), 8192),
+            (Some(json!(99999)), 8192),
+        ] {
+            let dir = std::env::temp_dir().join(format!(
+                "gyp-d50-buffer-{}-{}",
+                std::process::id(),
+                SEQ.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("config.json");
+            let mut stored_value = json!({});
+            if let Some(value) = stored {
+                stored_value["download_buffer_kb"] = value;
+            }
+            fs::write(&path, serde_json::to_string_pretty(&stored_value).unwrap()).unwrap();
+            let store = ConfigStore::initialize(path).unwrap();
+            let payload = settings_payload_with_aria2(&store, false);
+            assert_eq!(
+                payload["download_buffer_kb"],
+                json!(expected),
+                "stored={stored_value}"
+            );
+            // The legacy 11 fields stay present and unchanged.
+            for key in [
+                "download_dir",
+                "max_concurrent_downloads",
+                "max_concurrent_uploads",
+                "file_page_size",
+                "download_limit_kbps",
+                "upload_limit_kbps",
+                "use_aria2",
+                "web_password_enabled",
+                "config_path",
+                "version",
+                "github_url",
+            ] {
+                assert!(payload.get(key).is_some(), "missing legacy field {key}");
+            }
+            fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn d50_apply_settings_persists_and_normalizes_download_buffer_kb() {
+        let (dir, mut store) = temp_config(
+            "d50-apply",
+            Some(json!({
+                "web_session_secret": "s".repeat(64),
+                "download_limit_kbps": 100
+            })),
+        );
+        for (sent, expected) in [
+            (json!(0), 512),
+            (json!(4096), 4096),
+            (json!("1024"), 1024),
+            (json!(10), 64),
+            (json!(99999), 8192),
+            (json!("bad"), 512),
+        ] {
+            let mut body = Map::new();
+            body.insert("download_buffer_kb".into(), sent.clone());
+            apply_settings(&mut store, &body).unwrap();
+            let saved: Value =
+                serde_json::from_str(&fs::read_to_string(store.path()).unwrap()).unwrap();
+            assert_eq!(
+                saved["download_buffer_kb"],
+                json!(expected),
+                "posted={sent}"
+            );
+            // Unrelated settings keep their values.
+            assert_eq!(saved["download_limit_kbps"], json!(100));
+            assert_eq!(
+                settings_payload(&store)["download_buffer_kb"],
+                json!(expected)
+            );
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn d50_settings_route_exposes_and_persists_download_buffer_kb() {
+        let (dir, store) = temp_config(
+            "d50-route",
+            Some(json!({"web_session_secret": "s".repeat(64)})),
+        );
+        let state = test_state(store);
+        let addr = spawn_routes(state).await;
+        let settings = request(addr, "GET", "/api/settings", &[], None).await;
+        assert_eq!(settings.status, 200);
+        assert_eq!(settings.json()["download_buffer_kb"], json!(512));
+        let saved = request(
+            addr,
+            "POST",
+            "/api/settings",
+            &[],
+            Some(r#"{"download_buffer_kb": 4096}"#),
+        )
+        .await;
+        assert_eq!(saved.status, 200);
+        assert_eq!(saved.json()["download_buffer_kb"], json!(4096));
+        let after = request(addr, "GET", "/api/settings", &[], None).await;
+        assert_eq!(after.json()["download_buffer_kb"], json!(4096));
+        let persisted: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
+        assert_eq!(persisted["download_buffer_kb"], json!(4096));
         fs::remove_dir_all(&dir).unwrap();
     }
 

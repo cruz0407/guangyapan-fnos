@@ -58,6 +58,11 @@ pub struct PartOptions {
     /// Optional live configuration reader; refreshed before each chunk and at
     /// most every 250 ms while waiting for limiter credit.
     pub limit_provider: Option<LimitProvider>,
+    /// D50: optional live reader for the adaptive batch cap in bytes (default
+    /// 512 KiB, valid 64 KiB..=8 MiB). Read at each batch boundary so a saved
+    /// settings change applies to running tasks; it only caps the throttled
+    /// batch size and never raises a low-rate `rate / 4` batch.
+    pub buffer_cap_provider: Option<LimitProvider>,
 }
 
 /// Acquire `bytes` from `limiter` while still reacting to cancellation and
@@ -87,19 +92,36 @@ async fn acquire_with_limit(
 }
 
 /// Legacy `downloader.py` adapts the throttled read size to the configured
-/// limit: 0.25 s worth of data clamped to [16 KiB, 512 KiB]. Booking credit in
+/// limit: 0.25 s worth of data, floored at 16 KiB and capped by the user's
+/// buffer setting (D50, default 512 KiB, 64 KiB..=8 MiB). Booking credit in
 /// these batches keeps per-acquire timer and mutex cost negligible at 50 MB/s
 /// (8-64 KiB HTTP chunks would otherwise need thousands of acquires per
 /// second and sleep below the timer resolution). Unlimited transfers keep
-/// flushing every chunk as it arrives.
+/// flushing every chunk as it arrives and ignore the cap.
 const MIN_BATCH: usize = 16 * 1024;
-const MAX_BATCH: usize = 512 * 1024;
+/// D50 defaults; must stay in sync with `web::DOWNLOAD_BUFFER_*_KB`.
+pub(crate) const DEFAULT_BUFFER_CAP: u64 = 512 * 1024;
+pub(crate) const MIN_BUFFER_CAP: u64 = 64 * 1024;
+pub(crate) const MAX_BUFFER_CAP: u64 = 8192 * 1024;
 
-fn batch_budget(limit: Option<u64>) -> usize {
+/// Effective throttled batch size: `min(user_cap, max(16 KiB, rate / 4))`.
+/// The cap is only an upper bound — a low rate keeps its `rate / 4` batch, and
+/// `None` (unlimited) flushes every chunk as it arrives.
+pub(crate) fn batch_budget(limit: Option<u64>, cap_bytes: u64) -> usize {
     match limit {
-        Some(rate) => (rate / 4).clamp(MIN_BATCH as u64, MAX_BATCH as u64) as usize,
+        Some(rate) => {
+            let cap = cap_bytes.clamp(MIN_BUFFER_CAP, MAX_BUFFER_CAP);
+            (rate / 4).max(MIN_BATCH as u64).min(cap) as usize
+        }
         None => 1,
     }
+}
+
+fn current_buffer_cap(provider: Option<&LimitProvider>) -> u64 {
+    provider
+        .and_then(|provider| provider())
+        .unwrap_or(DEFAULT_BUFFER_CAP)
+        .clamp(MIN_BUFFER_CAP, MAX_BUFFER_CAP)
 }
 
 fn parse_content_range(value: &str) -> Option<(u64, u64, u64)> {
@@ -290,7 +312,13 @@ async fn fetch_body(
     loop {
         // D49: read at most one batch (legacy `rate_bps / 4`, 16-512 KiB) before
         // booking limiter credit, so throttling costs ~4 acquires/s at any rate.
-        while !eof && pending.len() < batch_budget(limiter.limit()) {
+        while !eof
+            && pending.len()
+                < batch_budget(
+                    limiter.limit(),
+                    current_buffer_cap(opt.buffer_cap_provider.as_ref()),
+                )
+        {
             let Some(chunk) = response
                 .chunk()
                 .await

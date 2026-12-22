@@ -1307,3 +1307,77 @@ async fn d49_task_speed_follows_raised_limit_instead_of_cumulative_average() {
         vec![7; TOTAL as usize]
     );
 }
+
+#[tokio::test]
+async fn d50_buffer_cap_provider_is_wired_live_and_keeps_limit_and_content() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let url = source().await; // 1 MiB in 16 x 64 KiB chunks
+    let kbps = Arc::new(AtomicU64::new(512)); // 512 KiB/s
+    let read = kbps.clone();
+    let cap_kb = Arc::new(AtomicU64::new(8192)); // 8 MiB cap
+    let cap_read = cap_kb.clone();
+    let exec = Scheduler::new(q.clone(), 1, move |_| {
+        let url = url.clone();
+        async move { Some(url) }
+    })
+    .with_download_limit_provider(move || {
+        let value = read.load(Ordering::Relaxed);
+        (value > 0).then_some(value * 1024)
+    })
+    .with_download_buffer_cap_provider(move || Some(cap_read.load(Ordering::Relaxed) * 1024));
+    let start = std::time::Instant::now();
+    let id = exec.enqueue("f", "movie", dir.path().to_str().unwrap(), 1048576);
+    wait(&q, &id, "downloading").await;
+    sleep(Duration::from_millis(200)).await;
+    cap_kb.store(64, Ordering::Relaxed); // shrink the batch cap mid-run
+    let done = wait(&q, &id, "completed").await;
+    assert_eq!(done["percent"], 100);
+    assert!(
+        start.elapsed() >= Duration::from_millis(600),
+        "buffer cap wiring regressed the shared download limit: {:?}",
+        start.elapsed()
+    );
+    assert_eq!(
+        fs::read(dir.path().join("movie")).unwrap(),
+        vec![7; 1048576]
+    );
+}
+
+#[tokio::test]
+async fn d50_cancel_while_waiting_with_buffer_cap_provider_is_prompt() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let url = source().await;
+    let kbps = Arc::new(AtomicU64::new(16)); // 16 KiB/s
+    let read = kbps.clone();
+    let exec = Scheduler::new(q.clone(), 1, move |_| {
+        let url = url.clone();
+        async move { Some(url) }
+    })
+    .with_download_limit_provider(move || {
+        let value = read.load(Ordering::Relaxed);
+        (value > 0).then_some(value * 1024)
+    })
+    .with_download_buffer_cap_provider(|| Some(64 * 1024));
+    let id = exec.enqueue("f", "movie", dir.path().to_str().unwrap(), 1048576);
+    wait(&q, &id, "downloading").await;
+    sleep(Duration::from_millis(250)).await;
+    let cancelled_at = std::time::Instant::now();
+    assert!(exec.cancel(&id));
+    timeout(Duration::from_secs(2), async {
+        loop {
+            if exec.lock().active.is_empty() {
+                break;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("download worker stayed stuck behind limiter after cancel");
+    assert!(cancelled_at.elapsed() < Duration::from_secs(1));
+    assert_eq!(q.snapshot()[&id]["status"], "cancelled");
+    assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+}

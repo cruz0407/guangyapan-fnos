@@ -79,7 +79,10 @@ fn build(
     let limit_config = config.clone();
     let with_download_limit = |scheduler: Scheduler| {
         let config = limit_config.clone();
-        scheduler.with_download_limit_provider(move || download_limit_bps(&config))
+        let cap_config = limit_config.clone();
+        scheduler
+            .with_download_limit_provider(move || download_limit_bps(&config))
+            .with_download_buffer_cap_provider(move || download_buffer_cap_bps(&cap_config))
     };
     let with_logs = |scheduler: Scheduler| match &logs {
         Some(logs) => scheduler.with_logs(logs.clone()),
@@ -137,6 +140,15 @@ fn download_limit_bps(config: &Arc<Mutex<ConfigStore>>) -> Option<u64> {
     let store = config.lock().unwrap_or_else(|error| error.into_inner());
     let kbps = web::download_limit_kbps(store.data());
     (kbps > 0).then_some(kbps * 1024)
+}
+
+/// D50: configured adaptive download batch cap in bytes (`download_buffer_kb`,
+/// default 512 KiB, clamped to 64 KiB..=8 MiB by `web::download_buffer_kb`).
+/// Like `download_limit_bps` this runs on the chunk/batch boundary hot path,
+/// so it reads one config field and never builds the settings payload.
+fn download_buffer_cap_bps(config: &Arc<Mutex<ConfigStore>>) -> Option<u64> {
+    let store = config.lock().unwrap_or_else(|error| error.into_inner());
+    Some(web::download_buffer_kb(store.data()) * 1024)
 }
 
 pub(crate) async fn resolve_download(
@@ -219,6 +231,39 @@ mod tests {
                 download_limit_bps(&config),
                 expected,
                 "download_limit_kbps={payload}"
+            );
+        }
+    }
+
+    #[test]
+    fn download_buffer_cap_defaults_to_512_kib_and_clamps_to_range() {
+        assert_eq!(
+            download_buffer_cap_bps(&store_with(json!({}))),
+            Some(512 * 1024)
+        );
+        // 0 means "default/auto"; negative and non-numeric values fall back.
+        for value in [json!(0), json!(-7), json!(""), json!("abc"), json!(null)] {
+            let config = store_with(json!({"download_buffer_kb": value}));
+            assert_eq!(
+                download_buffer_cap_bps(&config),
+                Some(512 * 1024),
+                "download_buffer_kb={value}"
+            );
+        }
+        for (value, kb) in [
+            (json!(1), 64),
+            (json!(63), 64),
+            (json!(64), 64),
+            (json!(512), 512),
+            (json!("2048"), 2048),
+            (json!(8192), 8192),
+            (json!(99999), 8192),
+        ] {
+            let config = store_with(json!({"download_buffer_kb": value}));
+            assert_eq!(
+                download_buffer_cap_bps(&config),
+                Some(kb * 1024),
+                "download_buffer_kb={value}"
             );
         }
     }

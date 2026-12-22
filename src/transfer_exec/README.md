@@ -77,3 +77,9 @@ Windows 临时导出基线 Cargo.toml、Cargo.lock、assets 和 src，复制本�
 - `transfer_host::download_limit_bps` 改用 `web::download_limit_kbps` 轻量读取（见 `src/download/README.md` D49），去掉每 chunk 的 `settings_payload` + 目录探测热点。
 - 单测：`speed_meter_samples_short_window_deltas_and_never_inflates_resume`、`d49_task_speed_follows_raised_limit_instead_of_cumulative_average`（回环 16 MiB：256 KiB/s 运行 4s 后提升到 4 MiB/s，2s 内 `speedBytes` 达到 ≥3 MiB/s；旧累计平均在同样时刻只有约 2 MiB/s）、`download_limit_bps_matches_settings_payload_for_edge_values`、`download_limit_bps_reads_are_cheap_enough_for_per_chunk_refresh`（2000 次读取 <500ms，旧实现 2.59s）。
 - 未验证：真实云直链与 NAS 真机（回环与单测全部离线完成）。
+
+## D50 下载缓冲上限接线（`download_buffer_kb`）
+
+- `Scheduler` 新增 `download_buffer_cap_provider` 与 `with_download_buffer_cap_provider(F)`，`stage` 将其传入 `download::PartOptions.buffer_cap_provider`；`transfer_host::build` 对 `scheduler`/`persistent_scheduler*`/`Scheduler::unavailable` 全部接线，读取 `web::download_buffer_kb(store.data()) * 1024`（默认 512 KiB，64 KiB..=8 MiB，缺失/0/非法回落 512）。
+- 该上限只影响限速时的批量（`min(cap, max(16 KiB, rate/4))`），D49 的 0.8s 瞬时速度、共享限速器、多任务合计限速、取消响应与 D37 断点/Range/206/MD5/原子发布路径均未改变；并发峰值内存约为 `并发任务数 × download_buffer_kb`。
+- 单测：`d50_buffer_cap_provider_is_wired_live_and_keeps_limit_and_content`（运行中 8 MiB → 64 KiB cap，限速与内容校验不变）、`d50_cancel_while_waiting_with_buffer_cap_provider_is_prompt`；`web::tests::d50_settings_route_exposes_and_persists_download_buffer_kb` 覆盖 `/api/settings` GET/POST 回显与落盘。

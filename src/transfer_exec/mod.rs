@@ -98,6 +98,8 @@ pub struct Scheduler {
     download_limiter: Arc<download::RateLimiter>,
     /// D48: live `download_limit_kbps` reader (bytes/second, None = unlimited).
     download_limit_provider: Option<download::LimitProvider>,
+    /// D50: live `download_buffer_kb` reader (adaptive batch cap in bytes).
+    download_buffer_cap_provider: Option<download::LimitProvider>,
 }
 impl Scheduler {
     /// Resolver receives fileId and returns signedURL, never exposed in snapshots.
@@ -137,6 +139,7 @@ impl Scheduler {
             logs: None,
             download_limiter: Arc::new(download::RateLimiter::new(None)),
             download_limit_provider: None,
+            download_buffer_cap_provider: None,
         }
     }
     /// Install the shared `LogStore` so download/transfer actions appear in
@@ -172,6 +175,7 @@ impl Scheduler {
             logs: None,
             download_limiter: Arc::new(download::RateLimiter::new(None)),
             download_limit_provider: None,
+            download_buffer_cap_provider: None,
         }
     }
     /// D48: read the current configured download limit (bytes/second) so the
@@ -184,6 +188,16 @@ impl Scheduler {
         let provider: download::LimitProvider = Arc::new(provider);
         self.download_limiter.set_limit(provider());
         self.download_limit_provider = Some(provider);
+        self
+    }
+    /// D50: read the current adaptive download batch cap (bytes). Read at every
+    /// batch boundary, so saving the setting applies to running tasks without
+    /// adding a hot-path config payload read.
+    pub fn with_download_buffer_cap_provider<F>(mut self, provider: F) -> Self
+    where
+        F: Fn() -> Option<u64> + Send + Sync + 'static,
+    {
+        self.download_buffer_cap_provider = Some(Arc::new(provider));
         self
     }
     /// Legacy `/api/transfers/summary`: download queue + upload/folder snapshots
@@ -711,6 +725,7 @@ impl Scheduler {
                     rate_bps: None,
                     limiter: Some(limiter),
                     limit_provider: self.download_limit_provider.clone(),
+                    buffer_cap_provider: self.download_buffer_cap_provider.clone(),
                 },
                 token.clone(),
                 Duration::from_secs(86400),
