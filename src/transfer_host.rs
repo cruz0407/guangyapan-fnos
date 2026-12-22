@@ -127,14 +127,15 @@ fn build(
     with_download_limit(scheduler)
 }
 
-/// D48: configured download limit in bytes/second. The Web settings store
+/// D48/D49: configured download limit in bytes/second. The Web settings store
 /// `download_limit_kbps` in KB/s (0 = unlimited); the queue shares one
-/// aggregate limiter across all concurrent tasks.
+/// aggregate limiter across all concurrent tasks. This provider runs on every
+/// transferred chunk, so it reads the single field directly instead of
+/// building `settings_payload` (whose directory probe dominated real
+/// throughput at high limits).
 fn download_limit_bps(config: &Arc<Mutex<ConfigStore>>) -> Option<u64> {
     let store = config.lock().unwrap_or_else(|error| error.into_inner());
-    let kbps = web::settings_payload(&store)["download_limit_kbps"]
-        .as_u64()
-        .unwrap_or(0);
+    let kbps = web::download_limit_kbps(store.data());
     (kbps > 0).then_some(kbps * 1024)
 }
 
@@ -192,5 +193,52 @@ mod tests {
         assert_eq!(download_limit_bps(&text), Some(2048 * 1024));
         let clamped = store_with(json!({"download_limit_kbps": 99999999}));
         assert_eq!(download_limit_bps(&clamped), Some(1024 * 1024 * 1024));
+    }
+
+    #[test]
+    fn download_limit_bps_matches_settings_payload_for_edge_values() {
+        for value in [
+            json!(null),
+            json!(-5),
+            json!(0),
+            json!(""),
+            json!("abc"),
+            json!(true),
+            json!(50_000),
+            json!("1024"),
+            json!(99999999),
+        ] {
+            let config = store_with(json!({"download_limit_kbps": value}));
+            let store = config.lock().unwrap();
+            let payload = web::settings_payload(&store)["download_limit_kbps"]
+                .as_u64()
+                .unwrap();
+            let expected = (payload > 0).then_some(payload * 1024);
+            drop(store);
+            assert_eq!(
+                download_limit_bps(&config),
+                expected,
+                "download_limit_kbps={payload}"
+            );
+        }
+    }
+
+    #[test]
+    fn download_limit_bps_reads_are_cheap_enough_for_per_chunk_refresh() {
+        // D49: this provider runs for every transferred chunk (and on the
+        // limiter's 250 ms refresh tick). Values that only read one config
+        // field finish 2000 calls in single-digit milliseconds; the previous
+        // `settings_payload` implementation probed `/proc/mounts` and 66
+        // `/volN` directories per call and took seconds here.
+        let config = store_with(json!({"download_limit_kbps": 50_000}));
+        let start = std::time::Instant::now();
+        for _ in 0..2000 {
+            assert_eq!(download_limit_bps(&config), Some(50_000 * 1024));
+        }
+        assert!(
+            start.elapsed() < std::time::Duration::from_millis(500),
+            "download limit provider is too slow for per-chunk refresh: {:?}",
+            start.elapsed()
+        );
     }
 }

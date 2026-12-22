@@ -57,3 +57,9 @@ serde_json = "1" # 仅探针
 - `limit_provider` 每次读取当前配置（bytes/s；`None`/0 不限速）：每个 chunk 前刷新，并在等待限速额度时以 250ms 周期调用 `limiter.set_limit`，因此运行中调低、调高、设 0 均在约 250–500ms 内生效。
 - 限速等待与 `CancellationToken` 用 `select!` 竞争，取消立即返回 `Cancelled`，不会被 limiter 的内部 sleep 拖住；`fetch_to_part` 既有的 Range/206 校验、200 reset、断点、取消/超时清理行为不变。
 - 新增单测：`fetch_to_part_default_is_unlimited`、`fetch_to_part_shared_limiter_caps_aggregate_and_cancels_promptly`、`fetch_to_part_limit_provider_applies_live_and_zero_lifts`。
+
+## D49 下载提速滞后与速度统计（基线 2ff999f / D48）
+
+- 根因一（实际吞吐被配置读取拖住）：D48 的 `download_limit_provider` 每个 chunk（以及 limiter 等待期间的 250ms tick）都会调用 `web::settings_payload`，其中 `effective_download_dir → host_env::detect_default_download_dir` 每次读取 `/proc/mounts`、探测 66 个 `/volN` 目录并构造整份 JSON。回环实测旧实现 2000 次读取耗时 2.59s（Windows 本机，约 1.3ms/次；NAS 更慢），按 8–64 KiB chunk 计算正好把 50 MB/s 拖到 ~24 MB/s。现改为 `web::download_limit_kbps(data)` 只读单个钳制后的字段（`store.data()` 一次加锁 + 一个字段解析，无目录探测、无 JSON 构造），语义与 `settings_payload` 完全一致。
+- 根因二（数量级过高的 acquire/timer 开销）：`fetch_body` 逐 chunk `acquire`，50 MB/s 下 8–64 KiB chunk 需要每秒数千次加锁/注册定时器。按旧版 `downloader.py` 的自适应读块思路，改为先按当前 limiter 速率攒批再记账：`batch_budget(rate) = clamp(rate/4, 16 KiB, 512 KiB)`（0.25 s 数据量；不限速时为 1 → 仍逐 chunk 立即落盘），批量 `acquire` → `write_all` → 报进度。任何速率下约 4 次 acquire/s，内存上限 512 KiB（超出仅可能多出最后一个 chunk），取消检查仍在每个 chunk 与每次等待前执行。`gosh_dl::RateLimiter` 保持原样（burst = max(速率, 8 KiB)，1 s 额度；调限速即时重置桶并清掉旧债务），运行中调低/设 0/调高仍在 ≤250ms 刷新 + ≤500ms 内生效。
+- 单测：`batch_budget_adapts_to_limit_and_stays_bounded`、`fetch_to_part_raising_limit_mid_run_reaches_new_rate`（回环 16 MiB：512 KiB/s 稳定后运行中提升到 8 MiB/s，尾部 7 MiB 实测 5–11 MiB/s 且 2s 内完成；旧限速残余债务会需要约 30s）。既有 D48 断言（合计限速、调低、设 0、取消）与 D37 Range/206/断点/长度校验均未改动。

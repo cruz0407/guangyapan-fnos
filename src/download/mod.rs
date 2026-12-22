@@ -86,6 +86,22 @@ async fn acquire_with_limit(
     }
 }
 
+/// Legacy `downloader.py` adapts the throttled read size to the configured
+/// limit: 0.25 s worth of data clamped to [16 KiB, 512 KiB]. Booking credit in
+/// these batches keeps per-acquire timer and mutex cost negligible at 50 MB/s
+/// (8-64 KiB HTTP chunks would otherwise need thousands of acquires per
+/// second and sleep below the timer resolution). Unlimited transfers keep
+/// flushing every chunk as it arrives.
+const MIN_BATCH: usize = 16 * 1024;
+const MAX_BATCH: usize = 512 * 1024;
+
+fn batch_budget(limit: Option<u64>) -> usize {
+    match limit {
+        Some(rate) => (rate / 4).clamp(MIN_BATCH as u64, MAX_BATCH as u64) as usize,
+        None => 1,
+    }
+}
+
 fn parse_content_range(value: &str) -> Option<(u64, u64, u64)> {
     let rest = value.trim().strip_prefix("bytes ")?;
     let (range, total) = rest.split_once('/')?;
@@ -269,38 +285,64 @@ async fn fetch_body(
         tokio::fs::File::from_std(std_file)
     };
     let mut received = 0u64;
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| DownloadError::Transfer)?
-    {
+    let mut pending: Vec<u8> = Vec::new();
+    let mut eof = false;
+    loop {
+        // D49: read at most one batch (legacy `rate_bps / 4`, 16-512 KiB) before
+        // booking limiter credit, so throttling costs ~4 acquires/s at any rate.
+        while !eof && pending.len() < batch_budget(limiter.limit()) {
+            let Some(chunk) = response
+                .chunk()
+                .await
+                .map_err(|_| DownloadError::Transfer)?
+            else {
+                eof = true;
+                break;
+            };
+            if token.is_cancelled() {
+                return Err(DownloadError::Cancelled);
+            }
+            let next = offset + received + pending.len() as u64 + chunk.len() as u64;
+            if let Some(expected) = expected
+                && next > expected
+            {
+                return Err(DownloadError::Length {
+                    expected,
+                    actual: next,
+                });
+            }
+            pending.extend_from_slice(&chunk);
+            if let Some(provider) = &opt.limit_provider {
+                limiter.set_limit(provider());
+            }
+        }
+        if pending.is_empty() {
+            if eof {
+                break;
+            }
+            continue;
+        }
         if token.is_cancelled() {
             return Err(DownloadError::Cancelled);
-        }
-        let n = chunk.len() as u64;
-        let next = offset + received + n;
-        if let Some(expected) = expected
-            && next > expected
-        {
-            return Err(DownloadError::Length {
-                expected,
-                actual: next,
-            });
         }
         if let Some(provider) = &opt.limit_provider {
             limiter.set_limit(provider());
         }
         acquire_with_limit(
             &limiter,
-            n,
+            pending.len() as u64,
             &token,
             &mut refresh,
             opt.limit_provider.as_ref(),
         )
         .await?;
-        file.write_all(&chunk).await?;
-        received += n;
+        file.write_all(&pending).await?;
+        received += pending.len() as u64;
+        pending.clear();
         let _ = tx.send((offset + received, expected));
+        if eof {
+            break;
+        }
     }
     file.flush().await?;
     file.sync_data().await?;

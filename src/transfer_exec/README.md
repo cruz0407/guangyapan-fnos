@@ -68,3 +68,12 @@ Windows 临时导出基线 Cargo.toml、Cargo.lock、assets 和 src，复制本�
 - 并发任务共用同一 limiter，因此两并发任务合计不超限，而非各自限速；上传限速不在本次范围。
 - 单测（`cargo test --offline --bin guangyapan-rs transfers::exec::tests`）：`download_limit_provider_limits_single_task_and_zero_lifts_mid_run`、`download_limit_provider_lowering_mid_run_slows_active_task`、`download_limit_provider_is_shared_across_concurrent_tasks`、`cancel_while_waiting_for_download_limit_is_prompt`；`transfer_host::tests::download_limit_kbps_uses_shared_aggregate_bytes_per_second` 覆盖 0/缺失/5000 KB/s/字符串/上限钳制换算。
 - 既有 D37 下载/续传/队列/持久化回归与 `cargo fmt --check`、`cargo clippy --offline --all-targets -- -D warnings` 通过；未验证真实云直链与 NAS 真机。
+
+## D49 任务速度显示与限速刷新（基线 2ff999f / D48）
+
+- 根因：`stage` 的进度回调把速度算成 `p.downloaded / start.elapsed()`（任务开始以来的累计平均），运行中把限速从 5 MB 调到 50 MB 后，任务卡与 `/api/transfers/summary`（按 `speedBytes` 合计）会长时间停留在旧平均值（截图 24.3/24.6 MB/s）。
+- 现改为旧版 `downloader.py` 的短窗口采样：`SpeedMeter` 以任务开始（续传时为 `resume_from` 前缀）为基线，只有距上次采样 ≥0.8s 才用 `delta bytes / delta time` 计算新速度并写入 `speedBytes` 与 `speed`（`transfers::format_speed`，与旧版文案一致）；窗口未到保留上一次数值，首包/暂停恢复/续传初始不再虚高；完成/取消/失败仍按原逻辑清零或改写。
+- 汇总接口口径不变：`downloadSpeed` 为 `downloading` 任务 `speedBytes` 之和，因此采样一更新即反映提速；4s EMA 的 `smoothedSpeedBytes` 仅用于 ETA。
+- `transfer_host::download_limit_bps` 改用 `web::download_limit_kbps` 轻量读取（见 `src/download/README.md` D49），去掉每 chunk 的 `settings_payload` + 目录探测热点。
+- 单测：`speed_meter_samples_short_window_deltas_and_never_inflates_resume`、`d49_task_speed_follows_raised_limit_instead_of_cumulative_average`（回环 16 MiB：256 KiB/s 运行 4s 后提升到 4 MiB/s，2s 内 `speedBytes` 达到 ≥3 MiB/s；旧累计平均在同样时刻只有约 2 MiB/s）、`download_limit_bps_matches_settings_payload_for_edge_values`、`download_limit_bps_reads_are_cheap_enough_for_per_chunk_refresh`（2000 次读取 <500ms，旧实现 2.59s）。
+- 未验证：真实云直链与 NAS 真机（回环与单测全部离线完成）。

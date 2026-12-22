@@ -1020,6 +1020,14 @@ fn clamp_setting(data: &Map<String, Value>, key: &str, min: i64, max: i64, defau
         .unwrap_or(default)
 }
 
+/// D49: read only the clamped `download_limit_kbps` (KB/s, 0 = unlimited).
+/// The live transfer limiter calls this per chunk, so it must not build the
+/// whole settings payload or probe directories (`settings_payload` runs
+/// `detect_default_download_dir`, which would dominate transfer time).
+pub(crate) fn download_limit_kbps(data: &Map<String, Value>) -> u64 {
+    clamp_setting(data, "download_limit_kbps", 0, 1024 * 1024, 0) as u64
+}
+
 fn parse_limit(value: Option<&Value>) -> i64 {
     let parsed = match value {
         Some(Value::Number(number)) => number.as_f64().map(|float| float as i64),

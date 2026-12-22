@@ -582,3 +582,149 @@ async fn fetch_to_part_limit_provider_applies_live_and_zero_lifts() {
     assert_eq!(n, SIZE as u64);
     assert_eq!(std::fs::read(part).unwrap(), bytes());
 }
+
+/// Fast loopback source with a configurable size and no artificial delay; the
+/// kernel's socket buffers provide the backpressure a real CDN would.
+async fn large_source(total: usize) -> Source {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/big", listener.local_addr().unwrap());
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let log = requests.clone();
+    let task = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut request = Vec::new();
+            let mut buf = [0; 1024];
+            while !request.ends_with(b"\r\n\r\n") && request.len() < 8192 {
+                match stream.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => request.extend_from_slice(&buf[..n]),
+                }
+            }
+            let request = String::from_utf8(request).unwrap();
+            log.lock().unwrap().push(request.clone());
+            if request.starts_with("HEAD ") {
+                let _ = stream
+                    .write_all(b"HTTP/1.1 405 Nope\r\nConnection: close\r\n\r\n")
+                    .await;
+                continue;
+            }
+            let header =
+                format!("HTTP/1.1 200 OK\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n");
+            if stream.write_all(header.as_bytes()).await.is_err() {
+                continue;
+            }
+            let block = vec![9u8; 65536];
+            let mut sent = 0;
+            while sent < total {
+                let n = (total - sent).min(block.len());
+                if stream.write_all(&block[..n]).await.is_err() {
+                    break;
+                }
+                sent += n;
+            }
+        }
+    });
+    Source {
+        url,
+        requests,
+        task,
+    }
+}
+
+#[test]
+fn batch_budget_adapts_to_limit_and_stays_bounded() {
+    // Unlimited transfers flush every chunk as before.
+    assert_eq!(batch_budget(None), 1);
+    // 0.25 s of data clamped to [16 KiB, 512 KiB].
+    assert_eq!(batch_budget(Some(16 * 1024)), 16 * 1024);
+    assert_eq!(batch_budget(Some(64 * 1024)), 16 * 1024);
+    assert_eq!(batch_budget(Some(512 * 1024)), 128 * 1024);
+    assert_eq!(batch_budget(Some(2 * 1024 * 1024)), 512 * 1024);
+    assert_eq!(batch_budget(Some(50 * 1024 * 1024)), 512 * 1024);
+    assert_eq!(batch_budget(Some(1 << 40)), 512 * 1024);
+}
+
+#[tokio::test]
+async fn fetch_to_part_raising_limit_mid_run_reaches_new_rate() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    // D49 loopback: 512 KiB/s stable, then raise to 8 MiB/s while running
+    // (same shape as the reported 5 MB -> 50 MB change). The remaining bytes
+    // must move at the new rate within ~1 second instead of staying on the
+    // old limiter debt (which would need ~30 s here).
+    const TOTAL: usize = 16 * 1024 * 1024;
+    let kbps = Arc::new(AtomicU64::new(512));
+    let read = kbps.clone();
+    let provider: LimitProvider = Arc::new(move || {
+        let value = read.load(Ordering::Relaxed);
+        (value > 0).then_some(value * 1024)
+    });
+    let limiter = Arc::new(RateLimiter::new(None));
+    let tmp = tempfile::tempdir().unwrap();
+    let part = tmp.path().join("raise.part");
+    let src = large_source(TOTAL).await;
+    let url = src.url.clone();
+    let token = CancellationToken::new();
+    let progress = Arc::new(Mutex::new(0u64));
+    let sink = progress.clone();
+    let job = tokio::spawn(async move {
+        fetch_to_part(
+            &url,
+            &part,
+            0,
+            PartOptions {
+                expected: Some(TOTAL as u64),
+                limiter: Some(limiter),
+                limit_provider: Some(provider),
+                ..Default::default()
+            },
+            token,
+            Duration::from_secs(60),
+            |p| *sink.lock().unwrap() = p.downloaded,
+        )
+        .await
+        .map(|n| (part, n))
+    });
+    // Old limit stable: ~1 MiB after one second, far below the 16 MiB body.
+    sleep(Duration::from_secs(1)).await;
+    let before = *progress.lock().unwrap();
+    assert!(
+        (512 * 1024..=2 * 1024 * 1024).contains(&before),
+        "old limit not applied before raise: {before} bytes"
+    );
+    kbps.store(8192, Ordering::Relaxed); // 8 MiB/s
+    // The gosh_dl bucket resets to one second of the new budget on change, so
+    // the next ~8 MiB may burst; measure the throttled tail after that.
+    let tail_start = TOTAL as u64 - 7 * 1024 * 1024;
+    let burst_done = {
+        let mut at = None;
+        for _ in 0..300 {
+            if *progress.lock().unwrap() >= tail_start {
+                at = Some(std::time::Instant::now());
+                break;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+        at.expect("raise did not release the limiter (still throttled at 512 KiB/s)")
+    };
+    let (part, n) = tokio::time::timeout(Duration::from_secs(3), job)
+        .await
+        .expect("raised limit did not finish the remaining bytes promptly")
+        .unwrap()
+        .unwrap();
+    let tail = (TOTAL as u64 - tail_start) as f64;
+    let rate = tail / burst_done.elapsed().as_secs_f64();
+    assert_eq!(n, TOTAL as u64);
+    let body = std::fs::read(&part).unwrap();
+    assert_eq!(body.len(), TOTAL);
+    assert!(body.iter().all(|byte| *byte == 9));
+    // New limit is reached (8 MiB/s) rather than stuck near the old 512 KiB/s.
+    assert!(
+        (5.0 * 1024.0 * 1024.0..=11.0 * 1024.0 * 1024.0).contains(&rate),
+        "post-raise throughput did not converge to the new limit: {rate} B/s"
+    );
+    assert!(
+        burst_done.elapsed() <= Duration::from_secs(2),
+        "post-raise throughput took too long: {:?}",
+        burst_done.elapsed()
+    );
+}

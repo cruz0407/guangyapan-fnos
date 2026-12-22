@@ -1161,3 +1161,149 @@ async fn cancel_while_waiting_for_download_limit_is_prompt() {
     assert_eq!(q.snapshot()[&id]["status"], "cancelled");
     assert_eq!(dir.path().read_dir().unwrap().count(), 0);
 }
+
+/// Fast loopback source with a configurable size (no artificial pacing); the
+/// kernel socket buffers provide backpressure like a real CDN.
+async fn fast_source(total: usize) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut request = vec![];
+                let mut buf = [0; 512];
+                while !request.ends_with(b"\r\n\r\n") {
+                    let Ok(n) = socket.read(&mut buf).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    request.extend_from_slice(&buf[..n]);
+                }
+                let s = String::from_utf8(request).unwrap();
+                if s.starts_with("HEAD ") {
+                    let _ = socket
+                        .write_all(b"HTTP/1.1 405 Nope\r\nConnection: close\r\n\r\n")
+                        .await;
+                    return;
+                }
+                let header = format!(
+                    "HTTP/1.1 200 Test\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n"
+                );
+                if socket.write_all(header.as_bytes()).await.is_err() {
+                    return;
+                }
+                let block = vec![7u8; 65536];
+                let mut sent = 0;
+                while sent < total {
+                    let n = (total - sent).min(block.len());
+                    if socket.write_all(&block[..n]).await.is_err() {
+                        return;
+                    }
+                    sent += n;
+                }
+            });
+        }
+    });
+    url
+}
+
+#[test]
+fn speed_meter_samples_short_window_deltas_and_never_inflates_resume() {
+    let base = Instant::now();
+    let resume_from = 100 * 1024 * 1024;
+    let mut meter = SpeedMeter::new(resume_from);
+    // Nothing is reported before the 0.8 s sample window is due.
+    assert_eq!(
+        meter.sample_at(resume_from + 4096, base + Duration::from_millis(200)),
+        None
+    );
+    // A resumed prefix is never counted as fresh throughput.
+    let first = meter
+        .sample_at(resume_from + 500 * 1024, base + Duration::from_secs(1))
+        .expect("sample due");
+    assert!((first - 500.0 * 1024.0).abs() < 1.0, "{first}");
+    // A short window keeps the previous value instead of dividing by ~0 s.
+    assert_eq!(
+        meter.sample_at(resume_from + 900 * 1024, base + Duration::from_millis(1200)),
+        None
+    );
+    // The next window uses only its own delta, so a mid-run limit raise shows
+    // up within one window instead of being diluted by the whole task average.
+    let second = meter
+        .sample_at(
+            resume_from + 500 * 1024 + 8 * 1024 * 1024,
+            base + Duration::from_secs(2),
+        )
+        .expect("sample due");
+    assert!((second - 8.0 * 1024.0 * 1024.0).abs() < 1.0, "{second}");
+}
+
+#[tokio::test]
+async fn d49_task_speed_follows_raised_limit_instead_of_cumulative_average() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    const TOTAL: i64 = 16 * 1024 * 1024;
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let url = fast_source(TOTAL as usize).await;
+    let kbps = Arc::new(AtomicU64::new(256)); // 256 KiB/s
+    let read = kbps.clone();
+    let exec = Scheduler::new(q.clone(), 1, move |_| {
+        let url = url.clone();
+        async move { Some(url) }
+    })
+    .with_download_limit_provider(move || {
+        let value = read.load(Ordering::Relaxed);
+        (value > 0).then_some(value * 1024)
+    });
+    let id = exec.enqueue("f", "movie", dir.path().to_str().unwrap(), TOTAL);
+    wait(&q, &id, "downloading").await;
+    sleep(Duration::from_millis(4000)).await;
+    let before = q.snapshot()[&id]["speedBytes"].as_f64().unwrap_or(0.0);
+    assert!(
+        before > 0.0 && before <= 1024.0 * 1024.0,
+        "old limit speed was not sampled before raise: {before} B/s"
+    );
+    let raised_at = std::time::Instant::now();
+    kbps.store(4096, Ordering::Relaxed); // 4 MiB/s
+    // Poll instead of sampling one instant: CI runners share the loopback and
+    // CPU with the rest of the suite. A cumulative average would only show
+    // ~2 MiB/s here (every byte ever downloaded / ~6 s task lifetime), while
+    // the short-window sample reaches the new 4 MiB/s limit within one window.
+    let mut after = 0.0;
+    while raised_at.elapsed() < Duration::from_secs(2) {
+        let snap = q.snapshot()[&id].clone();
+        let speed = snap["speedBytes"].as_f64().unwrap_or(0.0);
+        assert!(
+            speed <= 64.0 * 1024.0 * 1024.0,
+            "task speed implausibly high (first packet/resume inflation): {speed} B/s"
+        );
+        if speed > after {
+            after = speed;
+        }
+        if after >= 3.0 * 1024.0 * 1024.0 {
+            assert!(
+                snap["speed"]
+                    .as_str()
+                    .is_some_and(|text| text.ends_with("/s")),
+                "task speed text not updated with the sample: {snap}"
+            );
+            break;
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        after >= 3.0 * 1024.0 * 1024.0,
+        "task speed lagged after raising the limit: {after} B/s in {:?}",
+        raised_at.elapsed()
+    );
+    let done = wait(&q, &id, "completed").await;
+    assert_eq!(done["percent"], 100);
+    assert_eq!(done["speed"], json!("完成"));
+    assert_eq!(done["speedBytes"], json!(0.0));
+    assert_eq!(
+        fs::read(dir.path().join("movie")).unwrap(),
+        vec![7; TOTAL as usize]
+    );
+}

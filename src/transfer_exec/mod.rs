@@ -22,6 +22,47 @@ type Resolver = Arc<dyn Fn(String, Option<String>) -> Resolution + Send + Sync>;
 type FolderListing = Pin<Box<dyn Future<Output = Result<Vec<Value>, String>> + Send>>;
 type FolderLister = Arc<dyn Fn(String) -> FolderListing + Send + Sync>;
 
+/// D49: legacy `downloader.py` speed cadence — recompute bytes/second from the
+/// delta since the previous sample once at least 0.8 s elapsed. A cumulative
+/// average from task start would keep showing the old (throttled) rate long
+/// after the configured limit is raised.
+const SPEED_SAMPLE: Duration = Duration::from_millis(800);
+
+/// Short-window download speed meter (bytes/second).
+struct SpeedMeter {
+    sampled_at: Instant,
+    sampled_bytes: u64,
+}
+
+impl SpeedMeter {
+    /// Seed with the already-present prefix so a resumed task never reports
+    /// the resumed bytes as fresh throughput, and the first packet is only
+    /// counted from `downloaded` at start time.
+    fn new(downloaded: u64) -> Self {
+        Self {
+            sampled_at: Instant::now(),
+            sampled_bytes: downloaded,
+        }
+    }
+
+    /// `Some(bytes_per_second)` when a new sample window elapsed; `None` keeps
+    /// the previously displayed value until the window is due.
+    fn sample(&mut self, downloaded: u64) -> Option<f64> {
+        self.sample_at(downloaded, Instant::now())
+    }
+
+    fn sample_at(&mut self, downloaded: u64, now: Instant) -> Option<f64> {
+        let elapsed = now.saturating_duration_since(self.sampled_at);
+        if elapsed < SPEED_SAMPLE {
+            return None;
+        }
+        let delta = downloaded.saturating_sub(self.sampled_bytes) as f64;
+        self.sampled_at = now;
+        self.sampled_bytes = downloaded;
+        Some((delta / elapsed.as_secs_f64().max(0.001)).max(0.0))
+    }
+}
+
 /// Resolved download source: signed URL plus the cloud-provided transfer identity.
 #[derive(Clone, Debug)]
 pub struct DownloadSource {
@@ -650,7 +691,6 @@ impl Scheduler {
             }
             state.commit();
         }
-        let start = Instant::now();
         let mut downloaded = resume_from;
         if need_fetch {
             let url = resolved
@@ -661,6 +701,7 @@ impl Scheduler {
             if let Some(provider) = &self.download_limit_provider {
                 limiter.set_limit(provider());
             }
+            let mut speed = SpeedMeter::new(downloaded);
             let result = download::fetch_to_part(
                 url,
                 part,
@@ -682,9 +723,10 @@ impl Scheduler {
                     if let Some(percent) = p.percent {
                         t["percent"] = json!(percent.min(99));
                     }
-                    let speed = p.downloaded as f64 / start.elapsed().as_secs_f64().max(0.001);
-                    t["speedBytes"] = json!(speed);
-                    t["speed"] = json!(format!("{}/s", format_size(speed as i64)));
+                    if let Some(speed) = speed.sample(p.downloaded) {
+                        t["speedBytes"] = json!(speed);
+                        t["speed"] = json!(crate::transfers::format_speed(speed));
+                    }
                     t["downloaded"] = json!(format_size(p.downloaded as i64));
                 },
             )
