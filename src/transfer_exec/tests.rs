@@ -1738,7 +1738,10 @@ async fn d53_source(total: usize, mode: D53Mode, delay_ms: u64) -> D53Source {
 async fn d53_scheduler_connections_provider_runs_parallel_range_and_publishes() {
     let q = Arc::new(TransferQueue::new());
     let dir = tempfile::tempdir().unwrap();
-    let source = d53_source(D53_TOTAL, D53Mode::Normal, 0).await;
+    // Small per-chunk delay makes the 4 parallel Range connections overlap
+    // observably even on fast loopback (max_active >= 2); content/ranges are
+    // unchanged.
+    let source = d53_source(D53_TOTAL, D53Mode::Normal, 10).await;
     let url = source.url.clone();
     let exec = Scheduler::new(q.clone(), 1, move |_| {
         let url = url.clone();

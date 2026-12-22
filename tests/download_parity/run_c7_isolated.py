@@ -56,6 +56,7 @@ path = "src/main.rs"
 
 [dependencies]
 gosh-dl = { version = "=0.7.0", default-features = false, features = ["http"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "stream"] }
 tokio = { version = "1", features = ["full"] }
 tokio-util = "0.7"
 thiserror = "2"
@@ -175,7 +176,7 @@ def sha256_file(path: Path) -> str:
 
 
 def export_module(repo: Path, commit: str, dest: Path) -> tuple[str, str]:
-    """Extract only ``src/download/mod.rs`` from ``commit`` into ``dest``."""
+    """Extract ``src/download/mod.rs`` (and optional ``segments.rs``) from ``commit``."""
     rc, out, err = run(["git", "-C", str(repo), "rev-parse", commit + "^{commit}"])
     if rc != 0:
         raise SystemExit("cannot resolve commit %s in %s: %s" % (commit, repo, err.strip()))
@@ -190,7 +191,15 @@ def export_module(repo: Path, commit: str, dest: Path) -> tuple[str, str]:
         if member is None:
             raise SystemExit("commit %s has no src/download/mod.rs" % resolved)
         data = member.read()
+        segments_member = None
+        try:
+            segments_member = tf.extractfile("src/download/segments.rs")
+        except KeyError:
+            segments_member = None
+        segments_data = segments_member.read() if segments_member is not None else None
     module_dest.write_bytes(data)
+    if segments_data is not None:
+        (dest / "src" / "download" / "segments.rs").write_bytes(segments_data)
     return resolved, hashlib.sha256(data).hexdigest()
 
 
