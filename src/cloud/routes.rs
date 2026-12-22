@@ -85,7 +85,9 @@ fn unauthorized(
     }
 }
 
-fn cloud_client(state: &Arc<AppState>) -> Result<CloudClient, guangyapan_hash::cloud::CloudError> {
+pub(super) fn cloud_client(
+    state: &Arc<AppState>,
+) -> Result<CloudClient, guangyapan_hash::cloud::CloudError> {
     let snapshot = {
         let store = lock_config(state);
         Value::Object(store.data().clone())
@@ -211,7 +213,7 @@ async fn get_trash(
 /// acceptable download targets. Credentials, IP literals and arbitrary hosts
 /// never pass through, so a malformed cloud response cannot turn the client
 /// into an SSRF primitive.
-fn trusted_download_url(raw: &str) -> bool {
+pub(super) fn trusted_download_url(raw: &str) -> bool {
     let Ok(url) = reqwest::Url::parse(raw) else {
         return false;
     };

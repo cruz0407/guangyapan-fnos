@@ -24,7 +24,7 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 use thiserror::Error;
 
 const API: &str = "https://api.guangyapan.com";
-const USER_AGENT: &str = "GuangShanYun/1.0.0 Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.7339.41 Electron/38.0.0 Safari/537.36";
+pub const USER_AGENT: &str = "GuangShanYun/1.0.0 Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.7339.41 Electron/38.0.0 Safari/537.36";
 const MAX_RESPONSE: usize = 8 * 1024 * 1024;
 const DOWNLOAD: &str = "/userres/v1/get_res_download_url";
 

@@ -221,3 +221,79 @@ python src/strm/legacy_parity.py --negative-controls
   - 旧版在 Windows 宿主上的实际运行行为未复现（对照基于 POSIX 参考实现 + 显式 Windows 键测试）；
   - Python `isdigit()` 与 Rust `is_numeric()` 对罗马数字/分数的差异未逐码点穷举；
   - 网络直链缓存 TTL、302/代理转发、`detect_local_ip` 探测与云端 API 均不在本模块且未验证。
+---
+
+## 4. D19 STRM/version HTTP 路由接线（`src/strm_routes.rs`、`src/version_routes.rs`）
+
+基线 `origin/main=429a8b4`，对照封存 `a422a06:guangyapan/web_server.py` 的
+`/api/strm/*`、`/strm/*`、`/api/strm/stream` 与 `/api/version/check`。
+本次只新增宿主 HTTP 接线与自测/文档：复用 `guangyapan_hash::strm` 纯函数、
+D17 `CloudClient`/`cloud_client` 传输与 `trusted_download_url`、D3 `LogStore`
+（改为 `Arc` 内部共享以便 `/api/logs?category=strm` 读取同一日志源），未修改旧版
+`guangyapan/`、归档、其他分支、CI 或既有裁判断言；未推送、未访问真实云/NAS/CDN。
+
+### 路由与契约
+
+| 路由 | 认证 | 行为 |
+| --- | --- | --- |
+| `GET /api/strm/config`、`GET /api/strm/status` | Web 会话 | 返回 `{config, detected_ip, cache_count, total_hits, status}`；`config` 固定 12 键（`enabled` 默认 true、`base_url` 空时回退 `http://127.0.0.1:8998`、`output_dir` 空时回退 `<download_dir>/STRM影视库`、`cloud_folder_path` 回退 `全部文件`） |
+| `POST /api/strm/config` | Web 会话 | 子集更新、`base_url` 去尾 `/`、`output_dir` 规范化并创建目录、`schedule_interval_min` 负值钳制 0、持久化到 `config.json.strm_config`；`enabled=false` 同时取消运行中同步 |
+| `POST /api/strm/sync` | Web 会话 | 关闭返回 200 `{started:false,error:"…已关闭…"}`；运行中拒绝；否则启动后台扫描，返回 `taskId` 与状态 |
+| `POST /api/strm/cancel` | Web 会话 | 置取消标记，运行中状态改 `cancelled`，返回 `{"success": true}` |
+| `POST /api/strm/clear-cache` | Web 会话 | 清空直链缓存并返回清空前的条目数 |
+| `POST /api/strm/clear-files` | Web 会话 | 仅当 `output_dir` 通过 `/volN/...` 卷校验时递归删除 `*.strm`（不跟随符号链接）；否则 400 `ok=false` 且零删除 |
+| `GET/HEAD /strm/{...}`、`/api/strm/stream` | 无（旧版网关语义） | 关闭时 403（GET JSON、HEAD 空体，均带 `Access-Control-Allow-Origin: *`）；缺 `fileId` 400；302 `Location` 直链（`Cache-Control: no-cache`）；解析失败记录 `ERROR` `strm` 日志并 502 |
+| `GET/HEAD /strm/...?...proxy=1` 或配置 `use_proxy=true` | 无 | 经隔离 HTTP 客户端代理上游，透传 `Range`（206）、`Content-Type/Length/Range/Accept-Ranges/ETag/Last-Modified`、上游 4xx 空体（如 416）、HEAD 空体；上游请求仅允许 `trusted_download_url` 通过的回环 HTTP 测试端口或云/CDN HTTPS 域名 |
+| `OPTIONS /strm/...`、`/api/strm/stream` | 无 | 200 空体，返回旧版 `Allow-Methods`/`Allow-Headers` 并带 CORS `*` |
+| `GET /api/version/check` | Web 会话 | `force=1/true` 强制刷新；成功缓存 300s、失败缓存 15s；字段映射 `tag_name`（去前导 `v`）、`html_url`、`name`、`body`、`published_at`；失败保留当前版本并附旧版 `error_hint` |
+
+### 安全差异（不复制旧版缺陷）
+
+1. **路径越界**：目录映射用 `checked_start_local_dir`/`checked_child_dir`/`checked_local_join`，
+   拒绝 `.`/`..` 与词法越界；每次写入前对目录做 `canonicalize` 并确认仍在输出根内，
+   目标为符号链接时拒绝写入（旧版会跟随）。
+2. **直链来源校验**：302/代理/附属文件下载均先过 `trusted_download_url`（仅允许云/CDN
+   白名单 HTTPS 域名或显式回环 HTTP 测试端口，拒绝凭据、任意 IP/域名）。
+3. **GitHub 版本检查**：目标 URL 固定为 `api.github.com` 公开常量，无调用方 URL 参数；
+   只走显式 `HTTPS_PROXY`（失败不降级直连）、禁用重定向与重试、4s 超时；可通过
+   回环代理 + 私有 CA（`SSL_CERT_FILE`）完整隔离模拟。
+4. **云不可用/未配置**：`CloudClient::from_env` 不可用或目录扫描全部失败且无产物时同步状态
+   落 `failed` 并写 `error`/ERROR 日志；不伪造成功。
+
+### 自测与结果（本地隔离，未访问真实云/NAS）
+
+新增 Rust 自测（`cargo test --offline`，二进制测试合计 74 项通过）：
+
+- `web::strm_routes::tests::strm_config_routes_defaults_merge_disable_and_volume_guard`
+- `web::strm_routes::tests::strm_gateway_missing_file_id_and_helpers_guard_escape`
+- `web::strm_routes::tests::strm_helpers_map_write_actions_and_reject_symlink_aux_target`
+- `web::version_routes::tests::version_compare_and_release_mapping_follow_legacy_fields`
+- `web::version_routes::tests::loopback_proxy_helper_accepts_only_loopback_http`
+
+外部裁判（回环假云/黑跳代理，Rust 二进制为目标）：
+
+```sh
+cargo build --offline --bin guangyapan-rs
+REMAINING_TARGET_EXE="$PWD/target/debug/guangyapan-rs.exe" REMAINING_TARGET_ARGS="" \
+  python -m unittest -v tests.remaining_parity.test_strm_contract \
+  tests.remaining_parity.test_version_upload_contract.VersionUploadParityTest.test_HTTP_18_version_check_update_fields_and_force_cache \
+  tests.remaining_parity.test_version_upload_contract.VersionUploadParityTest.test_HTTP_18_version_check_offline_error_and_failure_cache
+LOCAL_WEB_TARGET_EXE="$PWD/target/debug/guangyapan-rs.exe" LOCAL_WEB_TARGET_ARGS="" \
+  python -m unittest -v tests.local_web_parity.test_strm_local.StrmLocalHttpParityTest
+```
+
+- D5 STRM（4 用例）+ HTTP-18（2 用例）：**6/6 通过**。
+- D9 本地 STRM HTTP（2 用例）：**2/2 通过**；D9 其余 404 断言对应端点现已接线。
+- `cargo fmt --check`、`cargo clippy --offline --all-targets -- -D warnings`、`cargo test --offline` 均通过。
+- 注错验证：临时去掉 `/api/strm/config` 的 `enabled` 默认值与版本 `has_update` 比较后，
+  对应 Rust 自测失败；还原后复绿（详见交付记录）。
+
+### 实际未验
+
+1. 真实云账号下载直链、真实 CDN HTTPS/Range 大文件代理（仅验证回环 Range 上游与假云）。
+2. 真实 GitHub API/企业代理/私有仓库；仅验证回环假 released 响应与黑跳代理由失败路径。
+3. 真实 fnOS `/volN` 权限与 `clear-files` 成功删除路径（非 `/volN` 拒绝已验）。
+4. 后台定时同步/离线完成联动调度（旧版 `_strm_background_scheduler` 轮询与
+   `check_offline_tasks_for_strm` 未接入；仅手动 `/api/strm/sync` 与取消）。
+5. POSIX 原生符号链接越界（Windows 本机以目录联接/词法用例与 `canonicalize` 检查覆盖，
+   未在 Linux 实机建符号链接复测）、并发同步/取消竞态、大目录压力。

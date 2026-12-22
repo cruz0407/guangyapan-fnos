@@ -7,7 +7,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
@@ -19,8 +19,9 @@ pub const LOG_FILE_NAME: &str = "app.log";
 /// Legacy categories that are always present in the `categories` map.
 const KNOWN_CATEGORIES: [&str; 4] = ["download", "cloud", "strm", "system"];
 
+#[derive(Clone)]
 pub struct LogStore {
-    state: Mutex<LogState>,
+    state: Arc<Mutex<LogState>>,
     max_file_bytes: u64,
 }
 
@@ -95,12 +96,12 @@ impl LogStore {
     pub fn with_limits(max_in_memory: usize, max_file_bytes: u64, log_dir: Option<&Path>) -> Self {
         let log_file = log_dir.and_then(setup_log_file);
         Self {
-            state: Mutex::new(LogState {
+            state: Arc::new(Mutex::new(LogState {
                 seq: 0,
                 max_in_memory: max_in_memory.max(1),
                 log_file,
                 items: Vec::new(),
-            }),
+            })),
             max_file_bytes,
         }
     }

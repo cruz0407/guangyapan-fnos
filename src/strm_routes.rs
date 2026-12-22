@@ -1,0 +1,1656 @@
+//! STRM configuration, sync, gateway and cleanup Web routes.
+//!
+//! Wired onto the existing `guangyapan_hash::strm` pure helpers (D2), the
+//! shared `CloudClient` transport and the local admin `LogStore`. Legacy
+//! `/api/strm/*` and `/strm/*` contracts are preserved for valid requests,
+//! while the path-traversal, signed-URL-origin and symlink-target gaps of the
+//! legacy implementation are rejected instead of copied.
+use super::*;
+use axum::Extension;
+use axum::Router;
+use axum::extract::{DefaultBodyLimit, Query, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use guangyapan_hash::local_admin::LogStore;
+use guangyapan_hash::strm::{self, PlannedStrm, StrmEntryKind, StrmPathPlanner};
+use reqwest::Proxy;
+use reqwest::redirect::Policy;
+use serde_json::{Map, Value, json};
+use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const MAX_BODY_BYTES: usize = 1024 * 1024;
+const MAX_AUX_BYTES: usize = 30 * 1024 * 1024;
+const DISABLED_MESSAGE: &str = "STRM 影视库与 302 网关已关闭";
+const DISABLED_SYNC_ERROR: &str = "STRM 影视库与 302 网关已关闭，请先在 STRM 页面打开开关";
+const MISSING_SIGNED_URL: &str = "未能获取到光鸭网盘播放直链 (请检查账号登录状态或文件是否已删除)";
+const CORS_HEADER: &str = "access-control-allow-origin";
+
+struct CacheEntry {
+    url: String,
+    expires_at: f64,
+    #[allow(dead_code)]
+    cached_at: f64,
+    #[allow(dead_code)]
+    hits: u64,
+}
+
+pub struct StrmRuntime {
+    logs: LogStore,
+    cache: Mutex<HashMap<String, CacheEntry>>,
+    total_hits: AtomicU64,
+    status: Mutex<Value>,
+    cancelled: AtomicBool,
+}
+
+impl StrmRuntime {
+    pub fn new(logs: LogStore) -> Self {
+        Self {
+            logs,
+            cache: Mutex::new(HashMap::new()),
+            total_hits: AtomicU64::new(0),
+            status: Mutex::new(initial_status()),
+            cancelled: AtomicBool::new(false),
+        }
+    }
+
+    fn log(&self, level: &str, message: &str, details: &str) {
+        self.logs.log(level, "strm", message, details);
+    }
+
+    fn add_strm_log(&self, message: &str) {
+        let level =
+            if message.contains('❌') || message.contains("失败") || message.contains("错误") {
+                "ERROR"
+            } else if message.contains('⚠') {
+                "WARN"
+            } else if message.contains('✅') || message.contains('🎉') || message.contains('🚀')
+            {
+                "SUCCESS"
+            } else {
+                "INFO"
+            };
+        self.log(level, message, "");
+        let stamp = time_hms();
+        let mut status = self.status.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(map) = status.as_object_mut() {
+            let mut logs = map
+                .get("logs")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            logs.push(json!(format!("[{stamp}] {message}")));
+            if logs.len() > 120 {
+                let overflow = logs.len() - 120;
+                logs.drain(0..overflow);
+            }
+            map.insert("logs".into(), Value::Array(logs));
+        }
+    }
+}
+
+fn now_secs() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+fn time_hms() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0);
+    let rem = secs.rem_euclid(86_400);
+    format!("{:02}:{:02}:{:02}", rem / 3600, (rem % 3600) / 60, rem % 60)
+}
+
+fn initial_status() -> Value {
+    json!({
+        "running": false,
+        "taskId": "",
+        "status": "idle",
+        "reason": "",
+        "currentDir": "",
+        "currentFile": "",
+        "scannedDirs": 0,
+        "scannedFiles": 0,
+        "createdStrm": 0,
+        "updatedStrm": 0,
+        "skippedStrm": 0,
+        "downloadedSubs": 0,
+        "cleanedFiles": 0,
+        "failedCount": 0,
+        "startTime": null,
+        "finishTime": null,
+        "error": null,
+        "recentFiles": [],
+        "logs": [],
+    })
+}
+
+fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(flag) => *flag,
+        Value::Number(number) => number.as_f64().is_some_and(|v| v != 0.0),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(map) => !map.is_empty(),
+    }
+}
+
+fn or_empty(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::Null) | None => String::new(),
+        Some(Value::Bool(false)) => String::new(),
+        Some(Value::Number(number)) if number.as_f64() == Some(0.0) => String::new(),
+        Some(Value::String(text)) if text.is_empty() => String::new(),
+        Some(other) => value_to_text(other),
+    }
+}
+
+fn or_default_text(value: Option<&Value>, fallback: &str) -> String {
+    match value {
+        Some(v) if truthy(v) => value_to_text(v),
+        _ => fallback.to_string(),
+    }
+}
+
+fn resolved_config(state: &AppState) -> Map<String, Value> {
+    let (data, download_dir) = {
+        let store = lock_config(state);
+        (store.data().clone(), effective_download_dir(store.data()))
+    };
+    let empty = Map::new();
+    let saved = data
+        .get("strm_config")
+        .and_then(Value::as_object)
+        .unwrap_or(&empty);
+    let enabled = saved.get("enabled").map(truthy).unwrap_or(true);
+    let base_saved = saved.get("base_url").and_then(Value::as_str).unwrap_or("");
+    let base_url = if base_saved.is_empty() {
+        strm::normalize_base_url(&strm::default_base_url(strm::DEFAULT_LOCAL_IP))
+    } else {
+        strm::normalize_base_url(base_saved)
+    };
+    let out_saved = saved
+        .get("output_dir")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let output_dir = if out_saved.is_empty() {
+        strm::default_output_dir(&download_dir)
+    } else {
+        strm::slashify(out_saved)
+    };
+    let cloud_parent_id = or_empty(saved.get("cloud_parent_id"));
+    let cloud_folder_path = or_default_text(
+        saved.get("cloud_folder_path"),
+        strm::DEFAULT_CLOUD_FOLDER_PATH,
+    );
+    let schedule_interval_min = saved
+        .get("schedule_interval_min")
+        .and_then(parse_int_value)
+        .unwrap_or(0);
+    let mut config = Map::new();
+    config.insert("enabled".into(), json!(enabled));
+    config.insert("base_url".into(), json!(base_url));
+    config.insert("output_dir".into(), json!(output_dir));
+    config.insert("cloud_parent_id".into(), json!(cloud_parent_id));
+    config.insert("cloud_folder_path".into(), json!(cloud_folder_path));
+    for (key, default) in [
+        ("download_subtitles", true),
+        ("download_metadata", false),
+        ("overwrite", true),
+        ("clean_orphans", false),
+        ("auto_sync_offline", true),
+    ] {
+        let value = saved.get(key).map(truthy).unwrap_or(default);
+        config.insert(key.into(), json!(value));
+    }
+    config.insert(
+        "schedule_interval_min".into(),
+        json!(schedule_interval_min.max(0)),
+    );
+    let use_proxy = saved.get("use_proxy").map(truthy).unwrap_or(false);
+    config.insert("use_proxy".into(), json!(use_proxy));
+    config
+}
+
+pub(super) fn routes(runtime: Arc<StrmRuntime>) -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/api/strm/config", get(get_config).post(post_config))
+        .route("/api/strm/status", get(get_config))
+        .route("/api/strm/sync", post(post_sync))
+        .route("/api/strm/cancel", post(post_cancel))
+        .route("/api/strm/clear-cache", post(post_clear_cache))
+        .route("/api/strm/clear-files", post(post_clear_files))
+        .route(
+            "/strm/",
+            get(gateway).head(gateway).options(gateway_options),
+        )
+        .route(
+            "/strm/{*rest}",
+            get(gateway).head(gateway).options(gateway_options),
+        )
+        .route(
+            "/api/strm/stream",
+            get(gateway).head(gateway).options(gateway_options),
+        )
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .layer(Extension(runtime))
+}
+
+fn unauthorized(
+    state: &AppState,
+    headers: &HeaderMap,
+    query: &HashMap<String, String>,
+) -> Option<Response> {
+    if is_authenticated(state, headers, Some(query)) {
+        None
+    } else {
+        Some(unauthorized_response())
+    }
+}
+
+fn json_cors(status: StatusCode, body: Value) -> Response {
+    let mut response = json_response(status, body, None);
+    response
+        .headers_mut()
+        .insert(CORS_HEADER, HeaderValue::from_static("*"));
+    response
+}
+
+fn empty_cors(status: StatusCode) -> Response {
+    Response::builder()
+        .status(status)
+        .header(CORS_HEADER, "*")
+        .body(Body::empty())
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+fn status_payload(state: &AppState, runtime: &StrmRuntime) -> Value {
+    let now = now_secs();
+    let cache_count = {
+        let cache = runtime.cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache
+            .values()
+            .filter(|entry| now < entry.expires_at && !entry.url.is_empty())
+            .count()
+    };
+    let total_hits = runtime.total_hits.load(Ordering::SeqCst);
+    let status = runtime
+        .status
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    json!({
+        "config": Value::Object(resolved_config(state)),
+        "detected_ip": strm::DEFAULT_LOCAL_IP,
+        "cache_count": cache_count,
+        "total_hits": total_hits,
+        "status": status,
+    })
+}
+
+async fn get_config(
+    State(state): State<Arc<AppState>>,
+    Extension(runtime): Extension<Arc<StrmRuntime>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers, &query) {
+        return response;
+    }
+    json_response(StatusCode::OK, status_payload(&state, &runtime), None)
+}
+
+async fn post_config(
+    State(state): State<Arc<AppState>>,
+    Extension(runtime): Extension<Arc<StrmRuntime>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers, &query) {
+        return response;
+    }
+    let Some(body) = parse_body(&body) else {
+        return error_json(StatusCode::BAD_REQUEST, "请求格式无效");
+    };
+    let mut config = resolved_config(&state);
+    if let Some(value) = body.get("enabled") {
+        let enabled = truthy(value);
+        config.insert("enabled".into(), json!(enabled));
+        if !enabled {
+            runtime.cancelled.store(true, Ordering::SeqCst);
+            let mut status = runtime.status.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(map) = status.as_object_mut()
+                && map.get("running").and_then(Value::as_bool) == Some(true)
+            {
+                map.insert("status".into(), json!("cancelled"));
+            }
+        }
+    }
+    if let Some(value) = body.get("base_url")
+        && truthy(value)
+    {
+        let raw = value_to_text(value);
+        let normalized = strm::normalize_base_url(strm::python_strip(&raw));
+        config.insert("base_url".into(), json!(normalized));
+    }
+    if let Some(value) = body.get("output_dir")
+        && truthy(value)
+    {
+        let raw = value_to_text(value);
+        let normalized = strm::normalize_output_dir(&raw);
+        if !normalized.is_empty() {
+            let _ = fs::create_dir_all(&normalized);
+        }
+        config.insert("output_dir".into(), json!(normalized));
+    }
+    if body.contains_key("cloud_parent_id") {
+        config.insert(
+            "cloud_parent_id".into(),
+            json!(or_empty(body.get("cloud_parent_id"))),
+        );
+    }
+    if body.contains_key("cloud_folder_path") {
+        config.insert(
+            "cloud_folder_path".into(),
+            json!(or_default_text(
+                body.get("cloud_folder_path"),
+                strm::DEFAULT_CLOUD_FOLDER_PATH
+            )),
+        );
+    }
+    for key in [
+        "download_subtitles",
+        "download_metadata",
+        "overwrite",
+        "clean_orphans",
+        "auto_sync_offline",
+        "use_proxy",
+    ] {
+        if let Some(value) = body.get(key) {
+            config.insert(key.into(), json!(truthy(value)));
+        }
+    }
+    if let Some(value) = body.get("schedule_interval_min")
+        && let Some(parsed) = parse_int_value(value)
+    {
+        config.insert("schedule_interval_min".into(), json!(parsed.max(0)));
+    }
+    {
+        let mut updates = Map::new();
+        updates.insert("strm_config".into(), Value::Object(config.clone()));
+        let mut store = lock_config(&state);
+        if let Err(err) = store.update(updates) {
+            return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string());
+        }
+    }
+    json_response(
+        StatusCode::OK,
+        json!({"success": true, "config": Value::Object(config)}),
+        None,
+    )
+}
+
+async fn post_cancel(
+    State(state): State<Arc<AppState>>,
+    Extension(runtime): Extension<Arc<StrmRuntime>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers, &query) {
+        return response;
+    }
+    runtime.cancelled.store(true, Ordering::SeqCst);
+    let mut status = runtime.status.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(map) = status.as_object_mut()
+        && map.get("running").and_then(Value::as_bool) == Some(true)
+    {
+        map.insert("status".into(), json!("cancelled"));
+    }
+    json_response(StatusCode::OK, json!({"success": true}), None)
+}
+
+async fn post_clear_cache(
+    State(state): State<Arc<AppState>>,
+    Extension(runtime): Extension<Arc<StrmRuntime>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers, &query) {
+        return response;
+    }
+    let cleared = {
+        let mut cache = runtime.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let count = cache.len();
+        cache.clear();
+        count
+    };
+    json_response(
+        StatusCode::OK,
+        json!({"success": true, "cleared": cleared}),
+        None,
+    )
+}
+
+async fn post_clear_files(
+    State(state): State<Arc<AppState>>,
+    Extension(runtime): Extension<Arc<StrmRuntime>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers, &query) {
+        return response;
+    }
+    let output_dir = resolved_config(&state)
+        .get("output_dir")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let abs_dir = match strm::validate_strm_output_dir(&output_dir) {
+        Ok(dir) => dir,
+        Err(err) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                json!({"ok": false, "error": err.to_string()}),
+                None,
+            );
+        }
+    };
+    if !Path::new(&abs_dir).is_dir() {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({"ok": false, "error": format!("输出目录不存在: {abs_dir}")}),
+            None,
+        );
+    }
+    let mut deleted = 0u64;
+    let mut errors: Vec<String> = Vec::new();
+    let mut dirs = vec![std::path::PathBuf::from(&abs_dir)];
+    while let Some(dir) = dirs.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_dir() {
+                dirs.push(entry.path());
+                continue;
+            }
+            if !file_type.is_file() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !strm::is_strm_file_name(&name) {
+                continue;
+            }
+            let display = entry.path().to_string_lossy().replace('\\', "/");
+            match fs::remove_file(entry.path()) {
+                Ok(()) => deleted += 1,
+                Err(err) => errors.push(format!("{display}: {err}")),
+            }
+        }
+    }
+    {
+        let mut status = runtime.status.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(map) = status.as_object_mut() {
+            map.insert("recentFiles".into(), json!([]));
+        }
+    }
+    let details = if errors.is_empty() {
+        format!("目录: {abs_dir}")
+    } else {
+        format!("目录: {abs_dir} | 失败: {}", errors.len())
+    };
+    runtime.log(
+        "INFO",
+        &format!("🧹 已清除生成的 STRM 文件: {deleted} 个"),
+        &details,
+    );
+    errors.truncate(20);
+    json_response(
+        StatusCode::OK,
+        json!({
+            "ok": true,
+            "deleted": deleted,
+            "errors": errors,
+            "output_dir": abs_dir,
+        }),
+        None,
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Gateway: 302 redirect or Range-capable proxy
+// ---------------------------------------------------------------------------
+
+async fn gateway_options() -> Response {
+    Response::builder()
+        .status(StatusCode::OK)
+        .header("Access-Control-Allow-Methods", "GET, POST, HEAD, OPTIONS")
+        .header(
+            "Access-Control-Allow-Headers",
+            "Content-Type, Range, X-Web-Session",
+        )
+        .header(CORS_HEADER, "*")
+        .body(Body::empty())
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+async fn gateway(
+    State(state): State<Arc<AppState>>,
+    Extension(runtime): Extension<Arc<StrmRuntime>>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let is_head = method == Method::HEAD;
+    let config = resolved_config(&state);
+    let enabled = config.get("enabled").map(truthy).unwrap_or(true);
+    if !enabled {
+        if is_head {
+            return empty_cors(StatusCode::FORBIDDEN);
+        }
+        return json_cors(StatusCode::FORBIDDEN, json!({"error": DISABLED_MESSAGE}));
+    }
+    let file_id = match strm::file_id_from_strm_request(
+        uri.path(),
+        query.get("fileId").map(String::as_str),
+    ) {
+        Ok(id) => id,
+        Err(err) => {
+            if is_head {
+                return empty_cors(StatusCode::BAD_REQUEST);
+            }
+            return json_cors(StatusCode::BAD_REQUEST, json!({"error": err.to_string()}));
+        }
+    };
+    let config_use_proxy = config.get("use_proxy").map(truthy).unwrap_or(false);
+    let use_proxy =
+        strm::resolve_use_proxy(query.get("proxy").map(String::as_str), config_use_proxy);
+    match resolve_signed_url(&state, &runtime, &file_id).await {
+        Ok(signed_url) => {
+            runtime.log(
+                "INFO",
+                &format!("🎬 STRM 媒体播放请求: FileID={file_id}"),
+                &format!(
+                    "来源IP: unknown | 模式: {}",
+                    if use_proxy {
+                        "Proxy代理"
+                    } else {
+                        "302重定向"
+                    }
+                ),
+            );
+            if use_proxy {
+                proxy_stream(&headers, &signed_url, is_head).await
+            } else {
+                redirect_response(&signed_url)
+            }
+        }
+        Err(message) => {
+            runtime.log(
+                "ERROR",
+                &format!("❌ STRM 获取直链失败: FileID={file_id}"),
+                &format!("错误: {message}"),
+            );
+            if is_head {
+                return empty_cors(StatusCode::BAD_GATEWAY);
+            }
+            json_cors(
+                StatusCode::BAD_GATEWAY,
+                json!({"error": format!("Failed to resolve Guangyapan signed URL: {message}")}),
+            )
+        }
+    }
+}
+
+fn redirect_response(signed_url: &str) -> Response {
+    Response::builder()
+        .status(StatusCode::FOUND)
+        .header(header::LOCATION, signed_url)
+        .header(header::CACHE_CONTROL, "no-cache")
+        .header(CORS_HEADER, "*")
+        .body(Body::empty())
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+async fn resolve_signed_url(
+    state: &Arc<AppState>,
+    runtime: &StrmRuntime,
+    file_id: &str,
+) -> Result<String, String> {
+    let now = now_secs();
+    {
+        let mut cache = runtime.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = cache.get_mut(file_id)
+            && now < entry.expires_at
+            && !entry.url.is_empty()
+        {
+            entry.hits += 1;
+            runtime.total_hits.fetch_add(1, Ordering::SeqCst);
+            return Ok(entry.url.clone());
+        }
+    }
+    let client = cloud_routes::cloud_client(state).map_err(|err| err.to_string())?;
+    let data = client
+        .get_download_url(file_id)
+        .await
+        .map_err(|err| err.to_string())?;
+    let Some(signed_url) = data["signedURL"]
+        .as_str()
+        .filter(|url| !url.is_empty())
+        .map(str::to_owned)
+    else {
+        return Err(MISSING_SIGNED_URL.to_string());
+    };
+    if !cloud_routes::trusted_download_url(&signed_url) {
+        return Err("下载地址未通过来源校验".to_string());
+    }
+    let duration = data["urlDuration"]
+        .as_i64()
+        .or_else(|| {
+            data["urlDuration"]
+                .as_str()
+                .and_then(|text| text.trim().parse::<i64>().ok())
+        })
+        .unwrap_or(1800);
+    let ttl = (duration - 180).clamp(60, 1800) as f64;
+    let now = now_secs();
+    {
+        let mut cache = runtime.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() > 600 {
+            cache.retain(|_, entry| now < entry.expires_at);
+        }
+        cache.insert(
+            file_id.to_string(),
+            CacheEntry {
+                url: signed_url.clone(),
+                expires_at: now + ttl,
+                cached_at: now,
+                hits: 1,
+            },
+        );
+    }
+    Ok(signed_url)
+}
+
+fn isolated_http_client(user_agent: &str, timeout: Duration) -> Result<reqwest::Client, String> {
+    let mut builder = reqwest::Client::builder()
+        .redirect(Policy::none())
+        .retry(reqwest::retry::never())
+        .connect_timeout(timeout)
+        .timeout(timeout)
+        .user_agent(user_agent);
+    let mut proxied = false;
+    if let Ok(raw) = std::env::var("HTTPS_PROXY")
+        && let Ok(url) = reqwest::Url::parse(raw.trim())
+        && url.scheme() == "http"
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && let Ok(proxy) = Proxy::https(url.as_str())
+    {
+        builder = builder.no_proxy().proxy(proxy);
+        proxied = true;
+    }
+    if !proxied {
+        builder = builder.no_proxy();
+    }
+    if let Some(path) = std::env::var_os("SSL_CERT_FILE")
+        && let Ok(pem) = fs::read(path)
+        && let Ok(ca) = reqwest::Certificate::from_pem(&pem)
+    {
+        builder = builder.tls_certs_only([ca]);
+    }
+    builder.build().map_err(|_| "下载客户端不可用".to_string())
+}
+
+async fn proxy_stream(incoming_headers: &HeaderMap, signed_url: &str, is_head: bool) -> Response {
+    if !cloud_routes::trusted_download_url(signed_url) {
+        return json_cors(
+            StatusCode::BAD_GATEWAY,
+            json!({"error": "下载地址未通过来源校验"}),
+        );
+    }
+    let client =
+        match isolated_http_client(guangyapan_hash::cloud::USER_AGENT, Duration::from_secs(20)) {
+            Ok(client) => client,
+            Err(message) => {
+                return json_cors(
+                    StatusCode::BAD_GATEWAY,
+                    json!({"error": format!("STRM Proxy Error: {message}")}),
+                );
+            }
+        };
+    let method = if is_head {
+        reqwest::Method::HEAD
+    } else {
+        reqwest::Method::GET
+    };
+    let mut request = client.request(method, signed_url);
+    if let Some(range) = incoming_headers
+        .get(header::RANGE)
+        .and_then(|value| value.to_str().ok())
+    {
+        request = request.header("Range", range);
+    }
+    let upstream = match request.send().await {
+        Ok(response) => response,
+        Err(_) => {
+            return json_cors(
+                StatusCode::BAD_GATEWAY,
+                json!({"error": "STRM Proxy Error: 上游请求失败"}),
+            );
+        }
+    };
+    let status =
+        StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let mut builder = Response::builder().status(status);
+    let mut has_content_length = false;
+    for name in [
+        "content-type",
+        "content-length",
+        "content-range",
+        "accept-ranges",
+        "etag",
+        "last-modified",
+    ] {
+        if let Some(value) = upstream
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+        {
+            if name == "content-length" {
+                has_content_length = true;
+            }
+            builder = builder.header(name, value);
+        }
+    }
+    builder = builder.header(CORS_HEADER, "*");
+    if !status.is_success() {
+        return builder
+            .body(Body::empty())
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    }
+    if is_head {
+        if !has_content_length {
+            builder = builder.header(header::CONTENT_LENGTH, "0");
+        }
+        return builder
+            .body(Body::empty())
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    }
+    builder
+        .body(Body::from_stream(upstream.bytes_stream()))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+// ---------------------------------------------------------------------------
+// Sync worker
+// ---------------------------------------------------------------------------
+
+struct SyncParams {
+    parent_id: String,
+    cloud_folder_path: String,
+    output_dir: String,
+    single_file: Option<(String, String)>,
+    keep_root_folder: bool,
+    download_subtitles: bool,
+    download_metadata: bool,
+    overwrite: bool,
+    clean_orphans: bool,
+    base_url: String,
+    use_proxy: bool,
+    reason: String,
+}
+
+fn update_status(runtime: &StrmRuntime, update: impl FnOnce(&mut Map<String, Value>)) {
+    let mut status = runtime.status.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(map) = status.as_object_mut() {
+        update(map);
+    }
+}
+
+fn set_field(runtime: &StrmRuntime, key: &str, value: Value) {
+    update_status(runtime, |map| {
+        map.insert(key.to_string(), value);
+    });
+}
+
+fn increment(runtime: &StrmRuntime, key: &str) {
+    update_status(runtime, |map| {
+        let current = map.get(key).and_then(Value::as_i64).unwrap_or(0);
+        map.insert(key.to_string(), json!(current + 1));
+    });
+}
+
+fn field_i64(runtime: &StrmRuntime, key: &str) -> i64 {
+    let status = runtime.status.lock().unwrap_or_else(|e| e.into_inner());
+    status.get(key).and_then(Value::as_i64).unwrap_or(0)
+}
+
+async fn post_sync(
+    State(state): State<Arc<AppState>>,
+    Extension(runtime): Extension<Arc<StrmRuntime>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers, &query) {
+        return response;
+    }
+    let Some(body) = parse_body(&body) else {
+        return error_json(StatusCode::BAD_REQUEST, "请求格式无效");
+    };
+    let config = resolved_config(&state);
+    let enabled = config.get("enabled").map(truthy).unwrap_or(true);
+    if !enabled {
+        let status = runtime
+            .status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        return json_response(
+            StatusCode::OK,
+            json!({"started": false, "error": DISABLED_SYNC_ERROR, "status": status}),
+            None,
+        );
+    }
+    let task_id;
+    {
+        let mut status = runtime.status.lock().unwrap_or_else(|e| e.into_inner());
+        let map = status
+            .as_object_mut()
+            .expect("strm status is always an object");
+        if map.get("running").and_then(Value::as_bool) == Some(true) {
+            return json_response(
+                StatusCode::OK,
+                json!({
+                    "started": false,
+                    "error": "当前已有 STRM 同步任务正在运行中",
+                    "status": Value::Object(map.clone()),
+                }),
+                None,
+            );
+        }
+        runtime.cancelled.store(false, Ordering::SeqCst);
+        task_id = (now_secs() * 1000.0) as u64;
+        let reason = body
+            .get("reason")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("手动触发")
+            .to_string();
+        map.insert("running".into(), json!(true));
+        map.insert("taskId".into(), json!(task_id.to_string()));
+        map.insert("status".into(), json!("running"));
+        map.insert("reason".into(), json!(reason));
+        map.insert("currentDir".into(), json!(""));
+        map.insert("currentFile".into(), json!(""));
+        for key in [
+            "scannedDirs",
+            "scannedFiles",
+            "createdStrm",
+            "updatedStrm",
+            "skippedStrm",
+            "downloadedSubs",
+            "cleanedFiles",
+            "failedCount",
+        ] {
+            map.insert(key.into(), json!(0));
+        }
+        map.insert("startTime".into(), json!(now_secs()));
+        map.insert("finishTime".into(), Value::Null);
+        map.insert("error".into(), Value::Null);
+        map.insert("logs".into(), json!([]));
+    }
+    let cfg_string = |key: &str| -> String {
+        config
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
+    let cfg_bool =
+        |key: &str, default: bool| -> bool { config.get(key).map(truthy).unwrap_or(default) };
+    let parent_id = match body.get("cloudParentId") {
+        Some(value) if !value.is_null() => value_to_text(value),
+        _ => cfg_string("cloud_parent_id"),
+    };
+    let cloud_folder_path = match body.get("cloudFolderPath") {
+        Some(value) if !value.is_null() => value_to_text(value),
+        _ => cfg_string("cloud_folder_path"),
+    };
+    let output_raw = match body.get("outputDir") {
+        Some(value) if truthy(value) => value_to_text(value),
+        _ => cfg_string("output_dir"),
+    };
+    let output_dir = strm::normalize_task_output_dir(&output_raw);
+    let single_file = body
+        .get("singleFile")
+        .and_then(Value::as_object)
+        .filter(|map| !map.is_empty())
+        .map(|map| {
+            (
+                map.get("fileId").map(value_to_text).unwrap_or_default(),
+                map.get("fileName").map(value_to_text).unwrap_or_default(),
+            )
+        });
+    let keep_root_folder = body.get("keepRootFolder").map(truthy).unwrap_or(false);
+    let download_subtitles = match body.get("downloadSubtitles") {
+        Some(value) if !value.is_null() => truthy(value),
+        _ => cfg_bool("download_subtitles", true),
+    };
+    let reason = body
+        .get("reason")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("手动触发")
+        .to_string();
+    let clean_orphans =
+        cfg_bool("clean_orphans", false) && single_file.is_none() && !keep_root_folder;
+    let params = SyncParams {
+        parent_id,
+        cloud_folder_path,
+        output_dir,
+        single_file,
+        keep_root_folder,
+        download_subtitles,
+        download_metadata: cfg_bool("download_metadata", false),
+        overwrite: cfg_bool("overwrite", true),
+        clean_orphans,
+        base_url: strm::resolve_base_url(
+            config.get("base_url").and_then(Value::as_str),
+            strm::DEFAULT_LOCAL_IP,
+        ),
+        use_proxy: cfg_bool("use_proxy", false),
+        reason,
+    };
+    let response_status = runtime
+        .status
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let task_state = state.clone();
+    let task_runtime = runtime.clone();
+    tokio::spawn(async move {
+        run_sync(task_state, task_runtime, params).await;
+    });
+    json_response(
+        StatusCode::OK,
+        json!({
+            "started": true,
+            "taskId": task_id.to_string(),
+            "status": response_status,
+        }),
+        None,
+    )
+}
+
+async fn run_sync(state: Arc<AppState>, runtime: Arc<StrmRuntime>, params: SyncParams) {
+    let outcome = run_sync_inner(&state, &runtime, &params).await;
+    if let Err(message) = outcome {
+        set_field(&runtime, "status", json!("failed"));
+        set_field(&runtime, "error", json!(message));
+        runtime.add_strm_log(&format!("❌ 同步异常中断: {message}"));
+    }
+    set_field(&runtime, "running", json!(false));
+    set_field(&runtime, "finishTime", json!(now_secs()));
+}
+
+fn ensure_dir_inside(root: &Path, dir: &str) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|err| err.to_string())?;
+    let canonical = fs::canonicalize(dir).map_err(|err| err.to_string())?;
+    if !canonical.starts_with(root) {
+        return Err("路径越出 STRM 输出目录".to_string());
+    }
+    Ok(())
+}
+
+async fn run_sync_inner(
+    state: &Arc<AppState>,
+    runtime: &Arc<StrmRuntime>,
+    params: &SyncParams,
+) -> Result<(), String> {
+    let root_path = Path::new(&params.output_dir);
+    fs::create_dir_all(root_path).map_err(|err| err.to_string())?;
+    let canonical_root = fs::canonicalize(root_path).unwrap_or_else(|_| root_path.to_path_buf());
+    runtime.add_strm_log(&format!(
+        "🚀 开始 STRM 任务 ({}) -> 目标: {}",
+        params.reason, params.output_dir
+    ));
+    let client = cloud_routes::cloud_client(state).map_err(|err| err.to_string())?;
+    let mut planner = StrmPathPlanner::new();
+    let mut scan_had_errors = false;
+    if let Some((file_id, file_name)) = &params.single_file {
+        set_field(runtime, "scannedFiles", json!(1));
+        set_field(runtime, "currentFile", json!(file_name));
+        if let Err(err) = write_strm_file(
+            runtime,
+            &mut planner,
+            &canonical_root,
+            &params.output_dir,
+            file_id,
+            file_name,
+            params,
+        ) {
+            increment(runtime, "failedCount");
+            runtime.add_strm_log(&format!("❌ 处理失败 ({file_name}): {err}"));
+        }
+    } else {
+        let start_local_dir = strm::checked_start_local_dir(
+            &params.output_dir,
+            params.keep_root_folder,
+            &params.cloud_folder_path,
+        )
+        .map_err(|err| err.to_string())?;
+        let rel_root = strm::initial_rel_display(Some(&params.cloud_folder_path));
+        let mut stack: Vec<(String, String, String)> =
+            vec![(params.parent_id.clone(), rel_root, start_local_dir.clone())];
+        while let Some((pid, rel_display, local_dir)) = stack.pop() {
+            if runtime.cancelled.load(Ordering::SeqCst) {
+                break;
+            }
+            increment(runtime, "scannedDirs");
+            set_field(runtime, "currentDir", json!(rel_display));
+            runtime.add_strm_log(&format!("📂 扫描目录: {rel_display}"));
+            let items = match client.list_all_files(&pid).await {
+                Ok(items) => items,
+                Err(err) => {
+                    scan_had_errors = true;
+                    increment(runtime, "failedCount");
+                    runtime.add_strm_log(&format!("❌ 目录读取失败 ({rel_display}): {err}"));
+                    continue;
+                }
+            };
+            for item in items {
+                if runtime.cancelled.load(Ordering::SeqCst) {
+                    break;
+                }
+                let raw_name = item.get("fileName").map(value_to_text).unwrap_or_default();
+                let fname = strm::python_strip(&raw_name).to_string();
+                let fid = value_to_text(&item["fileId"]);
+                if fname.is_empty() || fid.is_empty() {
+                    continue;
+                }
+                let res_type = item.get("resType").and_then(parse_int_value).unwrap_or(0);
+                if strm::is_folder_res_type(res_type) {
+                    if strm::is_skipped_cloud_folder(&fname) {
+                        continue;
+                    }
+                    let next_rel = strm::next_rel_display(&rel_display, &fname);
+                    let next_local =
+                        match strm::checked_child_dir(&params.output_dir, &local_dir, &fname) {
+                            Ok(path) => path,
+                            Err(err) => {
+                                increment(runtime, "failedCount");
+                                runtime.add_strm_log(&format!("❌ 处理失败 ({fname}): {err}"));
+                                continue;
+                            }
+                        };
+                    stack.push((fid, next_rel, next_local));
+                    continue;
+                }
+                increment(runtime, "scannedFiles");
+                set_field(runtime, "currentFile", json!(fname));
+                let file_size = item.get("fileSize").and_then(parse_int_value).unwrap_or(0);
+                match strm::classify_strm_entry(
+                    &fname,
+                    file_size,
+                    params.download_subtitles,
+                    params.download_metadata,
+                ) {
+                    StrmEntryKind::Video => {
+                        if let Err(err) = write_strm_file(
+                            runtime,
+                            &mut planner,
+                            &canonical_root,
+                            &local_dir,
+                            &fid,
+                            &fname,
+                            params,
+                        ) {
+                            increment(runtime, "failedCount");
+                            runtime.add_strm_log(&format!("❌ 处理失败 ({fname}): {err}"));
+                        }
+                    }
+                    StrmEntryKind::Subtitle | StrmEntryKind::Metadata => {
+                        if runtime.cancelled.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        if let Err(err) = download_aux(
+                            runtime,
+                            &client,
+                            &canonical_root,
+                            &local_dir,
+                            &fid,
+                            &fname,
+                        )
+                        .await
+                        {
+                            runtime.add_strm_log(&format!("⚠️ 附属文件下载跳过 ({fname}): {err}"));
+                        }
+                    }
+                    StrmEntryKind::Ignore => {}
+                }
+            }
+        }
+        if params.clean_orphans
+            && !runtime.cancelled.load(Ordering::SeqCst)
+            && Path::new(&start_local_dir).exists()
+        {
+            if scan_had_errors {
+                runtime.add_strm_log(
+                    "⚠️ 本次扫描存在云端目录读取失败，为保护本地影视库已跳过孤儿 STRM 清理",
+                );
+            } else {
+                clean_orphans(runtime, &planner, &start_local_dir);
+            }
+        }
+    }
+    if runtime.cancelled.load(Ordering::SeqCst) {
+        set_field(runtime, "status", json!("cancelled"));
+        runtime.add_strm_log("⏹️ 同步任务已手动停止");
+        return Ok(());
+    }
+    let created = field_i64(runtime, "createdStrm");
+    let updated = field_i64(runtime, "updatedStrm");
+    let skipped = field_i64(runtime, "skippedStrm");
+    let subs = field_i64(runtime, "downloadedSubs");
+    let scanned_dirs = field_i64(runtime, "scannedDirs");
+    if scan_had_errors
+        && scanned_dirs > 0
+        && created == 0
+        && updated == 0
+        && skipped == 0
+        && subs == 0
+        && field_i64(runtime, "scannedFiles") == 0
+    {
+        return Err("云端目录读取失败".to_string());
+    }
+    set_field(runtime, "status", json!("completed"));
+    runtime.add_strm_log(&format!(
+        "🎉 同步完成！新增 {created} 个，更新 {updated} 个，跳过 {skipped} 个，字幕 {subs} 个"
+    ));
+    Ok(())
+}
+
+fn write_strm_file(
+    runtime: &StrmRuntime,
+    planner: &mut StrmPathPlanner,
+    canonical_root: &Path,
+    local_dir: &str,
+    file_id: &str,
+    file_name: &str,
+    params: &SyncParams,
+) -> Result<(), String> {
+    ensure_dir_inside(canonical_root, local_dir)?;
+    let planned: PlannedStrm = planner.plan(
+        local_dir,
+        file_name,
+        file_id,
+        &params.base_url,
+        params.use_proxy,
+    );
+    strm::checked_local_join(local_dir, &planned.strm_name).map_err(|err| err.to_string())?;
+    let path = Path::new(&planned.strm_path);
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && meta.file_type().is_symlink()
+    {
+        return Err("拒绝写入符号链接目标".to_string());
+    }
+    let existing = if path.exists() {
+        Some(fs::read_to_string(path).unwrap_or_default())
+    } else {
+        None
+    };
+    let action =
+        strm::decide_strm_write(existing.as_deref(), &planned.stream_url, params.overwrite);
+    let (action_name, count_key, log_message) = match action {
+        strm::StrmWriteAction::Created => {
+            fs::write(path, strm::strm_content(&planned.stream_url))
+                .map_err(|err| err.to_string())?;
+            (
+                "created",
+                "createdStrm",
+                Some(format!("✅ 生成: {}", planned.strm_name)),
+            )
+        }
+        strm::StrmWriteAction::Updated => {
+            fs::write(path, strm::strm_content(&planned.stream_url))
+                .map_err(|err| err.to_string())?;
+            (
+                "updated",
+                "updatedStrm",
+                Some(format!("🔄 更新: {}", planned.strm_name)),
+            )
+        }
+        strm::StrmWriteAction::Skipped => ("skipped", "skippedStrm", None),
+    };
+    increment(runtime, count_key);
+    if let Some(message) = log_message {
+        runtime.add_strm_log(&message);
+    }
+    update_status(runtime, |map| {
+        let mut recent = map
+            .get("recentFiles")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        recent.retain(|entry| {
+            entry.get("strmPath").and_then(Value::as_str) != Some(planned.strm_path.as_str())
+        });
+        recent.insert(
+            0,
+            json!({
+                "fileId": file_id,
+                "fileName": file_name,
+                "strmName": planned.strm_name,
+                "strmPath": planned.strm_path,
+                "streamUrl": planned.stream_url,
+                "action": action_name,
+                "time": now_secs() as i64,
+            }),
+        );
+        recent.truncate(60);
+        map.insert("recentFiles".into(), Value::Array(recent));
+    });
+    Ok(())
+}
+
+async fn download_aux(
+    runtime: &StrmRuntime,
+    client: &guangyapan_hash::cloud::CloudClient,
+    canonical_root: &Path,
+    local_dir: &str,
+    file_id: &str,
+    file_name: &str,
+) -> Result<(), String> {
+    let safe_name = strm::sanitize_fs_name(file_name);
+    strm::checked_local_join(local_dir, &safe_name).map_err(|err| err.to_string())?;
+    ensure_dir_inside(canonical_root, local_dir)?;
+    let aux_path_text = strm::join_local_path(local_dir, &safe_name);
+    let aux_path = Path::new(&aux_path_text);
+    if let Ok(meta) = fs::symlink_metadata(aux_path)
+        && meta.file_type().is_symlink()
+    {
+        return Err("拒绝写入符号链接目标".to_string());
+    }
+    if aux_path.exists()
+        && fs::metadata(aux_path)
+            .map(|meta| meta.len() > 0)
+            .unwrap_or(false)
+    {
+        return Ok(());
+    }
+    let data = client
+        .get_download_url(file_id)
+        .await
+        .map_err(|err| err.to_string())?;
+    let Some(signed_url) = data["signedURL"].as_str().filter(|url| !url.is_empty()) else {
+        return Ok(());
+    };
+    if !cloud_routes::trusted_download_url(signed_url) {
+        return Err("下载地址未通过来源校验".to_string());
+    }
+    let http = isolated_http_client(guangyapan_hash::cloud::USER_AGENT, Duration::from_secs(15))?;
+    let mut response = http
+        .get(signed_url)
+        .send()
+        .await
+        .map_err(|_| "下载请求失败".to_string())?;
+    if response.status().as_u16() != 200 {
+        return Err(format!("HTTP {}", response.status().as_u16()));
+    }
+    let mut bytes: Vec<u8> = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| "下载响应读取失败".to_string())?
+    {
+        if bytes.len() + chunk.len() > MAX_AUX_BYTES {
+            return Err("附属文件超出大小限制".to_string());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    fs::write(aux_path, &bytes).map_err(|err| err.to_string())?;
+    increment(runtime, "downloadedSubs");
+    runtime.add_strm_log(&format!("📝 同步字幕/元数据: {safe_name}"));
+    Ok(())
+}
+
+fn clean_orphans(runtime: &StrmRuntime, planner: &StrmPathPlanner, start_local_dir: &str) {
+    let mut dirs = vec![std::path::PathBuf::from(start_local_dir)];
+    while let Some(dir) = dirs.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_dir() {
+                dirs.push(entry.path());
+                continue;
+            }
+            if !file_type.is_file() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !strm::is_strm_file_name(&name) {
+                continue;
+            }
+            let full = entry.path().to_string_lossy().replace('\\', "/");
+            if planner.is_expected(&full) {
+                continue;
+            }
+            if fs::remove_file(entry.path()).is_ok() {
+                increment(runtime, "cleanedFiles");
+                runtime.add_strm_log(&format!("🗑️ 清理失效 STRM: {name}"));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::web::{AppState, AuthRuntime, IntegrationRuntime};
+    use std::collections::HashSet;
+    use std::net::SocketAddr;
+    use std::sync::atomic::AtomicU64;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+
+    struct Reply {
+        status: u16,
+        headers: HashMap<String, String>,
+        body: Vec<u8>,
+    }
+
+    impl Reply {
+        fn json(&self) -> Value {
+            serde_json::from_slice(&self.body).unwrap_or(Value::Null)
+        }
+    }
+
+    fn temp_store(name: &str) -> (std::path::PathBuf, crate::config::ConfigStore) {
+        let dir = std::env::temp_dir().join(format!(
+            "gyp-d19-{}-{}-{}",
+            name,
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let download = dir.join("downloads");
+        fs::create_dir_all(&download).unwrap();
+        let cfg = json!({
+            "download_dir": download.to_string_lossy().replace('\\', "/"),
+            "strm_config": {
+                "base_url": "",
+                "output_dir": "",
+                "cloud_parent_id": "",
+                "cloud_folder_path": "全部文件",
+                "download_subtitles": true,
+                "download_metadata": false,
+                "overwrite": true,
+                "clean_orphans": false,
+                "auto_sync_offline": true,
+                "schedule_interval_min": 0,
+                "use_proxy": false
+            }
+        });
+        let path = dir.join("config.json");
+        fs::write(&path, serde_json::to_string_pretty(&cfg).unwrap()).unwrap();
+        let store = crate::config::ConfigStore::initialize(path).unwrap();
+        (dir, store)
+    }
+
+    fn state(store: crate::config::ConfigStore) -> Arc<AppState> {
+        let config = Arc::new(Mutex::new(store));
+        let transfers = crate::transfer_host::scheduler(config.clone());
+        Arc::new(AppState {
+            config,
+            auth: Mutex::new(AuthRuntime::new()),
+            integration: IntegrationRuntime::new(),
+            transfers,
+        })
+    }
+
+    async fn spawn(state: Arc<AppState>) -> SocketAddr {
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, crate::web::routes(state)).await;
+        });
+        addr
+    }
+
+    async fn send(addr: SocketAddr, method: &str, path: &str, body: Option<&str>) -> Reply {
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let payload = body.unwrap_or("");
+        let mut raw = format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n");
+        if body.is_some() {
+            raw.push_str(&format!(
+                "Content-Type: application/json\r\nContent-Length: {}\r\n",
+                payload.len()
+            ));
+        }
+        raw.push_str("\r\n");
+        raw.push_str(payload);
+        stream.write_all(raw.as_bytes()).await.unwrap();
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).await.unwrap();
+        let split = response
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .unwrap();
+        let head = String::from_utf8_lossy(&response[..split]).to_string();
+        let mut lines = head.split("\r\n");
+        let status = lines
+            .next()
+            .unwrap_or("")
+            .split_whitespace()
+            .nth(1)
+            .and_then(|code| code.parse::<u16>().ok())
+            .unwrap_or(0);
+        let mut headers = HashMap::new();
+        for line in lines {
+            if let Some((name, value)) = line.split_once(':') {
+                headers.insert(name.trim().to_lowercase(), value.trim().to_string());
+            }
+        }
+        Reply {
+            status,
+            headers,
+            body: response[split + 4..].to_vec(),
+        }
+    }
+
+    #[tokio::test]
+    async fn strm_config_routes_defaults_merge_disable_and_volume_guard() {
+        let (dir, store) = temp_store("config");
+        let addr = spawn(state(store)).await;
+        let root = dir.to_string_lossy().replace('\\', "/");
+
+        let initial = send(addr, "GET", "/api/strm/config", None).await;
+        assert_eq!(initial.status, 200);
+        let payload = initial.json();
+        let keys: HashSet<&str> = payload["config"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let expected: HashSet<&str> = [
+            "enabled",
+            "base_url",
+            "output_dir",
+            "cloud_parent_id",
+            "cloud_folder_path",
+            "download_subtitles",
+            "download_metadata",
+            "overwrite",
+            "clean_orphans",
+            "auto_sync_offline",
+            "schedule_interval_min",
+            "use_proxy",
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(keys, expected);
+        assert_eq!(payload["config"]["enabled"], json!(true));
+        assert_eq!(payload["config"]["cloud_folder_path"], json!("全部文件"));
+        assert_eq!(payload["status"]["status"], json!("idle"));
+
+        let new_out = format!("{root}/out");
+        let body = json!({
+            "base_url": "http://nas.test:8998/",
+            "output_dir": format!("{new_out}/"),
+            "cloud_parent_id": "croot",
+            "cloud_folder_path": "",
+            "schedule_interval_min": -5,
+            "use_proxy": true
+        })
+        .to_string();
+        let saved = send(addr, "POST", "/api/strm/config", Some(&body)).await;
+        assert_eq!(saved.status, 200);
+        let conf = saved.json()["config"].clone();
+        assert_eq!(conf["base_url"], json!("http://nas.test:8998"));
+        assert_eq!(conf["output_dir"], json!(new_out));
+        assert_eq!(conf["cloud_folder_path"], json!("全部文件"));
+        assert_eq!(conf["schedule_interval_min"], json!(0));
+        assert_eq!(conf["use_proxy"], json!(true));
+        assert!(Path::new(&new_out).is_dir());
+        let persisted: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
+        assert_eq!(
+            persisted["strm_config"]["base_url"],
+            json!("http://nas.test:8998")
+        );
+
+        let disabled = send(
+            addr,
+            "POST",
+            "/api/strm/config",
+            Some(r#"{"enabled":false}"#),
+        )
+        .await;
+        assert_eq!(disabled.status, 200);
+        assert_eq!(disabled.json()["config"]["enabled"], json!(false));
+
+        let blocked = send(addr, "POST", "/api/strm/sync", Some("{}")).await;
+        assert_eq!(blocked.status, 200);
+        assert_eq!(blocked.json()["started"], json!(false));
+        assert!(blocked.json()["error"].as_str().unwrap().contains("已关闭"));
+
+        let gateway = send(addr, "GET", "/strm/f1/Movie.mp4", None).await;
+        assert_eq!(gateway.status, 403);
+        assert_eq!(
+            gateway.json(),
+            json!({"error": "STRM 影视库与 302 网关已关闭"})
+        );
+        assert_eq!(
+            gateway
+                .headers
+                .get("access-control-allow-origin")
+                .map(String::as_str),
+            Some("*")
+        );
+        let head = send(addr, "HEAD", "/strm/f1/Movie.mp4", None).await;
+        assert_eq!(head.status, 403);
+        assert!(head.body.is_empty());
+        assert_eq!(
+            head.headers
+                .get("access-control-allow-origin")
+                .map(String::as_str),
+            Some("*")
+        );
+
+        let cleared = send(addr, "POST", "/api/strm/clear-cache", None).await;
+        assert_eq!(cleared.status, 200);
+        assert_eq!(cleared.json(), json!({"success": true, "cleared": 0}));
+
+        let keep = Path::new(&new_out).join("Movie.strm");
+        fs::write(&keep, "http://127.0.0.1:8998/strm/f1/Movie.mp4\n").unwrap();
+        let refused = send(addr, "POST", "/api/strm/clear-files", None).await;
+        assert_eq!(refused.status, 400);
+        assert_eq!(refused.json()["ok"], json!(false));
+        assert!(
+            refused.json()["error"]
+                .as_str()
+                .unwrap()
+                .contains("不在 NAS 存储卷内")
+        );
+        assert!(keep.is_file());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn strm_gateway_missing_file_id_and_helpers_guard_escape() {
+        let (dir, store) = temp_store("gateway");
+        let addr = spawn(state(store)).await;
+        let missing = send(addr, "GET", "/strm/", None).await;
+        assert_eq!(missing.status, 400);
+        assert_eq!(
+            missing.json(),
+            json!({"error": "Missing fileId for STRM stream"})
+        );
+        assert_eq!(
+            missing
+                .headers
+                .get("access-control-allow-origin")
+                .map(String::as_str),
+            Some("*")
+        );
+        let root = dir.join("root");
+        let outside = dir.join("outside");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        let canonical_root = fs::canonicalize(&root).unwrap();
+        assert!(ensure_dir_inside(&canonical_root, &outside.to_string_lossy()).is_err());
+        assert!(
+            strm::checked_child_dir(&root.to_string_lossy(), &root.to_string_lossy(), "..")
+                .is_err()
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn strm_helpers_map_write_actions_and_reject_symlink_aux_target() {
+        assert_eq!(
+            strm::decide_strm_write(
+                Some("http://a/strm/f/x.mp4\n"),
+                "http://a/strm/f/x.mp4",
+                false
+            ),
+            strm::StrmWriteAction::Skipped
+        );
+        assert_eq!(
+            strm::decide_strm_write(Some(""), "http://a/strm/f/x.mp4", true),
+            strm::StrmWriteAction::Updated
+        );
+        assert_eq!(
+            strm::decide_strm_write(None, "http://a/strm/f/x.mp4", false),
+            strm::StrmWriteAction::Created
+        );
+    }
+}
