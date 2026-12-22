@@ -301,6 +301,8 @@ class TargetServer:
             "GUANGYAPAN_INTEGRATION_TOKEN",
             "ALL_PROXY",
             "all_proxy",
+            "GUANGYAPAN_TEST_CLOUD_PROXY",
+            "GUANGYAPAN_TEST_CLOUD_CA_FILE",
         ):
             env.pop(key, None)
         if self.set_port:
@@ -322,6 +324,10 @@ class TargetServer:
             env["NO_PROXY"] = "127.0.0.1,localhost,::1"
             env["no_proxy"] = "127.0.0.1,localhost,::1"
             env["SSL_CERT_FILE"] = self.cloud.ca_file
+            # D26: Rust only opts into the loopback/private-CA fixture via the
+            # explicit dedicated pair; legacy ignores these variables.
+            env["GUANGYAPAN_TEST_CLOUD_PROXY"] = proxy
+            env["GUANGYAPAN_TEST_CLOUD_CA_FILE"] = self.cloud.ca_file
         elif self.guard is not None:
             proxy = self.guard.url
             env["HTTP_PROXY"] = proxy
@@ -330,8 +336,21 @@ class TargetServer:
             env["https_proxy"] = proxy
             env["NO_PROXY"] = "127.0.0.1,localhost,::1"
             env["no_proxy"] = "127.0.0.1,localhost,::1"
+            if self._is_rust_target():
+                # D26: production Rust ignores generic proxies. Point its
+                # explicit test transport at the loopback guard with a valid
+                # test root so attempted cloud traffic still hits the guard.
+                env["GUANGYAPAN_TEST_CLOUD_PROXY"] = proxy
+                env["GUANGYAPAN_TEST_CLOUD_CA_FILE"] = str(
+                    REPO_ROOT / "tests" / "fixtures" / "cloud_tls" / "ca.pem"
+                )
         env.update(self.env_extra)
         return env
+
+    def _is_rust_target(self):
+        exe = self.target_exe or os.environ.get("PARITY_TARGET_EXE") or ""
+        name = os.path.basename(str(exe)).lower()
+        return bool(name) and "python" not in name
 
     def target_command(self):
         if self.target_exe is not None:

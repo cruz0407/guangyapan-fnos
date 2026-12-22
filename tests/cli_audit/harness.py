@@ -170,6 +170,8 @@ def isolated_env(tmp, guard=None, extra=None):
         "all_proxy",
         "GUANGYAPAN_INTEGRATION_TOKEN",
         "SSL_CERT_FILE",
+        "GUANGYAPAN_TEST_CLOUD_PROXY",
+        "GUANGYAPAN_TEST_CLOUD_CA_FILE",
     ):
         env.pop(key, None)
     home = os.path.join(tmp, "home")
@@ -184,12 +186,19 @@ def isolated_env(tmp, guard=None, extra=None):
     if target_kind() == "legacy":
         env["PYTHONPATH"] = str(legacy_dir())
     if guard is not None:
-        env["HTTP_PROXY"] = guard.url
-        env["HTTPS_PROXY"] = guard.url
-        env["http_proxy"] = guard.url
-        env["https_proxy"] = guard.url
-        env["NO_PROXY"] = "127.0.0.1,localhost,::1"
-        env["no_proxy"] = "127.0.0.1,localhost,::1"
+        if target_kind() == "rust":
+            # D26: production Rust ignores generic proxies/CA files. Use the
+            # explicit test-only proxy knob without a CA so the client fails
+            # closed before any CONNECT instead of reaching the real API.
+            env["GUANGYAPAN_TEST_CLOUD_PROXY"] = guard.url
+            env["GUANGYAPAN_TEST_CLOUD_CA_FILE"] = ""
+        else:
+            env["HTTP_PROXY"] = guard.url
+            env["HTTPS_PROXY"] = guard.url
+            env["http_proxy"] = guard.url
+            env["https_proxy"] = guard.url
+            env["NO_PROXY"] = "127.0.0.1,localhost,::1"
+            env["no_proxy"] = "127.0.0.1,localhost,::1"
     if extra:
         for key, value in extra.items():
             if value is None:
@@ -398,6 +407,9 @@ class AuditFakeCloud(FakeCloud):
 
 def cloud_env(cloud):
     proxy = cloud.url
+    # Legacy Python reads the generic proxy/CA variables; the Rust client (D26)
+    # opts into the loopback/private-CA test transport only via this explicit
+    # dedicated pair. Both are set so neither target can reach the real API.
     return {
         "HTTP_PROXY": proxy,
         "HTTPS_PROXY": proxy,
@@ -406,4 +418,6 @@ def cloud_env(cloud):
         "NO_PROXY": "127.0.0.1,localhost,::1",
         "no_proxy": "127.0.0.1,localhost,::1",
         "SSL_CERT_FILE": cloud.ca_file,
+        "GUANGYAPAN_TEST_CLOUD_PROXY": proxy,
+        "GUANGYAPAN_TEST_CLOUD_CA_FILE": cloud.ca_file,
     }

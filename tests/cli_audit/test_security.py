@@ -12,7 +12,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from harness import (  # noqa: E402
     AuditFakeCloud,
     ProxyGuard,
+    ServerHandle,
     cloud_env,
+    free_port,
     make_temp_dir,
     run_cli,
     target_kind,
@@ -51,13 +53,53 @@ class SecurityAuditTest(unittest.TestCase):
         self.assert_sanitized(result, "AUDIT-SEC-01")
         requests = guard.snapshot()
         if target_kind() == "rust":
+            # D26: production Rust no longer requires a loopback CA/proxy; the
+            # harness guard injects the explicit test-only proxy with no CA, so
+            # an incomplete explicit test transport must fail closed before
+            # CONNECT with a readable Display error. Normal production TLS
+            # verification, official-host allowlist and wrong-CA rejection are
+            # covered by cloud unit tests + tests/cloud_transport_prod.rs and
+            # AUDIT-SEC-02 below.
             self.assertEqual(requests, [], "AUDIT-SEC-01: Rust must refuse before CONNECT")
-            self.assertIn("Error:", result.stderr)
+            self.assertIn("Error: Isolation", result.stderr)
+            self.assertIn("需要回环代理与独立 TLS 信任证书", result.stderr)
+            self.assertTrue(os.path.isfile(self.config_path))
+
+            # Production default (all explicit test variables removed, generic
+            # proxy/CA variables ignored by Rust) must build the client without
+            # Isolation and the auth UI must never surface the old test-only
+            # wording. Logout is local and performs no network request.
+            port = free_port()
+            handle = ServerHandle(
+                self.tmp,
+                ["server", "-p", str(port)],
+                port,
+                guard=None,
+                extra_env={
+                    "CONFIG_PATH": self.config_path,
+                    "HTTPS_PROXY": None,
+                    "https_proxy": None,
+                    "SSL_CERT_FILE": None,
+                    "GUANGYAPAN_TEST_CLOUD_PROXY": None,
+                    "GUANGYAPAN_TEST_CLOUD_CA_FILE": None,
+                },
+            )
+            self.addCleanup(handle.cleanup)
+            handle.start()
+            status, _headers, body = handle.request("POST", "/api/auth/logout", body={})
+            self.assertEqual(status, 200)
+            text = body.decode("utf-8")
+            self.assertEqual(json.loads(text), {"code": 0, "msg": "已退出登录"})
+            for leaked in ("回环", "TLS", "Isolation", "证书"):
+                self.assertNotIn(leaked, text, f"AUDIT-SEC-01: logout leaked {leaked}")
+            self.assertEqual(guard.snapshot(), [], "AUDIT-SEC-01: production logout must not call network")
+            handle.terminate()
+            self.assertTrue(handle.wait_port_closed())
         else:
             self.assertTrue(requests, "AUDIT-SEC-01: legacy attempts proxy CONNECT without CA")
             for item in requests:
                 self.assertIn("api.guangyapan.com", item.get("host", ""))
-        self.assertTrue(os.path.isfile(self.config_path))
+            self.assertTrue(os.path.isfile(self.config_path))
 
     def test_AUDIT_SEC_02_wrong_ca_denied_matching_ca_works(self):
         cloud = AuditFakeCloud()
@@ -69,6 +111,9 @@ class SecurityAuditTest(unittest.TestCase):
         }
         env = cloud_env(cloud)
         env["SSL_CERT_FILE"] = other.ca_file
+        # D26: Rust verifies the injected test root via this explicit variable;
+        # keep the legacy variable alongside for the sealed Python baseline.
+        env["GUANGYAPAN_TEST_CLOUD_CA_FILE"] = other.ca_file
         env["CONFIG_PATH"] = self.config_path
         wrong = run_cli(["list"], self.tmp, guard=None, extra_env=env)
         self.assertNotEqual(wrong.returncode, 0)
@@ -78,6 +123,7 @@ class SecurityAuditTest(unittest.TestCase):
 
         env_ok = cloud_env(cloud)
         env_ok["CONFIG_PATH"] = self.config_path
+        self.assertEqual(env_ok["GUANGYAPAN_TEST_CLOUD_CA_FILE"], cloud.ca_file)
         ok = run_cli(["list"], self.tmp, guard=None, extra_env=env_ok)
         self.assertEqual(ok.returncode, 0)
         self.assertIn("Movie.mp4", ok.stdout)

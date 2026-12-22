@@ -1,9 +1,11 @@
 """D15 self-test: transfer queue survives a real Web-host restart (QC08 shape).
 
 Everything runs on loopback with the throwaway CA from ``tests/parity/mock_cloud``:
-the production ``CloudClient`` is pointed at the fake cloud through
-``HTTPS_PROXY`` + ``SSL_CERT_FILE`` and the download bytes come from the fake
-cloud's local download server. No real cloud, NAS or external network is used.
+the ``CloudClient`` is pointed at the fake cloud through the explicit D26
+test-only pair ``GUANGYAPAN_TEST_CLOUD_PROXY`` + ``GUANGYAPAN_TEST_CLOUD_CA_FILE``
+(the generic proxy/CA variables are retained only for legacy compatibility),
+and the download bytes come from the fake cloud's local download server.
+No real cloud, NAS or external network is used.
 
 Run explicitly (not a judge file, no skip/expectedFailure):
 
@@ -103,6 +105,8 @@ class Server:
             "NO_PROXY": "127.0.0.1,localhost,::1",
             "no_proxy": "127.0.0.1,localhost,::1",
             "SSL_CERT_FILE": self.cloud.ca_file,
+            "GUANGYAPAN_TEST_CLOUD_PROXY": self.cloud.url,
+            "GUANGYAPAN_TEST_CLOUD_CA_FILE": self.cloud.ca_file,
             "PYTHONDONTWRITEBYTECODE": "1",
         })
         return env

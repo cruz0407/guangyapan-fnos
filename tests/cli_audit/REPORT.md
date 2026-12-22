@@ -85,3 +85,21 @@ PYTHONDONTWRITEBYTECODE=1 python tests/cli_audit/run_audit.py \
 - `server -c <相对路径>` 的旧版/Rust 逐字行为（本次只覆盖绝对路径与 `config.json` 哨兵）。
 - fnOS Linux 上 `/vol*` 与 `/var/apps` 并存时的配置目录回退顺序（仅源码观察）。
 - `PORT=not-a-number` 的旧版运行行为未执行（旧版会忽略 `PORT` 并在 8998 常驻，仅源码观察与 `AUDIT-SRV-03` 的正向对照）。
+
+---
+
+## D26 测试适配补记（生产 TLS/登录契约变更）
+
+- 背景：D26（`7cfa6bb`）将生产 `CloudClient` 改为直连官方 HTTPS + 系统/webpki 证书校验；回环代理/私有 CA 只在显式设置
+  `GUANGYAPAN_TEST_CLOUD_PROXY` 与 `GUANGYAPAN_TEST_CLOUD_CA_FILE` 时启用，通用 `HTTPS_PROXY`/`SSL_CERT_FILE` 仅保留给封存旧版。
+- `tests/cli_audit/harness.py`：`isolated_env` 清除新的测试变量并保留旧版通用代理行为；Rust guard 模式改为显式测试代理 + 空 CA，使任何云调用在 CONNECT 前 fail-closed，
+  不再绕过 fake cloud 直连官方域名；`cloud_env` 同时设置旧版通用变量与 Rust 显式测试变量，确保假云路径不绕过。
+- `tests/cli_audit/test_security.py`：
+  - `SEC_01`：Rust 显式测试对不完整时断言 fail-closed、代理 0 CONNECT、可读 `Error: Isolation` Display 文案；另在无任何测试 CA/代理注入的默认生产配置下，
+    `POST /api/auth/logout` 返回 200 `{"code":0,"msg":"已退出登录"}`，响应不出现“回环/TLS/Isolation/证书”旧隔离文案，证明生产默认不依赖测试 CA/代理且 UI 不受旧隔离错误影响。
+    旧版分支仍断言无 CA 时会尝试代理 CONNECT。
+  - `SEC_02`：保持错误 CA 拒绝且假云应用请求为 0、匹配 CA 成功；Rust 错误 CA 通过 `GUANGYAPAN_TEST_CLOUD_CA_FILE` 注入，旧版通过 `SSL_CERT_FILE`。
+  - 官方 HTTPS 域名白名单与正常证书校验由 Rust 测试 `src/cloud/tests.rs::only_official_https_hosts_are_allowed`、
+    `injected_test_root_accepts_valid_certificate_and_rejects_wrong_root` 与 `tests/cloud_transport_prod.rs` 覆盖（本轮 `cargo test --offline --locked` 96 lib + 89 bin + 1 集成全过）。
+- `tests/parity/harness.py` 同步为 Rust 假云/guard 注入显式测试变量（旧版仍用通用变量），防止 CI 的 Rust POSIX/integration parity 绕过 fake cloud。
+- 其余断言未修改、未删除安全负例；旧版套件 23/23、负对照 10/10、Rust 套件 23/23 复验通过。本报告前文保留为 D10 初始审计依据。

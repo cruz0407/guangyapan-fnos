@@ -19,7 +19,9 @@ sys.path.insert(0, REPO_ROOT)
 from tests.cli_audit.harness import (  # noqa: E402
     AuditFakeCloud,
     ProxyGuard,
+    ServerHandle,
     cloud_env,
+    free_port,
     run_cli,
     target_kind,
 )
@@ -95,11 +97,18 @@ class D21ResidualCliTest(unittest.TestCase):
             self.skipTest("D21 error-format fixes target Rust CLI")
         guard = ProxyGuard().start()
         self.addCleanup(guard.stop)
+        # D26: Isolation is test-transport-only diagnostics. An incomplete
+        # explicit test pair fails closed before CONNECT and still uses the
+        # readable Display error line (never Rust Debug).
         refused = run_cli(
             ["list"],
             self.tmp,
             guard,
-            extra_env={"CONFIG_PATH": self.config_path},
+            extra_env={
+                "CONFIG_PATH": self.config_path,
+                "GUANGYAPAN_TEST_CLOUD_PROXY": guard.url,
+                "GUANGYAPAN_TEST_CLOUD_CA_FILE": "",
+            },
             cwd=self.work,
         )
         self.assertEqual(refused.returncode, 1)
@@ -108,6 +117,38 @@ class D21ResidualCliTest(unittest.TestCase):
         self.assertIn("需要回环代理与独立 TLS 信任证书", refused.stderr)
         self.assertNotIn("Isolation\n", refused.stderr)
         self.assert_no_secret(refused, "D21-ERR-isolation")
+
+        # D26 production default: with no test CA/proxy injection the client
+        # builds with normal TLS verification and the auth UI must never show
+        # the old isolation wording. Logout is local and performs no request.
+        port = free_port()
+        logout_config = os.path.join(self.tmp, "logout-config.json")
+        shutil.copyfile(self.config_path, logout_config)
+        handle = ServerHandle(
+            self.tmp,
+            ["server", "-p", str(port)],
+            port,
+            guard=None,
+            extra_env={
+                "CONFIG_PATH": logout_config,
+                "HTTPS_PROXY": None,
+                "https_proxy": None,
+                "SSL_CERT_FILE": None,
+                "GUANGYAPAN_TEST_CLOUD_PROXY": None,
+                "GUANGYAPAN_TEST_CLOUD_CA_FILE": None,
+            },
+        )
+        self.addCleanup(handle.cleanup)
+        handle.start()
+        status, _headers, body = handle.request("POST", "/api/auth/logout", body={})
+        self.assertEqual(status, 200)
+        text = body.decode("utf-8")
+        self.assertEqual(json.loads(text), {"code": 0, "msg": "已退出登录"})
+        for leaked in ("回环", "TLS", "Isolation", "证书"):
+            self.assertNotIn(leaked, text, f"D21-ERR-production: logout leaked {leaked}")
+        self.assertEqual(guard.snapshot(), [])
+        handle.terminate()
+        self.assertTrue(handle.wait_port_closed())
 
         cloud = AuditFakeCloud()
         self.addCleanup(cloud.stop)
