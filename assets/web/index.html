@@ -890,6 +890,15 @@
       flex-shrink: 0;
     }
 
+    /* D31: fixed yellow folder glyph (inline SVG), independent of system emoji fonts */
+    .folder-icon {
+      width: 1em;
+      height: 1em;
+      display: inline-block;
+      vertical-align: middle;
+      flex-shrink: 0;
+    }
+
     .file-name-text {
       font-weight: 500;
       color: var(--text-main);
@@ -1945,7 +1954,7 @@
                     <span>上传文件</span>
                   </button>
                   <button type="button" class="dropdown-item" onclick="openFolderUploadModal(); hideUploadDropdown();" style="display: flex; align-items: center; gap: 8px; width: 100%; padding: 9px 14px; background: transparent; border: none; font-size: 13px; font-weight: 500; color: var(--text-main); cursor: pointer; text-align: left; transition: background 0.15s;">
-                    <span style="font-size: 15px;">📁</span>
+                    <span style="font-size: 15px;"><svg class="folder-icon" viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="#E0A100" d="M3 6.5A2.5 2.5 0 0 1 5.5 4h3.7c.7 0 1.3.3 1.8.8L12.3 6h6.2A2.5 2.5 0 0 1 21 8.5V11H3V6.5z"/><path fill="#FFC83D" d="M3 8h18a1.5 1.5 0 0 1 1.4 2l-2.2 8.6A2.5 2.5 0 0 1 17.8 20H6.2a2.5 2.5 0 0 1-2.4-1.4L1.6 10A1.5 1.5 0 0 1 3 8z"/></svg></span>
                     <span>上传文件夹</span>
                   </button>
                 </div>
@@ -2503,7 +2512,7 @@
           <div class="settings-grid">
             <!-- Setting 1: Storage Dir & Concurrency -->
             <div class="setting-card">
-              <div class="setting-card-title">📁 NAS 落地下载目录与并发控制</div>
+              <div class="setting-card-title"><svg class="folder-icon" viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="#E0A100" d="M3 6.5A2.5 2.5 0 0 1 5.5 4h3.7c.7 0 1.3.3 1.8.8L12.3 6h6.2A2.5 2.5 0 0 1 21 8.5V11H3V6.5z"/><path fill="#FFC83D" d="M3 8h18a1.5 1.5 0 0 1 1.4 2l-2.2 8.6A2.5 2.5 0 0 1 17.8 20H6.2a2.5 2.5 0 0 1-2.4-1.4L1.6 10A1.5 1.5 0 0 1 3 8z"/></svg> NAS 落地下载目录与并发控制</div>
               <div class="setting-card-desc">指定光鸭网盘文件下载至飞牛 NAS 的本地共享文件夹路径，并设置最大同时下载个数。</div>
               <div style="display: flex; gap: 8px; margin-top: 4px;">
                 <input type="text" class="form-input" id="settingDownloadDirInput" style="flex: 1;" placeholder="/vol1/1000/下载/光鸭网盘">
@@ -2770,7 +2779,7 @@
         <div>
           <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 6px; font-weight: 500;">网盘源目标：</div>
           <div style="background: var(--bg-input); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 12px 14px; display: flex; align-items: center; gap: 10px;">
-            <span style="font-size: 20px; flex-shrink: 0;" id="quickStrmItemIcon">📁</span>
+            <span style="font-size: 20px; flex-shrink: 0;" id="quickStrmItemIcon"><svg class="folder-icon" viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="#E0A100" d="M3 6.5A2.5 2.5 0 0 1 5.5 4h3.7c.7 0 1.3.3 1.8.8L12.3 6h6.2A2.5 2.5 0 0 1 21 8.5V11H3V6.5z"/><path fill="#FFC83D" d="M3 8h18a1.5 1.5 0 0 1 1.4 2l-2.2 8.6A2.5 2.5 0 0 1 17.8 20H6.2a2.5 2.5 0 0 1-2.4-1.4L1.6 10A1.5 1.5 0 0 1 3 8z"/></svg></span>
             <div style="font-weight: 600; font-size: 13.5px; line-height: 1.5; color: var(--text-main); word-break: break-all; flex: 1;" id="quickStrmItemName">--</div>
           </div>
         </div>
@@ -2997,13 +3006,13 @@
             <span style="color: var(--text-dim); flex-shrink: 0;">添加到:</span>
             <span id="cloudAddTargetFolderDisplay" style="font-weight: 500; color: var(--text); flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">全部文件/来自: 云添加</span>
             <span style="color: var(--text-dim); flex-shrink: 0;">剩余: <span id="cloudAddQuotaDisplay">--</span></span>
-            <span style="font-size: 15px; flex-shrink: 0;">📁</span>
+            <span style="font-size: 15px; flex-shrink: 0;"><svg class="folder-icon" viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="#E0A100" d="M3 6.5A2.5 2.5 0 0 1 5.5 4h3.7c.7 0 1.3.3 1.8.8L12.3 6h6.2A2.5 2.5 0 0 1 21 8.5V11H3V6.5z"/><path fill="#FFC83D" d="M3 8h18a1.5 1.5 0 0 1 1.4 2l-2.2 8.6A2.5 2.5 0 0 1 17.8 20H6.2a2.5 2.5 0 0 1-2.4-1.4L1.6 10A1.5 1.5 0 0 1 3 8z"/></svg></span>
           </div>
 
           <div class="cloud-add-actions" style="display: flex; align-items: center; gap: 10px; margin-left: auto;">
             <label id="cloudAddWrapFolderOption" style="display: none; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--bg-input); cursor: pointer; font-size: 12.5px; color: var(--text-main); user-select: none;" title="勾选后将在目标目录下创建与任务同名的文件夹，并把选中的单个文件放进去">
               <input type="checkbox" id="cloudAddWrapFolderCb" onchange="onCloudAddWrapFolderChange(this.checked)" style="width: 16px; height: 16px; accent-color: var(--brand); cursor: pointer;">
-              <span>📁 同名文件夹</span>
+              <span><svg class="folder-icon" viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="#E0A100" d="M3 6.5A2.5 2.5 0 0 1 5.5 4h3.7c.7 0 1.3.3 1.8.8L12.3 6h6.2A2.5 2.5 0 0 1 21 8.5V11H3V6.5z"/><path fill="#FFC83D" d="M3 8h18a1.5 1.5 0 0 1 1.4 2l-2.2 8.6A2.5 2.5 0 0 1 17.8 20H6.2a2.5 2.5 0 0 1-2.4-1.4L1.6 10A1.5 1.5 0 0 1 3 8z"/></svg> 同名文件夹</span>
             </label>
             <button class="btn-secondary" onclick="backToCloudAddStep1()" style="padding: 9px 14px; font-size: 13px;">⬅️ 返回修改</button>
             <button class="btn-primary" id="confirmCloudAddBtn" onclick="confirmSubmitCloudAdd()">立即添加</button>
@@ -3043,7 +3052,7 @@
       <!-- Footer Buttons -->
       <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 12px; border-top: 1px solid var(--border-subtle); padding-top: 12px; flex-shrink: 0;">
         <button type="button" class="btn-secondary btn-sm" onclick="promptCreateFolderInTree()" style="display: flex; align-items: center; gap: 6px; padding: 7px 12px; font-size: 12.5px; border-radius: 6px;">
-          <span style="font-size: 14px;">📁⁺</span>
+          <span style="font-size: 14px;"><svg class="folder-icon" viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="#E0A100" d="M3 6.5A2.5 2.5 0 0 1 5.5 4h3.7c.7 0 1.3.3 1.8.8L12.3 6h6.2A2.5 2.5 0 0 1 21 8.5V11H3V6.5z"/><path fill="#FFC83D" d="M3 8h18a1.5 1.5 0 0 1 1.4 2l-2.2 8.6A2.5 2.5 0 0 1 17.8 20H6.2a2.5 2.5 0 0 1-2.4-1.4L1.6 10A1.5 1.5 0 0 1 3 8z"/><path fill="#B37E00" d="M11.25 10.5h1.5V13h2.5v1.5h-2.5V17h-1.5v-2.5h-2.5V13h2.5z"/></svg></span>
           <span>新建文件夹</span>
         </button>
         <div style="display: flex; gap: 8px;">
@@ -3198,7 +3207,7 @@
         <!-- Destination Cloud Folder Picker Row -->
         <div style="background: var(--bg-subtle); border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; display: flex; align-items: center; justify-content: space-between; gap: 10px;">
           <div style="display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1;">
-            <span style="font-size: 20px; flex-shrink: 0;">📁</span>
+            <span style="font-size: 20px; flex-shrink: 0;"><svg class="folder-icon" viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="#E0A100" d="M3 6.5A2.5 2.5 0 0 1 5.5 4h3.7c.7 0 1.3.3 1.8.8L12.3 6h6.2A2.5 2.5 0 0 1 21 8.5V11H3V6.5z"/><path fill="#FFC83D" d="M3 8h18a1.5 1.5 0 0 1 1.4 2l-2.2 8.6A2.5 2.5 0 0 1 17.8 20H6.2a2.5 2.5 0 0 1-2.4-1.4L1.6 10A1.5 1.5 0 0 1 3 8z"/></svg></span>
             <div style="min-width: 0; flex: 1;">
               <div style="font-size: 11px; color: var(--text-muted); line-height: 1.2;">保存到网盘目录：</div>
               <div id="uploadTargetFolderText" style="font-size: 13px; font-weight: 600; color: var(--primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px;">全部文件</div>
@@ -3311,7 +3320,7 @@
     <div class="modal" style="width: 600px; max-width: 95vw;">
       <div class="modal-header">
         <div class="modal-title">
-          <span>📁</span>
+          <span><svg class="folder-icon" viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="#E0A100" d="M3 6.5A2.5 2.5 0 0 1 5.5 4h3.7c.7 0 1.3.3 1.8.8L12.3 6h6.2A2.5 2.5 0 0 1 21 8.5V11H3V6.5z"/><path fill="#FFC83D" d="M3 8h18a1.5 1.5 0 0 1 1.4 2l-2.2 8.6A2.5 2.5 0 0 1 17.8 20H6.2a2.5 2.5 0 0 1-2.4-1.4L1.6 10A1.5 1.5 0 0 1 3 8z"/></svg></span>
           <span>上传文件夹到光鸭网盘</span>
         </div>
         <button class="close-btn" onclick="closeModal('folderUploadModal')">&times;</button>
@@ -3321,7 +3330,7 @@
         <!-- Destination Cloud Folder Picker Row -->
         <div style="background: var(--bg-subtle); border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; display: flex; align-items: center; justify-content: space-between; gap: 10px;">
           <div style="display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1;">
-            <span style="font-size: 20px; flex-shrink: 0;">📁</span>
+            <span style="font-size: 20px; flex-shrink: 0;"><svg class="folder-icon" viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="#E0A100" d="M3 6.5A2.5 2.5 0 0 1 5.5 4h3.7c.7 0 1.3.3 1.8.8L12.3 6h6.2A2.5 2.5 0 0 1 21 8.5V11H3V6.5z"/><path fill="#FFC83D" d="M3 8h18a1.5 1.5 0 0 1 1.4 2l-2.2 8.6A2.5 2.5 0 0 1 17.8 20H6.2a2.5 2.5 0 0 1-2.4-1.4L1.6 10A1.5 1.5 0 0 1 3 8z"/></svg></span>
             <div style="min-width: 0; flex: 1;">
               <div style="font-size: 11px; color: var(--text-muted); line-height: 1.2;">保存到网盘目录：</div>
               <div id="folderUploadTargetFolderText" style="font-size: 13px; font-weight: 600; color: var(--primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px;">全部文件</div>
@@ -3347,7 +3356,7 @@
           <div id="folderUploadNasSelectedCard" style="display: none; padding: 10px 12px; background: var(--bg-card); border: 1px solid var(--primary); border-radius: 10px;">
             <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px;">
               <div style="display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1;">
-                <span style="font-size: 26px; flex-shrink: 0;">📁</span>
+                <span style="font-size: 26px; flex-shrink: 0;"><svg class="folder-icon" viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="#E0A100" d="M3 6.5A2.5 2.5 0 0 1 5.5 4h3.7c.7 0 1.3.3 1.8.8L12.3 6h6.2A2.5 2.5 0 0 1 21 8.5V11H3V6.5z"/><path fill="#FFC83D" d="M3 8h18a1.5 1.5 0 0 1 1.4 2l-2.2 8.6A2.5 2.5 0 0 1 17.8 20H6.2a2.5 2.5 0 0 1-2.4-1.4L1.6 10A1.5 1.5 0 0 1 3 8z"/></svg></span>
                 <div style="min-width: 0; flex: 1;">
                   <div id="folderUploadNasFolderName" style="font-size: 13.5px; font-weight: 600; color: var(--text-main); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">--</div>
                   <div style="display: flex; gap: 12px; font-size: 11px; color: var(--text-muted); margin-top: 2px;">
@@ -3387,7 +3396,7 @@
           <div id="folderUploadBrowserSelectedCard" style="display: none; padding: 10px 12px; background: var(--bg-card); border: 1px solid var(--primary); border-radius: 10px;">
             <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px;">
               <div style="display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1;">
-                <span style="font-size: 26px; flex-shrink: 0;">📁</span>
+                <span style="font-size: 26px; flex-shrink: 0;"><svg class="folder-icon" viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="#E0A100" d="M3 6.5A2.5 2.5 0 0 1 5.5 4h3.7c.7 0 1.3.3 1.8.8L12.3 6h6.2A2.5 2.5 0 0 1 21 8.5V11H3V6.5z"/><path fill="#FFC83D" d="M3 8h18a1.5 1.5 0 0 1 1.4 2l-2.2 8.6A2.5 2.5 0 0 1 17.8 20H6.2a2.5 2.5 0 0 1-2.4-1.4L1.6 10A1.5 1.5 0 0 1 3 8z"/></svg></span>
                 <div style="min-width: 0; flex: 1;">
                   <div id="folderUploadBrowserFolderName" style="font-size: 13.5px; font-weight: 600; color: var(--text-main); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">--</div>
                   <div style="display: flex; gap: 12px; font-size: 11px; color: var(--text-muted); margin-top: 2px;">
@@ -3581,6 +3590,14 @@
       if (["torrent"].includes(ext)) return "⚡";
       if (["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md"].includes(ext)) return "📝";
       return "📄";
+    }
+
+    // D31: fixed yellow folder icon as inline SVG so the folder appearance does
+    // not depend on the client/system emoji font. Sized in `em` to keep the
+    // existing font-size driven dimensions and layout intact.
+    const FOLDER_ICON_SVG = '<svg class="folder-icon" viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="#E0A100" d="M3 6.5A2.5 2.5 0 0 1 5.5 4h3.7c.7 0 1.3.3 1.8.8L12.3 6h6.2A2.5 2.5 0 0 1 21 8.5V11H3V6.5z"/><path fill="#FFC83D" d="M3 8h18a1.5 1.5 0 0 1 1.4 2l-2.2 8.6A2.5 2.5 0 0 1 17.8 20H6.2a2.5 2.5 0 0 1-2.4-1.4L1.6 10A1.5 1.5 0 0 1 3 8z"/></svg>';
+    function getFolderIcon() {
+      return FOLDER_ICON_SVG;
     }
 
     // ================= WEB ACCESS PASSWORD & SESSION GUARD =================
@@ -4360,7 +4377,7 @@
       filtered.forEach(item => {
         const tr = document.createElement("tr");
         const isDir = (item.resType === 2);
-        const icon = isDir ? "📁" : getFileIcon(item.fileName);
+        const icon = isDir ? getFolderIcon() : getFileIcon(item.fileName);
         const isSelected = selectedTrashIds.has(item.fileId);
         if (isSelected) tr.classList.add("row-selected");
 
@@ -4624,7 +4641,7 @@
           currentPageFiles.forEach(item => {
             const isDir = (item.resType === 2);
             const isChecked = selectedFileIds.has(item.fileId);
-            const icon = isDir ? "📁" : getFileIcon(item.fileName);
+            const icon = isDir ? getFolderIcon() : getFileIcon(item.fileName);
             const card = document.createElement('div');
             card.style.cssText = `background: ${isChecked ? 'var(--bg-active)' : 'var(--bg-card)'}; border: 1px solid ${isChecked ? 'var(--brand)' : 'var(--border)'}; border-radius: var(--radius-md); padding: 14px; display: flex; flex-direction: column; align-items: center; justify-content: center; cursor: pointer; text-align: center; transition: all 0.2s; position: relative;`;
             card.onmouseenter = () => card.style.borderColor = 'var(--brand)';
@@ -4656,7 +4673,7 @@
         const tr = document.createElement("tr");
         const isDir = (item.resType === 2);
         const isChecked = selectedFileIds.has(item.fileId);
-        const icon = isDir ? "📁" : getFileIcon(item.fileName);
+        const icon = isDir ? getFolderIcon() : getFileIcon(item.fileName);
         if (isChecked) {
           tr.style.background = "var(--bg-active)";
         }
@@ -5101,7 +5118,7 @@
         pendingDownloadFileName = it.fileName;
         if (it.resType === 2) {
           titleEl.innerText = "下载整个文件夹到 NAS";
-          iconEl.innerText = "📁";
+          iconEl.innerHTML = getFolderIcon();
           nameEl.innerText = `${it.fileName} （文件夹 · 将自动递归下载内部所有文件）`;
           submitBtn.innerText = "立即下载文件夹到 NAS";
         } else {
@@ -5128,7 +5145,7 @@
 
         batchListEl.style.display = "flex";
         batchListEl.innerHTML = items.map((it, idx) => {
-          const ic = it.resType === 2 ? "📁" : getFileIcon(it.fileName);
+          const ic = it.resType === 2 ? getFolderIcon() : getFileIcon(it.fileName);
           const sz = it.resType === 2 ? "文件夹" : formatBytes(it.fileSize);
           return `<div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 2px 4px;">
             <span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1;">${idx + 1}. ${ic} ${escapeHtml(it.fileName)}</span>
@@ -5383,7 +5400,7 @@
         folders.forEach(f => {
           const div = document.createElement("div");
           const isSelected = (f.path === folderPickerSelectedPath);
-          let itemIcon = f.is_volume ? "💽" : "📁";
+          let itemIcon = f.is_volume ? "💽" : getFolderIcon();
           let cleanName = (f.name || "").trim();
           if (cleanName.startsWith("💽")) {
             itemIcon = "💽";
@@ -5392,7 +5409,7 @@
             itemIcon = "🏠";
             cleanName = cleanName.replace(/^🏠\s*/, "");
           } else if (cleanName.startsWith("📁")) {
-            itemIcon = "📁";
+            itemIcon = getFolderIcon();
             cleanName = cleanName.replace(/^📁\s*/, "");
           }
           div.className = "fs-folder-item" + (isSelected ? " selected" : "");
@@ -5604,7 +5621,7 @@
         else if (isFailed) { badgeClass = "status-danger"; statusText = "失败"; }
 
         const title = isFolder ? (t.name || "未命名文件夹") : (t.fileName || "未命名文件");
-        const icon = isFolder ? "📁" : getFileIcon(title);
+        const icon = isFolder ? getFolderIcon() : getFileIcon(title);
         const sourceBadge = isFolder ? (t.source === "nas" ? "🖥️ NAS 磁盘" : "💻 本机电脑") : "文件";
 
         let pct = isFolder ? (t.overallPercent || 0) : (t.percent || 0);
@@ -6926,7 +6943,7 @@
           <div class="cloud-tree-arrow" onclick="event.stopPropagation(); toggleCloudTreeNode('', event)">
             ${rootExpanded ? '▼' : '▶'}
           </div>
-          <span class="cloud-tree-icon">📁</span>
+          <span class="cloud-tree-icon">${getFolderIcon()}</span>
           <span class="cloud-tree-name">全部文件</span>
           ${rootSelected ? '<span class="cloud-tree-check">✓</span>' : ''}
         </div>
@@ -6959,7 +6976,7 @@
             <div class="cloud-tree-arrow" onclick="event.stopPropagation(); toggleCloudTreeNode('${f.fileId}', event)">
               ${showArrow ? (isExpanded ? '▼' : '▶') : '<span style="display:inline-block;width:12px;"></span>'}
             </div>
-            <span class="cloud-tree-icon">📁</span>
+            <span class="cloud-tree-icon">${getFolderIcon()}</span>
             <span class="cloud-tree-name" title="${escapeHtml(f.fileName)}">${escapeHtml(f.fileName)}</span>
             ${isSelected ? '<span class="cloud-tree-check">✓</span>' : ''}
           </div>
@@ -7381,7 +7398,7 @@
         cloudPath: isDir ? fullCloudPath : basePath
       };
 
-      document.getElementById("quickStrmItemIcon").innerText = isDir ? "📁" : "🎬";
+      document.getElementById("quickStrmItemIcon").innerHTML = isDir ? getFolderIcon() : "🎬";
       document.getElementById("quickStrmItemName").innerText = isDir ? fullCloudPath : fileName;
       document.getElementById("quickStrmOutputDirInput").value = strmState.outputDir || (defaultDownloadDir + "/STRM影视库");
       document.getElementById("quickStrmKeepFolderRow").style.display = (isDir && fileId !== "") ? "flex" : "none";
@@ -7840,7 +7857,7 @@
         // Render Folders
         folders.forEach(f => {
           const div = document.createElement("div");
-          let itemIcon = f.is_volume ? "💽" : "📁";
+          let itemIcon = f.is_volume ? "💽" : getFolderIcon();
           let cleanName = (f.name || "").trim();
           div.className = "fs-folder-item";
           div.style.cursor = "pointer";

@@ -134,3 +134,20 @@
 
 - 本地验证：`cargo fmt --all -- --check`、`cargo clippy --locked --all-targets -- -D warnings`、`cargo test --locked --bin guangyapan-rs`、`cargo test --offline --manifest-path packaging/fpk-packager/Cargo.toml`（14 passed，新增多分辨率单测）；`tests.packaging_ci.test_verify_fpk`+`test_deploy_compat`（30 passed，新增 2 项图标负对照）、`tests.packaging_parity.test_packaging_parity`+`test_lifecycle_stop`（17 passed, 1 Windows 跳过）、`tests.packaging_parity.run_parity`（ok=true）、`tests.packaging_audit.test_packaging_audit`（1 passed，B12 独立审计）。
 - 未验真机：未在真实 fnOS 安装确认桌面/应用中心各尺寸图标刷新（可能存在 fnOS 图标缓存，需用户实机确认应用中心图标是否更新）；未推送、未发布、未触碰 NAS。
+
+## 7. D31 文件列表文件夹图标统一（Rust 内嵌页面）
+
+- `assets/web/index.html` 将文件列表（表格/网格）、回收站、网盘目录树、NAS 文件夹/
+  文件选择器、下载确认弹窗、快速 STRM 弹窗、上传任务列表及静态文件夹指示的 `📁`
+  emoji 统一替换为固定黄色内联 SVG（`.folder-icon` / `getFolderIcon()`，
+  `#E0A100`+`#FFC83D`，`width/height: 1em`），不依赖外网或系统 emoji 字体；文件类
+  emoji、`💽`/`🏠`、D27 绑定与交互行为不变。
+- `src/static_assets.rs`：`INDEX_HTML` 长度/哈希更新为 `446_068` /
+  `109f5134ca260bcd9e65b7fb969e44230589bc9e560a84448d02617d3ec0ac70`
+  （D27 440_967 + 5_101），新增 `folder_rows_render_fixed_svg_icon_without_emoji`
+  静态契约测试；其余静态资源（含 D28 图标）哈希不变。未新增静态文件，无需新路由/缓存头。
+- 本地验证：向 js/Node `tests/ui_parity/test_folder_icon_rendering.mjs` 8/8 与 D27
+  4/4 通过；`cargo fmt`/严格 clippy/`cargo test --locked`（95 passed）通过；
+  packaging_ci（30 passed）、packaging_parity（15 passed）、`run_parity`（ok=true）
+  与 packaging_audit（1 passed）通过。
+- 未验真机：未在真实 fnOS 浏览器确认黄色文件夹图标显示；未推送、未发布、未触碰 NAS。

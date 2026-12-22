@@ -66,3 +66,80 @@ cargo test --bin guangyapan-rs static_assets::tests
   “登录”打开登录弹窗、已登录时点“退出”仍弹退出确认且可退出。
 - 旧版 Python 包（`guangyapan/web_server.py` 内 `HTML_PAGE`）与封存 `a422a06` 未改动，
   保留旧行为；本仓库 `build_fpk.py` 的旧版打包读取的仍是旧版 `HTML_PAGE`。
+---
+
+## D31 · 网盘文件列表文件夹图标统一为固定黄色内联 SVG（`tests/ui_parity/`）
+
+### 背景
+
+Python/Rust 两版文件列表都用 emoji `📁` 渲染文件夹，CSS 尺寸相同，但真机上
+`📁` 由客户端/系统 emoji 字体绘制（部分环境显示为扁平/异色/单色图标），与旧版
+NAS 浏览器里的黄色文件夹观感不一致。`src/web.rs` 内嵌的 `assets/web/index.html`
+直接决定 Rust 版页面，因此仅在 Rust 内嵌页面把文件夹图标改成页面内的固定黄色
+内联 SVG，不依赖外网或系统字体。
+
+### 修复
+
+- `assets/web/index.html`：
+  - 新增 CSS `.folder-icon`：`width: 1em; height: 1em; display: inline-block;
+    vertical-align: middle; flex-shrink: 0;`，沿用原有 `font-size`（20px 列表、
+    38px 网格、26px 文件夹卡片等）驱动尺寸，不改变布局。
+  - 新增 JS 常量 `FOLDER_ICON_SVG` 与 `getFolderIcon()`：返回内联
+    `<svg class="folder-icon" viewBox="0 0 24 24">`，黄色文件夹（`#E0A100` 背板 +
+    `#FFC83D` 前板），无任何 URL 引用。
+  - 文件列表（表格/网格）、回收站列表、网盘目录树、NAS 文件夹选择器、NAS 文件
+    选择器文件夹项、下载确认弹窗（单项与批量列表）、快速 STRM 弹窗、上传任务列表
+    以及静态文件夹/目标目录指示都改用该 SVG（含“新建文件夹”的 `📁⁺` 改为同款
+    文件夹 + 加号路径）；`itemIcon` 通过 `innerHTML` 写入。
+  - `loadFolderPickerList` 仍保留对旧版服务端返回的 `📁` 名称前缀解析（去掉前缀
+    后显示名称），仅图标改为 SVG。
+  - 其他文件类型 emoji（`🎬🎵🖼️📦⚡📝📄`）、`💽`/`🏠` 存储卷与共享图标、D27 的
+    `handleUserAction()`/`confirmLogout()` 绑定及全部点击/选择/折叠/路径逻辑不变。
+- `src/static_assets.rs`：`INDEX_HTML` 钉死长度/哈希更新为
+  `446_068` / `sha256 109f5134ca260bcd9e65b7fb969e44230589bc9e560a84448d02617d3ec0ac70`
+  （D27 的 440_967 上加 5_101 字节，全部为文件夹图标 SVG/CSS/替换）；
+  `embedded_assets_match_pinned_responses` 注释记录 D27/D31 两处有意 UI 修改；
+  新增 `folder_rows_render_fixed_svg_icon_without_emoji` 静态契约测试
+  （不新增静态文件，无需新路由/缓存头）。其余静态资源哈希不变。
+
+### 运行
+
+```bash
+node tests/ui_parity/test_folder_icon_rendering.mjs
+node tests/ui_parity/test_login_dropdown_binding.mjs
+cargo test --locked --bin guangyapan-rs static_assets::tests
+```
+
+`test_folder_icon_rendering.mjs` 隔离执行真实内嵌 HTML/JS + 最小 DOM 桩 + 合成
+接口数据，不启动服务、不访问网络/云/NAS/真实账号。
+
+### 覆盖（8 项 Node 检查 + 1 项 Rust 静态测试）
+
+| 用例 | 断言 |
+| --- | --- |
+| 标记契约 | `.folder-icon` CSS 为 1em 尺寸；内联 SVG 含 `#E0A100`/`#FFC83D`、无 `http`；HTML 中 `📁` 仅剩 `loadFolderPickerList` 旧名称前缀解析两行；D27 绑定与文件 emoji 保留 |
+| 表格视图 | 文件夹行 `<span class="file-icon"><svg class="folder-icon">` 且无 `📁`，`navigateTo(...)`、复选框、STRM 按钮、`--` 大小不变；文件行保留 `🎬` 与 `promptStartDownload(...)` |
+| 网格视图 | 文件夹卡片 SVG + “文件夹”标签 + 点击回调仍导航；文件卡片保留 `🎬` 与下载回调 |
+| 回收站列表 | 文件夹行 SVG、无 `📁`，还原回调不变；`report.pdf` 保留 `📝` |
+| 网盘目录树 | 根 + 子节点均 SVG、无 `📁`，`▼` 折叠箭头、`selectCloudTreeNode`/`toggleCloudTreeNode`、选中态不变 |
+| NAS 文件夹选择器 | 文件夹项 SVG、无 `📁`，旧 `📁 影视剧` 前缀仍被剥离、共享加粗样式/路径选择回调/当前路径/底部路径/面包屑不变；存储卷保留 `💽` |
+| NAS 文件选择器 | 文件夹项 SVG、无 `📁`；文件项保留 `📝` |
+| 上传任务列表 | 文件夹任务 SVG、无 `📁`，`🖥️ NAS 磁盘` 来源标签不变；文件任务保留 `🎬` |
+
+### 本地验证结果
+
+- `node tests/ui_parity/test_folder_icon_rendering.mjs`：8/8 passed；
+  `node tests/ui_parity/test_login_dropdown_binding.mjs`：4/4 passed（D27 无回归）。
+- `cargo fmt --all -- --check`：通过；`cargo clippy --locked --all-targets -- -D warnings`：通过；
+  `cargo test --locked`：95 passed（`static_assets::tests` 4/4）。
+- `python -m unittest -v tests.packaging_ci.test_verify_fpk tests.packaging_ci.test_deploy_compat`：30 passed；
+  `tests.packaging_parity.test_packaging_parity`+`test_lifecycle_stop.LifecycleStaticTests`：15 passed；
+  `python -m tests.packaging_parity.run_parity`：ok=true；
+  `tests.packaging_audit.test_packaging_audit`：1 passed。
+
+### 未验真机项
+
+- 未在真实 fnOS / 浏览器上确认新黄色文件夹 SVG 的实际显示与像素尺寸（需用户在
+  8999 实机页面确认文件列表/网格/目录树/选择器/回收站/上传任务里的文件夹图标）。
+- 未改动旧版 Python `guangyapan/web_server.py` 内 `HTML_PAGE`、归档/其他分支/CI，
+  未推送、未发布、未触碰真实云/NAS。
