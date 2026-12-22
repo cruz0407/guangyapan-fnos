@@ -1,5 +1,6 @@
-use std::fs;
-use std::io;
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -9,6 +10,20 @@ use serde_json::{Map, Value, json};
 pub const UPLOAD_TMP_PREFIX: &str = ".upload_tmp_";
 pub const STALE_TMP_SECS: u64 = 60;
 const TERMINAL_STATUSES: [&str; 3] = ["completed", "failed", "cancelled"];
+/// D15 durable queue store; bumped only with an explicit migration.
+pub const QUEUE_STORE_VERSION: u64 = 1;
+/// Snapshots never carry raw downloader errors or signed URLs across restarts.
+const RECOVERED_INTERRUPTED_ERROR: &str = "上次运行中断，需手动重试";
+const RECOVERED_VERIFY_ERROR: &str = "上次下载的文件已变更或丢失，需重试";
+const RECOVERED_FAILED_ERROR: &str = "上次下载失败，需重试";
+const KNOWN_STATUSES: [&str; 6] = [
+    "pending",
+    "getting_url",
+    "downloading",
+    "completed",
+    "failed",
+    "cancelled",
+];
 
 #[path = "transfer_exec/mod.rs"]
 pub mod exec;
@@ -19,11 +34,30 @@ pub struct TransferQueue {
 
 struct QueueState {
     seq: u64,
-    protected: std::collections::HashSet<String>,
-    managed: std::collections::HashSet<String>,
-    delivered: std::collections::HashMap<String, exec::Receipt>,
+    protected: HashSet<String>,
+    managed: HashSet<String>,
+    delivered: HashMap<String, exec::Receipt>,
+    publishing: HashMap<String, exec::Receipt>,
     tasks: Map<String, Value>,
-    active: std::collections::HashMap<String, tokio_util::sync::CancellationToken>,
+    active: HashMap<String, tokio_util::sync::CancellationToken>,
+    store: Option<QueueStore>,
+}
+
+/// Sibling JSON store for the queue. `read_only` means the file on disk was
+/// damaged, replaced out of band or is not a regular file: it is never written
+/// or truncated by this process again.
+struct QueueStore {
+    path: PathBuf,
+    last: Option<Vec<u8>>,
+    read_only: bool,
+}
+
+struct Restored {
+    seq: u64,
+    protected: HashSet<String>,
+    managed: HashSet<String>,
+    delivered: HashMap<String, exec::Receipt>,
+    tasks: Map<String, Value>,
 }
 
 impl Default for TransferQueue {
@@ -33,16 +67,62 @@ impl Default for TransferQueue {
 }
 
 impl TransferQueue {
+    /// In-memory queue (unit tests, short-lived CLI download). Never touches disk.
     pub fn new() -> Self {
         Self {
-            state: Mutex::new(QueueState {
-                seq: 0,
-                protected: Default::default(),
-                managed: Default::default(),
-                delivered: Default::default(),
-                tasks: Map::new(),
-                active: Default::default(),
-            }),
+            state: Mutex::new(QueueState::empty(None)),
+        }
+    }
+
+    /// Durable queue: reopens `path`, verifies completed deliveries and turns
+    /// every unfinished attempt into an explicit, retryable failure. Nothing is
+    /// replayed automatically and a damaged store is isolated read-only.
+    pub fn open(path: PathBuf) -> Self {
+        let meta = fs::symlink_metadata(&path);
+        let state = match meta {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                QueueState::empty(Some(QueueStore {
+                    path,
+                    last: None,
+                    read_only: false,
+                }))
+            }
+            Ok(meta) if meta.file_type().is_file() => match fs::read(&path) {
+                Ok(bytes) => match parse_store(&bytes) {
+                    Some(restored) => {
+                        let mut state = QueueState::empty(Some(QueueStore {
+                            path,
+                            last: Some(bytes),
+                            read_only: false,
+                        }));
+                        state.seq = restored.seq;
+                        state.protected = restored.protected;
+                        state.managed = restored.managed;
+                        state.delivered = restored.delivered;
+                        state.tasks = restored.tasks;
+                        state
+                    }
+                    None => QueueState::empty(Some(QueueStore {
+                        path,
+                        last: None,
+                        read_only: true,
+                    })),
+                },
+                Err(_) => QueueState::empty(Some(QueueStore {
+                    path,
+                    last: None,
+                    read_only: true,
+                })),
+            },
+            // Symlinks, directories and unreadable metadata are never written through.
+            _ => QueueState::empty(Some(QueueStore {
+                path,
+                last: None,
+                read_only: true,
+            })),
+        };
+        Self {
+            state: Mutex::new(state),
         }
     }
 
@@ -76,28 +156,44 @@ impl TransferQueue {
             target_dir
         };
         let out_path = join_path(&target_dir, &safe_name);
-        if let Some(existing) = state.tasks.values().find(|task| {
-            task.get("fileId").and_then(Value::as_str) == Some(file_id)
-                && task.get("fileName").and_then(Value::as_str) == Some(&safe_name)
-                && task.get("targetDir").and_then(Value::as_str) == Some(&target_dir)
-                && !task
-                    .get("status")
-                    .and_then(Value::as_str)
-                    .is_some_and(|status| TERMINAL_STATUSES.contains(&status))
-        }) {
-            return existing
-                .get("taskId")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
+        // Terminal reuse is limited to a verified completed delivery: the same
+        // key never downloads twice while the receipt still matches the file.
+        let existing = {
+            let QueueState {
+                tasks, delivered, ..
+            } = &*state;
+            tasks
+                .iter()
+                .find(|(id, task)| {
+                    task.get("fileId").and_then(Value::as_str) == Some(file_id)
+                        && task.get("fileName").and_then(Value::as_str) == Some(&safe_name)
+                        && task.get("targetDir").and_then(Value::as_str) == Some(&target_dir)
+                        && (!task
+                            .get("status")
+                            .and_then(Value::as_str)
+                            .is_some_and(|status| TERMINAL_STATUSES.contains(&status))
+                            || delivered_verified(id, task, delivered))
+                })
+                .map(|(id, _)| id.clone())
+        };
+        if let Some(existing) = existing {
+            return existing;
         }
-        state.seq += 1;
-        let seq = state.seq;
         let millis = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|duration| duration.as_millis() as u64)
             .unwrap_or(0);
-        let task_id = format!("{millis}_{seq}");
+        // Sequence numbers survive restarts, so ids stay unique even when the
+        // wall clock repeats or moves backwards.
+        let mut task_id;
+        loop {
+            state.seq += 1;
+            task_id = format!("{millis}_{}", state.seq);
+            if !state.tasks.contains_key(&task_id) {
+                break;
+            }
+        }
+        let seq = state.seq;
         let start_time = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|duration| duration.as_secs_f64())
@@ -121,6 +217,7 @@ impl TransferQueue {
             "error": null
         });
         state.tasks.insert(task_id.clone(), task);
+        state.commit();
         task_id
     }
 
@@ -131,6 +228,427 @@ impl TransferQueue {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         Value::Object(state.tasks.clone())
     }
+}
+
+impl QueueState {
+    fn empty(store: Option<QueueStore>) -> Self {
+        Self {
+            seq: 0,
+            protected: HashSet::new(),
+            managed: HashSet::new(),
+            delivered: HashMap::new(),
+            publishing: HashMap::new(),
+            tasks: Map::new(),
+            active: HashMap::new(),
+            store,
+        }
+    }
+
+    /// Durably commit the whole queue as one atomic replace. Never rewrites a
+    /// damaged store and stops writing if another process edited it in between.
+    fn commit(&mut self) {
+        if self.store.as_ref().is_none_or(|store| store.read_only) {
+            return;
+        }
+        let Ok(bytes) = serde_json::to_vec_pretty(&self.persisted()) else {
+            return;
+        };
+        let Some(store) = self.store.as_mut() else {
+            return;
+        };
+        if read_store_bytes(&store.path).ok().flatten().as_deref() != store.last.as_deref() {
+            // Out-of-band edit or damage: keep the evidence, stop writing.
+            store.read_only = true;
+            return;
+        }
+        if atomic_save(&store.path, &bytes).is_ok() {
+            store.last = Some(bytes);
+        }
+    }
+
+    fn persisted(&self) -> Value {
+        let tasks: Map<String, Value> = self
+            .tasks
+            .iter()
+            .map(|(id, task)| (id.clone(), persist_task(task)))
+            .collect();
+        let receipts = |map: &HashMap<String, exec::Receipt>| {
+            let mut out = Map::new();
+            for (id, receipt) in map {
+                // An identity that cannot be encoded for this platform is simply
+                // omitted: the task then recovers as an unverified, retryable
+                // failure instead of poisoning the whole store on load.
+                if tasks.contains_key(id)
+                    && let Some(value) = receipt.to_json()
+                {
+                    out.insert(id.clone(), value);
+                }
+            }
+            Value::Object(out)
+        };
+        let names = |set: &HashSet<String>| {
+            let mut items: Vec<&String> = set.iter().filter(|id| tasks.contains_key(*id)).collect();
+            items.sort();
+            json!(items)
+        };
+        json!({
+            "version": QUEUE_STORE_VERSION,
+            "seq": self.seq,
+            "protected": names(&self.protected),
+            "managed": names(&self.managed),
+            "delivered": receipts(&self.delivered),
+            "publishing": receipts(&self.publishing),
+            "tasks": Value::Object(tasks),
+        })
+    }
+}
+
+fn delivered_verified(id: &str, task: &Value, delivered: &HashMap<String, exec::Receipt>) -> bool {
+    if task["status"] != "completed" {
+        return false;
+    }
+    let Some(receipt) = delivered.get(id) else {
+        return false;
+    };
+    task["path"]
+        .as_str()
+        .is_some_and(|path| receipt.matches(Path::new(path)))
+}
+
+/// Only an allowlist reaches disk: no signed URLs, access tokens or raw
+/// downloader errors, and no transient speed strings.
+fn persist_task(task: &Value) -> Value {
+    let mut out = Map::new();
+    for key in [
+        "taskId",
+        "seq",
+        "fileId",
+        "fileName",
+        "status",
+        "percent",
+        "fileSize",
+        "downloaded",
+        "total",
+        "path",
+        "targetDir",
+        "startTime",
+        "finishTime",
+    ] {
+        out.insert(
+            key.to_owned(),
+            task.get(key).cloned().unwrap_or(Value::Null),
+        );
+    }
+    out.insert("hasError".into(), json!(!task["error"].is_null()));
+    Value::Object(out)
+}
+
+fn parse_store(bytes: &[u8]) -> Option<Restored> {
+    let value: Value = serde_json::from_slice(bytes).ok()?;
+    let object = value.as_object()?;
+    if object.get("version")?.as_u64()? != QUEUE_STORE_VERSION {
+        return None;
+    }
+    let seq = object.get("seq")?.as_u64()?;
+    let tasks_raw = object.get("tasks")?.as_object()?;
+    let receipts = |key: &str| -> Option<HashMap<String, exec::Receipt>> {
+        let mut out = HashMap::new();
+        match object.get(key) {
+            None | Some(Value::Null) => {}
+            Some(Value::Object(map)) => {
+                for (id, raw) in map {
+                    if id.is_empty() {
+                        return None;
+                    }
+                    out.insert(id.clone(), exec::Receipt::from_json(raw)?);
+                }
+            }
+            _ => return None,
+        }
+        Some(out)
+    };
+    let names = |key: &str| -> Option<HashSet<String>> {
+        match object.get(key) {
+            None | Some(Value::Null) => Some(HashSet::new()),
+            Some(Value::Array(items)) => {
+                let mut out = HashSet::new();
+                for item in items {
+                    out.insert(item.as_str()?.to_owned());
+                }
+                Some(out)
+            }
+            _ => None,
+        }
+    };
+    let delivered = receipts("delivered")?;
+    let publishing = receipts("publishing")?;
+    let protected = names("protected")?;
+    let managed = names("managed")?;
+    if tasks_raw.is_empty() && !delivered.is_empty() {
+        return None;
+    }
+    let mut tasks = Map::new();
+    let mut restored_delivered = HashMap::new();
+    let mut max_seq = 0;
+    for (id, raw) in tasks_raw {
+        if id.is_empty() {
+            return None;
+        }
+        let (task, receipt) = recover_task(id, raw, delivered.get(id), publishing.get(id))?;
+        max_seq = max_seq.max(task["seq"].as_u64()?);
+        if let Some(receipt) = receipt {
+            restored_delivered.insert(id.clone(), receipt);
+        }
+        tasks.insert(id.clone(), task);
+    }
+    if seq < max_seq {
+        return None;
+    }
+    let keep = |set: HashSet<String>| -> HashSet<String> {
+        set.into_iter()
+            .filter(|id| tasks.contains_key(id))
+            .collect()
+    };
+    restored_delivered.retain(|id, _| tasks.contains_key(id));
+    Some(Restored {
+        seq,
+        protected: keep(protected),
+        managed: keep(managed),
+        delivered: restored_delivered,
+        tasks,
+    })
+}
+
+/// Validates one persisted task and resolves its post-crash state. Rejects any
+/// structurally inconsistent entry so a tampered store is isolated rather than
+/// half-trusted.
+fn recover_task(
+    id: &str,
+    raw: &Value,
+    delivered: Option<&exec::Receipt>,
+    publishing: Option<&exec::Receipt>,
+) -> Option<(Value, Option<exec::Receipt>)> {
+    let object = raw.as_object()?;
+    if object.get("taskId")?.as_str()? != id {
+        return None;
+    }
+    let seq = object.get("seq")?.as_u64()?;
+    let status = object.get("status")?.as_str()?;
+    if !KNOWN_STATUSES.contains(&status) {
+        return None;
+    }
+    let file_id = object.get("fileId")?.as_str()?;
+    let file_name = object.get("fileName")?.as_str()?;
+    let target_dir = object.get("targetDir")?.as_str()?;
+    let path_text = object.get("path")?.as_str()?;
+    // A task may only ever publish to its own sanitized target path.
+    if path_text != join_path(target_dir, file_name) {
+        return None;
+    }
+    let file_size = object.get("fileSize")?.as_i64()?;
+    let start_time = object.get("startTime")?.as_f64()?;
+    let percent = object.get("percent").and_then(Value::as_u64).unwrap_or(0);
+    let has_error = object
+        .get("hasError")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let into_text = |key: &str| {
+        object
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or("--")
+            .to_owned()
+    };
+    let path = Path::new(path_text);
+    let mut receipt = delivered.cloned();
+    let mut final_status = status.to_owned();
+    let mut error: Option<String> = None;
+    let mut percent_out = percent.min(99);
+    let mut downloaded = into_text("downloaded");
+    let mut total = into_text("total");
+    let mut finish = Value::Null;
+    match status {
+        "completed" => {
+            if receipt
+                .as_ref()
+                .is_some_and(|receipt| receipt.matches(path))
+            {
+                let len = receipt.as_ref().map(exec::Receipt::len).unwrap_or(0);
+                percent_out = 100;
+                downloaded = format_size(len as i64);
+                total = downloaded.clone();
+                finish = match object.get("finishTime").and_then(Value::as_f64) {
+                    Some(stamp) => json!(stamp),
+                    None => json!(now_secs()),
+                };
+            } else {
+                // Never claim a delivery that is no longer provable on disk.
+                receipt = None;
+                final_status = "failed".to_owned();
+                error = Some(RECOVERED_VERIFY_ERROR.to_owned());
+                downloaded = "--".to_owned();
+                total = format_size(file_size);
+            }
+        }
+        "pending" | "getting_url" | "downloading" => {
+            if let Some(intent) = publishing.filter(|receipt| receipt.matches(path)) {
+                // A durable publish intent plus the exact delivered identity at
+                // the target path proves the rename/link landed before the crash.
+                let len = intent.len();
+                percent_out = 100;
+                downloaded = format_size(len as i64);
+                total = downloaded.clone();
+                finish = json!(now_secs());
+                final_status = "completed".to_owned();
+                receipt = Some(intent.clone());
+            } else {
+                receipt = None;
+                final_status = "failed".to_owned();
+                error = Some(RECOVERED_INTERRUPTED_ERROR.to_owned());
+                downloaded = "--".to_owned();
+                total = format_size(file_size);
+            }
+        }
+        "failed" => {
+            receipt = None;
+            if has_error {
+                error = Some(RECOVERED_FAILED_ERROR.to_owned());
+            }
+            downloaded = "--".to_owned();
+        }
+        "cancelled" => {
+            receipt = None;
+            percent_out = percent.min(99);
+        }
+        _ => return None,
+    }
+    let speed = match final_status.as_str() {
+        "completed" => "完成",
+        "failed" => "下载失败",
+        "cancelled" => "已取消",
+        "pending" => "排队等待中",
+        "getting_url" => "获取直链中...",
+        _ => "连接中...",
+    };
+    let eta = if final_status == "completed" {
+        "0s"
+    } else {
+        "--"
+    };
+    Some((
+        json!({
+            "taskId": id,
+            "seq": seq,
+            "fileId": file_id,
+            "fileName": file_name,
+            "status": final_status,
+            "percent": percent_out,
+            "fileSize": file_size,
+            "speed": speed,
+            "speedBytes": 0.0,
+            "downloaded": downloaded,
+            "total": total,
+            "eta": eta,
+            "path": path_text,
+            "targetDir": target_dir,
+            "startTime": start_time,
+            "finishTime": finish,
+            "error": error,
+        }),
+        receipt,
+    ))
+}
+
+fn now_secs() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+fn read_store_bytes(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_file() => fs::read(path).map(Some),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "queue store is not a regular file",
+        )),
+    }
+}
+
+#[cfg(windows)]
+fn replace_file(temp: &Path, dest: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
+    }
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+    let existing: Vec<u16> = temp
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let new: Vec<u16> = dest
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: both pointers reference NUL-terminated UTF-16 buffers for the call.
+    let ok = unsafe {
+        MoveFileExW(
+            existing.as_ptr(),
+            new.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if ok == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+fn replace_file(temp: &Path, dest: &Path) -> io::Result<()> {
+    fs::rename(temp, dest)
+}
+
+/// Atomic replace: unique sibling temp file, mode 0600, fsync, rename, fsync dir.
+fn atomic_save(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let nonce = getrandom::u64().map_err(|_| io::Error::other("temporary name unavailable"))?;
+    let temp = parent.join(format!(".transfer_queue.{nonce:016x}.tmp"));
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temp)?;
+    let result = (|| -> io::Result<()> {
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        replace_file(&temp, path)?;
+        #[cfg(unix)]
+        if let Ok(dir) = fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
 }
 
 pub fn sanitize_fs_name(name: &str) -> String {

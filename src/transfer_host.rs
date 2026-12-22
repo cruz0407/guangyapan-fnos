@@ -6,9 +6,37 @@ use crate::{
 };
 use guangyapan_hash::cloud::{CloudClient, CloudError};
 use serde_json::Value;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+/// In-memory scheduler for short-lived processes (CLI download, unit hosts).
 pub fn scheduler(config: Arc<Mutex<ConfigStore>>) -> Scheduler {
+    build(config, None)
+}
+
+/// Durable scheduler for the Web host: the queue snapshot (task ids, seq,
+/// delivery receipts) survives restarts. Unfinished attempts are recovered as
+/// explicit retryable failures and never replayed automatically.
+pub fn persistent_scheduler(config: Arc<Mutex<ConfigStore>>) -> Scheduler {
+    let path = {
+        let store = config.lock().unwrap_or_else(|e| e.into_inner());
+        queue_store_path(store.data(), store.path())
+    };
+    build(config, Some(path))
+}
+
+fn queue_store_path(data: &serde_json::Map<String, Value>, config_path: &Path) -> PathBuf {
+    match data
+        .get("transfer_queue_file")
+        .and_then(Value::as_str)
+        .map(str::trim)
+    {
+        Some(text) if !text.is_empty() => PathBuf::from(text.replace('\\', "/")),
+        _ => config_path.with_file_name("transfer_queue.json"),
+    }
+}
+
+fn build(config: Arc<Mutex<ConfigStore>>, queue_file: Option<PathBuf>) -> Scheduler {
     let (snapshot, slots) = {
         let store = config.lock().unwrap_or_else(|e| e.into_inner());
         let slots = web::settings_payload(&store)["max_concurrent_downloads"]
@@ -16,7 +44,10 @@ pub fn scheduler(config: Arc<Mutex<ConfigStore>>) -> Scheduler {
             .unwrap_or(3) as usize;
         (Value::Object(store.data().clone()), slots)
     };
-    let queue = Arc::new(TransferQueue::new());
+    let queue = Arc::new(match queue_file {
+        Some(path) => TransferQueue::open(path),
+        None => TransferQueue::new(),
+    });
     let has_account = ["access_token", "refresh_token"].iter().any(|&key| {
         snapshot[key]
             .as_str()

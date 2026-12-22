@@ -27,3 +27,28 @@ let snapshot = queue.snapshot();
 Windows 临时导出基线 Cargo.toml、Cargo.lock、assets 和 src，复制本模块，在副本 main.rs 将 `mod transfers;` 暴露为 `pub mod transfers;` 供接线（未接线的私有模块会触发 dead_code）。先红：缺 Scheduler；首次实现取消留目录导致 3s 超时，修复后调度三测追加四轮通过。最终 `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test -q` 通过（库 20、二进制 52）。定向 `cargo test --bin guangyapan-rs transfers::exec`：回环真实字节、500→短流→完整重试、旧 GOOD 不覆盖、去重、活动/排队/全部取消、双槽四文件和取消后立即重试。未访问真实云/NAS；未运行 B11。
 
 仅列契约：Q04 overwrite/rename/skip 与 `.aria2` 优先；Q05 批量冲突计数、跳过零请求和实际字节；Q06 删除/清理按 delete_file 选择是否删除最终文件及对应 `.aria2`/`.tmp`。等待 B11 公开入口、旧版与负对照证据后独立复测。
+
+## D15 · 队列跨重启持久化恢复（QC08）
+
+边界：仅 `src/transfers.rs`、`src/transfer_exec/{mod,operations,persistence_tests}.rs`、`src/transfer_host.rs`、`src/main.rs` 与自测 `tests/queue_persistence/`。未改 `integration_jobs` 存储格式、旧版 `cli.py`、config 结构、裁判期望与其他分支。CLI `download` 仍用内存队列（`transfer_host::scheduler`），仅 Web 宿主改用 `transfer_host::persistent_scheduler`，CLI 语义不变。
+
+**存储位置与格式**：默认与 `config.json` 同目录的 `transfer_queue.json`（可用顶层 `transfer_queue_file` 覆盖），与 `integration_jobs.json`、`config.json` 互不覆盖。顶层 `version:1`、`seq`、`protected`、`managed`、`delivered`（交付回执）、`publishing`（发布意向）、`tasks`。任务字段走白名单，**不写 signedURL、令牌、原始下载错误**（只存 `hasError` 标记）与瞬时速度；`seq` 跨重启递增，taskId 不重复。
+
+**原子写**：每次状态迁移（入队、`getting_url`、`downloading`、完成/失败/取消、重试、批量、删除/清理、交付回执）在队列锁内序列化全量快照，写同目录唯一 `.transfer_queue.<nonce>.tmp`（Unix 0600）→ `write_all` → `sync_all` → 原子替换（Windows `MoveFileExW` REPLACE|WRITE_THROUGH，Unix `rename`）→ Unix 目录 fsync。下载进度回调不落盘。写入前比对上次读取的字节：若磁盘被外部改写或损坏，置只读、**不再覆盖证据**。
+
+**启动恢复**：`TransferQueue::open` 解析并校验版本、任务结构、`taskId` 键一致、状态枚举、`path == join_path(targetDir, fileName)`、`seq` 高水位；任一不符即判损坏，队列以空内存态运行且存储保持只读（不截断、不迁移、不把损坏当空库）。逐项恢复：
+- `completed`：仅当交付回执（长度 + 修改时间 + 卷/文件 ID）仍与目标文件一致时保持 `completed` 并恢复回执；文件缺失/被替换则降级为 `failed`（明确错误、percent < 100、可手动重试），**不误报完成**。
+- `publishing` 意向（发布前持久化的暂存文件身份）：若目标路径文件的身份与意向回执完全一致，证明 rename/link 已在崩溃前落地，恢复为 `completed` 并保留回执；否则按中断处理。
+- `pending` / `getting_url` / `downloading`：一律恢复为 `failed`（“上次运行中断，需手动重试”），percent 截到 ≤99、清空 finishTime；**启动不自动调度、不重放下载或云端写操作**，只有显式 `retry` 才重新鉴权与解析。
+- `failed` / `cancelled`：保留终态；失败只保留“需重试”标记，不保留原始错误。
+
+**去重语义**：非终态沿用 `(fileId,fileName,targetDir)` 复用同一 taskId；终态仅当 `completed` 且交付回执此刻仍匹配目标文件时才复用（QC08 重启后重复入队不重下、不重复交付）。回执失效的 completed 不会被复用，重复入队会新建任务重新下载。`retry` 仍仅允许 `failed`/`cancelled`，`managed`（联动）任务不可由队列重试；`remove`/`clear-completed` 仍只删除经回执核验的交付文件，并同步持久化。
+
+**验证（Windows debug / offline）**：
+- 先红：`cargo test --bin guangyapan-rs persistence_tests` 5/6 断言失败（存储未落地、重启快照为空、无发布意向/恢复），实现后 6/6 通过；连同既有用例 `cargo test --offline` 二进制 64 通过、库通过。
+- `cargo fmt --check`、`cargo clippy --offline --all-targets -- -D warnings` 通过。
+- HTTP 级隔离自测（`tests/queue_persistence/test_queue_restart.py`，真实 Rust 二进制 + `tests/parity/mock_cloud.FakeCloud` 回环 TLS 夹具与真实 `CloudClient`，无真实云/NAS）：3/3 通过——完成→终止进程→重启后快照仍含该 taskId 且 `completed`、重复入队同 taskId 且 `download_requests` 不增加、目录仅 `keep.bin`；写入 `downloading` 中断项与目标被移走的 completed 项后重启均为 `failed`、无额外下载、无“启动自动重放”；损坏库保留原始字节且服务健康。
+- B11 裁判 `tests/queue_exec_parity/audit_queue_contract.py`（只读导出自 ed41489，临时副本仅把 Rust 目标指向带回环 TLS 夹具的独立启动器，未改裁判断言）：Rust 目标 QC01–QC09 全部通过，其中 **QC08 通过**（重启后快照含原 taskId 且 completed、重复入队同 taskId、/file GET 计数 0 增量、目录仅 `keep.bin`）；QC10 未计入——临时副本未导出旧版 Python 树，基线启动器缺 `guangyapan` 模块（与本模块无关）。
+- 既有契约回归（Rust 目标）：`tests/parity/test_transfers.py`、`test_recovery.py`、`test_startup_config.py` 23 项通过（3 项 Windows 平台跳过）；`tests.test_integration_jobs` 14 项通过；默认旧版目标 `tests.parity.test_integration_http` 10 项通过。
+
+**未验**：真实断电/掉盘（仅做进程终止与落盘文件模拟）、真实云/CDN/NAS、HTTPS 生产链路、Windows 以外的权限位实测；Rust 目标直跑 `tests/queue_exec_parity` 裁判仍需其隔离云夹具（B11-C13 同款启动器），本模块未内置生产 mock 或后门。

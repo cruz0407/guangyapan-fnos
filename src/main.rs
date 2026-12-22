@@ -71,7 +71,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = transfers::cleanup_stale_upload_temps(&dir, now);
     }
     let config = Arc::new(Mutex::new(store));
-    let transfers = transfer_host::scheduler(config.clone());
+    let transfers = transfer_host::persistent_scheduler(config.clone());
     let state = Arc::new(web::AppState {
         config,
         auth: Mutex::new(web::AuthRuntime::new()),

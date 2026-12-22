@@ -1,6 +1,6 @@
 use super::*;
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct Receipt {
     len: u64,
     modified: SystemTime,
@@ -11,7 +11,57 @@ pub(crate) struct Receipt {
 }
 
 impl Receipt {
-    pub(super) fn capture(path: &Path) -> Option<Self> {
+    /// Durable receipt encoding; never stores the path, only identity fields.
+    pub(crate) fn to_json(&self) -> Option<Value> {
+        let stamp = self.modified.duration_since(UNIX_EPOCH).ok()?;
+        let mut identity = Map::new();
+        #[cfg(unix)]
+        identity.insert("unix".into(), json!([self.identity.0, self.identity.1]));
+        #[cfg(windows)]
+        identity.insert("windows".into(), json!(self.identity));
+        Some(json!({
+            "len": self.len,
+            "secs": stamp.as_secs(),
+            "nanos": stamp.subsec_nanos(),
+            "identity": Value::Object(identity),
+        }))
+    }
+
+    pub(crate) fn from_json(value: &Value) -> Option<Self> {
+        let object = value.as_object()?;
+        let len = object.get("len")?.as_u64()?;
+        let secs = object.get("secs")?.as_u64()?;
+        let nanos = u32::try_from(object.get("nanos")?.as_u64()?).ok()?;
+        let modified = UNIX_EPOCH.checked_add(std::time::Duration::new(secs, nanos))?;
+        let identity = object.get("identity")?;
+        #[cfg(unix)]
+        let identity = {
+            let pair = identity.get("unix")?.as_array()?;
+            if pair.len() != 2 {
+                return None;
+            }
+            (pair.first()?.as_u64()?, pair.get(1)?.as_u64()?)
+        };
+        #[cfg(windows)]
+        let identity = {
+            let items = identity.get("windows")?.as_array()?;
+            if items.len() != 3 {
+                return None;
+            }
+            let mut out = [0u64; 3];
+            for (slot, item) in out.iter_mut().zip(items) {
+                *slot = item.as_u64()?;
+            }
+            out
+        };
+        Some(Self {
+            len,
+            modified,
+            identity,
+        })
+    }
+
+    pub(crate) fn capture(path: &Path) -> Option<Self> {
         let meta = fs::symlink_metadata(path).ok()?;
         if !meta.file_type().is_file() {
             return None;
@@ -26,6 +76,16 @@ impl Receipt {
             #[cfg(windows)]
             identity: file_id(path)?,
         })
+    }
+
+    /// Size recorded at publish time; used to restore completed snapshots.
+    pub(crate) fn len(&self) -> u64 {
+        self.len
+    }
+
+    /// True only when the current file at `path` is still the exact delivered file.
+    pub(crate) fn matches(&self, path: &Path) -> bool {
+        Self::capture(path).as_ref() == Some(self)
     }
 }
 
@@ -119,6 +179,7 @@ impl Scheduler {
                 candidate = format!("{stem} ({index}){suffix}");
             }
         }
+        state.commit();
         drop(state);
         self.schedule();
         Ok(json!({"success":true,"queuedCount":ids.len(),"skippedCount":skipped,"taskIds":ids}))
@@ -144,6 +205,7 @@ impl Scheduler {
             let task = s.tasks.remove(key).expect("selected under queue lock");
             s.protected.remove(key);
             s.managed.remove(key);
+            s.publishing.remove(key);
             let receipt = s.delivered.remove(key);
             if delete_file
                 && task["status"] == "completed"
@@ -158,6 +220,9 @@ impl Scheduler {
             {
                 files += 1;
             }
+        }
+        if !keys.is_empty() {
+            s.commit();
         }
         json!({"success":true,"deleted":!keys.is_empty(),"fileDeleted":files>0,"cleared":keys.len(),"filesDeleted":files})
     }
