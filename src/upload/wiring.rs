@@ -1,9 +1,11 @@
 //! Production wiring from a config snapshot to the physical OSS port.
 //!
-//! The endpoint allowlist is mandatory: without an explicit exact-host list the
-//! provider reports `missing storage config: allowed hosts` before any STS
-//! credential or byte leaves the process. Loopback HTTP remains test-only in
-//! `oss_http.rs`; production builds require verified HTTPS.
+//! The official provider endpoint domains returned by the authenticated STS
+//! reply are accepted by default, so physical uploads work on a clean install
+//! without `oss_allowed_hosts`. That key (and `GUANGYAPAN_OSS_ALLOWED_HOSTS`)
+//! only adds extra exact hosts; malformed entries still fail explicitly. Loopback
+//! HTTP remains test-only in `oss_http.rs`; production builds require verified
+//! HTTPS.
 use super::UploadError as Error;
 use super::oss::{Physical, RateLimiter, StsProvider, Target};
 use super::oss_http::{OssConfig, OssHttpProvider};

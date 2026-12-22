@@ -10,6 +10,9 @@ pub type Report<'a> = dyn FnMut(u64, u64) -> Result<()> + 'a;
 /// Never derive Debug, persist, or log these temporary credentials.
 pub struct Target<'a> {
     pub endpoint: String,
+    /// Official storage provider id (1 Aliyun, 2 Tencent COS, 3 Huawei OBS, 4
+    /// Volcengine TOS); drives the default endpoint-domain allowlist.
+    pub provider: Option<u8>,
     pub bucket: &'a str,
     pub object: &'a str,
     pub access_key: &'a str,
@@ -30,8 +33,13 @@ impl<'a> Target<'a> {
             None => format!("https://{bucket}.{}", field(data, "endPoint")?),
         };
         let creds = &data["creds"];
+        let provider = data["provider"]
+            .as_u64()
+            .or_else(|| data["provider"].as_str()?.trim().parse::<u64>().ok())
+            .and_then(|value| u8::try_from(value).ok());
         Ok(Self {
             endpoint,
+            provider,
             bucket,
             object: field(data, "objectPath")?,
             access_key: field(creds, "accessKeyID")?,
@@ -41,8 +49,9 @@ impl<'a> Target<'a> {
     }
 }
 
-/// Production providers must verify the HTTPS host against an allowlist, use
-/// CNAME addressing, verify TLS, and reject cross-host redirects. No ambient auth.
+/// Production providers must verify the HTTPS host against the official
+/// provider domain table (or an explicit override), use CNAME addressing,
+/// verify TLS, and reject cross-host redirects. No ambient auth.
 pub trait StsProvider: Send + Sync {
     fn session(&self, target: Target<'_>) -> Result<Box<dyn OssSession>>;
 }

@@ -29,7 +29,9 @@ const READ_CHUNK: usize = 256 * 1024;
 const OCTET: &str = "application/octet-stream";
 const XML: &str = "application/xml";
 
-/// Explicit allowlist and bounded HTTP policy for the OSS transport.
+/// Explicit allowlist (optional override) and bounded HTTP policy for the OSS
+/// transport. The official multi-cloud endpoint domains of the provider in the
+/// STS reply are always accepted; the override only adds extra exact hosts.
 #[derive(Clone)]
 pub struct OssConfig {
     allowed_hosts: Vec<String>,
@@ -41,7 +43,10 @@ pub struct OssConfig {
 }
 
 impl OssConfig {
-    /// Build a config with a non-empty exact host allowlist (no wildcards).
+    /// Build a config from optional extra exact hosts. An empty list is valid:
+    /// the official provider domains are accepted by default, so physical uploads
+    /// work without any user-supplied allowlist. Entries containing a scheme,
+    /// path, wildcard, credentials or whitespace remain rejected.
     pub fn new<I, S>(hosts: I) -> Result<Self, Error>
     where
         I: IntoIterator<Item = S>,
@@ -64,9 +69,6 @@ impl OssConfig {
         }
         allowed.sort();
         allowed.dedup();
-        if allowed.is_empty() {
-            return Err(Error::Config("allowed hosts"));
-        }
         Ok(Self {
             allowed_hosts: allowed,
             timeout: DEFAULT_TIMEOUT,
@@ -75,6 +77,41 @@ impl OssConfig {
             #[cfg(test)]
             fixed_time: None,
         })
+    }
+
+    /// Exact-host override match or the official endpoint domain table for the
+    /// STS provider (mirrors the official SDK: Aliyun `aliyuncs.com`, COS
+    /// `myqcloud.com`, OBS `myhuaweicloud.com`, TOS `volces.com`, plus
+    /// `guangyapan.com` CNAMEs). An unknown/missing provider falls back to the
+    /// union of those official domains, never to arbitrary hosts.
+    fn allows_host(&self, provider: Option<u8>, host: &str) -> bool {
+        if self.allowed_hosts.iter().any(|allowed| allowed == host) {
+            return true;
+        }
+        if host.parse::<IpAddr>().is_ok() {
+            return false;
+        }
+        const ALIYUN: &[&str] = &["aliyuncs.com", "guangyapan.com"];
+        const TENCENT: &[&str] = &["myqcloud.com", "guangyapan.com"];
+        const HUAWEI: &[&str] = &["myhuaweicloud.com", "guangyapan.com"];
+        const VOLCENGINE: &[&str] = &["volces.com", "guangyapan.com"];
+        const ALL: &[&str] = &[
+            "aliyuncs.com",
+            "myqcloud.com",
+            "myhuaweicloud.com",
+            "volces.com",
+            "guangyapan.com",
+        ];
+        let domains: &[&str] = match provider {
+            Some(1) => ALIYUN,
+            Some(2) => TENCENT,
+            Some(3) => HUAWEI,
+            Some(4) => VOLCENGINE,
+            _ => ALL,
+        };
+        domains
+            .iter()
+            .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
     }
 
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
@@ -495,7 +532,7 @@ fn validate_target(config: &OssConfig, target: &Target<'_>) -> Result<Url, Error
         .ok_or(Error::Config("endpoint host"))?
         .trim_end_matches('.')
         .to_ascii_lowercase();
-    if !config.allowed_hosts.iter().any(|allowed| allowed == &host) {
+    if !config.allows_host(target.provider, &host) {
         return Err(Error::Config("endpoint host"));
     }
     match url.scheme() {

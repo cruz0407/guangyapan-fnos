@@ -18,7 +18,7 @@
 
 `/api/download-url` 按旧契约调用 `CloudClient::get_download_url` 并返回 `signedURL`/`urlDuration`（缺失直链仍为 `{}`），但不做“只允许回环”的 D5 特判：
 
-- `https://` 仅允许 `guangyapan.com`、`guangyapan.cn`、`aliyuncs.com`、`aliyun.com` 及官方上传 SDK 支持的 `myqcloud.com`、`myhuaweicloud.com`、`volces.com` 及其子域；拒绝 IP 字面量（回环测试夹具除外）和 URL 内凭据。
+- `https://` 放行官方域 `guangyapan.com`、`guangyapan.cn`、`aliyuncs.com`、`aliyun.com`、`myqcloud.com`、`qcloud.com`、`myhuaweicloud.com`、`huaweicloud.com`、`volces.com`、`volcengine.com` 及其子域；同时按官方 Skill（`fetch(signedURL,{redirect:"error"})`）接受可信云 API 动态返回的其他公共 HTTPS host：仅默认端口、合法多标签 DNS、非内网/保留后缀（`local/localhost/internal/lan/home/arpa/test/invalid/example`），拒绝 IP 字面量（回环测试夹具除外）、URL 内凭据与内嵌官方域的伪造形状（`myqcloud.com.evil.example`、`evilmyqcloud.com`）。
 - `http://` 仅允许显式端口的回环主机，用于隔离假云夹具。
 - 其他 scheme、任意外部主机或未通过校验的地址返回 `502 {"error":"下载地址未通过来源校验"}`，不转发/不抓取任何 URL，避免把响应变成任意 URL 透传或 SSRF。
 - `get_res_download_url` 响应接受缺省/`null`/空串/数值 0/字符串 `"0"` 成功码（`checked_download`），0 字节文件无直链时仍返回 `{}`；非零业务码只保留安全 `msg`。
@@ -30,7 +30,7 @@
 - 156 秒传由上传模块确认 `data.fileId` 后回调 `FlashHit`，任务才标记 `completed/isInstant=true`；token 失败标记 `failed` 且只保留安全错误前缀；物理传输通过 `upload::wiring::physical_from_config` 注入 D16 `OssHttpProvider`，批量上传也使用该端口，不再以“未注入 provider”占位失败，不伪造成功。
 - multipart `/api/upload` 解析文件名/父目录到下载目录 `.upload_tmp_*`，任务结束前先删除临时文件再落终态；NAS 文件夹上传忽略 `.DS_Store`/`@eaDir`/临时文件等，复用 `get_or_create_folder` 建目录树。
 - 浏览器文件夹流水线 `/api/upload/folder/init-browser|browser-file|finish-browser` 已接线：初始化创建云端目录树并在返回 `dirMap/skipList` 前跳过同名同大小文件；`browser-file` 逐文件写入临时文件后走共享 `upload_file` 物理上传并更新任务进度/计数；`finish-browser` 落 `completed/partially_failed/cancelled` 终态，缺任务返回 404。仍受 60 MiB 单请求 body 上限约束。
-- 物理 OSS 配置见 `src/upload/README.md` 的 D18 节：`oss_allowed_hosts` / `GUANGYAPAN_OSS_ALLOWED_HOSTS` 精确白名单与 `upload_limit_kbps` 限速；缺配置明确失败为 `missing storage config: allowed hosts`，不回退为成功。
+- 物理 OSS 配置见 `src/upload/README.md` 的 D18/D40 节：D40 起缺省无需配置，按 STS `provider` 放行官方 endpoint 域（`aliyuncs.com`/`myqcloud.com`/`myhuaweicloud.com`/`volces.com` 与 `guangyapan.com`），`oss_allowed_hosts` / `GUANGYAPAN_OSS_ALLOWED_HOSTS` 仅作额外精确覆盖，非法项仍报 `missing storage config: allowed hosts`；`upload_limit_kbps` 限速不变。
 
 ## 测试矩阵与实际结果（Windows 隔离）
 

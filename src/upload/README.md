@@ -77,7 +77,7 @@ Rust 测试 `http_tests.rs` 直接断言上述向量，并在固定时间配置�
 
 ### 配置与接线
 
-- 配置快照键 `oss_allowed_hosts`（精确主机名数组或逗号/空白分隔字符串），也可用环境变量 `GUANGYAPAN_OSS_ALLOWED_HOSTS` 追加；两者都只给 `OssConfig::new` 的精确白名单，不支持通配。缺失、空列表或含 scheme/路径/通配的非法项在物理上传真正开始前返回 `UploadError::Config("allowed hosts")`（`missing storage config: allowed hosts`），不发送任何 OSS 请求；秒传 156 与 flash 命中不需要 OSS 配置，仍可正常完成。
+- 配置快照键 `oss_allowed_hosts`（精确主机名数组或逗号/空白分隔字符串），也可用环境变量 `GUANGYAPAN_OSS_ALLOWED_HOSTS` 追加；两者都只给 `OssConfig::new` 的额外精确白名单，不支持通配。D40 起缺省/空列表不再失败：默认放行 STS 响应里 provider 对应的官方域（4.1 见 D40），仅含 scheme/路径/通配的非法项在物理上传开始前返回 `UploadError::Config("allowed hosts")`，不发送任何 OSS 请求；秒传 156 与 flash 命中不需要 OSS 配置，仍可正常完成。
 - `upload_limit_kbps`（Web 既有设置）> 0 时构造与旧版同语义的阻塞令牌桶 `max(16 KiB, rate * 0.25 s)`，取消等待最多 50 ms 响应一次；`physical_from_config` 同时返回 `Arc<dyn StsProvider>` 与可选 `Arc<dyn RateLimiter>`，`Physical` 因此可跨文件夹多文件克隆复用。`wiring` 不改变 D16 已实现的单写 PUT / `?uploads` 分片 / 顺序 ETag 校验 / complete / abort / 重试边界。
 - `src/cloud/upload.rs` 新增内部 `upload_transfer_token`：只保留 `taskId/provider/fileId/bucketName/endPoint/fullEndPoint/objectPath` 与 `creds{accessKeyID,secretAccessKey,sessionToken}`，`msg` 只保留旧版白名单可读词且截断/脱敏账号令牌；该信封只进入 `UploadCloud`，不打印、不落盘、不返回给 Web/CLI 输出。`UploadCloud for CloudClient` 改用它，D17 单文件、NAS 文件夹与 CLI `upload` 的物理路径因此能拿到 STS 与对象寻址；成功判定仍只依据 poll 返回的非空 `fileId`。
 - `src/cloud/routes.rs` 的 `run_file_upload` 与 `run_folder_upload` 均改为 `Some(upload::wiring::physical_from_config(...))`；取消仍共享 `CancelToken` 并在阻塞池等待分片 abort。`/api/upload/folder/init-browser`、`/browser-file`、`/finish-browser` 由 501 改为真实实现：初始化创建云端目录树并返回 `dirMap/skipList`（同名同大小文件跳过）、逐文件接收 multipart 后经共享上传模块物理上传并更新任务进度/计数、结束时按取消/失败/成功落终态，不伪造完成。为保持边界，单请求仍受现有 60 MiB body 上限约束。
@@ -169,3 +169,27 @@ Rust 测试 `http_tests.rs` 直接断言上述向量，并在固定时间配置�
 - 注错还原：恢复旧 `Some(0) → as_bool().ok_or(Invalid("flash"))` 分支→`flash_truthiness_accepts_scalar_nested_and_missing_code_variants` 以 `invalid response at flash` 失败；从来源白名单移除 `myqcloud.com`→`zero_byte_download_payload_never_maps_missing_url_or_provider_host_to_502` 报“下载地址未通过来源校验”失败；均还原复绿。
 - 回归：D5 `tests/remaining_parity/test_cloud_file_offline_contract.py` 4/4、`test_version_upload_contract.py` 5/5；D26/auth `test_auth_contract.py` 11/11、`test_auth_hardening.py` 6/6；D36/D38/oss parity 旧版 39/39；D10 CLI 审计 Rust 23/23、旧版 23/23、负对照 10/10；队列重启 3/3；打包 parity 全通过。
 - 真机复测：部署后上传 0 字节（156 后轮询确认）、<1MiB（小文件）、>1MiB（大文件），确认不再报 `invalid response at flash`；对 0 字节文件请求 `/api/download-url?fileId=…` 应返回 200 且带 `signedURL`（第三方厂商域名）或合法 `{}`，不再 502；覆盖勾选用户后核对文件可下载/删除清理无残留；日志不得出现 token/STS/签名直链。
+
+## D40：真机 OSS allowed hosts 缺省失败与下载 URL 来源校验 502 修复
+
+基线 `origin/main = 8e39773`（D39）；仅改上传 storage allowed hosts 默认策略/校验与下载 URL 来源校验、自测与文档，未改旧版/归档/其他分支/CI/裁判断言，未推送发布，未访问真实云/NAS/账号。
+
+### 根因（对照官方 Skill）
+
+- 真机 `small.txt`/`large.bin` 在 15% 失败为 `missing storage config: allowed hosts`：`OssConfig::new` 强制要求非空的 `oss_allowed_hosts`/`GUANGYAPAN_OSS_ALLOWED_HOSTS` 精确白名单，干净安装必然为空，物理 PUT 在发出前即 `UploadError::Config("allowed hosts")`；token/flash/156 不走物理端口所以通过。官方 `upload-sdk-node-multioss` 并不要求用户配置 host：它按 STS 响应的 `provider`（1 阿里云 / 2 腾讯 COS / 3 华为 OBS / 4 火山 TOS）校验 `fullEndPoint`/`endPoint`（缺 `fullEndPoint` 时由 `bucketName` + `endPoint` 组合，强制 `https://`）是否属于对应厂商官方域 `aliyuncs.com`/`myqcloud.com`/`myhuaweicloud.com`（含 `hw.guangyapan.com`）/`volces.com` 及 `guangyapan.com` 子域，并禁止重定向（S3 风格客户端 `Protocol:"https:"`、`FollowRedirect:false`、`StrictSsl:true`、`AutoSwitchHost:false`）。
+- `empty.txt` 的 `/api/download-url` 仍 502（`下载地址未通过来源校验`）：官方 `src/transfer.mjs` 对 `get_res_download_url` 返回的 `signedURL` 不做静态域名白名单，只校验非空字符串后以 `fetch(signedURL,{redirect:"error"})` 直取（可信 TLS 云端响应 + 禁止重定向）；D39 的 `trusted_download_url` 仍用固定 7 个域名静态表，云端动态下发的签名 host（非表内官方 CDN/自定义域）被拒。
+
+### 修复（与官方一致的严格安全校验，缺省无需配置）
+
+- `src/upload/oss.rs`：`Target` 增加 `provider: Option<u8>`（读取 upload token `data.provider`，数字或数字字符串）。
+- `src/upload/oss_http.rs`：`OssConfig::new` 空列表合法（不再返回 `Config("allowed hosts")`）；仍拒绝含 scheme/路径/凭据/通配/空白的非法项。新增 `OssConfig::allows_host(provider, host)`：先精确匹配显式覆盖白名单（兼容回环测试夹具），再拒绝 IP 字面量，最后按 provider 官方域名表（1: `aliyuncs.com`+`guangyapan.com`；2: `myqcloud.com`+`guangyapan.com`；3: `myhuaweicloud.com`+`guangyapan.com`；4: `volces.com`+`guangyapan.com`；provider 缺失/未知回退四厂商官方域并集）做标签边界后缀匹配，`myqcloud.com.evil.example`/`evilaliyuncs.com`/`169.254.169.254` 均拒绝；`https` 强制、路径/查询/片段/凭据/重定向拒绝保持 D16 不变。
+- `src/upload/wiring.rs`：`physical_from_config` 仍透传可选 `oss_allowed_hosts`/`GUANGYAPAN_OSS_ALLOWED_HOSTS` 作为额外精确覆盖，缺省/默认配置直接走官方 provider 域，不再出现 `missing storage config: allowed hosts`；`upload_limit_kbps` 不变。
+- `src/cloud/routes.rs` `trusted_download_url`：官方域扩展为 `guangyapan.com/cn`、`aliyuncs.com`、`aliyun.com`、`myqcloud.com`、`qcloud.com`、`myhuaweicloud.com`、`huaweicloud.com`、`volces.com`、`volcengine.com`（标签边界后缀）；非官方域按可信云端动态返回 host 校验：仅 `https`、无凭据、无 IP 字面量、非回环、默认端口、合法多标签公共 DNS、排除 RFC 2606/内网后缀（`local/localhost/internal/lan/home/arpa/test/invalid/example`），并拒绝内嵌官方域名的伪造形状（`myqcloud.com.evil.example`、`evilmyqcloud.com`）；非回环 `http://`、`file:`/`javascript:` 与控制字符仍拒绝。回环显式端口 HTTP 仅作隔离夹具。代理/STRM 侧 HTTP 客户端保持 `Policy::none()` 不跟随重定向；签名直链仍不写日志/快照/状态。
+- 自测：`src/upload/http_tests.rs` 新增 `default_config_accepts_official_provider_endpoints_without_user_config`（四厂商 + `hw.guangyapan.com`、缺省 provider、默认配置接线）、`wiring_default_config_accepts_official_provider_endpoints`，更新 D18 缺配置失败断言为非法项仍失败 + 默认官方 endpoint 通过；`src/cloud/routes.rs` 扩展 `download_url_validation_allows_cloud_https_and_loopback_fixtures_only`（动态 CDN host、官方域、spoof/内网/端口/userinfo/HTTP 拒绝）与空文件 download-url 断言。
+
+### 本地验证（隔离，无真实云/NAS）
+
+- `cargo fmt --all -- --check`、`cargo clippy --offline --all-targets -- -D warnings`、`cargo test --offline --lib`（116 passed）、`cargo test --offline --bin guangyapan-rs`（111 passed）：通过。
+- 注错还原：在 `OssConfig::new` 恢复空列表 `Err(Config("allowed hosts"))`→`default_config_accepts_official_provider_endpoints_without_user_config` 与 `wiring_default_config_accepts_official_provider_endpoints` 失败（红），还原复绿；将 `trusted_download_url` 的动态 host 分支改为恒 `false`→`download_url_validation_allows_cloud_https_and_loopback_fixtures_only` 报 `cdn.gy-pan-cdn.net` 失败，还原复绿。
+- 回归（隔离）：D5 `tests/remaining_parity/test_cloud_file_offline_contract.py` 4/4、`test_version_upload_contract.py` 5/5；D26/auth `test_auth_contract.py` 11/11；`tests/oss_parity` 39/39；队列重启 `tests/queue_persistence` 3/3；打包 `tests/packaging_parity|packaging_ci|packaging_audit` 47 passed/1 skipped；D10 `tests/cli_audit/run_audit.py --skip-build` Rust 23/23、旧版 23/23、负对照 10/10。`tests/auth_parity/test_auth_hardening.py` 在本机环境（含基线 `8e39773` 未改代码）HARD-01 即 200 != 500 失败，属既有环境差异，与本次改动无关（已用 `git stash` 基线复现）。
+- 真机复测：部署后无需配置 `oss_allowed_hosts`，上传 <1MiB 与 >1MiB 文件应直达完成（日志无 token/STS/签名直链）；对 0 字节 `empty.txt` 请求 `/api/download-url?fileId=…` 应 200 且返回 `signedURL`（官方厂商/光鸭 CDN 动态域）或合法 `{}`，不再 502；无残留文件/目录与失败任务。

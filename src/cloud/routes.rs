@@ -212,11 +212,20 @@ async fn get_trash(
 }
 
 /// Only cloud/CDN HTTPS origins (or a loopback fixture port over HTTP) are
-/// acceptable download targets. Credentials, IP literals and arbitrary hosts
-/// never pass through, so a malformed cloud response cannot turn the client
-/// into an SSRF primitive.
+/// acceptable download targets. Credentials, IP literals, internal/reserved
+/// hostnames and official-domain spoof shapes never pass through, so a
+/// malformed cloud response cannot turn the client into an SSRF primitive.
+///
+/// Signed URLs are returned by the authenticated cloud API over verified TLS,
+/// so the official provider/Guangyapan domains pass directly and other public
+/// HTTPS hosts returned dynamically by the cloud (mirroring the official
+/// Skill, which trusts the cloud reply and forbids redirects) are accepted only
+/// when they are structurally safe public DNS names.
 pub(super) fn trusted_download_url(raw: &str) -> bool {
-    let Ok(url) = reqwest::Url::parse(raw) else {
+    if raw.chars().any(char::is_control) {
+        return false;
+    }
+    let Ok(url) = reqwest::Url::parse(raw.trim()) else {
         return false;
     };
     if !url.username().is_empty() || url.password().is_some() {
@@ -237,22 +246,80 @@ pub(super) fn trusted_download_url(raw: &str) -> bool {
     if host.parse::<IpAddr>().is_ok() {
         return false;
     }
+    // Non-default ports are not used by cloud signed URLs.
+    if url.port().is_some() {
+        return false;
+    }
     let host = host.trim_end_matches('.').to_ascii_lowercase();
-    // The official upload SDK supports Aliyun OSS, Tencent COS, Huawei OBS and
-    // Volcengine TOS (see its provider endpoint allow-list). Signed download
-    // URLs can point at any of those provider domains, or at a Guangyapan CDN.
-    const ALLOWED: [&str; 7] = [
+    // Official cloud provider families (Aliyun OSS, Tencent COS, Huawei OBS,
+    // Volcengine TOS) plus Guangyapan CDN origins, matching the official upload
+    // SDK endpoint table.
+    const OFFICIAL: [&str; 10] = [
         "guangyapan.com",
         "guangyapan.cn",
         "aliyuncs.com",
         "aliyun.com",
         "myqcloud.com",
+        "qcloud.com",
         "myhuaweicloud.com",
+        "huaweicloud.com",
         "volces.com",
+        "volcengine.com",
     ];
-    ALLOWED
+    if OFFICIAL.iter().any(|domain| host_matches(&host, domain)) {
+        return true;
+    }
+    // A host that embeds an official domain but is not a proper member of it
+    // (e.g. `myqcloud.com.evil.example`, `evilmyqcloud.com`) is a spoof.
+    if OFFICIAL.iter().any(|domain| host.contains(domain)) {
+        return false;
+    }
+    dynamic_public_host(&host)
+}
+
+fn host_matches(host: &str, domain: &str) -> bool {
+    host == domain || host.ends_with(&format!(".{domain}"))
+}
+
+fn dynamic_public_host(host: &str) -> bool {
+    if host.is_empty() || host.len() > 253 || host.starts_with('.') {
+        return false;
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    if labels.len() < 2 {
+        return false;
+    }
+    let valid_labels = labels.iter().all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    });
+    if !valid_labels {
+        return false;
+    }
+    let tld = labels[labels.len() - 1];
+    if tld.len() < 2 || tld.bytes().all(|byte| byte.is_ascii_digit()) {
+        return false;
+    }
+    // RFC 2606 reserved/special-use names and common intranet suffixes.
+    const INTERNAL_TLDS: [&str; 9] = [
+        "local",
+        "localhost",
+        "internal",
+        "lan",
+        "home",
+        "arpa",
+        "test",
+        "invalid",
+        "example",
+    ];
+    !INTERNAL_TLDS
         .iter()
-        .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
+        .any(|reserved| tld.eq_ignore_ascii_case(reserved))
 }
 
 fn is_loopback_host(host: &str) -> bool {
@@ -2894,6 +2961,10 @@ mod tests {
             "https://bucket.cos.ap-shanghai.myqcloud.com/a?q-signature=1",
             "https://bucket.obs.cn-north-4.myhuaweicloud.com/a?x=1",
             "https://bucket.tos-cn-beijing.volces.com/a?x=1",
+            "https://hw.guangyapan.com/a?x=1",
+            // Dynamic host returned by the trusted cloud API that is not one of
+            // the static vendor domains (previously mapped to 502).
+            "https://cdn.gy-pan-cdn.net/d/empty.txt?sign=1",
         ] {
             assert!(trusted_download_url(provider_url), "{provider_url}");
         }
@@ -2903,8 +2974,13 @@ mod tests {
             "http://127.0.0.1/a",
             "https://evil.example/a",
             "https://169.254.169.254/latest/meta-data",
+            "https://10.0.0.8/a",
             "https://user:pass@api.guangyapan.com/a",
             "https://bucket.cos.ap-shanghai.myqcloud.com.evil.example/a",
+            "https://evilmyqcloud.com/a",
+            "https://intranet/a",
+            "https://printer.local/a",
+            "https://cdn.guangyapan.com:8443/a",
             "file:///etc/passwd",
             "javascript:alert(1)",
             "https://api.guangyapan.com.evil.example/a",

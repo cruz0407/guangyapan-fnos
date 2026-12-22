@@ -335,6 +335,7 @@ impl MockState {
 fn target(endpoint: &str) -> Target<'_> {
     Target {
         endpoint: endpoint.to_owned(),
+        provider: Some(1),
         bucket: BUCKET,
         object: OBJECT,
         access_key: ACCESS,
@@ -552,12 +553,49 @@ fn live_complete_signature_matches_independent_vector() {
     );
 }
 
+#[test]
+fn default_config_accepts_official_provider_endpoints_without_user_config() {
+    let default_config = OssConfig::new(Vec::<String>::new()).unwrap();
+    for (provider, endpoint) in [
+        (Some(1), "https://bucket.oss-cn-hangzhou.aliyuncs.com"),
+        (Some(1), "https://oss-cn-hangzhou.aliyuncs.com"),
+        (Some(1), "https://oss.guangyapan.com"),
+        (Some(2), "https://bucket.cos.ap-shanghai.myqcloud.com"),
+        (Some(3), "https://bucket.obs.cn-north-4.myhuaweicloud.com"),
+        (Some(3), "https://hw.guangyapan.com"),
+        (Some(4), "https://bucket.tos-cn-beijing.volces.com"),
+        (None, "https://bucket.oss-cn-beijing.aliyuncs.com"),
+    ] {
+        let provider_http = OssHttpProvider::new(default_config.clone());
+        let case = Target {
+            provider,
+            ..target(endpoint)
+        };
+        assert!(
+            provider_http.session(case).is_ok(),
+            "provider={provider:?} endpoint={endpoint}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn config_and_endpoint_failures_are_explicit_without_requests() {
-    assert!(matches!(
-        OssConfig::new(Vec::<String>::new()),
-        Err(UploadError::Config("allowed hosts"))
-    ));
+    // D40: an empty override list is the default official provider allowlist,
+    // so no user configuration is required for real uploads.
+    let default_config = OssConfig::new(Vec::<String>::new()).unwrap();
+    for bad in [
+        "https://evil.example",
+        "https://myqcloud.com.evil.example",
+        "https://evilaliyuncs.com",
+        "https://169.254.169.254",
+    ] {
+        let provider_http = OssHttpProvider::new(default_config.clone());
+        let error = provider_http.session(target(bad)).err().unwrap();
+        assert_eq!(
+            error.to_string(),
+            UploadError::Config("endpoint host").to_string()
+        );
+    }
     assert!(matches!(
         OssConfig::new(["https://oss.example.invalid"]),
         Err(UploadError::Config("allowed hosts"))
@@ -1124,15 +1162,42 @@ fn wiring_config(extra: Value) -> serde_json::Map<String, Value> {
     map
 }
 
-#[tokio::test]
-async fn wiring_missing_or_invalid_allowlist_fails_before_oss_requests() {
-    for config in [
-        serde_json::Map::new(),
-        serde_json::Map::from_iter([(
-            "oss_allowed_hosts".to_owned(),
-            json!(["https://oss.example.invalid"]),
-        )]),
+#[test]
+fn wiring_default_config_accepts_official_provider_endpoints() {
+    let physical = crate::upload::wiring::physical_from_config(&serde_json::Map::new());
+    for (provider, endpoint) in [
+        (1, "https://bucket.oss-cn-hangzhou.aliyuncs.com"),
+        (2, "https://bucket.cos.ap-shanghai.myqcloud.com"),
+        (3, "https://bucket.obs.cn-north-4.myhuaweicloud.com"),
+        (4, "https://bucket.tos-cn-beijing.volces.com"),
     ] {
+        let case = Target {
+            provider: Some(provider),
+            ..target(endpoint)
+        };
+        let session = physical
+            .provider
+            .session(case)
+            .unwrap_or_else(|err| panic!("provider={provider} endpoint={endpoint}: {err:?}"));
+        drop(session);
+    }
+    let evil = physical
+        .provider
+        .session(target("https://evil.example"))
+        .err()
+        .unwrap();
+    assert_eq!(
+        evil.to_string(),
+        UploadError::Config("endpoint host").to_string()
+    );
+}
+
+#[tokio::test]
+async fn wiring_invalid_allowlist_fails_before_oss_requests() {
+    for config in [serde_json::Map::from_iter([(
+        "oss_allowed_hosts".to_owned(),
+        json!(["https://oss.example.invalid"]),
+    )])] {
         let mock = MockOss::start();
         let cloud = TestCloud::new(&mock);
         let file = tempfile::NamedTempFile::new().unwrap();
