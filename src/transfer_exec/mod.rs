@@ -114,6 +114,8 @@ pub struct Scheduler {
     download_limit_provider: Option<download::LimitProvider>,
     /// D50: live `download_buffer_kb` reader (adaptive batch cap in bytes).
     download_buffer_cap_provider: Option<download::LimitProvider>,
+    /// D53: live `download_connections` reader (0 auto, 1 single, 2..=16 manual).
+    download_connections_provider: Option<download::ConnectionProvider>,
 }
 impl Scheduler {
     /// Resolver receives fileId and returns signedURL, never exposed in snapshots.
@@ -154,6 +156,7 @@ impl Scheduler {
             download_limiter: Arc::new(download::RateLimiter::new(None)),
             download_limit_provider: None,
             download_buffer_cap_provider: None,
+            download_connections_provider: None,
         }
     }
     /// Install the shared `LogStore` so download/transfer actions appear in
@@ -190,6 +193,7 @@ impl Scheduler {
             download_limiter: Arc::new(download::RateLimiter::new(None)),
             download_limit_provider: None,
             download_buffer_cap_provider: None,
+            download_connections_provider: None,
         }
     }
     /// D48: read the current configured download limit (bytes/second) so the
@@ -212,6 +216,16 @@ impl Scheduler {
         F: Fn() -> Option<u64> + Send + Sync + 'static,
     {
         self.download_buffer_cap_provider = Some(Arc::new(provider));
+        self
+    }
+    /// D53: read the current `download_connections` setting at task start.
+    /// 0 = automatic (4 connections for large files), 1 = single stream,
+    /// 2..=16 = manual parallel Range connections.
+    pub fn with_download_connections_provider<F>(mut self, provider: F) -> Self
+    where
+        F: Fn() -> u64 + Send + Sync + 'static,
+    {
+        self.download_connections_provider = Some(Arc::new(provider));
         self
     }
     /// Legacy `/api/transfers/summary`: download queue + upload/folder snapshots
@@ -538,6 +552,7 @@ impl Scheduler {
                     t["partIdentity"] = Value::Null;
                 }
                 let _ = fs::remove_file(&part);
+                download::segments::remove_segment_metadata(&part);
                 state.commit();
             }
         }
@@ -609,6 +624,7 @@ impl Scheduler {
                 }
                 // Temp removal failure after a verified publish never fails the delivery.
                 let _ = fs::remove_file(part);
+                download::segments::remove_segment_metadata(part);
                 state.delivered.insert(id.to_owned(), delivered);
                 Ok(n)
             }
@@ -673,9 +689,13 @@ impl Scheduler {
                     ));
                 }
             }
-        } else if fs::remove_file(part).is_err() && part.try_exists().unwrap_or(false) {
+        } else {
             // An unowned file at the deterministic part path is never ours to reuse.
-            if fs::symlink_metadata(part).is_ok_and(|meta| meta.is_dir()) {
+            download::segments::remove_segment_metadata(part);
+            if fs::remove_file(part).is_err()
+                && part.try_exists().unwrap_or(false)
+                && fs::symlink_metadata(part).is_ok_and(|meta| meta.is_dir())
+            {
                 return Err(Failure::new(
                     "下载临时文件身份缺失或已被替换，未继续写入或清理",
                     "LOCAL_TEMP_CONFLICT",
@@ -684,10 +704,19 @@ impl Scheduler {
         }
         if owned && resume_from == 0 {
             let _ = fs::remove_file(part);
+            download::segments::remove_segment_metadata(part);
             owned = false;
         }
         let total = expected;
-        let need_fetch = total.is_none_or(|total| resume_from < total);
+        // D53: a valid incomplete `.segmeta` keeps `need_fetch` true even though
+        // the preallocated part already reaches `total`; corrupt metadata must
+        // also be re-fetched rather than trusting a sparse file as complete.
+        let segment_pending = matches!(
+            download::segments::segment_state(part),
+            download::segments::SegmentState::Incomplete
+                | download::segments::SegmentState::Invalid
+        );
+        let need_fetch = total.is_none_or(|total| resume_from < total) || segment_pending;
         let request_id = if owned {
             task["downloadRequestId"]
                 .as_str()
@@ -741,7 +770,9 @@ impl Scheduler {
             }
             state.commit();
         }
-        let mut downloaded = resume_from;
+        // D53: resume the speed meter from bytes actually written across
+        // segments instead of the preallocated part length.
+        let mut downloaded = download::segments::segment_progress(part).unwrap_or(resume_from);
         if need_fetch {
             let url = resolved
                 .as_ref()
@@ -762,6 +793,8 @@ impl Scheduler {
                     limiter: Some(limiter),
                     limit_provider: self.download_limit_provider.clone(),
                     buffer_cap_provider: self.download_buffer_cap_provider.clone(),
+                    connections: None,
+                    connections_provider: self.download_connections_provider.clone(),
                 },
                 token.clone(),
                 Duration::from_secs(86400),
@@ -793,6 +826,7 @@ impl Scheduler {
                         )
                     {
                         let _ = fs::remove_file(part);
+                        download::segments::remove_segment_metadata(part);
                         self.clear_part_identity(id);
                     } else if matches!(error, download::DownloadError::Range) {
                         // Retryable range mismatch: keep the verified prefix untouched.
@@ -804,6 +838,7 @@ impl Scheduler {
                         state.commit();
                     } else {
                         let _ = fs::remove_file(part);
+                        download::segments::remove_segment_metadata(part);
                         self.clear_part_identity(id);
                     }
                     return Err(failure);
@@ -814,6 +849,7 @@ impl Scheduler {
         if actual != downloaded || total.is_some_and(|total| downloaded != total) {
             if total.is_some_and(|total| actual > total) {
                 let _ = fs::remove_file(part);
+                download::segments::remove_segment_metadata(part);
                 self.clear_part_identity(id);
             }
             return Err(Failure::new(
@@ -826,6 +862,7 @@ impl Scheduler {
                 Ok(actual_md5) if actual_md5 == expected_md5 => (),
                 _ => {
                     let _ = fs::remove_file(part);
+                    download::segments::remove_segment_metadata(part);
                     self.clear_part_identity(id);
                     return Err(Failure::new(
                         "下载文件内容校验失败",
@@ -964,10 +1001,14 @@ impl Scheduler {
 }
 
 /// Interrupted/incomplete bodies keep their verified `.part` prefix for resume.
+/// D53: a preallocated multi-connection part already has its full length, so
+/// the durable `.segmeta` (valid identity, missing ranges) also makes the
+/// failure resumable.
 fn resumable_failure(error: &download::DownloadError, part: &Path, total: Option<u64>) -> bool {
     matches!(
         error,
         download::DownloadError::Length { .. } | download::DownloadError::Transfer
-    ) && fs::symlink_metadata(part)
+    ) && (fs::symlink_metadata(part)
         .is_ok_and(|meta| meta.len() > 0 && total.is_some_and(|t| meta.len() < t))
+        || download::segments::segment_state(part) == download::segments::SegmentState::Incomplete)
 }

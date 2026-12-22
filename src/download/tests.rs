@@ -1,3 +1,4 @@
+use super::segments::*;
 use super::*;
 use std::sync::{Arc, Mutex};
 use tokio::{
@@ -837,5 +838,765 @@ async fn fetch_to_part_buffer_cap_sizes_batches_and_applies_live() {
     assert!(
         max_delta <= 4 * 1024 * 1024 + 1024 * 1024,
         "batch exceeded the 4 MiB user cap: {max_delta}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// D53: configurable multi-connection Range downloads
+// ---------------------------------------------------------------------------
+
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+#[derive(Clone, Copy)]
+enum RangeMode {
+    Normal,
+    IgnoreRange,
+    BadRange,
+    Truncate(usize),
+}
+
+struct MultiRangeSource {
+    url: String,
+    log: Arc<Mutex<Vec<String>>>,
+    mode: Arc<Mutex<RangeMode>>,
+    max_active: Arc<AtomicUsize>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for MultiRangeSource {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl MultiRangeSource {
+    fn set_mode(&self, mode: RangeMode) {
+        *self.mode.lock().unwrap() = mode;
+    }
+
+    fn clear_log(&self) {
+        self.log.lock().unwrap().clear();
+    }
+
+    fn requests(&self) -> Vec<String> {
+        self.log.lock().unwrap().clone()
+    }
+
+    fn max_active(&self) -> usize {
+        self.max_active.load(Ordering::SeqCst)
+    }
+}
+
+struct ActiveGuard {
+    active: Arc<AtomicUsize>,
+    max: Arc<AtomicUsize>,
+}
+
+impl ActiveGuard {
+    fn enter(active: Arc<AtomicUsize>, max: Arc<AtomicUsize>) -> Self {
+        let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+        max.fetch_max(now, Ordering::SeqCst);
+        Self { active, max }
+    }
+}
+
+impl Drop for ActiveGuard {
+    fn drop(&mut self) {
+        let _ = &self.max;
+        self.active.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn multi_bytes(total: usize) -> Vec<u8> {
+    (0..total).map(|i| ((i * 13 + 7) % 251) as u8).collect()
+}
+
+fn req_range(request_lower: &str) -> Option<(u64, u64)> {
+    request_lower.lines().find_map(|line| {
+        let value = line.strip_prefix("range: bytes=")?;
+        let (start, end) = value.trim().split_once('-')?;
+        Some((start.parse().ok()?, end.parse().ok()?))
+    })
+}
+
+async fn multi_range_source(total: usize, mode: RangeMode, delay_ms: u64) -> MultiRangeSource {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/multi", listener.local_addr().unwrap());
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let shared_log = log.clone();
+    let shared_mode = Arc::new(Mutex::new(mode));
+    let handler_mode = shared_mode.clone();
+    let active = Arc::new(AtomicUsize::new(0));
+    let max_active = Arc::new(AtomicUsize::new(0));
+    let body: Arc<Vec<u8>> = Arc::new(multi_bytes(total));
+    let handler_active = active.clone();
+    let handler_max = max_active.clone();
+    let task = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let log = shared_log.clone();
+            let mode = handler_mode.clone();
+            let active = handler_active.clone();
+            let max_active = handler_max.clone();
+            let body = body.clone();
+            tokio::spawn(async move {
+                let mut head = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !head.ends_with(b"\r\n\r\n") && head.len() < 16384 {
+                    match socket.read(&mut buf).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => head.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let text = String::from_utf8_lossy(&head).to_ascii_lowercase();
+                log.lock().unwrap().push(text.clone());
+                if text.starts_with("head ") {
+                    let _ = socket
+                        .write_all(
+                            b"HTTP/1.1 405 Nope\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                    return;
+                }
+                let mode = *mode.lock().unwrap();
+                let range = req_range(&text);
+                let total = body.len();
+                let _guard = ActiveGuard::enter(active, max_active);
+                match mode {
+                    RangeMode::IgnoreRange => {
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n"
+                        );
+                        let _ = socket.write_all(header.as_bytes()).await;
+                        let _ = socket.write_all(&body).await;
+                    }
+                    RangeMode::BadRange => {
+                        let header = format!(
+                            "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-{}/{total}\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n",
+                            total - 1
+                        );
+                        let _ = socket.write_all(header.as_bytes()).await;
+                        let _ = socket.write_all(&body).await;
+                    }
+                    RangeMode::Normal | RangeMode::Truncate(_) => {
+                        let (slice, header) = match range {
+                            Some((start, end)) if start <= end && end < total as u64 => {
+                                let len = end - start + 1;
+                                (
+                                    &body[start as usize..=end as usize],
+                                    format!(
+                                        "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{total}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n"
+                                    ),
+                                )
+                            }
+                            _ => (
+                                &body[..],
+                                format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n"
+                                ),
+                            ),
+                        };
+                        if socket.write_all(header.as_bytes()).await.is_err() {
+                            return;
+                        }
+                        let cut = match mode {
+                            RangeMode::Truncate(cut) => cut.min(slice.len()),
+                            _ => slice.len(),
+                        };
+                        for chunk in slice[..cut].chunks(65536) {
+                            if socket.write_all(chunk).await.is_err() {
+                                return;
+                            }
+                            if delay_ms > 0 {
+                                sleep(Duration::from_millis(delay_ms)).await;
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    });
+    MultiRangeSource {
+        url,
+        log,
+        mode: shared_mode,
+        max_active,
+        task,
+    }
+}
+
+#[test]
+fn d53_plan_segments_auto_single_manual_and_min_segment() {
+    const MIB: u64 = 1024 * 1024;
+    assert!(
+        plan_segments(4 * MIB, 4).is_none(),
+        "small files stay single"
+    );
+    assert!(plan_segments(8 * MIB - 1, 16).is_none());
+    assert!(plan_segments(8 * MIB, 1).is_none(), "1 = single stream");
+    assert!(plan_segments(0, 4).is_none());
+    // 0 = automatic: 4 connections for a large file, 2 MiB pieces at 8 MiB.
+    assert_eq!(
+        plan_segments(8 * MIB, 0).unwrap(),
+        vec![
+            Segment {
+                start: 0,
+                end: 2 * MIB - 1,
+                written: 0
+            },
+            Segment {
+                start: 2 * MIB,
+                end: 4 * MIB - 1,
+                written: 0
+            },
+            Segment {
+                start: 4 * MIB,
+                end: 6 * MIB - 1,
+                written: 0
+            },
+            Segment {
+                start: 6 * MIB,
+                end: 8 * MIB - 1,
+                written: 0
+            },
+        ]
+    );
+    assert_eq!(effective_connections(8 * MIB, 0), 4);
+    assert_eq!(effective_connections(8 * MIB, 1), 1);
+    assert_eq!(effective_connections(4 * MIB, 4), 1);
+    assert_eq!(effective_connections(8 * MIB, 2), 2);
+    assert_eq!(effective_connections(8 * MIB, 4), 4);
+    // min_segment (1 MiB) limits manual/auto counts.
+    let capped = plan_segments(8 * MIB, 16).unwrap();
+    assert_eq!(capped.len(), 8);
+    assert!(capped.iter().all(|segment| segment.length() == MIB));
+    assert_eq!(plan_segments(8 * MIB, 99).unwrap().len(), 8);
+    // Clamp to 16 connections and cover arbitrary totals exactly.
+    assert_eq!(plan_segments(20 * MIB, 99).unwrap().len(), 16);
+    let total = 9 * MIB + 12345;
+    let plan = plan_segments(total, 4).unwrap();
+    assert_eq!(plan.len(), 4);
+    let mut cursor = 0u64;
+    for segment in &plan {
+        assert_eq!(segment.start, cursor);
+        assert!(segment.end >= segment.start);
+        assert_eq!(segment.written, 0);
+        cursor = segment.end + 1;
+    }
+    assert_eq!(cursor, total);
+    let lengths: Vec<u64> = plan.iter().map(Segment::length).collect();
+    assert!(lengths.iter().max().unwrap() - lengths.iter().min().unwrap() <= 1);
+}
+
+#[test]
+fn segment_batch_budget_is_shared_across_connections() {
+    assert_eq!(segment_batch_budget(None, DEFAULT_BUFFER_CAP, 4), 1);
+    // 16 MiB/s across 4 connections: min(cap/N = 128 KiB, rate/(4N) = 1 MiB).
+    assert_eq!(
+        segment_batch_budget(Some(16 * 1024 * 1024), DEFAULT_BUFFER_CAP, 4),
+        128 * 1024
+    );
+    // 16 connections with the default 512 KiB cap: 32 KiB each (sum = cap).
+    assert_eq!(
+        segment_batch_budget(Some(64 * 1024 * 1024), DEFAULT_BUFFER_CAP, 16),
+        32 * 1024
+    );
+    // A low total rate is split across connections (sum = rate/4).
+    assert_eq!(
+        segment_batch_budget(Some(1024 * 1024), DEFAULT_BUFFER_CAP, 4),
+        64 * 1024
+    );
+    // The user cap is clamped to 64 KiB before being divided.
+    assert_eq!(
+        segment_batch_budget(Some(64 * 1024 * 1024), 1024, 4),
+        16 * 1024
+    );
+    assert_eq!(
+        segment_batch_budget(Some(64 * 1024 * 1024), MAX_BUFFER_CAP, 4),
+        2 * 1024 * 1024
+    );
+}
+
+#[tokio::test]
+async fn d53_segmented_download_uses_parallel_ranges_and_aggregates_progress() {
+    const TOTAL: usize = 9 * 1024 * 1024;
+    let body = multi_bytes(TOTAL);
+    let src = multi_range_source(TOTAL, RangeMode::Normal, 8).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let part = tmp.path().join("parallel.part");
+    let mut progress = Vec::new();
+    let mut percents = Vec::new();
+    let n = fetch_to_part(
+        &src.url,
+        &part,
+        0,
+        PartOptions {
+            expected: Some(TOTAL as u64),
+            connections: Some(4),
+            ..Default::default()
+        },
+        CancellationToken::new(),
+        Duration::from_secs(30),
+        |p| {
+            progress.push(p.downloaded);
+            percents.push(p.percent);
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(n, TOTAL as u64);
+    assert_eq!(std::fs::read(&part).unwrap(), body);
+    assert!(
+        progress.windows(2).all(|pair| pair[0] <= pair[1]),
+        "aggregate progress must be monotonic: {progress:?}"
+    );
+    assert_eq!(progress.last().copied(), Some(TOTAL as u64));
+    assert_eq!(percents.last().copied(), Some(Some(100)));
+    let requests = src.requests();
+    assert_eq!(requests.len(), 4, "expected 4 Range GETs: {requests:?}");
+    let mut ranges: Vec<(u64, u64)> = requests.iter().filter_map(|r| req_range(r)).collect();
+    assert_eq!(ranges.len(), 4);
+    ranges.sort();
+    let mut cursor = 0u64;
+    for (start, end) in ranges {
+        assert_eq!(
+            start, cursor,
+            "segments must be contiguous and non-overlapping"
+        );
+        assert!(end >= start);
+        cursor = end + 1;
+    }
+    assert_eq!(cursor, TOTAL as u64);
+    assert!(
+        src.max_active() >= 2,
+        "segments did not overlap: max_active={}",
+        src.max_active()
+    );
+    assert!(src.max_active() <= 4);
+    assert_eq!(segment_state(&part), SegmentState::Complete);
+}
+
+#[tokio::test]
+async fn d53_segmented_shared_limiter_caps_aggregate_and_dynamic_raise_applies() {
+    const TOTAL: usize = 9 * 1024 * 1024;
+    let body = multi_bytes(TOTAL);
+    // 1) All segment connections draw from one bucket: 9 MiB at 4 MiB/s with a
+    // 4 MiB burst needs ~1.25 s; per-connection limiters would finish instantly.
+    let src = multi_range_source(TOTAL, RangeMode::Normal, 0).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let part = tmp.path().join("limit.part");
+    let limiter = Arc::new(RateLimiter::new(Some(4 * 1024 * 1024)));
+    let start = std::time::Instant::now();
+    let n = fetch_to_part(
+        &src.url,
+        &part,
+        0,
+        PartOptions {
+            expected: Some(TOTAL as u64),
+            connections: Some(4),
+            limiter: Some(limiter),
+            ..Default::default()
+        },
+        CancellationToken::new(),
+        Duration::from_secs(30),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(n, TOTAL as u64);
+    assert_eq!(std::fs::read(&part).unwrap(), body);
+    assert!(
+        start.elapsed() >= Duration::from_millis(900),
+        "shared limiter did not cap the aggregate: {:?}",
+        start.elapsed()
+    );
+
+    // 2) Raising the limit while segments run applies within the refresh tick.
+    let src = multi_range_source(TOTAL, RangeMode::Normal, 0).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let part = tmp.path().join("raise.part");
+    let kbps = Arc::new(AtomicU64::new(256));
+    let read = kbps.clone();
+    let provider: LimitProvider = Arc::new(move || {
+        let value = read.load(Ordering::Relaxed);
+        (value > 0).then_some(value * 1024)
+    });
+    let limiter = Arc::new(RateLimiter::new(None));
+    let progress = Arc::new(Mutex::new(0u64));
+    let sink = progress.clone();
+    let url = src.url.clone();
+    let job = tokio::spawn(async move {
+        fetch_to_part(
+            &url,
+            &part,
+            0,
+            PartOptions {
+                expected: Some(TOTAL as u64),
+                connections: Some(4),
+                limiter: Some(limiter),
+                limit_provider: Some(provider),
+                ..Default::default()
+            },
+            CancellationToken::new(),
+            Duration::from_secs(60),
+            |p| *sink.lock().unwrap() = p.downloaded,
+        )
+        .await
+        .map(|n| (part, n))
+    });
+    sleep(Duration::from_millis(400)).await;
+    let before = *progress.lock().unwrap();
+    assert!(
+        before < 2 * 1024 * 1024,
+        "old shared limit not applied to segments: {before} bytes"
+    );
+    kbps.store(16384, Ordering::Relaxed); // 16 MiB/s
+    let (part, n) = tokio::time::timeout(Duration::from_secs(3), job)
+        .await
+        .expect("raised limit did not finish segments promptly")
+        .unwrap()
+        .unwrap();
+    assert_eq!(n, TOTAL as u64);
+    assert_eq!(std::fs::read(&part).unwrap(), body);
+}
+
+#[tokio::test]
+async fn d53_segmented_falls_back_to_single_stream_on_200_or_invalid_206() {
+    const TOTAL: usize = 9 * 1024 * 1024;
+    let body = multi_bytes(TOTAL);
+    // Range ignored (200): every segment is aborted and one clean single GET
+    // rewrites the part from zero; no sidecar survives.
+    let src = multi_range_source(TOTAL, RangeMode::IgnoreRange, 0).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let part = tmp.path().join("fallback.part");
+    let n = fetch_to_part(
+        &src.url,
+        &part,
+        0,
+        PartOptions {
+            expected: Some(TOTAL as u64),
+            connections: Some(4),
+            ..Default::default()
+        },
+        CancellationToken::new(),
+        Duration::from_secs(30),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(n, TOTAL as u64);
+    assert_eq!(std::fs::read(&part).unwrap(), body);
+    let requests = src.requests();
+    let ranged = requests.iter().filter(|r| req_range(r).is_some()).count();
+    let plain = requests
+        .iter()
+        .filter(|r| r.starts_with("get ") && req_range(r).is_none())
+        .count();
+    assert!(ranged >= 1, "initial Range request expected: {requests:?}");
+    assert_eq!(plain, 1, "exactly one fallback GET expected: {requests:?}");
+    assert_eq!(
+        segment_state(&part),
+        SegmentState::Absent,
+        "fallback must remove the sidecar"
+    );
+
+    // A server that always answers 206 with a wrong Content-Range is rejected
+    // as well; no part or metadata is left behind.
+    let bad = multi_range_source(TOTAL, RangeMode::BadRange, 0).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let part = tmp.path().join("bad.part");
+    let error = fetch_to_part(
+        &bad.url,
+        &part,
+        0,
+        PartOptions {
+            expected: Some(TOTAL as u64),
+            connections: Some(4),
+            ..Default::default()
+        },
+        CancellationToken::new(),
+        Duration::from_secs(30),
+        |_| {},
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            DownloadError::Status(206) | DownloadError::Range | DownloadError::Transfer
+        ),
+        "unexpected error: {error:?}"
+    );
+    assert!(
+        !part.exists(),
+        "invalid Content-Range must not leave a part"
+    );
+    assert!(
+        !meta_path(&part).exists(),
+        "invalid Content-Range must not leave metadata"
+    );
+}
+
+#[tokio::test]
+async fn d53_interrupted_segments_resume_only_missing_ranges() {
+    const TOTAL: usize = 9 * 1024 * 1024;
+    const CUT: usize = 512 * 1024;
+    let body = multi_bytes(TOTAL);
+    let src = multi_range_source(TOTAL, RangeMode::Truncate(CUT), 2).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let part = tmp.path().join("resume.part");
+    let options = || PartOptions {
+        expected: Some(TOTAL as u64),
+        connections: Some(4),
+        ..Default::default()
+    };
+    let error = fetch_to_part(
+        &src.url,
+        &part,
+        0,
+        options(),
+        CancellationToken::new(),
+        Duration::from_secs(30),
+        |_| {},
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            DownloadError::Transfer | DownloadError::Length { .. }
+        ),
+        "interrupted segments must fail safely: {error:?}"
+    );
+    let written_before = segment_progress(&part).expect("valid sidecar after interruption");
+    assert!(written_before > 0 && written_before < TOTAL as u64);
+    assert_eq!(segment_state(&part), SegmentState::Incomplete);
+    assert_eq!(
+        src.requests()
+            .iter()
+            .filter(|r| req_range(r).is_some())
+            .count(),
+        4
+    );
+    let persisted: Vec<(u64, u64)> = {
+        let value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(meta_path(&part)).unwrap()).unwrap();
+        value["segments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| {
+                (
+                    item["start"].as_u64().unwrap(),
+                    item["written"].as_u64().unwrap(),
+                )
+            })
+            .collect()
+    };
+    src.clear_log();
+    src.set_mode(RangeMode::Normal);
+    let n = fetch_to_part(
+        &src.url,
+        &part,
+        TOTAL as u64, // transfer_exec passes the preallocated part length
+        options(),
+        CancellationToken::new(),
+        Duration::from_secs(30),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(n, TOTAL as u64);
+    assert_eq!(std::fs::read(&part).unwrap(), body);
+    let mut resumed: Vec<(u64, u64)> = src.requests().iter().filter_map(|r| req_range(r)).collect();
+    assert_eq!(resumed.len(), 4, "only missing ranges must be requested");
+    resumed.sort();
+    for (index, (start, _end)) in resumed.iter().enumerate() {
+        let (segment_start, written) = persisted[index];
+        assert_eq!(
+            *start,
+            segment_start + written,
+            "segment {index} must resume at its persisted offset"
+        );
+    }
+    let requested: u64 = resumed.iter().map(|(start, end)| end - start + 1).sum();
+    assert_eq!(requested, TOTAL as u64 - written_before);
+    assert_eq!(segment_state(&part), SegmentState::Complete);
+}
+
+#[tokio::test]
+async fn d53_corrupt_or_mismatched_segmeta_restarts_without_splicing() {
+    const TOTAL: usize = 9 * 1024 * 1024;
+    let body = multi_bytes(TOTAL);
+    let src = multi_range_source(TOTAL, RangeMode::Truncate(512 * 1024), 2).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let part = tmp.path().join("corrupt.part");
+    let options = || PartOptions {
+        expected: Some(TOTAL as u64),
+        connections: Some(4),
+        ..Default::default()
+    };
+    assert!(
+        fetch_to_part(
+            &src.url,
+            &part,
+            0,
+            options(),
+            CancellationToken::new(),
+            Duration::from_secs(30),
+            |_| {},
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(segment_state(&part), SegmentState::Incomplete);
+    std::fs::write(meta_path(&part), b"{not json").unwrap();
+    assert_eq!(segment_state(&part), SegmentState::Invalid);
+    src.clear_log();
+    src.set_mode(RangeMode::Normal);
+    let n = fetch_to_part(
+        &src.url,
+        &part,
+        TOTAL as u64,
+        options(),
+        CancellationToken::new(),
+        Duration::from_secs(30),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(n, TOTAL as u64);
+    assert_eq!(std::fs::read(&part).unwrap(), body);
+    let mut restarted: Vec<(u64, u64)> =
+        src.requests().iter().filter_map(|r| req_range(r)).collect();
+    assert_eq!(restarted.len(), 4, "corrupt metadata restarts all segments");
+    restarted.sort();
+    let plan = plan_segments(TOTAL as u64, 4).unwrap();
+    for (index, (start, end)) in restarted.iter().enumerate() {
+        assert_eq!(*start, plan[index].start);
+        assert_eq!(*end, plan[index].end);
+    }
+}
+
+#[tokio::test]
+async fn d53_small_file_unknown_size_and_single_connection_use_single_stream() {
+    const SMALL: usize = 1024 * 1024;
+    let small_body = multi_bytes(SMALL);
+    // Known small file with connections=4 -> one plain GET, no Range.
+    let src = multi_range_source(SMALL, RangeMode::Normal, 0).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let part = tmp.path().join("small.part");
+    let n = fetch_to_part(
+        &src.url,
+        &part,
+        0,
+        PartOptions {
+            expected: Some(SMALL as u64),
+            connections: Some(4),
+            ..Default::default()
+        },
+        CancellationToken::new(),
+        Duration::from_secs(30),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(n, SMALL as u64);
+    assert_eq!(std::fs::read(&part).unwrap(), small_body);
+    let requests = src.requests();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert!(requests[0].starts_with("get ") && req_range(&requests[0]).is_none());
+    assert_eq!(segment_state(&part), SegmentState::Absent);
+
+    // Unknown size with connections=4 -> one plain GET.
+    let src = multi_range_source(SMALL, RangeMode::Normal, 0).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let part = tmp.path().join("unknown.part");
+    let n = fetch_to_part(
+        &src.url,
+        &part,
+        0,
+        PartOptions {
+            expected: None,
+            connections: Some(4),
+            ..Default::default()
+        },
+        CancellationToken::new(),
+        Duration::from_secs(30),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(n, SMALL as u64);
+    assert_eq!(std::fs::read(&part).unwrap(), small_body);
+    let requests = src.requests();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert!(requests[0].starts_with("get ") && req_range(&requests[0]).is_none());
+
+    // connections=1 on a large file stays single-stream (no Range).
+    const TOTAL: usize = 9 * 1024 * 1024;
+    let body = multi_bytes(TOTAL);
+    let src = multi_range_source(TOTAL, RangeMode::Normal, 0).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let part = tmp.path().join("single.part");
+    let n = fetch_to_part(
+        &src.url,
+        &part,
+        0,
+        PartOptions {
+            expected: Some(TOTAL as u64),
+            connections: Some(1),
+            ..Default::default()
+        },
+        CancellationToken::new(),
+        Duration::from_secs(30),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(n, TOTAL as u64);
+    assert_eq!(std::fs::read(&part).unwrap(), body);
+    let requests = src.requests();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert!(requests[0].starts_with("get ") && req_range(&requests[0]).is_none());
+    assert_eq!(segment_state(&part), SegmentState::Absent);
+}
+
+#[tokio::test]
+async fn d53_segmented_cancel_is_prompt() {
+    const TOTAL: usize = 9 * 1024 * 1024;
+    let src = multi_range_source(TOTAL, RangeMode::Normal, 40).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let part = tmp.path().join("cancel.part");
+    let token = CancellationToken::new();
+    let child = token.clone();
+    let url = src.url.clone();
+    let job = tokio::spawn(async move {
+        fetch_to_part(
+            &url,
+            &part,
+            0,
+            PartOptions {
+                expected: Some(TOTAL as u64),
+                connections: Some(4),
+                ..Default::default()
+            },
+            child,
+            Duration::from_secs(60),
+            |_| {},
+        )
+        .await
+    });
+    sleep(Duration::from_millis(250)).await;
+    let cancelled_at = std::time::Instant::now();
+    token.cancel();
+    let result = tokio::time::timeout(Duration::from_secs(1), job)
+        .await
+        .expect("multi-connection cancel stuck")
+        .unwrap();
+    assert!(matches!(result, Err(DownloadError::Cancelled)));
+    assert!(
+        cancelled_at.elapsed() < Duration::from_millis(500),
+        "segmented cancel was not prompt: {:?}",
+        cancelled_at.elapsed()
     );
 }

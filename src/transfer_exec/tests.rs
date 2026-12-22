@@ -1567,3 +1567,360 @@ async fn d52_lower_slots_keeps_active_tasks_and_caps_followup_starts() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// D53: multi-connection Range wiring through the scheduler
+// ---------------------------------------------------------------------------
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+const D53_TOTAL: usize = 9 * 1024 * 1024;
+const D53_CUT: usize = 512 * 1024;
+
+fn d53_payload(total: usize) -> Vec<u8> {
+    (0..total).map(|i| ((i * 17 + 3) % 251) as u8).collect()
+}
+
+#[derive(Clone, Copy)]
+enum D53Mode {
+    Normal,
+    BadRange,
+    Truncate(usize),
+}
+
+struct D53Source {
+    url: String,
+    log: Arc<Mutex<Vec<String>>>,
+    mode: Arc<Mutex<D53Mode>>,
+    max_active: Arc<AtomicUsize>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for D53Source {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl D53Source {
+    fn set_mode(&self, mode: D53Mode) {
+        *self.mode.lock().unwrap() = mode;
+    }
+
+    fn clear_log(&self) {
+        self.log.lock().unwrap().clear();
+    }
+
+    fn requests(&self) -> Vec<String> {
+        self.log.lock().unwrap().clone()
+    }
+
+    fn max_active(&self) -> usize {
+        self.max_active.load(Ordering::SeqCst)
+    }
+}
+
+fn d53_req_range(request_lower: &str) -> Option<(u64, u64)> {
+    request_lower.lines().find_map(|line| {
+        let value = line.strip_prefix("range: bytes=")?;
+        let (start, end) = value.trim().split_once('-')?;
+        Some((start.parse().ok()?, end.parse().ok()?))
+    })
+}
+
+async fn d53_source(total: usize, mode: D53Mode, delay_ms: u64) -> D53Source {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/multi", listener.local_addr().unwrap());
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let shared_mode = Arc::new(Mutex::new(mode));
+    let max_active = Arc::new(AtomicUsize::new(0));
+    let active = Arc::new(AtomicUsize::new(0));
+    let body: Arc<Vec<u8>> = Arc::new(d53_payload(total));
+    let spawn_log = log.clone();
+    let spawn_mode = shared_mode.clone();
+    let spawn_max = max_active.clone();
+    let spawn_active = active.clone();
+    let task = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let log = spawn_log.clone();
+            let mode = spawn_mode.clone();
+            let max_active = spawn_max.clone();
+            let active = spawn_active.clone();
+            let body = body.clone();
+            tokio::spawn(async move {
+                let mut head = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !head.ends_with(b"\r\n\r\n") && head.len() < 16384 {
+                    match socket.read(&mut buf).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => head.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let text = String::from_utf8_lossy(&head).to_ascii_lowercase();
+                log.lock().unwrap().push(text.clone());
+                if text.starts_with("head ") {
+                    let _ = socket
+                        .write_all(
+                            b"HTTP/1.1 405 Nope\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                    return;
+                }
+                let mode = *mode.lock().unwrap();
+                let range = d53_req_range(&text);
+                let total = body.len();
+                let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                max_active.fetch_max(now, Ordering::SeqCst);
+                struct Guard(Arc<AtomicUsize>);
+                impl Drop for Guard {
+                    fn drop(&mut self) {
+                        self.0.fetch_sub(1, Ordering::SeqCst);
+                    }
+                }
+                let _guard = Guard(active);
+                match mode {
+                    D53Mode::BadRange => {
+                        let header = format!(
+                            "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-{}/{total}\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n",
+                            total - 1
+                        );
+                        let _ = socket.write_all(header.as_bytes()).await;
+                        let _ = socket.write_all(&body).await;
+                    }
+                    D53Mode::Normal | D53Mode::Truncate(_) => {
+                        let (slice, header) = match range {
+                            Some((start, end)) if start <= end && end < total as u64 => {
+                                let len = end - start + 1;
+                                (
+                                    &body[start as usize..=end as usize],
+                                    format!(
+                                        "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{total}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n"
+                                    ),
+                                )
+                            }
+                            _ => (
+                                &body[..],
+                                format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n"
+                                ),
+                            ),
+                        };
+                        if socket.write_all(header.as_bytes()).await.is_err() {
+                            return;
+                        }
+                        let cut = match mode {
+                            D53Mode::Truncate(cut) => cut.min(slice.len()),
+                            _ => slice.len(),
+                        };
+                        for chunk in slice[..cut].chunks(65536) {
+                            if socket.write_all(chunk).await.is_err() {
+                                return;
+                            }
+                            if delay_ms > 0 {
+                                sleep(Duration::from_millis(delay_ms)).await;
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    });
+    D53Source {
+        url,
+        log,
+        mode: shared_mode,
+        max_active,
+        task,
+    }
+}
+
+#[tokio::test]
+async fn d53_scheduler_connections_provider_runs_parallel_range_and_publishes() {
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let source = d53_source(D53_TOTAL, D53Mode::Normal, 0).await;
+    let url = source.url.clone();
+    let exec = Scheduler::new(q.clone(), 1, move |_| {
+        let url = url.clone();
+        async move { Some(url) }
+    })
+    .with_download_connections_provider(|| 4);
+    let id = exec.enqueue(
+        "f-d53",
+        "movie.bin",
+        dir.path().to_str().unwrap(),
+        D53_TOTAL as i64,
+    );
+    let done = wait(&q, &id, "completed").await;
+    assert_eq!(done["percent"], 100);
+    assert_eq!(done["errorCode"], Value::Null);
+    assert_eq!(
+        fs::read(dir.path().join("movie.bin")).unwrap(),
+        d53_payload(D53_TOTAL)
+    );
+    assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+    let mut ranges: Vec<(u64, u64)> = source
+        .requests()
+        .iter()
+        .filter_map(|request| d53_req_range(request))
+        .collect();
+    assert_eq!(ranges.len(), 4, "provider must enable 4 Range segments");
+    ranges.sort();
+    let mut cursor = 0u64;
+    for (start, end) in ranges {
+        assert_eq!(start, cursor);
+        cursor = end + 1;
+    }
+    assert_eq!(cursor, D53_TOTAL as u64);
+    assert!(
+        source.max_active() >= 2,
+        "scheduler segments must overlap: max_active={}",
+        source.max_active()
+    );
+}
+
+#[tokio::test]
+async fn d53_scheduler_multi_md5_mismatch_discards_part_and_segmeta() {
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let source = d53_source(D53_TOTAL, D53Mode::Normal, 0).await;
+    let url = source.url.clone();
+    let exec = Scheduler::new(q.clone(), 1, move |_| {
+        let url = url.clone();
+        async move { Some(url) }
+    })
+    .with_download_connections_provider(|| 4);
+    let id = exec.enqueue_with_md5(
+        "f-d53-md5",
+        "movie.bin",
+        dir.path().to_str().unwrap(),
+        D53_TOTAL as i64,
+        Some("00000000000000000000000000000000"),
+    );
+    let failed = wait(&q, &id, "failed").await;
+    assert_eq!(failed["errorCode"], json!("DOWNLOAD_HASH_MISMATCH"));
+    assert!(!dir.path().join("movie.bin").exists());
+    assert_eq!(
+        dir.path().read_dir().unwrap().count(),
+        0,
+        "MD5 failure must remove both .part and .segmeta"
+    );
+}
+
+#[tokio::test]
+async fn d53_scheduler_multi_cancel_cleans_part_and_segmeta() {
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let source = d53_source(D53_TOTAL, D53Mode::Normal, 30).await;
+    let url = source.url.clone();
+    let exec = Scheduler::new(q.clone(), 1, move |_| {
+        let url = url.clone();
+        async move { Some(url) }
+    })
+    .with_download_connections_provider(|| 4);
+    let id = exec.enqueue(
+        "f-d53-cancel",
+        "movie.bin",
+        dir.path().to_str().unwrap(),
+        D53_TOTAL as i64,
+    );
+    wait(&q, &id, "downloading").await;
+    sleep(Duration::from_millis(200)).await;
+    assert!(exec.cancel(&id));
+    let cancelled = wait(&q, &id, "cancelled").await;
+    assert_eq!(cancelled["errorCode"], json!("USER_STOPPED"));
+    assert!(!dir.path().join("movie.bin").exists());
+    timeout(Duration::from_secs(3), async {
+        while dir.path().read_dir().unwrap().count() != 0 {
+            sleep(Duration::from_millis(15)).await
+        }
+    })
+    .await
+    .expect("cancelled multi download left part or segmeta behind");
+}
+
+#[tokio::test]
+async fn d53_scheduler_multi_interrupted_retry_resumes_missing_ranges_and_publishes() {
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let source = d53_source(D53_TOTAL, D53Mode::Truncate(D53_CUT), 1).await;
+    let url = source.url.clone();
+    let exec = Scheduler::new(q.clone(), 1, move |_| {
+        let url = url.clone();
+        async move { Some(url) }
+    })
+    .with_download_connections_provider(|| 4);
+    let id = exec.enqueue(
+        "f-d53-resume",
+        "movie.bin",
+        dir.path().to_str().unwrap(),
+        D53_TOTAL as i64,
+    );
+    let failed = wait(&q, &id, "failed").await;
+    assert_eq!(failed["errorCode"], json!("DOWNLOAD_FAILED"));
+    assert!(!dir.path().join("movie.bin").exists());
+    let parts = part_files(dir.path());
+    assert_eq!(parts.len(), 1, "resumable .part expected");
+    let part = parts[0].clone();
+    assert!(
+        download::segments::meta_path(&part).exists(),
+        "resumable .segmeta expected"
+    );
+    let written_before = download::segments::segment_progress(&part).unwrap();
+    assert!(written_before > 0 && written_before < D53_TOTAL as u64);
+    assert_eq!(
+        download::segments::segment_state(&part),
+        download::segments::SegmentState::Incomplete
+    );
+    assert_eq!(dir.path().read_dir().unwrap().count(), 2);
+    source.clear_log();
+    source.set_mode(D53Mode::Normal);
+    assert!(exec.retry(&id));
+    let done = wait(&q, &id, "completed").await;
+    assert_eq!(done["errorCode"], Value::Null);
+    assert_eq!(
+        fs::read(dir.path().join("movie.bin")).unwrap(),
+        d53_payload(D53_TOTAL)
+    );
+    assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+    let mut resumed: Vec<(u64, u64)> = source
+        .requests()
+        .iter()
+        .filter_map(|request| d53_req_range(request))
+        .collect();
+    assert_eq!(resumed.len(), 4, "retry must request only missing ranges");
+    resumed.sort();
+    let requested: u64 = resumed.iter().map(|(start, end)| end - start + 1).sum();
+    assert_eq!(requested, D53_TOTAL as u64 - written_before);
+    assert!(
+        source.requests().iter().all(|r| d53_req_range(r).is_some()),
+        "retry must stay on the segmented path"
+    );
+}
+
+#[tokio::test]
+async fn d53_scheduler_multi_wrong_content_range_never_publishes() {
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let source = d53_source(D53_TOTAL, D53Mode::BadRange, 0).await;
+    let url = source.url.clone();
+    let exec = Scheduler::new(q.clone(), 1, move |_| {
+        let url = url.clone();
+        async move { Some(url) }
+    })
+    .with_download_connections_provider(|| 4);
+    let id = exec.enqueue(
+        "f-d53-bad-range",
+        "movie.bin",
+        dir.path().to_str().unwrap(),
+        D53_TOTAL as i64,
+    );
+    let failed = wait(&q, &id, "failed").await;
+    assert!(!dir.path().join("movie.bin").exists());
+    assert_eq!(
+        dir.path().read_dir().unwrap().count(),
+        0,
+        "invalid range responses must not leave a part or metadata"
+    );
+    assert_eq!(failed["errorCode"], json!("DOWNLOAD_FAILED"));
+}

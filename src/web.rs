@@ -1052,6 +1052,39 @@ pub(crate) fn download_buffer_kb(data: &Map<String, Value>) -> u64 {
     normalize_download_buffer_kb(data.get("download_buffer_kb").and_then(parse_int_value))
 }
 
+/// D53 (Rust-only setting): parallel Range connections for large downloads.
+/// `0` = automatic (4 connections), `1` = single stream, `2..=16` = manual.
+/// Missing, non-numeric and negative values fall back to `0`; values above 16
+/// are clamped to 16. The legacy Python settings payload has no such field.
+pub const DOWNLOAD_CONNECTIONS_MAX: u64 = 16;
+
+fn parse_connections_value(value: &Value) -> Option<i64> {
+    match value {
+        Value::Number(number) => number
+            .as_i64()
+            .or_else(|| number.as_f64().map(|float| float as i64)),
+        Value::String(text) => text.trim().parse::<i64>().ok(),
+        _ => None,
+    }
+}
+
+fn normalize_download_connections(value: Option<i64>) -> u64 {
+    match value {
+        Some(parsed) if parsed > 0 => parsed.min(DOWNLOAD_CONNECTIONS_MAX as i64) as u64,
+        _ => 0,
+    }
+}
+
+/// D53: read only the normalized `download_connections` value. This runs at
+/// task start, so like D49/D50 it reads one config field and never builds the
+/// settings payload or probes directories.
+pub(crate) fn download_connections(data: &Map<String, Value>) -> u64 {
+    normalize_download_connections(
+        data.get("download_connections")
+            .and_then(parse_connections_value),
+    )
+}
+
 fn parse_limit(value: Option<&Value>) -> i64 {
     let parsed = match value {
         Some(Value::Number(number)) => number.as_f64().map(|float| float as i64),
@@ -1104,6 +1137,8 @@ fn settings_payload_with_version(
         "upload_limit_kbps": clamp_setting(data, "upload_limit_kbps", 0, 1024 * 1024, 0),
         // D50 (Rust-only): adaptive download batch cap in KB, default 512.
         "download_buffer_kb": download_buffer_kb(data),
+        // D53 (Rust-only): parallel Range connections (0 auto, 1 single, 2..=16).
+        "download_connections": download_connections(data),
         "use_aria2": configured_aria2 && aria2_available,
         "web_password_enabled": web_password_enabled,
         "config_path": path,
@@ -1167,6 +1202,15 @@ fn apply_settings(store: &mut ConfigStore, body: &Map<String, Value>) -> io::Res
         let normalized = normalize_download_buffer_kb(parse_int_value(value));
         updates.insert(
             "download_buffer_kb".to_string(),
+            Value::from(normalized as i64),
+        );
+    }
+    // D53 (Rust-only): persist the normalized connection count (0 auto,
+    // 1 single, 2..=16 manual) so GET and the config file agree.
+    if let Some(value) = body.get("download_connections") {
+        let normalized = normalize_download_connections(parse_connections_value(value));
+        updates.insert(
+            "download_connections".to_string(),
             Value::from(normalized as i64),
         );
     }
@@ -1283,6 +1327,7 @@ async fn post_settings(
             "download_limit_kbps": payload["download_limit_kbps"],
             "upload_limit_kbps": payload["upload_limit_kbps"],
             "download_buffer_kb": payload["download_buffer_kb"],
+            "download_connections": payload["download_connections"],
         }),
         None,
     )
@@ -2605,6 +2650,155 @@ mod tests {
         assert_eq!(lowered.json()["max_concurrent_downloads"], json!(1));
         assert_eq!(state.transfers.max_concurrent(), 1);
         d52_wait_transfer_counts(&queue, 4, 1).await;
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn d53_download_connections_defaults_clamps_and_keeps_legacy_fields() {
+        let cases: Vec<(Option<Value>, u64)> = vec![
+            (None, 0),
+            (Some(json!(0)), 0),
+            (Some(json!(-5)), 0),
+            (Some(json!("")), 0),
+            (Some(json!("abc")), 0),
+            (Some(json!(null)), 0),
+            (Some(json!(true)), 0),
+            (Some(json!(1)), 1),
+            (Some(json!("2")), 2),
+            (Some(json!(4)), 4),
+            (Some(json!(16)), 16),
+            (Some(json!(17)), 16),
+            (Some(json!("99999")), 16),
+        ];
+        for (stored, expected) in cases {
+            let dir = std::env::temp_dir().join(format!(
+                "gyp-d53-conn-{}-{}",
+                std::process::id(),
+                SEQ.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("config.json");
+            let mut stored_value = json!({});
+            if let Some(value) = stored.clone() {
+                stored_value["download_connections"] = value;
+            }
+            fs::write(&path, serde_json::to_string_pretty(&stored_value).unwrap()).unwrap();
+            let store = ConfigStore::initialize(path).unwrap();
+            let payload = settings_payload_with_aria2(&store, false);
+            assert_eq!(
+                payload["download_connections"],
+                json!(expected),
+                "stored={stored_value}"
+            );
+            // D50 buffer and the legacy 11 fields stay present and unchanged.
+            assert_eq!(payload["download_buffer_kb"], json!(512));
+            for key in [
+                "download_dir",
+                "max_concurrent_downloads",
+                "max_concurrent_uploads",
+                "file_page_size",
+                "download_limit_kbps",
+                "upload_limit_kbps",
+                "use_aria2",
+                "web_password_enabled",
+                "config_path",
+                "version",
+                "github_url",
+            ] {
+                assert!(payload.get(key).is_some(), "missing legacy field {key}");
+            }
+            fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn d53_apply_settings_persists_and_normalizes_download_connections() {
+        let (dir, mut store) = temp_config(
+            "d53-apply",
+            Some(json!({
+                "web_session_secret": "s".repeat(64),
+                "download_limit_kbps": 100,
+                "download_buffer_kb": 1024
+            })),
+        );
+        for (sent, expected) in [
+            (json!(0), 0),
+            (json!(1), 1),
+            (json!(4), 4),
+            (json!("8"), 8),
+            (json!(16), 16),
+            (json!(99), 16),
+            (json!(-2), 0),
+            (json!("bad"), 0),
+            (json!(true), 0),
+        ] {
+            let mut body = Map::new();
+            body.insert("download_connections".into(), sent.clone());
+            apply_settings(&mut store, &body).unwrap();
+            let saved: Value =
+                serde_json::from_str(&fs::read_to_string(store.path()).unwrap()).unwrap();
+            assert_eq!(
+                saved["download_connections"],
+                json!(expected),
+                "posted={sent}"
+            );
+            assert_eq!(
+                settings_payload(&store)["download_connections"],
+                json!(expected)
+            );
+            // Unrelated settings keep their values.
+            assert_eq!(saved["download_limit_kbps"], json!(100));
+            assert_eq!(saved["download_buffer_kb"], json!(1024));
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn d53_settings_route_exposes_and_persists_download_connections() {
+        let (dir, store) = temp_config(
+            "d53-route",
+            Some(json!({"web_session_secret": "s".repeat(64)})),
+        );
+        let state = test_state(store);
+        let addr = spawn_routes(state).await;
+        let settings = request(addr, "GET", "/api/settings", &[], None).await;
+        assert_eq!(settings.status, 200);
+        assert_eq!(settings.json()["download_connections"], json!(0));
+        let saved = request(
+            addr,
+            "POST",
+            "/api/settings",
+            &[],
+            Some(r#"{"download_connections": 4}"#),
+        )
+        .await;
+        assert_eq!(saved.status, 200);
+        assert_eq!(saved.json()["download_connections"], json!(4));
+        let after = request(addr, "GET", "/api/settings", &[], None).await;
+        assert_eq!(after.json()["download_connections"], json!(4));
+        let persisted: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
+        assert_eq!(persisted["download_connections"], json!(4));
+        // Out-of-range values are normalized on the same route.
+        let clamped = request(
+            addr,
+            "POST",
+            "/api/settings",
+            &[],
+            Some(r#"{"download_connections": 99}"#),
+        )
+        .await;
+        assert_eq!(clamped.json()["download_connections"], json!(16));
+        let fallback = request(
+            addr,
+            "POST",
+            "/api/settings",
+            &[],
+            Some(r#"{"download_connections": -3}"#),
+        )
+        .await;
+        assert_eq!(fallback.json()["download_connections"], json!(0));
         fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -80,9 +80,13 @@ fn build(
     let with_download_limit = |scheduler: Scheduler| {
         let config = limit_config.clone();
         let cap_config = limit_config.clone();
+        let connections_config = limit_config.clone();
         scheduler
             .with_download_limit_provider(move || download_limit_bps(&config))
             .with_download_buffer_cap_provider(move || download_buffer_cap_bps(&cap_config))
+            .with_download_connections_provider(move || {
+                download_connections_count(&connections_config)
+            })
     };
     let with_logs = |scheduler: Scheduler| match &logs {
         Some(logs) => scheduler.with_logs(logs.clone()),
@@ -149,6 +153,14 @@ fn download_limit_bps(config: &Arc<Mutex<ConfigStore>>) -> Option<u64> {
 fn download_buffer_cap_bps(config: &Arc<Mutex<ConfigStore>>) -> Option<u64> {
     let store = config.lock().unwrap_or_else(|error| error.into_inner());
     Some(web::download_buffer_kb(store.data()) * 1024)
+}
+
+/// D53: configured parallel Range connection count (0 = automatic, 1 = single
+/// stream, 2..=16 manual). Read at task start from one config field, without
+/// building the settings payload or probing directories.
+fn download_connections_count(config: &Arc<Mutex<ConfigStore>>) -> u64 {
+    let store = config.lock().unwrap_or_else(|error| error.into_inner());
+    web::download_connections(store.data())
 }
 
 pub(crate) async fn resolve_download(
@@ -322,6 +334,51 @@ mod tests {
         assert!(
             start.elapsed() < std::time::Duration::from_millis(500),
             "download limit provider is too slow for per-chunk refresh: {:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn d53_download_connections_defaults_clamps_and_reads_cheaply() {
+        assert_eq!(download_connections_count(&store_with(json!({}))), 0);
+        for value in [
+            json!(0),
+            json!(-3),
+            json!(""),
+            json!("abc"),
+            json!(null),
+            json!(true),
+        ] {
+            let config = store_with(json!({"download_connections": value}));
+            assert_eq!(
+                download_connections_count(&config),
+                0,
+                "download_connections={value}"
+            );
+        }
+        for (value, expected) in [
+            (json!(1), 1),
+            (json!("2"), 2),
+            (json!(4), 4),
+            (json!(16), 16),
+            (json!(17), 16),
+            (json!(99999), 16),
+        ] {
+            let config = store_with(json!({"download_connections": value}));
+            assert_eq!(
+                download_connections_count(&config),
+                expected,
+                "download_connections={value}"
+            );
+        }
+        let config = store_with(json!({"download_connections": 4}));
+        let start = std::time::Instant::now();
+        for _ in 0..2000 {
+            assert_eq!(download_connections_count(&config), 4);
+        }
+        assert!(
+            start.elapsed() < std::time::Duration::from_millis(500),
+            "download connections provider is too slow: {:?}",
             start.elapsed()
         );
     }

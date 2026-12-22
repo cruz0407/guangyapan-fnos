@@ -7,6 +7,7 @@ use gosh_dl::{
 use std::{path::Path, sync::Arc, time::Duration};
 use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
+pub mod segments;
 #[cfg(test)]
 mod tests;
 
@@ -45,6 +46,9 @@ impl From<EngineError> for DownloadError {
 /// Reads the current configured download limit in bytes/second
 /// (`None` or `Some(0)` = unlimited).
 pub type LimitProvider = Arc<dyn Fn() -> Option<u64> + Send + Sync>;
+/// D53: reads the current `download_connections` setting (0 = auto, 1 = single,
+/// 2..=16 manual parallel Range connections).
+pub type ConnectionProvider = Arc<dyn Fn() -> u64 + Send + Sync>;
 
 #[derive(Default, Clone)]
 pub struct PartOptions {
@@ -63,6 +67,11 @@ pub struct PartOptions {
     /// settings change applies to running tasks; it only caps the throttled
     /// batch size and never raises a low-rate `rate / 4` batch.
     pub buffer_cap_provider: Option<LimitProvider>,
+    /// D53: configured parallel Range connection count (0 = auto, 1 = single,
+    /// 2..=16 manual). `None` behaves like `Some(0)`.
+    pub connections: Option<u64>,
+    /// D53: live reader for `download_connections`; preferred over `connections`.
+    pub connections_provider: Option<ConnectionProvider>,
 }
 
 /// Acquire `bytes` from `limiter` while still reacting to cancellation and
@@ -131,6 +140,20 @@ fn parse_content_range(value: &str) -> Option<(u64, u64, u64)> {
     Some((start.parse().ok()?, end.parse().ok()?, total.parse().ok()?))
 }
 
+/// Remove a part file owned by the caller; directory/symlink conflicts never
+/// get deleted (the single-stream path reports `PartConflict` for them too).
+fn discard_part(part: &Path) -> Result<(), DownloadError> {
+    match std::fs::symlink_metadata(part) {
+        Ok(meta) if meta.file_type().is_file() => {
+            std::fs::remove_file(part).map_err(DownloadError::Io)?;
+        }
+        Ok(_) => return Err(DownloadError::PartConflict),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(DownloadError::Io(error)),
+    }
+    Ok(())
+}
+
 /// Fetch into a caller-owned deterministic `.part` file.
 ///
 /// `resume_from > 0` requests `Range: bytes=N-` and only accepts a 206 whose
@@ -150,10 +173,78 @@ pub async fn fetch_to_part(
     if token.is_cancelled() {
         return Err(DownloadError::Cancelled);
     }
-    if resume_from > 0 && opt.expected.is_none_or(|expected| resume_from >= expected) {
+    let expected = opt.expected;
+    let configured = opt
+        .connections_provider
+        .as_ref()
+        .map(|provider| provider())
+        .or(opt.connections)
+        .unwrap_or(0);
+    // D53: a `.segmeta` sidecar owns the deterministic part whenever present.
+    // Valid incomplete plans resume missing ranges; corrupt or mismatched
+    // metadata is discarded together with the part so data is never spliced
+    // at the wrong offset.
+    let mut effective_resume = resume_from;
+    let mut segmented_resume: Option<segments::SegmentMeta> = None;
+    let mut segmented_fresh = false;
+    match segments::load_meta(part) {
+        segments::MetaLoad::Absent => {
+            if resume_from == 0
+                && expected
+                    .is_some_and(|total| segments::plan_segments(total, configured).is_some())
+            {
+                segmented_fresh = true;
+            }
+        }
+        segments::MetaLoad::Valid(meta) => {
+            if expected == Some(meta.total) {
+                if segments::segment_state(part) == segments::SegmentState::Complete {
+                    notify(Progress {
+                        downloaded: meta.total,
+                        percent: Some(100),
+                    });
+                    return Ok(meta.total);
+                }
+                segmented_resume = Some(meta);
+            } else {
+                segments::remove_segment_metadata(part);
+                discard_part(part)?;
+                effective_resume = 0;
+                if expected
+                    .is_some_and(|total| segments::plan_segments(total, configured).is_some())
+                {
+                    segmented_fresh = true;
+                }
+            }
+        }
+        segments::MetaLoad::Invalid => {
+            segments::remove_segment_metadata(part);
+            discard_part(part)?;
+            effective_resume = 0;
+            if expected.is_some_and(|total| segments::plan_segments(total, configured).is_some()) {
+                segmented_fresh = true;
+            }
+        }
+    }
+    if segmented_fresh || segmented_resume.is_some() {
+        return segments::fetch_segmented(
+            segments::SegmentedRequest {
+                url: url.to_owned(),
+                part: part.to_path_buf(),
+                resume: segmented_resume,
+                configured,
+                opt,
+                token,
+                limit,
+            },
+            &mut notify,
+        )
+        .await;
+    }
+    if effective_resume > 0 && expected.is_none_or(|expected| effective_resume >= expected) {
         return Err(DownloadError::Range);
     }
-    let expected = opt.expected;
+    let resume_from = effective_resume;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let transfer = fetch_body(url, part, resume_from, opt, token.clone(), tx);
     tokio::pin!(transfer);
