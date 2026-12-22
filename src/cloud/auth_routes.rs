@@ -62,6 +62,16 @@ fn cloud_client(state: &Arc<AppState>) -> Result<CloudClient, guangyapan_hash::c
     }))
 }
 
+fn cloud_error(err: guangyapan_hash::cloud::CloudError) -> Response {
+    let message = match err {
+        guangyapan_hash::cloud::CloudError::Isolation => {
+            "需要回环代理与独立 TLS 信任证书".to_owned()
+        }
+        other => other.to_string(),
+    };
+    error_json(StatusCode::INTERNAL_SERVER_ERROR, &message)
+}
+
 fn string_field(body: &Map<String, Value>, key: &str) -> String {
     body.get(key)
         .and_then(Value::as_str)
@@ -100,7 +110,7 @@ async fn post_device_code(
     }
     let client = match cloud_client(&state) {
         Ok(client) => client,
-        Err(err) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+        Err(err) => return cloud_error(err),
     };
     json_response(
         StatusCode::OK,
@@ -124,11 +134,11 @@ async fn post_poll_login(
     let device_code = string_field(&body, "device_code");
     let client = match cloud_client(&state) {
         Ok(client) => client,
-        Err(err) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+        Err(err) => return cloud_error(err),
     };
     match client.poll_device_token(&device_code).await {
         Ok(payload) => json_response(StatusCode::OK, payload, None),
-        Err(err) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+        Err(err) => cloud_error(err),
     }
 }
 
@@ -151,7 +161,7 @@ async fn post_send_sms(
     }
     let client = match cloud_client(&state) {
         Ok(client) => client,
-        Err(err) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+        Err(err) => return cloud_error(err),
     };
     json_response(
         StatusCode::OK,
@@ -182,14 +192,14 @@ async fn post_sms_login(
     }
     let client = match cloud_client(&state) {
         Ok(client) => client,
-        Err(err) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+        Err(err) => return cloud_error(err),
     };
     match client
         .login_with_sms_code(&phone, &code, &verification_id, is_user, &prefix)
         .await
     {
         Ok(payload) => json_response(StatusCode::OK, payload, None),
-        Err(err) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+        Err(err) => cloud_error(err),
     }
 }
 
@@ -209,11 +219,11 @@ async fn post_token_login(
     let refresh = string_field(&body, "refresh_token");
     let client = match cloud_client(&state) {
         Ok(client) => client,
-        Err(err) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+        Err(err) => return cloud_error(err),
     };
     match client.login_with_tokens(&access, &refresh).await {
         Ok(payload) => json_response(StatusCode::OK, payload, None),
-        Err(err) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+        Err(err) => cloud_error(err),
     }
 }
 
@@ -228,7 +238,7 @@ async fn post_logout(
     }
     let client = match cloud_client(&state) {
         Ok(client) => client,
-        Err(err) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+        Err(err) => return cloud_error(err),
     };
     match client.logout().await {
         Ok(()) => json_response(
@@ -236,7 +246,7 @@ async fn post_logout(
             json!({"code": 0, "msg": "已退出登录"}),
             None,
         ),
-        Err(err) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+        Err(err) => cloud_error(err),
     }
 }
 
