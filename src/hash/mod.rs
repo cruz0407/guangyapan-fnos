@@ -8,7 +8,14 @@
 #![forbid(unsafe_code)]
 
 mod md5;
+// In-tree scalar SHA-1: the dependency-free default when `hash-accel` is off
+// (including the bare `rustc` build of this directory used by
+// `tests/hash_parity`) and the reference implementation for the accelerated
+// backend's cross-checks in `tests.rs`.
+#[cfg_attr(feature = "hash-accel", allow(dead_code))]
 mod sha1;
+#[cfg(feature = "hash-accel")]
+mod sha1_accel;
 
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -17,7 +24,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub use md5::Md5;
+#[cfg(not(feature = "hash-accel"))]
 pub use sha1::Sha1;
+#[cfg(feature = "hash-accel")]
+pub use sha1_accel::Sha1;
 
 pub const GCID_BLOCK_256K: u64 = 262_144;
 pub const GCID_BLOCK_512K: u64 = 524_288;

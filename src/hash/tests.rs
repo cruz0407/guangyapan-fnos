@@ -105,6 +105,48 @@ fn md5_and_sha1_match_standard_vectors() {
     );
 }
 
+// D24: when the `hash-accel` feature is enabled the public `Sha1` is the
+// AWS-LC backend (`sha1_accel.rs`); the in-tree scalar kernel must agree with
+// it byte for byte across block/padding boundaries so the two backends stay
+// interchangeable (the isolated `tests/hash_parity` judge compiles the scalar
+// one with a bare `rustc`, while release builds use the accelerated one).
+#[cfg(feature = "hash-accel")]
+#[test]
+fn accelerated_sha1_matches_scalar_backend_across_boundaries() {
+    let sizes = [
+        0usize, 1, 55, 56, 57, 63, 64, 65, 119, 120, 127, 128, 129, 1000, 20_480, 61_440, 100_000,
+        262_144, 262_145,
+    ];
+    for len in sizes {
+        let data = sample(len);
+        assert_eq!(
+            Sha1::digest(&data),
+            sha1::Sha1::digest(&data),
+            "one-shot mismatch at len {len}"
+        );
+        // Streaming in 7-byte pieces exercises the internal buffer boundary.
+        let mut accel = Sha1::new();
+        let mut scalar = sha1::Sha1::new();
+        for piece in data.chunks(7) {
+            accel.update(piece);
+            scalar.update(piece);
+        }
+        assert_eq!(
+            accel.finalize(),
+            scalar.finalize(),
+            "stream mismatch at len {len}"
+        );
+    }
+    // Clone must preserve independent state in both backends.
+    let mut accel = Sha1::new();
+    accel.update(b"guangyapan");
+    let mut cloned = accel.clone();
+    accel.update(b"-accel");
+    cloned.update(b"-accel");
+    assert_eq!(accel.clone().finalize(), cloned.finalize());
+    assert_eq!(accel.finalize(), sha1::Sha1::digest(b"guangyapan-accel"));
+}
+
 #[test]
 fn all_legacy_vectors_match_streaming_and_chunk_boundaries() {
     for &(len, md5, gcid, cid) in LEGACY_VECTORS {

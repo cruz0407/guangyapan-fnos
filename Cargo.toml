@@ -8,6 +8,14 @@ publish = false
 name = "guangyapan_hash"
 path = "src/lib.rs"
 
+[features]
+# D24: prefer hardware-accelerated SHA-1 from the already-vendored `aws-lc-rs`
+# for GCID/CID. Turning this feature off keeps the pure in-tree scalar kernel
+# (std-only, also what a bare `rustc` build of `src/hash` gets). Both backends
+# produce byte-identical digests.
+default = ["hash-accel"]
+hash-accel = []
+
 [dependencies]
 aws-lc-rs = { version = "1.20", default-features = false }
 base64 = "0.23"

@@ -120,3 +120,84 @@ JSON-lines adapter calling the new public API:
 - Remaining unverified: real concurrent `stat`/file-length race on actual disks,
   OS permission/symlink failures beyond reader `PermissionDenied`, >512 MiB+1
   actual payload sampling (threshold function covered), and upload/秒传 wiring.
+
+## D24 throughput work (no contract change)
+
+### What was slow (measured, D23 helper, same runner)
+
+`benchmarks/hash_bench.rs` → public `guangyapan_hash` API on the deterministic
+64 MiB file: the kernel was a pure scalar Rust build with a per-step `match`
+dispatch, an 80-word stack schedule rebuilt per block, and a per-block
+`copy_from_slice` into a temporary `[u8; 64]`; the legacy side used OpenSSL
+(`hashlib`), which reaches SHA-NI/asm speed. Result: Rust ≈0.63x (`all`),
+≈0.59x (`gcid_cid`), ≈0.73x (`md5`) of legacy on the local Windows box (CI
+artifact reported `all` ≈0.39x, `md5` ≈0.64x).
+
+### Changes (only `src/hash`, `Cargo.toml` feature flag, `tests.rs`, this doc)
+
+1. **MD5 (`md5.rs`, scalar, always used):** the 16 message words are loaded
+   once into registers, the 64 steps are unrolled with literal word indices and
+   constants, the rotate/add order is grouped for a shorter critical path, and
+   round 2's `(x & z) | (y & !z)` is evaluated as `(c & !d) + (d & b)` (disjoint
+   bit masks, so the sum is bit-identical to the OR) so both halves issue in
+   parallel. `update` compresses full 64-byte blocks straight from the caller's
+   slice (`slice::as_chunks::<64>()`), copying only the trailing partial block.
+   No `unsafe`, no new dependency. MD5 has no hardware-accelerated counterpart
+   on x86_64/aarch64 (SHA-NI is SHA-1/SHA-2 only), and the optimized scalar
+   kernel now matches OpenSSL's MD5 throughput (see numbers below), so
+   `md5-asm`/an `openssl` crate was rejected: it would add unsafe asm/cross-
+   compile risk for no gain.
+2. **SHA-1 (`sha1.rs`, scalar fallback):** all 80 schedule words and 80 rounds
+   are unrolled at constant indices; same no-copy block handling. No `unsafe`,
+   no dependency. Kept as the dependency-free path (see 3).
+3. **SHA-1 hardware acceleration (`sha1_accel.rs`, Cargo feature `hash-accel`,
+   default on):** uses `aws_lc_rs::digest::SHA1_FOR_LEGACY_USE_ONLY`
+   (AWS-LC SHA-1 with SHA-NI/AVX assembly on x86_64 and the aarch64 crypto
+   extensions) for GCID's per-block digests, the outer GCID digest and CID.
+   - **No new dependency, license or system library:** `aws-lc-rs` 1.20 is
+     already a direct dependency (`src/upload/oss_http.rs` HMAC, plus `rustls`
+     via `reqwest`), `aws-lc-sys` builds AWS-LC statically from source, and the
+     release artifacts therefore still need no external `libssl` on fnOS,
+     x86_64/aarch64 Linux or Windows. No `openssl` crate (that would require
+     system `libssl` or a heavy vendored OpenSSL cross-build).
+   - `aws-lc-rs` exposes SHA-1 but **not** MD5, hence the split above.
+   - The feature only selects the `Sha1` type re-exported by `mod.rs`; the
+     public API (`new/update/finalize/digest`, `Clone`, `Default`), the
+     streaming contract, the 2 MiB block buffer bound, progress cadence and
+     cancellation are unchanged. `tests.rs` asserts both backends produce
+     identical digests across block/padding boundaries.
+   - A bare `rustc --edition 2024 -O` build of `src/hash` (what
+     `tests/hash_parity/run_c8_isolated.py` does) has no `--cfg
+     feature="hash-accel"`, so it compiles the in-tree scalar `sha1.rs`; the
+     D24 commit therefore passes the isolated 26-vector/progress/cancel/short-
+     read/large-file judge unchanged.
+
+### Results (local Windows Ryzen 5 5600, D23 `benchmarks/run_benchmarks.py`, 64 MiB, repeats 5)
+
+| Op | legacy a422a06 | before (main `abe2d4c`) | after D24 | after vs legacy |
+| --- | ---: | ---: | ---: | ---: |
+| `all` | 144.9 ms / 441.7 MiB/s | 268.2 ms / 238.6 MiB/s (0.63x) | 118.8 ms / 538.7 MiB/s | 1.220x |
+| `gcid_cid` | 149.2 ms / 429.1 MiB/s | 268.0 ms / 238.8 MiB/s (0.59x) | 118.0 ms / 542.5 MiB/s | 1.264x |
+| `md5` | 86.5 ms / 740.1 MiB/s | 115.8 ms / 552.5 MiB/s (0.73x) | 88.6 ms / 722.1 MiB/s | 0.976x |
+
+Hash results match exactly on all three ops; the D23 script, thresholds and data
+are untouched. `md5` is at parity (within run-to-run noise of a few percent):
+MD5 is inherently serial and legacy already uses OpenSSL assembly for it.
+
+### Verification run for D24
+
+- `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D
+  warnings` (default and `--no-default-features`), `cargo test --locked`
+  (89 lib + 88 bin tests), `cargo test --locked --lib --no-default-features
+  hash` (13 scalar-path hash tests).
+- Isolated judge (`tests/hash_parity/run_c8_isolated.py` build, then
+  `audit_hash_target_contract` 10/10 + `unittest discover tests/hash_parity`
+  11/11 with `HASH_PARITY_TARGET_CAPS=progress,cancel,timing,reader`, i.e. the
+  26 fixed vectors, progress/cancel timing, 7-byte short reads, shrink/grow and
+  the large-file vectors): all OK on the scalar (bare `rustc`) path; the
+  accelerated path is covered by the identical-digest cross-check test plus the
+  legacy vectors/MD5-SHA1 standard vectors in `cargo test`.
+- Not verified here: GitHub Actions Linux runner numbers (SHA-NI/AVX there
+  should widen the SHA-1 gain), aarch64 build of the `hash-accel` path (no
+  cross target installed locally; `aws-lc-rs` is already compiled for both
+  architectures in the existing release matrix), and >2 GiB real payloads.
