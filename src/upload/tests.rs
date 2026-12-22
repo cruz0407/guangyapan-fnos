@@ -2,6 +2,8 @@ use super::*;
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 
+#[path = "http_tests.rs"]
+mod http;
 #[path = "physical_tests.rs"]
 mod physical;
 

@@ -33,3 +33,38 @@ Follow-up on `1bfbfc8`: OSS-07 and OSS-14 now keep the legacy error prefixes, nu
 | Additional disposable self-test mutations | 4/4 caught and restored | Removed PUT count check, removed part size check, accepted 147 with ID, forged fallback ID on malformed 156. |
 
 No production SDK, signing, STS refresh, checkpoint recovery, actual concurrent uploads, real rate timing, large part-size limits, real service, integrated CLI physical path, web jobs, NAS or independent release acceptance verified. Candidate SDKs for a separate integration review: OpenDAL OSS or aliyun-oss-client, subject to explicit multipart, STS, cancellation, confirmed receipts and checkpoint support. There is no fallback that claims success when a provider is absent.
+
+## D16: OSS v1 STS 签名与物理上传端口（`oss_http.rs`）
+
+本节在 `e1f0b04` 基线上新增生产物理传输实现，仍由调用方显式传入 `oss::Physical`；CLI/Web/二进制入口未接线，未修改旧版、裁判、CI、共享业务或 `tests/oss_parity` 断言。直接依赖只复用 `Cargo.lock` 中已有版本：`reqwest 0.13.5`（原依赖，`rustls`）、`aws-lc-rs 1.20.0`、`httpdate 1.0.4`、`base64 0.23.1`；未新增 crate、未启用新 feature（`Cargo.lock` 仅把三者加入 `guangyapan-rs` 直接依赖列表）。
+
+### 实现与安全边界
+
+- `OssHttpProvider` 实现 `oss::StsProvider`，`OssHttpSession` 实现 `oss::OssSession`；`session(Target)` 在发送任何 STS 凭据前校验：`OssConfig::new` 必须有非空精确主机白名单（拒绝空、通配、scheme/路径/空白），端点必须 HTTPS（仅 `cfg(test)` 且主机为回环 IP/`localhost` 时才允许 HTTP 回环测试）、无 userinfo/query/fragment/非根路径、主机命中白名单；bucket 按 OSS 命名规则校验；object 拒绝空、绝对路径、`.`/`..` 段、控制字符及 `?`/`#`/`\`；AK/STS token 经 `HeaderValue` 校验且禁止控制字符；secret 仅参与 HMAC，不进入错误或 Debug。
+- `reqwest` 客户端：`no_proxy()` 避免环境代理/环境凭据，`redirect(Policy::none())` 拒绝重定向（含跨主机），`retry(reqwest::retry::never())` 关闭自动重试，保留默认 `rustls` 证书校验（未调用任何无效证书/自定义危险开关），默认连接超时 10s、请求超时 30s，可按配置收紧；`https_only` 在非测试构建强制开启。
+- OSS v1 签名：`VERB \n Content-MD5 \n Content-Type \n Date \n CanonicalizedOSSHeaders + CanonicalizedResource`；`x-oss-security-token` 大小写归一、去空白、按名排序后加入 canonical headers；HMAC-SHA1 使用 `aws-lc-rs`（`HMAC_SHA1_FOR_LEGACY_USE_ONLY`）后标准 base64；`Authorization: OSS <AccessKeyID>:<Signature>`。CanonicalizedResource 始终为 `/<Bucket>/<Object>`（含分片/完成/abort 的排序子资源 `?partNumber=..&uploadId=..`、`?uploads`、`?uploadId=..`），请求 URL 使用 CNAME 寻址（路径 `/<Object>`）。
+- 物理请求：PUT 整对象/分片、POST `?uploads` 发起、POST `?uploadId=..` 完成（`<CompleteMultipartUpload><Part><PartNumber>..</PartNumber><ETag>..</ETag></Part>..`）、DELETE `?uploadId=..` abort；整对象/分片 PUT 与 abort 可对超时/连接错误有界重试，发起/完成非幂等请求只尝试一次。PUT 与分片响应必须有非空 `ETag`，完成响应必须含非空 `<ETag>` 且非 `<Error>` 才算确认；缺 ETag/畸形 XML/无效 uploadId 返回 `Integrity`（不触发整文件回退），普通 HTTP/传输失败返回 `Storage`。分片 `Part` 保留响应 ETag 原文（含引号）与真实字节数；完成返回各已确认分片字节之和，`put` 返回实际发送并收到成功回执的字节数。
+- 分片与取消：`Physical` 原有顺序分片/限速/abort 语义未改；`OssHttpSession::resumable` 按同一 `max(1MiB, min(8MiB, ceil(size/1000)))` 公式做顺序多段上传（`threads` 参数仅为兼容契约，当前实现不并发），任何错误/取消先 abort 再返回，原错误不被 abort 失败掩盖；>50MiB 无活动限速的回退逻辑仍由 `Physical` 按 `Storage` 触发。空文件走 PUT 且不产生 `uploading` 事件。`OssSession` 方法在阻塞池线程内用每会话 current-thread Tokio runtime 驱动 `reqwest`，不阻塞异步执行器；不新增线程池。
+- 缺失配置明确失败：白名单为空/非法返回 `UploadError::Config("allowed hosts")`，主机/协议/路径/凭据/bucket/object 校验失败返回对应 `Config(..)`；云返回缺 `bucketName/objectPath/creds` 字段仍为 `Invalid(..)`；错误文案不含任何 STS 凭据或服务器响应体。
+
+### 独立签名向量（Python 3.12 `hmac`/`hashlib`/`base64` 独立计算）
+
+固定 `Date: Mon, 22 Dec 2025 00:00:00 GMT`（Unix 1766361600），fake secret `SK-OSS-PARITY-FAKE-SECRET`，token `STS-OSS-PARITY-FAKE-TOKEN`：
+
+| 方法 | Content-Type | CanonicalizedResource | 期望签名 |
+| --- | --- | --- | --- |
+| PUT | `application/octet-stream` | `/test-bucket/objects/obj-1.bin` | `uDtzEy9+wrEl94heMugaCA+diF4=` |
+| POST | `application/xml` | `/test-bucket/objects/obj-1.bin?uploadId=upload-1` | `HP3a2OriZDVHfM4VAwdRKBt8Pyw=` |
+| PUT（两个 x-oss 头排序） | `application/octet-stream` | `/bucket/path/file.txt?partNumber=2&uploadId=abc` | `nV/j9ZsID0kQ9jZYybK4zALqvOc=` |
+
+Rust 测试 `http_tests.rs` 直接断言上述向量，并在固定时间配置下比对真实回环请求的 `Authorization`、`Date`、`x-oss-security-token` 与 CNAME 路径。
+
+### 本地验证（Windows，合成数据/回环 HTTP，无真实云/NAS）
+
+- `cargo fmt --all -- --check`：通过。
+- `cargo clippy --offline --all-targets -- -D warnings`：通过（0 warning）。
+- `cargo test --offline`：通过（当前 79 个 lib 测试 + 58 个 bin 测试 + 0 doc；其中 `upload` 19 个测试含回环 OSS/STS 模拟）。
+- 回环 OSS 覆盖：整对象 PUT/空文件、`?uploads` 发起、分片编号/字节/ETag/PartInfo 顺序、完成 XML、abort；限速每片扣桶与取消 abort；分片失败连 abort 也失败时保留原 `Storage("part")`；缺 ETag 的 PUT/分片/完成返回 `Integrity` 且不 poll；`resumable` 返回真实字节总数、失败 abort；156 带 fileId 不触达 OSS；flash 非 0 仍走物理路径；poll 147 重试到 fileId；poll 30 次空响应超时且全程无 `FlashHit`；物理上传超时/已完成字节后仍不伪造成功；PUT 超时重试有界、非幂等发起不重试；缺配置/主机未允许/HTTP 非回环/坏凭据明确失败；生产构建拒绝 HTTP 且未使用任何 TLS 校验绕过开关（真实 TLS 握手未在回环实跑）。
+- B13 裁判未修改：默认旧版契约 `python -m unittest discover -s tests/oss_parity -p "test_*.py"` 39/39 通过；安全交付契约 `audit_safety_contract` 在旧版 Python 上仍为已记录的 1/4 通过（SAFE-OSS-01..03 旧版缺陷基线，非回归）。Rust 侧以单元测试对应 SAFE-OSS-01..04：156 缺 fileId 拒绝且无完成事件（`direct_requires_id_before_success`）、flash 命中在 poll 确认前无 `FlashHit`（`flash_completion_event_only_after_poll_confirmation`）、flash poll 超时无 `FlashHit`（`pending_never_completes_before_timeout`）、物理上传后 poll 超时无 `FlashHit` 且字节确已上传（`instant_156_never_touches_oss_and_poll_timeout_never_fakes_completion`）。
+- 注错还原（临时改源码→目标测试失败→还原复绿）：M1 签名漏 canonical `x-oss-*` 头→签名向量失败；M2 `put` 接受缺失 ETag→ETag 测试失败；M3 分片失败不 abort→取消/失败 abort 测试失败；3/3 命中并还原通过。
+- 未验/边界：真实阿里云 OSS/STS 服务、真实 SDK、真实 TLS 握手与证书链、真实分片限制/ETag 规则、真实 `resumable` 并发（当前顺序实现）、>8GiB 分片公式、CLI/Web 入口接线与完整 B13 `OSS_PARITY_SAFE_DELIVERY=1` Python 适配器全量结果均未在本分支实跑；未触碰 NAS/真实云，未推送。

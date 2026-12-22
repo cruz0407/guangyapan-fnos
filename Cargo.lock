@@ -613,10 +613,13 @@ dependencies = [
 name = "guangyapan-rs"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "axum",
+ "base64",
  "clap",
  "getrandom 0.3.4",
  "gosh-dl",
+ "httpdate",
  "reqwest",
  "serde_json",
  "tempfile",

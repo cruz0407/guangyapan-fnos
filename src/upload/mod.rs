@@ -4,6 +4,7 @@ use serde_json::Value;
 use std::{future::Future, io, path::Path, time::Duration};
 
 pub mod oss;
+pub mod oss_http;
 #[cfg(test)]
 mod tests;
 
@@ -87,6 +88,8 @@ pub enum UploadError {
     Invalid(&'static str),
     #[error("physical transport not configured")]
     PhysicalUnsupported,
+    #[error("missing storage config: {0}")]
+    Config(&'static str),
     #[error("Unsupported storage provider: {0}")]
     Provider(i64),
     #[error("storage operation failed at {0}")]
