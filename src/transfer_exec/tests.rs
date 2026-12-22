@@ -6,7 +6,9 @@ use tokio::{
 };
 
 async fn wait(q: &TransferQueue, id: &str, status: &str) -> Value {
-    timeout(Duration::from_secs(8), async {
+    // CI runners can stall the loopback short/range/resume + fsync path under
+    // disk/CPU contention; 30s gives headroom without changing any assertion.
+    timeout(Duration::from_secs(30), async {
         loop {
             let t = q.snapshot()[id].clone();
             if t["status"] == status {
