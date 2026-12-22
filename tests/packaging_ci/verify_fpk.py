@@ -158,6 +158,151 @@ def _manifest_entries(text: str) -> list[tuple[str, str]]:
     return entries
 
 
+LEGACY_APPNAME = "guangyapan"
+LEGACY_SERVICE_PORT = "8998"
+LEGACY_DESKTOP_ENTRY = "guangyapan.Application"
+RUST_MANIFEST_REL = Path("packaging") / "rust" / "manifest"
+RUST_UI_CONFIG_REL = Path("packaging") / "rust" / "ui" / "config"
+
+
+def _version_key(value: str) -> tuple[int, ...]:
+    parts: list[int] = []
+    current = ""
+    for ch in value:
+        if ch.isdigit():
+            current += ch
+        elif current:
+            parts.append(int(current))
+            current = ""
+    if current:
+        parts.append(int(current))
+    return tuple(parts)
+
+
+def _check_manifest_identity(
+    rust_fields: dict[str, str], legacy_fields: dict[str, str], errors: list[str]
+) -> None:
+    """D25: manifest identity fields must stay independent from legacy Python."""
+    if legacy_fields.get("appname") != LEGACY_APPNAME:
+        errors.append(
+            "legacy manifest appname changed: expected "
+            f"{LEGACY_APPNAME!r}, got {legacy_fields.get('appname')!r}"
+        )
+    if legacy_fields.get("service_port") != LEGACY_SERVICE_PORT:
+        errors.append(
+            "legacy manifest service_port changed: expected "
+            f"{LEGACY_SERVICE_PORT!r}, got {legacy_fields.get('service_port')!r}"
+        )
+    if legacy_fields.get("desktop_applaunchname") != LEGACY_DESKTOP_ENTRY:
+        errors.append("legacy manifest desktop_applaunchname changed")
+
+    appname = rust_fields.get("appname", "")
+    if appname == LEGACY_APPNAME:
+        errors.append("rust manifest appname must not reuse legacy guangyapan appid")
+    if not (3 <= len(appname) <= 32) or not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", appname):
+        errors.append(
+            f"rust manifest appname {appname!r} violates fnOS 3-32 lowercase id constraint"
+        )
+    if "rust" not in appname:
+        errors.append(f"rust manifest appname {appname!r} must carry a rust marker")
+    if appname == legacy_fields.get("appname"):
+        errors.append("rust manifest appname must differ from legacy appname")
+
+    version = rust_fields.get("version", "")
+    legacy_version = legacy_fields.get("version", "")
+    if not version:
+        errors.append("rust manifest version is empty")
+    elif version == legacy_version:
+        errors.append("rust manifest version must differ from legacy version")
+    elif _version_key(version) <= _version_key(legacy_version):
+        errors.append(
+            f"rust manifest version {version!r} must sort above legacy {legacy_version!r}"
+        )
+
+    port = rust_fields.get("service_port", "")
+    if port == LEGACY_SERVICE_PORT:
+        errors.append("rust manifest service_port must differ from legacy 8998")
+    try:
+        port_number = int(port)
+    except ValueError:
+        errors.append(f"rust manifest service_port is not numeric: {port!r}")
+    else:
+        if not (1 <= port_number <= 65535):
+            errors.append(f"rust manifest service_port out of range: {port}")
+
+    entry = rust_fields.get("desktop_applaunchname", "")
+    if not entry.startswith(f"{appname}."):
+        errors.append(
+            f"rust desktop_applaunchname {entry!r} must be scoped to appid {appname!r}"
+        )
+    if entry == LEGACY_DESKTOP_ENTRY:
+        errors.append("rust desktop_applaunchname must differ from legacy application entry")
+
+
+def _check_repo_package_sources(
+    repo: Path, rust_fields: dict[str, str], errors: list[str]
+) -> None:
+    """D25: Rust ui/config and lifecycle scripts must match manifest appid/port."""
+    port = rust_fields.get("service_port", "")
+    entry = rust_fields.get("desktop_applaunchname", "")
+
+    rust_ui_source = repo / RUST_UI_CONFIG_REL
+    if not rust_ui_source.is_file():
+        errors.append(f"missing rust ui/config source: {rust_ui_source}")
+    else:
+        try:
+            parsed = json.loads(rust_ui_source.read_text(encoding="utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            errors.append(f"rust ui/config source invalid JSON: {exc}")
+        else:
+            apps = parsed.get(".url") if isinstance(parsed, dict) else None
+            if not isinstance(apps, dict) or entry not in apps:
+                errors.append(
+                    f"rust ui/config source missing entry {entry!r}"
+                )
+            else:
+                cfg = apps[entry]
+                if isinstance(cfg, dict) and str(cfg.get("port")) != port:
+                    errors.append(
+                        f"rust ui/config port {cfg.get('port')!r} != manifest service_port {port!r}"
+                    )
+
+    # Lifecycle scripts must target the new appid/port and never stop the old Python service.
+    legacy_path_pattern = re.compile(
+        r"@(?:appdata|appcenter)/guangyapan(?![A-Za-z0-9_-])|/var/apps/guangyapan(?![A-Za-z0-9_-])|systemctl stop guangyapan(?![A-Za-z0-9_-])"
+    )
+    cmd_dir = repo / "packaging" / "rust" / "cmd"
+    for script in sorted(cmd_dir.iterdir()):
+        if not script.is_file():
+            continue
+        text = script.read_text(encoding="utf-8", errors="replace")
+        if legacy_path_pattern.search(text):
+            errors.append(
+                f"packaging/rust/cmd/{script.name}: references legacy guangyapan appid/path"
+            )
+        if "main.py" in text:
+            errors.append(
+                f"packaging/rust/cmd/{script.name}: references legacy Python main.py cleanup"
+            )
+        if "pkill" in text or "fuser" in text:
+            errors.append(
+                f"packaging/rust/cmd/{script.name}: broadcast stop/pkill/fuser is forbidden"
+            )
+    main_script = cmd_dir / "main"
+    if main_script.is_file():
+        main_text = main_script.read_text(encoding="utf-8", errors="replace")
+        default_port_patterns = [
+            f'APP_PORT="${{APP_PORT:-{port}}}"',
+            f"APP_PORT={port}",
+        ]
+        if not any(pattern in main_text for pattern in default_port_patterns):
+            errors.append(
+                f"packaging/rust/cmd/main: default APP_PORT does not match manifest service_port {port}"
+            )
+        if "export PORT=" not in main_text:
+            errors.append("packaging/rust/cmd/main: does not export PORT to the binary")
+
+
 def _expected_manifest_bytes(
     repo_fields: dict[str, str], contract: dict[str, Any]
 ) -> bytes:
@@ -410,11 +555,48 @@ def _write_tar_files(
         os.chmod(target, entry.mode)
 
 
+def _proc_listen_addresses(port: int) -> list[str]:
+    """Return local_address hex fields listening on TCP port from /proc/net/tcp."""
+    hex_port = f"{port:04X}"
+    hits: list[str] = []
+    for proc_file in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            lines = Path(proc_file).read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        for line in lines[1:]:
+            fields = line.split()
+            if len(fields) < 4 or fields[3] != "0A":
+                continue
+            local = fields[1]
+            if local.rsplit(":", 1)[-1].upper() == hex_port:
+                hits.append(local[:-5].upper())
+    return hits
+
+
+def _lan_ipv4_addresses() -> list[str]:
+    """Best-effort non-loopback IPv4 addresses of this host for LAN reachability."""
+    addresses: set[str] = set()
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("192.0.2.1", 80))
+            addresses.add(sock.getsockname()[0])
+    except OSError:
+        pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            addresses.add(str(info[4][0]))
+    except OSError:
+        pass
+    return sorted(ip for ip in addresses if not ip.startswith("127."))
+
+
 def _smoke_start(
     cmd_entries: dict[str, TarEntry],
     app_entries: dict[str, TarEntry],
     target: str,
     contract: dict[str, Any],
+    service_port: int,
     errors: list[str],
     notes: list[str],
 ) -> None:
@@ -426,9 +608,9 @@ def _smoke_start(
         return
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
         probe.settimeout(0.5)
-        if probe.connect_ex(("127.0.0.1", 8998)) == 0:
+        if probe.connect_ex(("127.0.0.1", service_port)) == 0:
             errors.append(
-                "smoke start: port 8998 is already in use; refusing ambiguous startup test"
+                f"smoke start: port {service_port} is already in use; refusing ambiguous startup test"
             )
             return
     with tempfile.TemporaryDirectory(prefix="gyp_fpk_smoke_") as temp_dir:
@@ -448,14 +630,19 @@ def _smoke_start(
         env = dict(os.environ)
         env["TRIM_APPDEST"] = str(target_dir)
         env["TRIM_PKGVAR"] = str(var_dir)
-        env.pop("PORT", None)
-        env.pop("CONFIG_PATH", None)
+        for key in ("PORT", "APP_PORT", "BIND_ADDR", "CONFIG_PATH"):
+            env.pop(key, None)
 
-        def run_main(action: str) -> subprocess.CompletedProcess[str]:
+        def run_main(
+            action: str, extra_env: dict[str, str] | None = None
+        ) -> subprocess.CompletedProcess[str]:
+            run_env = dict(env)
+            if extra_env:
+                run_env.update(extra_env)
             return subprocess.run(
                 ["bash", main_script.as_posix(), action],
                 cwd=str(root),
-                env=env,
+                env=run_env,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -463,7 +650,7 @@ def _smoke_start(
                 timeout=40,
             )
 
-        started = False
+        initial_started = False
         try:
             start = run_main("start")
             if start.returncode != 0 or "启动成功" not in start.stdout:
@@ -479,13 +666,55 @@ def _smoke_start(
                     f"stderr={start.stderr.strip()!r} log={log_tail!r}"
                 )
             else:
-                started = True
+                initial_started = True
                 status = run_main("status")
                 if status.returncode != 0:
                     errors.append(
                         "smoke start: cmd/main status failed after start "
                         f"(exit {status.returncode}); stdout={status.stdout.strip()!r}"
                     )
+                listen = _proc_listen_addresses(service_port)
+                if "00000000" not in listen:
+                    errors.append(
+                        "smoke start: default BIND_ADDR did not listen on 0.0.0.0 "
+                        f"for port {service_port}; /proc/net/tcp={listen!r}"
+                    )
+                lan_ok = False
+                for ip in _lan_ipv4_addresses():
+                    try:
+                        with socket.create_connection((ip, service_port), timeout=1):
+                            lan_ok = True
+                            break
+                    except OSError:
+                        continue
+                if lan_ok:
+                    notes.append(
+                        f"smoke start: LAN IPv4 reachable on port {service_port}"
+                    )
+                else:
+                    notes.append(
+                        "smoke start: no non-loopback IPv4 reachable; 0.0.0.0 bind verified via /proc"
+                    )
+                run_main("stop")
+                # Explicit loopback override must bind 127.0.0.1 only.
+                loop_start = run_main("start", {"BIND_ADDR": "127.0.0.1"})
+                if loop_start.returncode != 0:
+                    errors.append(
+                        "smoke start: BIND_ADDR=127.0.0.1 start failed: "
+                        f"{loop_start.stdout.strip()!r} {loop_start.stderr.strip()!r}"
+                    )
+                else:
+                    loop_listen = _proc_listen_addresses(service_port)
+                    if "0100007F" not in loop_listen or "00000000" in loop_listen:
+                        errors.append(
+                            "smoke start: BIND_ADDR=127.0.0.1 did not bind loopback only; "
+                            f"/proc/net/tcp={loop_listen!r}"
+                        )
+                    loop_status = run_main("status")
+                    if loop_status.returncode != 0:
+                        errors.append(
+                            "smoke start: status failed with BIND_ADDR=127.0.0.1"
+                        )
         except (OSError, subprocess.TimeoutExpired) as exc:
             errors.append(f"smoke start: cmd/main start error: {exc}")
         finally:
@@ -500,7 +729,7 @@ def _smoke_start(
                 if pid > 0:
                     with contextlib.suppress(OSError):
                         os.kill(pid, 9)
-        if started and not errors:
+        if initial_started and not errors:
             notes.append(
                 "smoke start: cmd/main start/status/stop succeeded against the packaged ELF payload"
             )
@@ -524,11 +753,17 @@ def verify(
             f"target mismatch: arch {arch} requires {contract['target']}, got {target}"
         )
 
-    repo_manifest_path = repo / "manifest"
-    if not repo_manifest_path.is_file():
-        return [f"repo manifest not found: {repo_manifest_path}"], notes
+    legacy_manifest_path = repo / "manifest"
+    if not legacy_manifest_path.is_file():
+        return [f"legacy repo manifest not found: {legacy_manifest_path}"], notes
+    legacy_fields = _parse_manifest(
+        legacy_manifest_path.read_text(encoding="utf-8")
+    )
+    rust_manifest_path = repo / RUST_MANIFEST_REL
+    if not rust_manifest_path.is_file():
+        return [f"rust manifest not found: {rust_manifest_path}"], notes
     repo_fields = _parse_manifest(
-        repo_manifest_path.read_text(encoding="utf-8")
+        rust_manifest_path.read_text(encoding="utf-8")
     )
     repo_required = [
         key
@@ -540,11 +775,13 @@ def verify(
     ]
     if missing_repo_fields:
         return [
-            f"repo manifest missing fields: {', '.join(missing_repo_fields)}"
+            f"rust manifest missing fields: {', '.join(missing_repo_fields)}"
         ], notes
     version = repo_fields["version"]
     if not version:
-        return ["repo manifest version is empty"], notes
+        return ["rust manifest version is empty"], notes
+    _check_manifest_identity(repo_fields, legacy_fields, errors)
+    _check_repo_package_sources(repo, repo_fields, errors)
     expected_fpk_name = f"guangyapan-{version}-{arch}.fpk"
     if fpk.name != expected_fpk_name:
         errors.append(
@@ -609,6 +846,14 @@ def verify(
     manifest_entry = outer.get("manifest")
     if manifest_entry is not None:
         _diff_manifest(expected_manifest, manifest_entry.data, errors)
+        try:
+            actual_manifest_text = manifest_entry.data.decode("utf-8")
+        except UnicodeDecodeError:
+            actual_manifest_text = ""
+        if actual_manifest_text:
+            _check_manifest_identity(
+                _parse_manifest(actual_manifest_text), legacy_fields, errors
+            )
     else:
         errors.append("outer: missing manifest")
 
@@ -646,6 +891,20 @@ def verify(
         errors.append("outer cmd/main: does not reference guangyapan-rs entrypoint")
     if "main" in cmd_blobs and b"nohup" not in cmd_blobs["main"]:
         errors.append("outer cmd/main: missing nohup launch entry")
+    if "main" in cmd_blobs:
+        main_text = cmd_blobs["main"].decode("utf-8", errors="replace")
+        manifest_port = repo_fields.get("service_port", "")
+        default_port_patterns = [
+            f'APP_PORT="${{APP_PORT:-{manifest_port}}}"',
+            f"APP_PORT={manifest_port}",
+        ]
+        if not any(pattern in main_text for pattern in default_port_patterns):
+            errors.append(
+                "outer cmd/main: default APP_PORT does not match manifest "
+                f"service_port {manifest_port}"
+            )
+        if "export PORT=" not in main_text:
+            errors.append("outer cmd/main: does not export PORT to the binary")
     _check_bash_syntax(cmd_blobs, errors)
 
     for name in config_names:
@@ -728,6 +987,8 @@ def verify(
                             f"{key}"
                         )
 
+    rust_entry = repo_fields.get("desktop_applaunchname", "")
+    rust_port = repo_fields.get("service_port", "")
     ui_config = app_entries.get("ui/config")
     if ui_config is not None:
         data = _check_text_entry(ui_config, "app.tgz ui/config", errors)
@@ -737,10 +998,25 @@ def verify(
             errors.append(f"app.tgz ui/config: invalid JSON: {exc}")
         else:
             apps = parsed_ui.get(".url") if isinstance(parsed_ui, dict) else None
-            if not isinstance(apps, dict) or "guangyapan.Application" not in apps:
+            if not isinstance(apps, dict) or rust_entry not in apps:
                 errors.append(
-                    "app.tgz ui/config: missing guangyapan.Application entrypoint"
+                    f"app.tgz ui/config: missing {rust_entry} entrypoint"
                 )
+            elif LEGACY_DESKTOP_ENTRY in apps:
+                errors.append(
+                    "app.tgz ui/config: must not carry legacy guangyapan.Application entrypoint"
+                )
+            else:
+                entry_cfg = apps.get(rust_entry)
+                if not isinstance(entry_cfg, dict):
+                    errors.append(
+                        f"app.tgz ui/config: {rust_entry} entry is not an object"
+                    )
+                elif str(entry_cfg.get("port")) != rust_port:
+                    errors.append(
+                        "app.tgz ui/config: port mismatch with rust manifest "
+                        f"service_port {rust_port!r} (got {entry_cfg.get('port')!r})"
+                    )
 
     payload_icon = app_entries.get("icon.png")
     if payload_icon is not None and payload_icon.data != icon_bytes:
@@ -763,7 +1039,14 @@ def verify(
         )
 
     if smoke_start:
-        _smoke_start(outer, app_entries, target, contract, errors, notes)
+        try:
+            service_port = int(rust_port)
+        except ValueError:
+            errors.append(f"rust manifest service_port is not numeric: {rust_port!r}")
+        else:
+            _smoke_start(
+                outer, app_entries, target, contract, service_port, errors, notes
+            )
 
     return errors, notes
 

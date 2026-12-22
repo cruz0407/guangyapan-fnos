@@ -420,11 +420,11 @@ def _run_lifecycle_negative_controls(
         ["exact exe equality"],
     )
     static_case(
-        "lifecycle_drop_legacy_target_path",
-        lambda o: replace_script(
-            o, "cmd/main", b'"${TARGET_DIR}/main.py"', b'"${TARGET_DIR}/old.py"'
+        "lifecycle_reintroduce_legacy_python_stop",
+        lambda o: append_script(
+            o, "cmd/main", b'pkill -9 -f "@appdata/guangyapan/main.py" || true'
         ),
-        ["legacy TARGET main.py"],
+        ["legacy guangyapan appid", "pkill"],
     )
     static_case(
         "lifecycle_skip_pidfile_validation",
@@ -562,6 +562,19 @@ def run_audit() -> dict[str, Any]:
         }
 
         old_repo = materialize_ref(SEALED_OLD_REF, temp_root / "old_repo")
+        # D25: the Rust profile now reads its independent manifest/ui metadata
+        # from packaging/rust/; the sealed a422a06 tree predates that metadata.
+        rust_meta_src = REPO_ROOT / "packaging" / "rust"
+        if rust_meta_src.is_dir():
+            shutil.copytree(
+                rust_meta_src,
+                old_repo / "packaging" / "rust",
+                dirs_exist_ok=True,
+            )
+        rust_manifest_text = (
+            REPO_ROOT / "packaging" / "rust" / "manifest"
+        ).read_text(encoding="utf-8")
+        rust_version = verify.parse_repo_manifest(rust_manifest_text).get("version", "")
         packager_bin = build_packager(temp_root)
         report["packager_binary"] = packager_bin.name
 
@@ -802,13 +815,13 @@ def run_audit() -> dict[str, Any]:
                 scripts=REPO_ROOT / RUST_SCRIPTS_REL,
             )
             rust_pkg = rawtar.parse_package(
-                (rust_out / f"guangyapan-{version}-{arch}.fpk").read_bytes()
+                (rust_out / f"guangyapan-{rust_version}-{arch}.fpk").read_bytes()
             )
             rust_check = verify.verify_rust_package(
                 rust_pkg,
                 arch,
                 binary_bytes,
-                repo_manifest_text,
+                rust_manifest_text,
                 old_pkgs[arch].manifest,
             )
             rust_check["stdout"] = proc.stdout.strip()

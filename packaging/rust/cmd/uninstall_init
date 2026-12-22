@@ -1,25 +1,26 @@
 #!/bin/bash
-### rust uninstall_init: stop Rust/legacy instances; never delete @appdata
+### rust uninstall_init: stop only this package's Rust instance; never delete @appdata/guangyapan-rust
+### Legacy Python package (guangyapan) files/processes are intentionally left untouched.
 
 # Dynamically resolve TARGET_DIR (app payload/scripts)
 if [ -n "$TRIM_APPDEST" ] && [ -d "$TRIM_APPDEST" ]; then
     TARGET_DIR="$TRIM_APPDEST"
-elif [ -d "/var/apps/guangyapan/target" ]; then
-    TARGET_DIR="/var/apps/guangyapan/target"
+elif [ -d "/var/apps/guangyapan-rust/target" ]; then
+    TARGET_DIR="/var/apps/guangyapan-rust/target"
 else
-    TARGET_DIR=$(ls -d /vol*/@appcenter/guangyapan 2>/dev/null | head -n 1)
-    [ -z "$TARGET_DIR" ] && TARGET_DIR="/vol1/@appcenter/guangyapan"
+    TARGET_DIR=$(ls -d /vol*/@appcenter/guangyapan-rust 2>/dev/null | head -n 1)
+    [ -z "$TARGET_DIR" ] && TARGET_DIR="/vol1/@appcenter/guangyapan-rust"
 fi
 
 # Dynamically resolve DATA_DIR (runtime pid/config/log directory)
 if [ -n "$TRIM_PKGVAR" ] && [ -d "$TRIM_PKGVAR" ]; then
     DATA_DIR="$TRIM_PKGVAR"
-elif [ -d "/var/apps/guangyapan/var" ]; then
-    DATA_DIR="/var/apps/guangyapan/var"
+elif [ -d "/var/apps/guangyapan-rust/var" ]; then
+    DATA_DIR="/var/apps/guangyapan-rust/var"
 else
-    DATA_DIR=$(ls -d /vol*/@appdata/guangyapan 2>/dev/null | head -n 1)
-    [ -z "$DATA_DIR" ] && DATA_DIR=$(ls -d /usr/local/apps/@appdata/guangyapan 2>/dev/null | head -n 1)
-    [ -z "$DATA_DIR" ] && DATA_DIR="/vol1/@appdata/guangyapan"
+    DATA_DIR=$(ls -d /vol*/@appdata/guangyapan-rust 2>/dev/null | head -n 1)
+    [ -z "$DATA_DIR" ] && DATA_DIR=$(ls -d /usr/local/apps/@appdata/guangyapan-rust 2>/dev/null | head -n 1)
+    [ -z "$DATA_DIR" ] && DATA_DIR="/vol1/@appdata/guangyapan-rust"
 fi
 
 # --- safe process discovery (exact executable matching, no name substring broadcast) ---
@@ -75,29 +76,6 @@ is_service_pid() {
     [ "$comm" = "guangyapan-rs" ]
 }
 
-is_legacy_python_pid() {
-    local pid="$1"
-    is_self_or_parent "$pid" && return 1
-    kill -0 "$pid" 2>/dev/null || return 1
-    [ -r "/proc/${pid}/cmdline" ] || return 1
-    local exe="" token
-    if [ -L "/proc/${pid}/exe" ]; then
-        exe=$(readlink "/proc/${pid}/exe" 2>/dev/null) || exe=""
-    fi
-    case "${exe##*/}" in
-        python|python[0-9]*|py[0-9]*) ;;
-        *) return 1 ;;
-    esac
-    while IFS= read -r -d '' token; do
-        case "$token" in
-            "${TARGET_DIR}/main.py"|"${DATA_DIR}/main.py"|*/@appdata/guangyapan/main.py|*/@appcenter/guangyapan/main.py|/usr/local/apps/@appdata/guangyapan/main.py|/var/apps/guangyapan/*/main.py)
-                return 0
-                ;;
-        esac
-    done < "/proc/${pid}/cmdline" 2>/dev/null
-    return 1
-}
-
 FOUND_PIDS=""
 add_found_pid() {
     case " ${FOUND_PIDS} " in
@@ -133,19 +111,6 @@ find_service_pids() {
     done
 }
 
-find_legacy_pids() {
-    local d pid
-    FOUND_PIDS=""
-    [ -d "/proc" ] || return 0
-    for d in /proc/[0-9]*; do
-        [ -d "$d" ] || continue
-        pid=${d#/proc/}
-        if is_legacy_python_pid "$pid"; then
-            add_found_pid "$pid"
-        fi
-    done
-}
-
 stop_pids() {
     local signal="$1"
     local pid
@@ -154,30 +119,12 @@ stop_pids() {
     done
 }
 
-wait_pids_gone() {
-    local pids="$1" attempts="$2" i pid alive
-    for i in $(seq 1 "$attempts"); do
-        alive=""
-        for pid in $pids; do
-            if kill -0 "$pid" 2>/dev/null; then
-                alive="1"
-                break
-            fi
-        done
-        [ -z "$alive" ] && return 0
-        sleep 0.5
-    done
-    return 1
-}
-
 find_service_pids "$(cat "${DATA_DIR}/app.pid" 2>/dev/null || true)"
 service_pids="$FOUND_PIDS"
-find_legacy_pids
-legacy_pids="$FOUND_PIDS"
-if [ -n "$service_pids" ] || [ -n "$legacy_pids" ]; then
-    stop_pids TERM "${service_pids} ${legacy_pids}"
+if [ -n "$service_pids" ]; then
+    stop_pids TERM "$service_pids"
     sleep 1
-    stop_pids KILL "${service_pids} ${legacy_pids}"
+    stop_pids KILL "$service_pids"
 fi
-systemctl stop guangyapan 2>/dev/null || true
+systemctl stop guangyapan-rust 2>/dev/null || true
 exit 0

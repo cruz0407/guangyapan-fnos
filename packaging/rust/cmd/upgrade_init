@@ -1,26 +1,26 @@
 #!/bin/bash
-### rust upgrade_init: 飞牛升级解包前置触发
-### 核心目的：在解包覆盖前，100% 确保用户的历史配置（下载路径、STRM设置、登录Token、访问密码等）已备份并持久化于 @appdata
+### rust upgrade_init: 飞牛升级解包前置触发（独立 appid guangyapan-rust，不触碰旧 Python 版）
+### 核心目的：在解包覆盖前，100% 确保本包用户的历史配置（下载路径、STRM设置、登录Token、访问密码等）已备份并持久化于 @appdata/guangyapan-rust
 
 # 动态解析 TARGET_DIR (旧版本代码目录)
 if [ -n "$TRIM_APPDEST" ] && [ -d "$TRIM_APPDEST" ]; then
     TARGET_DIR="$TRIM_APPDEST"
-elif [ -d "/var/apps/guangyapan/target" ]; then
-    TARGET_DIR="/var/apps/guangyapan/target"
+elif [ -d "/var/apps/guangyapan-rust/target" ]; then
+    TARGET_DIR="/var/apps/guangyapan-rust/target"
 else
-    TARGET_DIR=$(ls -d /vol*/@appcenter/guangyapan 2>/dev/null | head -n 1)
-    [ -z "$TARGET_DIR" ] && TARGET_DIR="/vol1/@appcenter/guangyapan"
+    TARGET_DIR=$(ls -d /vol*/@appcenter/guangyapan-rust 2>/dev/null | head -n 1)
+    [ -z "$TARGET_DIR" ] && TARGET_DIR="/vol1/@appcenter/guangyapan-rust"
 fi
 
 # 动态解析 DATA_DIR (跨版本持久化数据目录)
 if [ -n "$TRIM_PKGVAR" ] && [ -d "$TRIM_PKGVAR" ]; then
     DATA_DIR="$TRIM_PKGVAR"
-elif [ -d "/var/apps/guangyapan/var" ]; then
-    DATA_DIR="/var/apps/guangyapan/var"
+elif [ -d "/var/apps/guangyapan-rust/var" ]; then
+    DATA_DIR="/var/apps/guangyapan-rust/var"
 else
-    DATA_DIR=$(ls -d /vol*/@appdata/guangyapan 2>/dev/null | head -n 1)
-    [ -z "$DATA_DIR" ] && DATA_DIR=$(ls -d /usr/local/apps/@appdata/guangyapan 2>/dev/null | head -n 1)
-    [ -z "$DATA_DIR" ] && DATA_DIR="/vol1/@appdata/guangyapan"
+    DATA_DIR=$(ls -d /vol*/@appdata/guangyapan-rust 2>/dev/null | head -n 1)
+    [ -z "$DATA_DIR" ] && DATA_DIR=$(ls -d /usr/local/apps/@appdata/guangyapan-rust 2>/dev/null | head -n 1)
+    [ -z "$DATA_DIR" ] && DATA_DIR="/vol1/@appdata/guangyapan-rust"
 fi
 
 mkdir -p "$DATA_DIR" 2>/dev/null || true
@@ -52,8 +52,8 @@ if has_user_config "${TARGET_DIR}/config.json"; then
     chmod 600 "${DATA_DIR}/config.json" "${DATA_DIR}/config.json.bak" 2>/dev/null || true
 fi
 
-# 3. 扫描更多可能的历史路径备份
-for cand in $(ls /vol*/@appcenter/guangyapan/config.json 2>/dev/null) $(ls /vol*/@appdata/guangyapan/config.json 2>/dev/null); do
+# 3. 扫描本包历史路径备份（旧 Python 版数据目录完全隔离，不读写）
+for cand in $(ls /vol*/@appcenter/guangyapan-rust/config.json 2>/dev/null) $(ls /vol*/@appdata/guangyapan-rust/config.json 2>/dev/null); do
     if has_user_config "$cand" && ! has_user_config "${DATA_DIR}/config.json"; then
         cp -f "$cand" "${DATA_DIR}/config.json" 2>/dev/null || true
         cp -f "$cand" "${DATA_DIR}/config.json.bak" 2>/dev/null || true
@@ -64,6 +64,7 @@ done
 
 
 # --- safe process discovery (exact executable matching, no name substring broadcast) ---
+# Only stops this package's guangyapan-rs service; the legacy Python service is left untouched.
 SERVICE_BIN="${TARGET_DIR}/guangyapan-rs"
 SERVICE_BIN_REAL="$SERVICE_BIN"
 if command -v readlink >/dev/null 2>&1; then
@@ -116,29 +117,6 @@ is_service_pid() {
     [ "$comm" = "guangyapan-rs" ]
 }
 
-is_legacy_python_pid() {
-    local pid="$1"
-    is_self_or_parent "$pid" && return 1
-    kill -0 "$pid" 2>/dev/null || return 1
-    [ -r "/proc/${pid}/cmdline" ] || return 1
-    local exe="" token
-    if [ -L "/proc/${pid}/exe" ]; then
-        exe=$(readlink "/proc/${pid}/exe" 2>/dev/null) || exe=""
-    fi
-    case "${exe##*/}" in
-        python|python[0-9]*|py[0-9]*) ;;
-        *) return 1 ;;
-    esac
-    while IFS= read -r -d '' token; do
-        case "$token" in
-            "${TARGET_DIR}/main.py"|"${DATA_DIR}/main.py"|*/@appdata/guangyapan/main.py|*/@appcenter/guangyapan/main.py|/usr/local/apps/@appdata/guangyapan/main.py|/var/apps/guangyapan/*/main.py)
-                return 0
-                ;;
-        esac
-    done < "/proc/${pid}/cmdline" 2>/dev/null
-    return 1
-}
-
 FOUND_PIDS=""
 add_found_pid() {
     case " ${FOUND_PIDS} " in
@@ -174,19 +152,6 @@ find_service_pids() {
     done
 }
 
-find_legacy_pids() {
-    local d pid
-    FOUND_PIDS=""
-    [ -d "/proc" ] || return 0
-    for d in /proc/[0-9]*; do
-        [ -d "$d" ] || continue
-        pid=${d#/proc/}
-        if is_legacy_python_pid "$pid"; then
-            add_found_pid "$pid"
-        fi
-    done
-}
-
 stop_pids() {
     local signal="$1"
     local pid
@@ -211,15 +176,13 @@ wait_pids_gone() {
     return 1
 }
 
-# 优雅停止旧进程后再做兜底清理（兼容旧 Python 进程与新 Rust 进程）
+# 优雅停止本包旧进程后再做兜底清理
 find_service_pids "$(cat "${DATA_DIR}/app.pid" 2>/dev/null || true)"
 service_pids="$FOUND_PIDS"
-find_legacy_pids
-legacy_pids="$FOUND_PIDS"
-if [ -n "$service_pids" ] || [ -n "$legacy_pids" ]; then
-    stop_pids TERM "${service_pids} ${legacy_pids}"
+if [ -n "$service_pids" ]; then
+    stop_pids TERM "$service_pids"
     sleep 1
-    stop_pids KILL "${service_pids} ${legacy_pids}"
+    stop_pids KILL "$service_pids"
 fi
 
 exit 0

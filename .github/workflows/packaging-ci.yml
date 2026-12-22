@@ -24,13 +24,17 @@ jobs:
         with:
           persist-credentials: false
       - name: Setup Rust 1.97.1
-        uses: dtolnay/rust-toolchain@da2b554c362a8fbda0a607a8a294b84449b1f5a4 # 1.97.1
+        # 1.97.1
+        uses: dtolnay/rust-toolchain@da2b554c362a8fbda0a607a8a294b84449b1f5a4
       - name: Run packager crate tests
         run: |
           cargo test --offline \
             --manifest-path packaging/fpk-packager/Cargo.toml
-      - name: Run verifier negative-control tests
-        run: python3 -m unittest -v tests.packaging_ci.test_verify_fpk
+      - name: Run verifier and D25 deployment compatibility tests
+        run: |
+          python3 -m unittest -v \
+            tests.packaging_ci.test_verify_fpk \
+            tests.packaging_ci.test_deploy_compat
 
   package-verify:
     name: FPK build + verify (${{ matrix.arch }})
@@ -51,13 +55,17 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - name: Install arm64 cross toolchain
-        if: matrix.target == 'aarch64-unknown-linux-gnu'
+      - name: Install verification tools (binutils, arm64 cross)
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq gcc-aarch64-linux-gnu cmake
+          if [ "${{ matrix.target }}" = "aarch64-unknown-linux-gnu" ]; then
+            sudo apt-get install -y -qq binutils gcc-aarch64-linux-gnu cmake
+          else
+            sudo apt-get install -y -qq binutils
+          fi
       - name: Setup Rust 1.97.1
-        uses: dtolnay/rust-toolchain@da2b554c362a8fbda0a607a8a294b84449b1f5a4 # 1.97.1
+        # 1.97.1
+        uses: dtolnay/rust-toolchain@da2b554c362a8fbda0a607a8a294b84449b1f5a4
         with:
           targets: ${{ matrix.target }}
       - name: Build Rust server binary
@@ -80,9 +88,19 @@ jobs:
             --scripts packaging/rust/cmd \
             --out-dir dist
           ls -l dist
+      - name: Verify GLIBC symbol versions <= 2.36 (Debian 12 compatible)
+        run: |
+          VERSION=$(grep -m1 '^version=' packaging/rust/manifest | \
+            sed -E 's/^version="([^"]+)".*/\1/')
+          test -n "$VERSION"
+          python3 tests/packaging_ci/check_glibc.py \
+            --max 2.36 \
+            --binary "target/${{ matrix.target }}/release/guangyapan-rs" \
+            --fpk "dist/guangyapan-${VERSION}-${{ matrix.fpk_arch }}.fpk"
+
       - name: Verify FPK layout, manifest and entrypoint
         run: |
-          VERSION=$(grep -m1 '^version=' manifest | \
+          VERSION=$(grep -m1 '^version=' packaging/rust/manifest | \
             sed -E 's/^version="([^"]+)".*/\1/')
           test -n "$VERSION"
           python3 tests/packaging_ci/verify_fpk.py \
@@ -92,8 +110,30 @@ jobs:
             --fpk "dist/guangyapan-${VERSION}-${{ matrix.fpk_arch }}.fpk" \
             --binary "target/${{ matrix.target }}/release/guangyapan-rs" \
             --smoke-start
+
+      - name: Setup QEMU for arm64 Debian 12 container smoke
+        if: matrix.arch == 'arm64'
+        uses: docker/setup-qemu-action@v3
+
+      - name: Debian 12 container smoke (binary + FPK)
+        run: |
+          VERSION=$(grep -m1 '^version=' packaging/rust/manifest | \
+            sed -E 's/^version="([^"]+)".*/\1/')
+          test -n "$VERSION"
+          if [ "${{ matrix.arch }}" = "arm64" ]; then
+            PLATFORM="linux/arm64"
+          else
+            PLATFORM="linux/amd64"
+          fi
+          docker run --rm --platform "$PLATFORM" \
+            -v "$PWD:/work" -w /work debian:12 \
+            bash tests/packaging_ci/debian12_smoke.sh \
+              --binary "target/${{ matrix.target }}/release/guangyapan-rs" \
+              --fpk "dist/guangyapan-${VERSION}-${{ matrix.fpk_arch }}.fpk" \
+              --port 8999 --appid guangyapan-rust
       - name: Upload FPK artifact (not a release)
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        # v4.6.2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: fpk-${{ matrix.arch }}
           path: dist/*.fpk

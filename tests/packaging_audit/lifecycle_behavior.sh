@@ -1,7 +1,7 @@
 #!/bin/bash
 # Independent B12 lifecycle behavior checks for the Rust cmd scripts.
 # Runs against a staged copy (usually extracted from the packaged FPK) with
-# TRIM_APPDEST/TRIM_PKGVAR isolation. Never touches the real NAS or port 8998
+# TRIM_APPDEST/TRIM_PKGVAR isolation. Never touches the real NAS or port 8999
 # service; exits 77 when the host cannot run the checks (no /proc, busy port,
 # missing python/sleep helper).
 #
@@ -26,8 +26,8 @@ if [ ! -d /proc ] || [ ! -r "/proc/$$/cmdline" ]; then
     echo "SKIP: procfs unavailable"
     exit 77
 fi
-if (exec 3<>/dev/tcp/127.0.0.1/8998) >/dev/null 2>&1; then
-    echo "SKIP: port 8998 already occupied"
+if (exec 3<>/dev/tcp/127.0.0.1/8999) >/dev/null 2>&1; then
+    echo "SKIP: port 8999 already occupied"
     exit 77
 fi
 
@@ -127,7 +127,7 @@ cat > "$SERVICE_BIN" <<'SVC'
 #!/bin/bash
 "$PYTHON_BIN" -c '
 import os, signal, socket, sys, time
-port = int(os.environ.get("PORT", "8998"))
+port = int(os.environ.get("PORT", "8999"))
 s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 s.bind(("127.0.0.1", port))
@@ -234,10 +234,10 @@ cmp -s "$TMPROOT/config.before" "$DATA_DIR/config.json" \
 grep -q "INITIAL_LOG_MARKER_B12" "$DATA_DIR/info.log" \
     && pass "info.log preserved across stop" || fail "info.log lost by stop"
 decoys_alive "after stop"
-if (exec 3<>/dev/tcp/127.0.0.1/8998) >/dev/null 2>&1; then
-    fail "port 8998 still listening after stop"
+if (exec 3<>/dev/tcp/127.0.0.1/8999) >/dev/null 2>&1; then
+    fail "port 8999 still listening after stop"
 else
-    pass "port 8998 released after stop"
+    pass "port 8999 released after stop"
 fi
 
 # --- B. idempotent stop with nothing running ---
@@ -298,7 +298,7 @@ else
 fi
 export TRIM_APPDEST="$TARGET_DIR"
 
-# --- F. legacy python main.py paths are still stopped ---
+# --- F. legacy python guangyapan/main.py processes are left untouched ---
 MSYS2_ARG_CONV_EXCL='*' "$PYTHON_BIN" -c 'import time; time.sleep(120)' \
     "$TARGET_DIR/main.py" dummy >/dev/null 2>&1 &
 LEGACY_TARGET=$!
@@ -314,9 +314,9 @@ else
 fi
 bash "$MAIN" stop >/dev/null 2>&1
 sleep 0.5
-check_dead "legacy TARGET/main.py python process" "$LEGACY_TARGET"
-check_dead "legacy @appdata/guangyapan/main.py python process" "$LEGACY_APPDATA"
-decoys_alive "legacy python stop"
+check_alive "legacy TARGET/main.py python process preserved" "$LEGACY_TARGET"
+check_alive "legacy @appdata/guangyapan/main.py python process preserved" "$LEGACY_APPDATA"
+decoys_alive "legacy python untouched"
 
 # --- G. upgrade_init: backup config, stop real service, idempotent ---
 bash "$MAIN" start >/dev/null 2>&1
@@ -350,7 +350,7 @@ bash "$UNINSTALL_INIT" >/dev/null 2>&1
 [ $? -eq 0 ] && pass "uninstall_init exit 0" || fail "uninstall_init exit non-zero"
 sleep 0.5
 check_dead "service after uninstall_init" "$UN_PID"
-check_dead "legacy python after uninstall_init" "$UN_LEGACY"
+check_alive "legacy python after uninstall_init" "$UN_LEGACY"
 [ -s "$DATA_DIR/config.json" ] && pass "uninstall_init preserved config.json" || fail "uninstall_init deleted config.json"
 grep -q "INITIAL_LOG_MARKER_B12" "$DATA_DIR/info.log" \
     && pass "uninstall_init preserved info.log" || fail "uninstall_init deleted info.log"
@@ -371,10 +371,10 @@ if [ -e "$DATA_DIR/app.pid" ]; then
 else
     pass "final no app.pid residual"
 fi
-if (exec 3<>/dev/tcp/127.0.0.1/8998) >/dev/null 2>&1; then
-    fail "final port 8998 residual listener"
+if (exec 3<>/dev/tcp/127.0.0.1/8999) >/dev/null 2>&1; then
+    fail "final port 8999 residual listener"
 else
-    pass "final no port 8998 listener"
+    pass "final no port 8999 listener"
 fi
 decoys_alive "final"
 

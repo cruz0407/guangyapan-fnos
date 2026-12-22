@@ -15,6 +15,8 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PACKAGER_CRATE = REPO_ROOT / "packaging" / "fpk-packager"
 RUST_CMD_DIR = REPO_ROOT / "packaging" / "rust" / "cmd"
+RUST_MANIFEST = REPO_ROOT / "packaging" / "rust" / "manifest"
+RUST_UI_CONFIG = REPO_ROOT / "packaging" / "rust" / "ui" / "config"
 
 LEGACY_REPO_FILES = [
     "build_fpk.py",
@@ -70,6 +72,16 @@ def make_fixture(dest: str | Path) -> Path:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
     (dest / "ui" / "images").mkdir(parents=True, exist_ok=True)
+    # Rust profile now has independent package metadata; keep it in fixtures so
+    # legacy parity tests can still exercise the rust profile on the same tree.
+    for source, rel in (
+        (RUST_MANIFEST, Path("packaging") / "rust" / "manifest"),
+        (RUST_UI_CONFIG, Path("packaging") / "rust" / "ui" / "config"),
+    ):
+        if source.is_file():
+            target = dest / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
     return dest
 
 
@@ -85,8 +97,12 @@ def convert_to_crlf(path: str | Path) -> None:
     target.write_bytes(text.replace(b"\n", b"\r\n"))
 
 
-def read_manifest_version(repo: str | Path) -> str:
-    manifest = (Path(repo) / "manifest").read_text(encoding="utf-8")
+def read_manifest_version(repo: str | Path, profile: str = "legacy-python") -> str:
+    if profile == "rust":
+        manifest_path = Path(repo) / "packaging" / "rust" / "manifest"
+    else:
+        manifest_path = Path(repo) / "manifest"
+    manifest = manifest_path.read_text(encoding="utf-8")
     for line in manifest.splitlines():
         if line.startswith("version="):
             value = line.split("=", 1)[1].strip()

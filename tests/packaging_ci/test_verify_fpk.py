@@ -62,7 +62,7 @@ def build_rust_fpk(
             str(out_dir),
         ]
     )
-    version = harness.read_manifest_version(REPO_ROOT)
+    version = harness.read_manifest_version(REPO_ROOT, "rust")
     return Path(out_dir) / f"guangyapan-{version}-{arch}.fpk"
 
 
@@ -199,12 +199,13 @@ class VerifyFpkTests(unittest.TestCase):
         self.assert_error(errors, "owner expected 0:0 root:root")
 
     def test_rejects_manifest_version_mismatch(self) -> None:
+        version = harness.read_manifest_version(REPO_ROOT, "rust").encode()
         mutated = mutate_fpk(
             self.fpks["x86_64"],
             self.work / "manifest" / self.fpks["x86_64"].name,
             outer_mutator=lambda raw: raw.__setitem__(
                 "manifest",
-                replace(raw["manifest"], data=raw["manifest"].data.replace(b'1.2.19', b'9.9.9')),
+                replace(raw["manifest"], data=raw["manifest"].data.replace(version, b"9.9.9")),
             ),
         )
         errors, _ = self.verify_case(fpk=mutated)
@@ -282,6 +283,73 @@ class VerifyFpkTests(unittest.TestCase):
         wrong.write_bytes(self.fpks["x86_64"].read_bytes())
         errors, _ = self.verify_case(fpk=wrong)
         self.assert_error(errors, "FPK filename mismatch")
+
+    def test_rejects_legacy_appid_in_rust_manifest(self) -> None:
+        mutated = mutate_fpk(
+            self.fpks["x86_64"],
+            self.work / "legacy-appid" / self.fpks["x86_64"].name,
+            outer_mutator=lambda raw: raw.__setitem__(
+                "manifest",
+                replace(
+                    raw["manifest"],
+                    data=raw["manifest"].data.replace(
+                        b'appname="guangyapan-rust"', b'appname="guangyapan"'
+                    ),
+                ),
+            ),
+        )
+        errors, _ = self.verify_case(fpk=mutated)
+        self.assert_error(errors, "must not reuse legacy guangyapan appid")
+
+    def test_rejects_legacy_service_port_in_rust_manifest(self) -> None:
+        mutated = mutate_fpk(
+            self.fpks["x86_64"],
+            self.work / "legacy-port" / self.fpks["x86_64"].name,
+            outer_mutator=lambda raw: raw.__setitem__(
+                "manifest",
+                replace(
+                    raw["manifest"],
+                    data=raw["manifest"].data.replace(
+                        b'service_port="8999"', b'service_port="8998"'
+                    ),
+                ),
+            ),
+        )
+        errors, _ = self.verify_case(fpk=mutated)
+        self.assert_error(errors, "service_port must differ from legacy 8998")
+
+    def test_rejects_ui_config_port_mismatch(self) -> None:
+        def mutate_ui(app: dict[str, reference.RawEntry]) -> None:
+            entry = app["ui/config"]
+            app["ui/config"] = replace(
+                entry,
+                data=entry.data.replace(b'"port": "8999"', b'"port": "8998"'),
+            )
+
+        mutated = mutate_fpk(
+            self.fpks["x86_64"],
+            self.work / "ui-port" / self.fpks["x86_64"].name,
+            app_mutator=mutate_ui,
+        )
+        errors, _ = self.verify_case(fpk=mutated)
+        self.assert_error(errors, "port mismatch with rust manifest")
+
+    def test_rejects_cmd_main_port_mismatch(self) -> None:
+        mutated = mutate_fpk(
+            self.fpks["x86_64"],
+            self.work / "cmd-port" / self.fpks["x86_64"].name,
+            outer_mutator=lambda raw: raw.__setitem__(
+                "cmd/main",
+                replace(
+                    raw["cmd/main"],
+                    data=raw["cmd/main"].data.replace(
+                        b'APP_PORT="${APP_PORT:-8999}"', b"APP_PORT=8998"
+                    ),
+                ),
+            ),
+        )
+        errors, _ = self.verify_case(fpk=mutated)
+        self.assert_error(errors, "default APP_PORT does not match manifest service_port")
 
 
 if __name__ == "__main__":

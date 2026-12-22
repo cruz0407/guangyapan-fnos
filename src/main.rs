@@ -8,12 +8,29 @@ mod transfer_host;
 mod transfers;
 mod web;
 
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
-use std::{env, io, net::Ipv4Addr, path::PathBuf};
+use std::{env, io, path::PathBuf};
 use tokio::{net::TcpListener, signal};
 
 fn port(value: Option<&str>) -> Result<u16, std::num::ParseIntError> {
     value.unwrap_or("8998").trim().parse()
+}
+
+/// Default listen address is LAN-reachable `0.0.0.0`, matching the archived
+/// Python `run_server` behaviour (fnOS desktop icon, phone and LAN browsers can
+/// connect). `BIND_ADDR` allows an explicit override (e.g. `127.0.0.1` for
+/// isolated tests); it only selects the bind interface and never disables web
+/// authentication or the outbound rustls TLS checks.
+const DEFAULT_BIND_ADDR: &str = "0.0.0.0";
+
+fn bind_ip(value: Option<&str>) -> Result<IpAddr, String> {
+    let raw = match value {
+        Some(text) if !text.trim().is_empty() => text.trim(),
+        _ => DEFAULT_BIND_ADDR,
+    };
+    raw.parse::<IpAddr>()
+        .map_err(|_| format!("无效的 BIND_ADDR 监听地址: {raw}"))
 }
 
 #[cfg(unix)]
@@ -82,7 +99,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         transfers,
     });
     web::initialize_integration(state.clone()).await;
-    let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, listen_port)).await?;
+    let bind_addr = match env::var("BIND_ADDR") {
+        Ok(value) => bind_ip(Some(&value))?,
+        Err(env::VarError::NotPresent) => bind_ip(None)?,
+        Err(err) => return Err(err.into()),
+    };
+    let listener = TcpListener::bind(SocketAddr::new(bind_addr, listen_port)).await?;
     eprintln!(
         "Web listening on {}; config: {}",
         listener.local_addr()?,
@@ -116,6 +138,7 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::{Ipv4Addr, Ipv6Addr};
 
     #[tokio::test]
     async fn missing_account_fails_without_network_or_publication() {
@@ -148,6 +171,52 @@ mod tests {
         assert_eq!(port(Some(" 12345 ")).unwrap(), 12345);
         assert!(port(Some("65536")).is_err());
         assert!(port(Some("bad")).is_err());
+    }
+
+    #[test]
+    fn default_bind_is_lan_reachable_unspecified() {
+        assert_eq!(bind_ip(None).unwrap(), IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        assert_eq!(
+            bind_ip(Some("  ")).unwrap(),
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+        );
+    }
+
+    #[test]
+    fn bind_addr_override_loopback_and_invalid() {
+        assert_eq!(
+            bind_ip(Some(" 127.0.0.1 ")).unwrap(),
+            IpAddr::V4(Ipv4Addr::LOCALHOST)
+        );
+        assert_eq!(
+            bind_ip(Some("::1")).unwrap(),
+            IpAddr::V6(Ipv6Addr::LOCALHOST)
+        );
+        assert!(bind_ip(Some("not-an-ip")).is_err());
+        assert!(bind_ip(Some("localhost")).is_err());
+    }
+
+    #[tokio::test]
+    async fn unspecified_listener_accepts_loopback_connections() {
+        let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        assert!(addr.ip().is_unspecified());
+        let connect = tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, addr.port()));
+        let accept = listener.accept();
+        let (client, _server) = tokio::join!(connect, accept);
+        client.expect("0.0.0.0 listener must accept loopback connections");
+        _server.expect("listener must accept");
+    }
+
+    #[tokio::test]
+    async fn loopback_override_binds_only_loopback() {
+        let bind_addr = bind_ip(Some("127.0.0.1")).unwrap();
+        let listener = TcpListener::bind(SocketAddr::new(bind_addr, 0))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        assert_eq!(addr.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
+        assert!(!addr.ip().is_unspecified());
     }
 
     #[test]

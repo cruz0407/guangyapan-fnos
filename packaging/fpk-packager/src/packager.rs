@@ -6,8 +6,11 @@
 //! * `legacy-python` — mirrors the legacy Python payload byte-for-byte in
 //!   entries/content/permissions/manifest; used for parity verification.
 //! * `rust` — packages the compiled Rust server artifact plus fnOS lifecycle
-//!   scripts; keeps the legacy manifest, cmd/config layout, LF normalisation,
-//!   tar ownership and permission conventions.
+//!   scripts; uses the independent Rust test-package metadata under
+//!   `packaging/rust/` (its own appname/version/service_port/ui config) so a
+//!   Rust test package can coexist with the legacy Python package while keeping
+//!   the shared cmd/config layout, LF normalisation, tar ownership and
+//!   permission conventions.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -114,7 +117,7 @@ struct PayloadEntry {
 type PayloadMap = BTreeMap<String, PayloadEntry>;
 
 pub fn build(req: &BuildRequest) -> Result<BuildResult, String> {
-    let (manifest_bytes, version) = build_manifest(&req.repo, req.arch)?;
+    let (manifest_bytes, version) = build_manifest(&req.repo, req.profile, req.arch)?;
     let icon = official_icon(&req.repo)?;
     let payload = match req.profile {
         Profile::LegacyPython => legacy_payload(&req.repo)?,
@@ -259,7 +262,12 @@ fn add_payload(map: &mut PayloadMap, path: &str, mode: u32, data: Vec<u8>) -> Re
     Ok(())
 }
 
-fn add_ui_config_and_images(map: &mut PayloadMap, repo: &Path, icon: &[u8]) -> Result<(), String> {
+fn add_ui_config_and_images(
+    map: &mut PayloadMap,
+    repo: &Path,
+    ui_config_source: &Path,
+    icon: &[u8],
+) -> Result<(), String> {
     for size in [16u32, 32, 48, 64, 128, 256, 512] {
         let candidate = repo.join(format!("icon-{size}.png"));
         let bytes = if candidate.is_file() {
@@ -285,11 +293,10 @@ fn add_ui_config_and_images(map: &mut PayloadMap, repo: &Path, icon: &[u8]) -> R
     ] {
         add_payload(map, &format!("ui/images/{special}"), 0o644, icon.to_vec())?;
     }
-    let ui_config = repo.join("ui").join("config");
-    if !ui_config.is_file() {
-        return Err(format!("missing ui/config: {}", ui_config.display()));
+    if !ui_config_source.is_file() {
+        return Err(format!("missing ui/config: {}", ui_config_source.display()));
     }
-    add_payload(map, "ui/config", 0o644, read_text_lf(&ui_config)?)?;
+    add_payload(map, "ui/config", 0o644, read_text_lf(ui_config_source)?)?;
     Ok(())
 }
 
@@ -392,7 +399,8 @@ fn legacy_payload(repo: &Path) -> Result<PayloadMap, String> {
         )?;
     }
 
-    add_ui_config_and_images(&mut map, repo, &icon)?;
+    let ui_config = repo.join("ui").join("config");
+    add_ui_config_and_images(&mut map, repo, &ui_config, &icon)?;
     Ok(map)
 }
 
@@ -426,7 +434,12 @@ fn rust_payload(repo: &Path, binary: &Path) -> Result<PayloadMap, String> {
         )?;
     }
 
-    add_ui_config_and_images(&mut map, repo, &icon)?;
+    let ui_config = repo
+        .join("packaging")
+        .join("rust")
+        .join("ui")
+        .join("config");
+    add_ui_config_and_images(&mut map, repo, &ui_config, &icon)?;
     Ok(map)
 }
 
@@ -509,11 +522,19 @@ fn parse_repo_manifest(text: &str) -> BTreeMap<String, String> {
     map
 }
 
-fn build_manifest(repo: &Path, arch: Arch) -> Result<(Vec<u8>, String), String> {
-    let manifest_path = repo.join("manifest");
+fn manifest_path(repo: &Path, profile: Profile) -> PathBuf {
+    match profile {
+        Profile::LegacyPython => repo.join("manifest"),
+        Profile::Rust => repo.join("packaging").join("rust").join("manifest"),
+    }
+}
+
+fn build_manifest(repo: &Path, profile: Profile, arch: Arch) -> Result<(Vec<u8>, String), String> {
+    let manifest_path = manifest_path(repo, profile);
     if !manifest_path.is_file() {
         return Err(format!(
-            "missing repo manifest: {}",
+            "missing {:?} profile manifest: {}",
+            profile,
             manifest_path.display()
         ));
     }
@@ -589,6 +610,19 @@ mod tests {
         assert_eq!(payload_mode("install.sh"), 0o755);
         assert_eq!(payload_mode("ui/config"), 0o644);
         assert_eq!(payload_mode("ui/images/icon.png"), 0o644);
+    }
+
+    #[test]
+    fn profile_manifest_paths_are_independent() {
+        let root = Path::new("/repo");
+        assert_eq!(
+            manifest_path(root, Profile::LegacyPython),
+            root.join("manifest")
+        );
+        assert_eq!(
+            manifest_path(root, Profile::Rust),
+            root.join("packaging").join("rust").join("manifest")
+        );
     }
 
     #[test]

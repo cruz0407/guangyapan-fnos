@@ -89,3 +89,20 @@
 
 - GitHub Actions packaging-ci run 的 Linux x86_64 ELF `--smoke-start` 尚未重跑；本地仅用 Windows PE 产物与 mock 服务模拟，真实 ELF 在 `/proc` 下的 `exe`/`argv[1]` 行为与 CI 环境一致（静态 verify_fpk 通过）。
 - 真实 fnOS 上 `useradd`、`chown`、`systemctl`、TRIM_* 路径与应用中心升级/卸载流程未执行；未推送、未发布、未触碰 NAS。
+
+
+## 5. D25 修复验证（飞牛部署硬问题：GLIBC / 绑定地址 / 独立 appid/端口/版本）
+
+- 基线：本地分支 `cruz0407/d25-fnos-deploy` 基于 `origin/main`（含 `9636468` 紧急修复；任务指定基线 `bcbcdec`，实际 fetch 后 main 前进至 `9636468`，在其上续做完整 D25）。
+- 改动范围：`packaging/rust/manifest` 与 `packaging/rust/ui/config`（独立身份）；`packaging/fpk-packager`（rust profile 读取独立 manifest/ui config）；`packaging/rust/cmd/*`（`guangyapan-rust` 路径/用户、默认 `APP_PORT=8999`、停止进程只匹配本包 `guangyapan-rs`、移除旧 Python `main.py`/`pkill`/`fuser`/`systemctl stop guangyapan` 交互）；`src/main.rs`（默认 `0.0.0.0` + `BIND_ADDR` 覆盖 + 单测）；`.github/workflows/packaging-ci.yml`（GLIBC 符号检查 + Debian 12 容器冒烟 + 新身份/端口测试）；`tests/packaging_ci/*`、`tests/packaging_parity/*`、`tests/packaging_audit/lifecycle_behavior.sh` 与文档。
+- 本地已验证（Windows 工作区，Rust 1.97.1 / Python 3.12.10；所有临时夹具均在隔离目录，不触碰 NAS/真实云）：
+  - `cargo fmt --all -- --check`：PASS。
+  - `cargo clippy --locked --all-targets -- -D warnings`：PASS。
+  - `cargo test --locked --bin guangyapan-rs`：92 passed（含 default `0.0.0.0` 绑定、`BIND_ADDR=127.0.0.1`/`::1` 覆盖、非法地址拒绝、0.0.0.0 监听接受回环连接）。
+  - `cargo fmt --check` + `cargo test --offline --manifest-path packaging/fpk-packager/Cargo.toml`：13 passed（含 profile manifest 路径独立）。
+  - `python -m unittest -v tests.packaging_ci.test_deploy_compat tests.packaging_ci.test_verify_fpk`：28 passed（GLIBC 解析/阈值负对照、绑定契约、独立 manifest/ui/端口/生命周期一致性、旧 Python 包字段未被修改、FPK 布局与负对照）。
+  - `python -m unittest -v tests.packaging_parity.test_packaging_parity tests.packaging_parity.test_lifecycle_stop`：17 passed（旧版 legacy-python 差分仍 0 差异；Rust profile 独立 manifest；隔离启停/升级/卸载/精确停止行为通过）。
+- 新增 CI 门禁（实际 Actions 运行前无法本地完成的项及预期方式）：
+  1. `package-verify` 各架构 `check_glibc.py --max 2.36 --binary ... --fpk ...`：在 GitHub `ubuntu-22.04` 上需 `binutils`（workflow 已安装）；预期 x86_64/arm64 最大依赖为 `GLIBC_2.35`（arm64 交叉 libc 同代），任何 `GLIBC_2.38/2.39` 将失败。
+  2. `debian12:12` 容器冒烟：x86_64 原生 Docker，arm64 经 `docker/setup-qemu-action@v3` 在 QEMU binfmt 下执行 `debian:12`；运行 `debian12_smoke.sh` 检查 `guangyapan-rs --help`、FPK 解包、`cmd/main start/status/stop`、`/proc/net/tcp` 的 `0.0.0.0` 监听、容器非回环 IPv4 `/dev/tcp` 连接、`BIND_ADDR=127.0.0.1` 回环绑定及旧 `@appdata/guangyapan` 哨兵。
+  3. 真实 fnOS 的并存安装/升级/卸载、桌面微应用（`guangyapan-rust.Application` / 8999）与多网卡防火墙行为仍未本地验证；未推送 GitHub、未发布 Release、未触碰 NAS。

@@ -329,7 +329,8 @@ def check_rust_profile(
     work = Path(work)
     work.mkdir(parents=True, exist_ok=True)
     errors: list[str] = []
-    version = harness.read_manifest_version(fixture)
+    legacy_version = harness.read_manifest_version(fixture)
+    version = harness.read_manifest_version(fixture, "rust")
     binary_path = (
         Path(binary)
         if binary is not None
@@ -352,12 +353,49 @@ def check_rust_profile(
     new = reference.read_fpk(new_fpk)
     legacy_fpk = harness.run_legacy(fixture, arch)
     legacy = reference.read_fpk(legacy_fpk)
-    errors.extend(
-        f"manifest: {item}"
-        for item in reference.diff_manifest(legacy.manifest, new.manifest)
+
+    # D25: Rust test package must carry its own independent package identity.
+    rust_source_fields = reference.parse_manifest_fields(
+        (fixture / "packaging" / "rust" / "manifest").read_bytes()
     )
-    if new.manifest != legacy.manifest:
-        errors.append("rust profile manifest differs from legacy manifest for same arch")
+    manifest_fields = reference.parse_manifest_fields(new.manifest)
+    if list(manifest_fields.keys()) != LEGACY_MANIFEST_ORDER:
+        errors.append(
+            f"rust manifest field order mismatch: {list(manifest_fields.keys())}"
+        )
+    for key in LEGACY_MANIFEST_ORDER:
+        if key in ("arch", "platform", "changelog"):
+            continue
+        if manifest_fields.get(key) != rust_source_fields.get(key):
+            errors.append(
+                f"rust manifest {key} expected packaging/rust/manifest value "
+                f"{rust_source_fields.get(key)!r}, got {manifest_fields.get(key)!r}"
+            )
+    expected_arch = ARCH_EXPECT[arch]
+    if manifest_fields.get("platform") != expected_arch["platform"]:
+        errors.append("rust manifest platform mismatch")
+    if manifest_fields.get("arch") != expected_arch["arch"]:
+        errors.append("rust manifest arch mismatch")
+    changelog = manifest_fields.get("changelog", "")
+    if not changelog.startswith(f"[{expected_arch['upper']} 架构] "):
+        errors.append("rust manifest changelog missing arch prefix")
+    legacy_fields = reference.parse_manifest_fields(legacy.manifest)
+    if legacy_fields.get("appname") != "guangyapan":
+        errors.append("legacy manifest appname changed from guangyapan")
+    if legacy_fields.get("version") != legacy_version:
+        errors.append("legacy manifest version changed")
+    if legacy_fields.get("service_port") != "8998":
+        errors.append("legacy manifest service_port changed from 8998")
+    if manifest_fields.get("appname") == legacy_fields.get("appname"):
+        errors.append("rust manifest reuses legacy appname")
+    if manifest_fields.get("version") == legacy_fields.get("version"):
+        errors.append("rust manifest reuses legacy version")
+    if manifest_fields.get("service_port") == legacy_fields.get("service_port"):
+        errors.append("rust manifest reuses legacy service_port")
+    if new.manifest == legacy.manifest:
+        errors.append("rust manifest must differ from legacy manifest")
+    if legacy_fpk.name != f"guangyapan-{legacy_version}-{arch}.fpk":
+        errors.append("legacy FPK filename changed")
 
     app = new.app or {}
     app_blobs = new.app_blobs or {}
@@ -400,6 +438,29 @@ def check_rust_profile(
         check_config_example(app_blobs["config.example.json"], errors)
     if "ui/config" in app:
         check_lf(app_blobs["ui/config"], "rust ui/config", errors)
+        try:
+            ui_cfg = json.loads(app_blobs["ui/config"].decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            errors.append(f"rust ui/config invalid JSON: {exc}")
+        else:
+            apps = ui_cfg.get(".url") if isinstance(ui_cfg, dict) else None
+            entry = manifest_fields.get("desktop_applaunchname", "")
+            port = manifest_fields.get("service_port", "")
+            if not isinstance(apps, dict) or entry not in apps:
+                errors.append(f"rust ui/config missing entrypoint {entry!r}")
+            else:
+                if str(apps[entry].get("port")) != port:
+                    errors.append("rust ui/config port mismatches manifest service_port")
+            if "guangyapan.Application" in (apps or {}):
+                errors.append("rust ui/config leaks legacy guangyapan.Application entry")
+        rust_ui_source = (
+            (fixture / "packaging" / "rust" / "ui" / "config")
+            .read_bytes()
+            .replace(b"\r\n", b"\n")
+            .replace(b"\r", b"\n")
+        )
+        if app_blobs["ui/config"] != rust_ui_source:
+            errors.append("rust ui/config differs from packaging/rust/ui/config source")
     ui_images = [name for name in app if name.startswith("ui/images/")]
     if len(ui_images) != 27:
         errors.append(f"rust ui/images entry count expected 27, got {len(ui_images)}")
@@ -485,6 +546,7 @@ def check_determinism(
     work.mkdir(parents=True, exist_ok=True)
     errors: list[str] = []
     version = harness.read_manifest_version(fixture)
+    rust_version = harness.read_manifest_version(fixture, "rust")
     hashes: dict[str, Any] = {}
 
     legacy_hashes = []
@@ -512,7 +574,7 @@ def check_determinism(
             binary=fake_binary,
             scripts=harness.RUST_CMD_DIR,
         )
-        fpk = harness.fpk_path(out_dir, version, arch)
+        fpk = harness.fpk_path(out_dir, rust_version, arch)
         rust_hashes.append((harness.sha256_file(fpk), harness.sha256_file(app_out)))
     if rust_hashes[0] != rust_hashes[1]:
         errors.append(f"rust profile output is not deterministic: {rust_hashes}")
@@ -538,6 +600,7 @@ def check_config_json_absent(
         secret_payload, encoding="utf-8"
     )
     version = harness.read_manifest_version(fixture)
+    rust_version = harness.read_manifest_version(fixture, "rust")
     token_bytes = token.encode("utf-8")
 
     legacy_fpk = harness.run_legacy(fixture, "x86_64")
@@ -561,7 +624,7 @@ def check_config_json_absent(
         binary=fake_binary,
         scripts=harness.RUST_CMD_DIR,
     )
-    new_rust = reference.read_fpk(harness.fpk_path(out_rust, version, "x86_64"))
+    new_rust = reference.read_fpk(harness.fpk_path(out_rust, rust_version, "x86_64"))
 
     for label, view in (("legacy", new_legacy), ("rust", new_rust)):
         for name, data in (view.app_blobs or {}).items():

@@ -8,8 +8,8 @@ P1 packager sources.
 
 | Job | What it does |
 | --- | --- |
-| `packager-tests` | Runs `cargo test --offline --manifest-path packaging/fpk-packager/Cargo.toml` and the verifier negative-control unit tests in `tests/packaging_ci/test_verify_fpk.py`. |
-| `package-verify` (matrix `x86_64`, `arm64`) | Compiles the current Rust server binary for `x86_64-unknown-linux-gnu` / `aarch64-unknown-linux-gnu` (same Rust `1.97.1` toolchain and arm64 cross-linker setup as `rust-ci.yml`), builds the FPK with `packaging/build_fpk.sh --profile rust`, then verifies the produced FPK with `tests/packaging_ci/verify_fpk.py`. |
+| `packager-tests` | Runs `cargo test --offline --manifest-path packaging/fpk-packager/Cargo.toml` and the isolated verifier/compatibility tests in `tests/packaging_ci/test_verify_fpk.py` and `tests/packaging_ci/test_deploy_compat.py`. |
+| `package-verify` (matrix `x86_64`, `arm64`) | Compiles the Rust server binary on `ubuntu-22.04` (Rust `1.97.1` + arm64 cross linker retained; glibc 2.35 / arm64 cross libc) for `x86_64-unknown-linux-gnu` / `aarch64-unknown-linux-gnu`, checks GLIBC symbol versions <= 2.36 with `tests/packaging_ci/check_glibc.py` (built binary + FPK payload), builds the FPK with `packaging/build_fpk.sh --profile rust`, verifies it with `tests/packaging_ci/verify_fpk.py --smoke-start`, then runs `tests/packaging_ci/debian12_smoke.sh` inside a `debian:12` container (arm64 via QEMU) for binary/FPK start/stop, `0.0.0.0` LAN bind, `BIND_ADDR=127.0.0.1` override and legacy-data isolation. |
 
 The workflow runs on `push` to `main`, `pull_request` and `workflow_dispatch`.
 It has `permissions: contents: read`, uses no secrets, installs only
@@ -21,8 +21,10 @@ FPK files as short-lived Actions artifacts (no GitHub Release, no push).
 The verifier is independent of the legacy Python builder and validates the
 actual compiled ELF artifacts (never a `legacy-python` FPK):
 
-- FPK filename is `guangyapan-<manifest version>-<arch>.fpk` and matches the
-  repository `manifest` version.
+- FPK filename is `guangyapan-<packaging/rust/manifest version>-<arch>.fpk` and
+  matches the independent Rust test-package manifest (`appname=guangyapan-rust`,
+  `version=1.3.0-rust.1`, `service_port=8999`). The legacy root `manifest` must
+  remain `guangyapan`/`1.2.19`/`8998`.
 - Outer archive entries are exactly the rust contract: `cmd/`, `config/`,
   `app.tgz`, `manifest`, `cmd/*` (9 lifecycle scripts), `config/*`, and the
   three icon entries. No unexpected or missing entries.
@@ -46,8 +48,11 @@ actual compiled ELF artifacts (never a `legacy-python` FPK):
   `EM_AARCH64` = 183), checked against the built binary and target triple.
 - `--smoke-start` runs the packaged `cmd/main start` / `status` / `stop` flow
   in an isolated temp `TRIM_APPDEST`/`TRIM_PKGVAR` when the runner host matches
-  the target architecture (the x86_64 matrix leg on `ubuntu-latest`). The arm64
-  cross-built ELF is validated statically only; no qemu is installed.
+  the target architecture, verifies default `0.0.0.0` bind via `/proc/net/tcp`
+  plus a non-loopback IPv4 connect when available, then verifies the explicit
+  `BIND_ADDR=127.0.0.1` loopback override. The Debian 12 container smoke gate
+  (`debian12_smoke.sh`) repeats binary execution, FPK lifecycle, bind checks and
+  a legacy `@appdata/guangyapan` sentinel on both matrix legs (arm64 via QEMU).
 
 ## Local validation of the workflow
 
@@ -61,9 +66,10 @@ python -m unittest -v tests.packaging_ci.test_verify_fpk
 ```
 
 The workflow commands themselves (`cargo build --locked --release --target ...`,
-`packaging/build_fpk.sh`, `verify_fpk.py`) can only be fully exercised on the
-GitHub Actions `ubuntu-latest` runners; local Windows runs use synthetic ELF
-headers and skip the `--smoke-start` execution.
+`packaging/build_fpk.sh`, `verify_fpk.py`, `check_glibc.py`, `debian12_smoke.sh`)
+can only be fully exercised on the GitHub Actions `ubuntu-22.04` runners; local
+Windows runs use synthetic ELF headers, skip `--smoke-start`, and cannot run the
+Debian 12 Docker container gate.
 
 ### Local validation record (Windows workspace, 2026-12-21)
 
@@ -96,8 +102,10 @@ Not runnable locally (left for GitHub Actions):
   flow), rollback and uninstall. `cmd/*` behavior on a real fnOS device
   (`useradd`, `fuser`, `pkill`, `chown`, `TRIM_*`, app-center signing) is not
   exercised by this CI.
-- `ui/config` micro-app window startup against `guangyapan-rs` on the fnOS
-  desktop, and the Rust server binding `127.0.0.1` instead of `0.0.0.0`.
+- `ui/config` (`guangyapan-rust.Application`, port 8999) micro-app window startup
+  against `guangyapan-rs` on the real fnOS desktop, plus real-device firewall /
+  multi-NIC LAN reachability (CI verifies the `0.0.0.0` socket and container LAN
+  IPv4 connect).
 - Executing the cross-compiled AArch64 ELF on a real arm64 Linux host/fnOS
   (cross-build is compiled and statically validated here only).
 - Publishing the produced FPKs to GitHub Releases or deploying them to a NAS;

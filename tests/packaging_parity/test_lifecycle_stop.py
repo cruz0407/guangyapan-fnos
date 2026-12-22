@@ -133,7 +133,7 @@ class LifecycleBehaviorTests(unittest.TestCase):
             )
             view = reference.read_fpk(
                 harness.fpk_path(
-                    out_dir, harness.read_manifest_version(fixture), "x86_64"
+                    out_dir, harness.read_manifest_version(fixture, "rust"), "x86_64"
                 )
             )
             for name in EXPECTED_SCRIPTS:

@@ -411,7 +411,7 @@ def verify_rust_package(
     pkg: Package,
     arch: str,
     binary_bytes: bytes,
-    repo_manifest_text: str,
+    rust_manifest_text: str,
     legacy_manifest: bytes,
 ) -> dict[str, Any]:
     errors: list[str] = []
@@ -460,10 +460,34 @@ def verify_rust_package(
         )
     if "ui/config" in app and b"\r" in app["ui/config"].data:
         errors.append("rust ui/config contains CR")
-    if pkg.manifest != legacy_manifest:
-        errors.append("rust manifest differs from legacy manifest for same arch")
-    manifest_check = check_manifest(pkg.manifest, repo_manifest_text, arch)
+    if pkg.manifest == legacy_manifest:
+        errors.append("rust manifest must differ from legacy Python manifest")
+    manifest_check = check_manifest(pkg.manifest, rust_manifest_text, arch)
     errors.extend(manifest_check.errors)
+    rust_fields = manifest_check.fields
+    legacy_fields = check_manifest(legacy_manifest, rust_manifest_text, arch).fields
+    if rust_fields.get("appname") == "guangyapan":
+        errors.append("rust manifest reuses legacy guangyapan appid")
+    if rust_fields.get("service_port") == "8998":
+        errors.append("rust manifest reuses legacy service_port 8998")
+    if rust_fields.get("version") == legacy_fields.get("version"):
+        errors.append("rust manifest reuses legacy version")
+    ui_entry = app.get("ui/config")
+    if ui_entry is not None:
+        import json as _json
+        try:
+            parsed_ui = _json.loads(ui_entry.data.decode("utf-8"))
+        except (UnicodeDecodeError, _json.JSONDecodeError) as exc:
+            errors.append(f"rust ui/config invalid JSON: {exc}")
+        else:
+            apps = parsed_ui.get(".url") if isinstance(parsed_ui, dict) else None
+            entry_name = rust_fields.get("desktop_applaunchname", "")
+            if not isinstance(apps, dict) or entry_name not in apps:
+                errors.append(f"rust ui/config missing entrypoint {entry_name!r}")
+            elif str(apps[entry_name].get("port")) != rust_fields.get("service_port"):
+                errors.append("rust ui/config port mismatches manifest service_port")
+            if isinstance(apps, dict) and "guangyapan.Application" in apps:
+                errors.append("rust ui/config leaks legacy guangyapan.Application")
     for name in CMD_SCRIPTS:
         entry = outer.get(f"cmd/{name}")
         if entry is None:
@@ -561,12 +585,12 @@ def _old_safety_tokens(script_name: str) -> list[tuple[str, str]]:
 
 
 def _rust_safety_markers(script_name: str) -> list[tuple[str, str]]:
-    """Static contract for the P1 safe process discovery + lifecycle scripts."""
+    """Static contract for the D25 safe process discovery + independent appid."""
     common_trim = [
         ("TRIM_APPDEST", "TRIM_APPDEST resolution"),
         ("TRIM_PKGVAR", "TRIM_PKGVAR resolution"),
-        ("@appcenter/guangyapan", "@appcenter path"),
-        ("@appdata/guangyapan", "@appdata path"),
+        ("@appcenter/guangyapan-rust", "@appcenter guangyapan-rust path"),
+        ("@appdata/guangyapan-rust", "@appdata guangyapan-rust path"),
     ]
     discovery = [
         ('SERVICE_BIN="${TARGET_DIR}/guangyapan-rs"', "service path from TARGET_DIR"),
@@ -585,14 +609,7 @@ def _rust_safety_markers(script_name: str) -> list[tuple[str, str]]:
         ("bash|sh|dash|zsh|env|py*", "interpreter whitelist"),
         ('[ "$token" = "$SERVICE_BIN" ]', "exact argv[1] equality"),
         ('[ "$token" = "$SERVICE_BIN_REAL" ]', "exact argv[1] realpath equality"),
-        ("is_legacy_python_pid", "legacy python identity helper"),
-        ("python|python[0-9]*|py[0-9]*", "python exe whitelist"),
-        ('"${TARGET_DIR}/main.py"', "legacy TARGET main.py"),
-        ('"${DATA_DIR}/main.py"', "legacy DATA main.py"),
-        ("*/@appdata/guangyapan/main.py", "legacy @appdata main.py"),
-        ("*/@appcenter/guangyapan/main.py", "legacy @appcenter main.py"),
         ("find_service_pids", "service discovery function"),
-        ("find_legacy_pids", "legacy discovery function"),
         ("/proc/[0-9]*", "procfs orphan scan"),
         ("pgrep -x guangyapan-rs", "comm exact pgrep fallback"),
         ("stop_pids TERM", "TERM before KILL"),
@@ -604,19 +621,19 @@ def _rust_safety_markers(script_name: str) -> list[tuple[str, str]]:
             common_trim
             + discovery
             + [
-                ("APP_PORT=8998", "fixed port 8998"),
+                ('APP_PORT="${APP_PORT:-8999}"', "default independent port 8999"),
                 ("app.pid", "PID file app.pid"),
                 ("info.log", "log file info.log"),
                 ("10485760", "10MB rotation threshold"),
                 ("CONFIG_PATH", "CONFIG_PATH env"),
-                ("PORT=", "PORT env"),
+                ('export PORT="${APP_PORT}"', "PORT env exported"),
                 ("seq 1 15", "15s readiness loop"),
                 ("exit 3", "status exit 3"),
                 ('rm -f "$PID_FILE"', "remove PID file on stop"),
                 ("/dev/tcp/127.0.0.1", "bash /dev/tcp probe"),
                 ("pidfile_pid=$(find_pid)", "pidfile read before scan"),
                 ('find_service_pids "$pidfile_pid"', "pidfile validated via identity"),
-                ('if [ -n "$service_pids" ] || [ -n "$legacy_pids" ]', "idempotent empty stop guard"),
+                ('if [ -n "$service_pids" ]', "idempotent empty stop guard"),
                 ("wait_pids_gone", "wait for service exit"),
                 ('nohup "$run_bin"', "launch service binary"),
                 ("chmod 600", "config permission"),
@@ -640,19 +657,19 @@ def _rust_safety_markers(script_name: str) -> list[tuple[str, str]]:
             common_trim
             + discovery
             + [
-                ("systemctl stop guangyapan", "systemctl stop"),
+                ("systemctl stop guangyapan-rust", "systemctl stop guangyapan-rust"),
                 ('find_service_pids "$(cat "${DATA_DIR}/app.pid" 2>/dev/null || true)"', "pidfile read before scan"),
                 ("exit 0", "successful exit"),
             ]
         )
     if script_name == "install_callback":
         return common_trim + [
-            ("groupadd", "groupadd guangyapan"),
+            ("groupadd", "groupadd guangyapan-rust"),
             ("useradd", "useradd"),
             ("config.json.bak", "config backup migration"),
             ("config.example.json", "template init"),
             ("chmod 600", "chmod 600 config"),
-            ("chown -R guangyapan:guangyapan", "chown guangyapan"),
+            ("chown -R guangyapan-rust:guangyapan-rust", "chown guangyapan-rust"),
             ('chmod 755 "${TARGET_DIR}/guangyapan-rs"', "guangyapan-rs executable"),
             ("exit 0", "successful exit"),
         ]
@@ -660,7 +677,7 @@ def _rust_safety_markers(script_name: str) -> list[tuple[str, str]]:
         return common_trim + [
             ("config.json.bak", "restore backup config"),
             ("chmod 600", "chmod 600 config"),
-            ("chown -R guangyapan:guangyapan", "chown guangyapan"),
+            ("chown -R guangyapan-rust:guangyapan-rust", "chown guangyapan-rust"),
             ('chmod 755 "${TARGET_DIR}/guangyapan-rs"', "guangyapan-rs executable"),
             ("exit 0", "successful exit"),
         ]
@@ -771,6 +788,24 @@ def check_lifecycle_scripts(
                 )
             if "pgrep -f" in text:
                 errors.append(f"cmd/{name} uses pgrep -f substring matching")
+            legacy_hit = re.search(
+                r"@(?:appdata|appcenter)/guangyapan(?![A-Za-z0-9_-])"
+                r"|/var/apps/guangyapan(?![A-Za-z0-9_-])"
+                r"|systemctl stop guangyapan(?![A-Za-z0-9_-])"
+                r"|main\.py",
+                text,
+            )
+            checks.append(
+                {
+                    "name": f"{name}:isolated_from_legacy_python_package",
+                    "ok": legacy_hit is None,
+                    "detail": "no legacy guangyapan appid/main.py references",
+                }
+            )
+            if legacy_hit:
+                errors.append(
+                    f"cmd/{name} still references legacy guangyapan appid/python: {legacy_hit.group(0)!r}"
+                )
             tokens = _rust_safety_markers(name)
             missing = [label for needle, label in tokens if needle not in text]
             checks.append(

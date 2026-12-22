@@ -2,7 +2,7 @@
 
 本目录是 FPK 打包器的独立替代实现，不改动现有 Rust 核心、旧版 `build_fpk.py` / `cli.py` / `cmd/` / `config/`、CI 与 `manifest`。工具本身不依赖 Python 运行时：`packaging/fpk-packager` 是零外部 crate（仅 `std`）的 Rust 二进制，`packaging/build_fpk.sh` 是最小 POSIX 入口。
 
-> 状态：**打包核心可替换并通过隔离差分验证；Rust profile 的 fnOS 生命周期脚本尚未在 Linux/真机上执行，非可上线结论。**
+> 状态：**打包核心可替换并通过隔离差分验证；D25 起 Rust 测试包使用独立 appid/版本/端口与 Debian 12 兼容构建门禁，仍待真机安装验证。**
 
 ## 1. 旧版契约核对（基线：`origin/main` = `7e1fa31`，封存 `a422a06`）
 
@@ -30,7 +30,7 @@
 
 - `x86_64`：`platform="x86"`，`arch="x86_64"`，changelog 前缀 `[X86_64 架构] `。
 - `arm`：`platform="arm"`，`arch="arm64 aarch64 arm"`，changelog 前缀 `[ARM 架构] `。
-- 其余字段值取自仓库 `manifest`（当前为 `appname=guangyapan`、`version=1.2.19`、`service_port=8998`、`install_type=root`、`micro_app=true`、`disable_authorization_path=true` 等）；`changelog` 取仓库 `manifest` 的 `changelog=` 值并加架构前缀，缺失时沿用旧版兜底文案。
+- 旧版 `legacy-python` profile 字段值取自仓库 `manifest`（`appname=guangyapan`、`version=1.2.19`、`service_port=8998`，旧 Python 包保持不变）；Rust profile 从独立 `packaging/rust/manifest` 读取全部字段（`appname=guangyapan-rust`、`version=1.3.0-rust.1`、`service_port=8999`、`desktop_applaunchname=guangyapan-rust.Application`），并与旧 Python 包并存互不覆盖。
 - 文本一律 LF，末尾带换行。
 - 旧版 `build_fpk.py` 的 `desc` 等字段为硬编码模板，新版从仓库 `manifest` 读取；当前仓库两者逐字节一致（差分已验证）。若后续修改 `manifest`，新版会跟随，旧版不会——这是有意的单源化差异，须在发布前确认。
 
@@ -105,7 +105,7 @@ packaging/fpk-packager/target/release/fpk-packager build --help
 
 ### 2.2 Rust profile 载荷布局
 
-`app.tgz`：`guangyapan-rs`(0755)、`config.example.json`、`ui/config`、`ui/images/*`（27 项）、`icon.png`、`favicon.ico`。不包含任何 `.py`、`cli.py`、`main.py`、`guangyapan/` Python 包、`config.json`。外层 `manifest`/`cmd/*`/`config/*`/图标与 legacy 约定一致；本仓库不打包 `packaging/rust/cmd/` 之外的脚本。
+`app.tgz`：`guangyapan-rs`(0755)、`config.example.json`、`ui/config`（来自 `packaging/rust/ui/config`，入口为 `guangyapan-rust.Application`，端口 8999）、`ui/images/*`（27 项）、`icon.png`、`favicon.ico`。不包含任何 `.py`、`cli.py`、`main.py`、`guangyapan/` Python 包、`config.json`。外层 `manifest` 来自 `packaging/rust/manifest`，`cmd/*` 来自 `packaging/rust/cmd/`（已切换到 `guangyapan-rust` appid、默认 `APP_PORT=8999`，支持 `APP_PORT` 环境变量覆盖）；不打包旧版 `cmd/`、`config/` 之外的脚本。
 
 ### 2.3 已知实现取舍
 
@@ -129,10 +129,17 @@ python -m tests.packaging_parity.run_negative_controls
 - Rust profile（合成二进制与真实本机构建产物 `guangyapan-rs.exe`）布局、权限、manifest、脚本无 Python 调用均通过。
 - 差分断言负对照 12 项（漏外层/内层文件、改 cmd/载荷/app.tgz 权限、改属主、载荷/cmd 注入 CRLF、错 manifest 版本/平台/缺字段、多余条目）+ 打包器负对照 6 项（缺图标、缺载荷源、缺 `--binary`、二进制不存在、缺 `cmd/` 目录、正常基线）全部被捕获。
 
+## 3.1 D25：Rust 测试包独立身份、端口与绑定
+
+- **独立身份**：`packaging/rust/manifest` 使用 `appname="guangyapan-rust"`（3–32 位小写合法 appid，带 `rust` 标识）、`version="1.3.0-rust.1"`（高于旧版 1.2.19，符合 fnOS `1.0.0` / `2.1.3-beta` 版本格式）、`service_port="8999"`、`desktop_applaunchname="guangyapan-rust.Application"`，`ui/config` 入口与端口同步。安装目录/数据目录解析为 `/var/apps/guangyapan-rust`、`/vol*/@appdata/guangyapan-rust`，用户/组为 `guangyapan-rust`；不触碰旧 Python 包 `guangyapan` 的 `@appdata/@appcenter`、`systemctl stop guangyapan` 或旧 `main.py` 进程。
+- **端口与旧配置兼容**：`packaging/rust/cmd/main` 默认 `APP_PORT=${APP_PORT:-8999}` 并导出 `PORT` 给二进制（二进制 CLI/配置默认端口仍保持 8998 以维持 a422a06 旧版 CLI 契约；Rust 包通过生命周期环境变量使用 8999）。`config.json` 字段结构保持与旧版兼容，旧配置可手动复制到新的 `@appdata/guangyapan-rust/config.json`，不会写回旧目录。`BIND_ADDR` 可覆盖监听地址（见下）。
+- **监听地址**：Rust 服务默认绑定 `0.0.0.0`（与旧 Python `run_server` 一致，飞牛桌面/手机/局域网浏览器可访问），`BIND_ADDR=127.0.0.1` 可显式回环覆盖用于隔离测试；不新增任何关闭鉴权/TLS 的开关，Web 密码/Cookie 会话与 cloud/version 的 rustls 证书校验保持原行为。
+- **构建/CI 门禁**：`package-verify` 保留 Rust 1.97.1 与 arm64 交叉工具链，运行在 `ubuntu-22.04`（glibc 2.35；arm64 交叉 libc 同代）确保产物 `GLIBC<=2.36`；新增 `tests/packaging_ci/check_glibc.py` 通过 `readelf --version-info`/`objdump -T` 检查构建二进制与 FPK 内 `guangyapan-rs` 的最大 GLIBC 版本 <= 2.36；新增 Debian 12 容器冒烟 `tests/packaging_ci/debian12_smoke.sh`（x86_64 原生、arm64 经 QEMU）验证二进制执行、FPK 解包/启动/停止、`0.0.0.0` 监听与容器 LAN IP 可达、`BIND_ADDR=127.0.0.1` 回环覆盖，以及旧 `@appdata/guangyapan` 哨兵不被修改。
+
 ## 4. 未验证项（不得宣称可上线）
 
 - Linux 环境下用本工具实际构建 ELF 版 `guangyapan-rs`（含 `aarch64-unknown-linux-gnu` 交叉产物）并打包：仅在 Windows 工作区用本机 PE 产物做了布局验证。
 - 产物在真实 fnOS 上的安装/升级/回滚/卸载：`cmd/*` 的 `bash /dev/tcp` 探测、`useradd`、`chown`、`systemctl`、`/proc` 进程匹配在 fnOS 实机及 Linux CI smoke（ELF 版 `cmd/main start/status/stop`）均尚未执行；只在本机 Git Bash + 编译产物/模拟服务下做隔离验证。
-- `ui/config` 在 fnOS 桌面（微应用窗口）对 `guangyapan-rs` 的启动效果；Rust 核心当前 `src/main.rs` 绑定 `127.0.0.1` 而非 `0.0.0.0`，本任务未改核心，打包产物会如实携带该行为。
+- `ui/config`（`guangyapan-rust.Application`，端口 8999）在真实 fnOS 桌面/应用中心对 `guangyapan-rs` 的启动、与旧 Python 版并存安装/卸载效果仍待真机验证；CI 已覆盖 default `0.0.0.0` 监听与 `BIND_ADDR=127.0.0.1` 覆盖，但真机多网卡/防火墙策略仍需实测。
 - 旧版 `verify_frontend_javascript()` 的 node 语法门禁未纳入新打包器（Rust 核心不内嵌 `web_server.py`；若保留 Python profile 发布，仍须在调用方执行该门禁）。
 - 未在 CI 中接入新测试（按要求未改 CI），未推送 GitHub、未发布 Release、未触碰 NAS。

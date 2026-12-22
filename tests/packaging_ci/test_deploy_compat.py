@@ -1,0 +1,276 @@
+"""D25 deployment compatibility checks: GLIBC, binding, package identity.
+
+These tests are isolated (no network, no real NAS) and guard the three field
+issues found on the fnOS device:
+
+1. Debian 12 / glibc <= 2.36 symbol compatibility (parser + CI wiring).
+2. Rust server binds LAN-reachable 0.0.0.0 by default with BIND_ADDR override.
+3. Rust FPK has independent appid/version/port and does not alter the legacy
+   Python package (guangyapan/1.2.19/8998).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from tests.packaging_ci import check_glibc
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+RUST_MANIFEST = REPO_ROOT / "packaging" / "rust" / "manifest"
+RUST_UI_CONFIG = REPO_ROOT / "packaging" / "rust" / "ui" / "config"
+RUST_CMD_DIR = REPO_ROOT / "packaging" / "rust" / "cmd"
+LEGACY_MANIFEST = REPO_ROOT / "manifest"
+BASH = shutil.which("bash")
+
+EXPECTED_RUST_APPID = "guangyapan-rust"
+EXPECTED_RUST_PORT = "8999"
+EXPECTED_LEGACY_APPID = "guangyapan"
+EXPECTED_LEGACY_PORT = "8998"
+
+
+def parse_fields(path: Path) -> dict[str, str]:
+    fields: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        value = value.strip()
+        if len(value) >= 2 and value.startswith('"') and value.endswith('"'):
+            value = value[1:-1]
+        fields[key.strip()] = value
+    return fields
+
+
+def version_key(value: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in re.findall(r"\d+", value)[:3])
+
+
+class GlibcSymbolCheckTests(unittest.TestCase):
+    def test_parses_readelf_and_objdump_versions_and_finds_max(self) -> None:
+        sample = """
+         000000: Version: 1  File: libc.so.6  Cnt: 3
+         0x0010:   Name: GLIBC_2.34  Flags: none  Version: 3
+         0x0020:   Name: GLIBC_2.2.5  Flags: none  Version: 4
+         0x0030:   Name: GLIBC_2.38  Flags: none  Version: 5
+         0x0040:   Name: GLIBC_PRIVATE  Flags: none  Version: 6
+        """
+        versions = check_glibc.glibc_versions(sample)
+        self.assertEqual(
+            versions, [(2, 2, 5), (2, 34), (2, 38)]
+        )
+        self.assertEqual(check_glibc.max_glibc_version(sample), (2, 38))
+        self.assertEqual(
+            check_glibc.max_glibc_version("(GLIBC_2.35) ... (GLIBC_2.34)"),
+            (2, 35),
+        )
+        self.assertIsNone(check_glibc.max_glibc_version("no version markers"))
+
+    def test_rejects_glibc_above_236_and_accepts_236(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="gyp_glibc_test_") as temp_dir:
+            fake_elf = Path(temp_dir) / "guangyapan-rs"
+            fake_elf.write_bytes(b"\x7fELF")
+            with (
+                mock.patch.object(
+                    check_glibc,
+                    "_run_tool",
+                    return_value="Name: GLIBC_2.38  Flags: none\n",
+                ),
+                self.assertRaises(RuntimeError) as raised,
+            ):
+                check_glibc.verify_binary(
+                    fake_elf,
+                    (2, 36),
+                    label="fake",
+                    tool="readelf",
+                )
+            self.assertIn("exceeds allowed <= 2.36", str(raised.exception))
+
+            with mock.patch.object(
+                check_glibc,
+                "_run_tool",
+                return_value="(GLIBC_2.36) (GLIBC_2.34)\n",
+            ):
+                max_version, _, used = check_glibc.verify_binary(
+                    fake_elf,
+                    (2, 36),
+                    label="fake",
+                    tool="objdump",
+                )
+            self.assertEqual(max_version, (2, 36))
+            self.assertEqual(used, "objdump")
+
+    def test_fails_when_no_glibc_symbols_are_found(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="gyp_glibc_test_") as temp_dir:
+            fake_elf = Path(temp_dir) / "guangyapan-rs"
+            fake_elf.write_bytes(b"\x7fELF")
+            with (
+                mock.patch.object(
+                    check_glibc, "_run_tool", return_value="nothing\n"
+                ),
+                self.assertRaises(RuntimeError),
+            ):
+                check_glibc.verify_binary(
+                    fake_elf, (2, 36), label="fake", tool="readelf"
+                )
+
+
+class BindingConfigTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.main_rs = (REPO_ROOT / "src" / "main.rs").read_text(encoding="utf-8")
+
+    def test_default_bind_is_unspecified_lan_and_env_override_exists(self) -> None:
+        self.assertIn('const DEFAULT_BIND_ADDR: &str = "0.0.0.0";', self.main_rs)
+        self.assertIn('env::var("BIND_ADDR")', self.main_rs)
+        self.assertIn("TcpListener::bind(SocketAddr::new(bind_addr, listen_port))", self.main_rs)
+        self.assertNotIn("TcpListener::bind((Ipv4Addr::LOCALHOST, listen_port))", self.main_rs)
+
+    def test_binding_does_not_disable_auth_or_tls(self) -> None:
+        self.assertIn("web::routes(state)", self.main_rs)
+        self.assertNotRegex(
+            self.main_rs, r"(?i)disable_auth|no_auth|insecure|danger_accept_invalid"
+        )
+        # Outbound cloud/version TLS client must still enforce rustls/cert checks.
+        version_routes = (REPO_ROOT / "src" / "version_routes.rs").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(".https_only(true)", version_routes)
+        self.assertIn("tls_certs_only", version_routes)
+
+
+class PackageIdentityTests(unittest.TestCase):
+    def test_rust_and_legacy_manifests_are_independent(self) -> None:
+        rust = parse_fields(RUST_MANIFEST)
+        legacy = parse_fields(LEGACY_MANIFEST)
+        self.assertEqual(rust["appname"], EXPECTED_RUST_APPID)
+        self.assertEqual(rust["service_port"], EXPECTED_RUST_PORT)
+        self.assertTrue(3 <= len(rust["appname"]) <= 32)
+        self.assertRegex(rust["appname"], r"^[a-z0-9][a-z0-9._-]*$")
+        self.assertIn("rust", rust["appname"])
+        self.assertNotEqual(rust["appname"], legacy["appname"])
+        self.assertNotEqual(rust["service_port"], legacy["service_port"])
+        self.assertNotEqual(rust["version"], legacy["version"])
+        self.assertGreater(
+            version_key(rust["version"]), version_key(legacy["version"])
+        )
+        self.assertEqual(
+            rust["desktop_applaunchname"], f"{rust['appname']}.Application"
+        )
+        self.assertNotEqual(
+            rust["desktop_applaunchname"], legacy["desktop_applaunchname"]
+        )
+        self.assertEqual(legacy["appname"], EXPECTED_LEGACY_APPID)
+        self.assertEqual(legacy["service_port"], EXPECTED_LEGACY_PORT)
+        self.assertEqual(legacy["version"], "1.2.19")
+
+    def test_rust_ui_config_matches_manifest_entry_and_port(self) -> None:
+        rust = parse_fields(RUST_MANIFEST)
+        ui = json.loads(RUST_UI_CONFIG.read_text(encoding="utf-8"))
+        apps = ui[".url"]
+        self.assertIn(rust["desktop_applaunchname"], apps)
+        self.assertNotIn("guangyapan.Application", apps)
+        cfg = apps[rust["desktop_applaunchname"]]
+        self.assertEqual(str(cfg["port"]), rust["service_port"])
+        self.assertEqual(cfg["url"], "/")
+
+    def test_legacy_python_package_inputs_untouched(self) -> None:
+        legacy_manifest = LEGACY_MANIFEST.read_text(encoding="utf-8")
+        self.assertIn('appname="guangyapan"', legacy_manifest)
+        self.assertIn('version="1.2.19"', legacy_manifest)
+        self.assertIn('service_port="8998"', legacy_manifest)
+        legacy_cmd = (REPO_ROOT / "cmd" / "main").read_text(encoding="utf-8")
+        self.assertIn("APP_PORT=8998", legacy_cmd)
+        legacy_ui = json.loads(
+            (REPO_ROOT / "ui" / "config").read_text(encoding="utf-8")
+        )
+        self.assertIn("guangyapan.Application", legacy_ui[".url"])
+        self.assertEqual(legacy_ui[".url"]["guangyapan.Application"]["port"], "8998")
+        build_fpk = (REPO_ROOT / "build_fpk.py").read_text(encoding="utf-8")
+        self.assertIn('VERSION = "1.2.19"', build_fpk)
+
+
+class RustLifecycleContractTests(unittest.TestCase):
+    def test_scripts_use_new_appid_and_port_without_touching_legacy(self) -> None:
+        scripts = sorted(path for path in RUST_CMD_DIR.iterdir() if path.is_file())
+        self.assertEqual(len(scripts), 9)
+        legacy_pattern = re.compile(
+            r"@(?:appdata|appcenter)/guangyapan(?![A-Za-z0-9_-])"
+            r"|/var/apps/guangyapan(?![A-Za-z0-9_-])"
+            r"|systemctl stop guangyapan(?![A-Za-z0-9_-])"
+        )
+        for path in scripts:
+            data = path.read_bytes()
+            text = data.decode("utf-8")
+            with self.subTest(script=path.name):
+                self.assertTrue(data.endswith(b"\n"))
+                self.assertFalse(data.endswith(b"\n\n"))
+                self.assertNotIn(b"\r", data)
+                self.assertNotIn("pkill", text)
+                self.assertNotIn("fuser", text)
+                self.assertNotIn("main.py", text)
+                self.assertIsNone(legacy_pattern.search(text))
+        main_text = (RUST_CMD_DIR / "main").read_text(encoding="utf-8")
+        self.assertIn('APP_PORT="${APP_PORT:-8999}"', main_text)
+        self.assertIn('export PORT="${APP_PORT}"', main_text)
+        self.assertIn("guangyapan-rust", main_text)
+        self.assertIn(
+            "/vol*/@appdata/guangyapan-rust", main_text
+        )
+
+    def test_lifecycle_scripts_pass_bash_syntax(self) -> None:
+        if BASH is None:
+            self.skipTest("bash not available")
+        for path in sorted(RUST_CMD_DIR.iterdir()):
+            if not path.is_file():
+                continue
+            result = subprocess.run(
+                [BASH, "-n", str(path)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            with self.subTest(script=path.name):
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+
+class CiWiringTests(unittest.TestCase):
+    def test_packaging_ci_has_glibc_and_debian12_gates(self) -> None:
+        workflow = (REPO_ROOT / ".github" / "workflows" / "packaging-ci.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("runs-on: ubuntu-22.04", workflow)
+        self.assertIn("tests/packaging_ci/check_glibc.py", workflow)
+        self.assertIn("--max 2.36", workflow)
+        self.assertIn("debian:12", workflow)
+        self.assertIn("tests/packaging_ci/debian12_smoke.sh", workflow)
+        self.assertIn("packaging/rust/manifest", workflow)
+        self.assertIn("test_deploy_compat", workflow)
+
+    def test_deploy_scripts_are_lf_and_parse(self) -> None:
+        for rel in (
+            "tests/packaging_ci/debian12_smoke.sh",
+            "tests/packaging_ci/check_glibc.py",
+        ):
+            data = (REPO_ROOT / rel).read_bytes()
+            self.assertNotIn(b"\r", data, rel)
+            self.assertTrue(data.endswith(b"\n"), rel)
+        if BASH is not None:
+            result = subprocess.run(
+                [BASH, "-n", str(REPO_ROOT / "tests/packaging_ci/debian12_smoke.sh")],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

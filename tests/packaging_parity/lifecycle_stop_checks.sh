@@ -27,9 +27,9 @@ FAILURES=0
 pass() { echo "PASS: $*"; }
 fail() { echo "FAIL: $*"; FAILURES=$((FAILURES + 1)); }
 
-# Skip cleanly if port 8998 is occupied (avoid ambiguous startup tests).
-if (exec 3<>/dev/tcp/127.0.0.1/8998) >/dev/null 2>&1; then
-    echo "SKIP: port 8998 already in use"
+# Skip cleanly if port 8999 is occupied (avoid ambiguous startup tests).
+if (exec 3<>/dev/tcp/127.0.0.1/8999) >/dev/null 2>&1; then
+    echo "SKIP: port 8999 already in use"
     exit 77
 fi
 
@@ -85,7 +85,7 @@ import socket
 import sys
 import time
 
-port = int(os.environ.get("PORT", "8998"))
+port = int(os.environ.get("PORT", "8999"))
 server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 server.bind(("127.0.0.1", port))
