@@ -1,0 +1,405 @@
+{
+  "rust": [
+    {
+      "method": "GET",
+      "path": "/api/web-auth/status",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "41",
+        "cache-control": "no-store"
+      },
+      "body_len": 41,
+      "body_prefix": "{\"enabled\": false, \"authenticated\": true}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/transfers/summary",
+      "status": 404,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "21",
+        "cache-control": "no-store"
+      },
+      "body_len": 21,
+      "body_prefix": "{\"error\":\"Not Found\"}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/settings",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "379",
+        "cache-control": "no-store"
+      },
+      "body_len": 379,
+      "body_prefix": "{\"config_path\":\"C:/Users/CRUZ/AppData/Local/Temp/d30-live-v0xphhe4/rust.json\",\"download_dir\":\"C:/Users/CRUZ/Downloads/光鸭网盘\",\"download_limit_kbps\":0,\"fil"
+    },
+    {
+      "method": "GET",
+      "path": "/api/logs?limit=1",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "322",
+        "cache-control": "no-store"
+      },
+      "body_len": 322,
+      "body_prefix": "{\"categories\":{\"all\":2,\"cloud\":0,\"download\":0,\"strm\":0,\"system\":2},\"logs\":[{\"category\":\"system\",\"details\":\"\",\"id\":2,\"level\":\"INFO\",\"message\":\"⚙️ 配置文�"
+    },
+    {
+      "method": "GET",
+      "path": "/api/fs/browse",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "148",
+        "cache-control": "no-store"
+      },
+      "body_len": 148,
+      "body_prefix": "{\"currentPath\":\"\",\"files\":[],\"folders\":[{\"name\":\"🏠 用户主目录 (C:/Users/CRUZ)\",\"path\":\"C:/Users/CRUZ\"},{\"name\":\"根目录 (/)\",\"path\":\"/\"}]}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/transfers",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "2",
+        "cache-control": "no-store"
+      },
+      "body_len": 2,
+      "body_prefix": "{}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/transfers/uploads",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "2",
+        "cache-control": "no-store"
+      },
+      "body_len": 2,
+      "body_prefix": "{}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/upload/status?uploadId=nope",
+      "status": 404,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "33",
+        "cache-control": "no-store"
+      },
+      "body_len": 33,
+      "body_prefix": "{\"error\":\"Upload task not found\"}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/strm/config",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "709",
+        "cache-control": "no-store"
+      },
+      "body_len": 709,
+      "body_prefix": "{\"cache_count\":0,\"config\":{\"auto_sync_offline\":true,\"base_url\":\"http://127.0.0.1:8998\",\"clean_orphans\":false,\"cloud_folder_path\":\"全部文件\",\"cloud_parent_id"
+    },
+    {
+      "method": "GET",
+      "path": "/api/nonexistent",
+      "status": 404,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "21",
+        "cache-control": "no-store"
+      },
+      "body_len": 21,
+      "body_prefix": "{\"error\":\"Not Found\"}"
+    },
+    {
+      "method": "OPTIONS",
+      "path": "/api/settings",
+      "status": 405,
+      "headers": {
+        "content-length": "0",
+        "allow": "GET,HEAD,POST"
+      },
+      "body_len": 0,
+      "body_prefix": ""
+    },
+    {
+      "method": "OPTIONS",
+      "path": "/api/strm/stream",
+      "status": 200,
+      "headers": {
+        "content-length": "0",
+        "access-control-allow-origin": "*"
+      },
+      "body_len": 0,
+      "body_prefix": ""
+    },
+    {
+      "method": "HEAD",
+      "path": "/api/settings",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "379",
+        "cache-control": "no-store"
+      },
+      "body_len": 0,
+      "body_prefix": ""
+    },
+    {
+      "method": "HEAD",
+      "path": "/qrcode.min.js",
+      "status": 200,
+      "headers": {
+        "content-type": "application/javascript; charset=utf-8",
+        "content-length": "19927",
+        "cache-control": "public, max-age=86400"
+      },
+      "body_len": 0,
+      "body_prefix": ""
+    },
+    {
+      "method": "GET",
+      "path": "/qrcode.min.js",
+      "status": 200,
+      "headers": {
+        "content-type": "application/javascript; charset=utf-8",
+        "content-length": "19927",
+        "cache-control": "public, max-age=86400"
+      },
+      "body_len": 19927,
+      "body_prefix": "var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this.parsedData=[];for(var b=[],d=0,e=this.data.length;e>d;d++){var f=this.data.char"
+    },
+    {
+      "method": "GET",
+      "path": "/icon-256.png",
+      "status": 200,
+      "headers": {
+        "content-type": "image/png",
+        "content-length": "31341",
+        "cache-control": "no-cache, no-store, must-revalidate"
+      },
+      "body_len": 31341,
+      "body_prefix": "�PNG\r\n\u001a\n\u0000\u0000\u0000\rIHDR\u0000\u0000\u0001\u0000\u0000\u0000\u0001\u0000\b\u0006\u0000\u0000\u0000\\r�f\u0000\u0000\u0000\u0001sRGB\u0000��\u001c�\u0000\u0000\u00008eXIfMM\u0000*\u0000\u0000\u0000\b\u0000\u0001�i\u0000\u0004\u0000\u0000\u0000\u0001\u0000\u0000\u0000\u001a\u0000\u0000\u0000\u0000\u0000\u0002�\u0002\u0000\u0004\u0000\u0000\u0000\u0001\u0000\u0000\u0001\u0000�\u0003\u0000\u0004\u0000\u0000\u0000\u0001\u0000\u0000\u0001\u0000\u0000\u0000\u0000\u0000D\"8s\u0000\u0000@\u0000IDATx\u0001�}�f�U�w����JE#Hل\u0010�ec�\u0010�\f\u0001�\u0000�i�e�\t"
+    },
+    {
+      "method": "GET",
+      "path": "/api/integration/health",
+      "status": 404,
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "51",
+        "cache-control": "no-store"
+      },
+      "body_len": 51,
+      "body_prefix": "{\"code\":\"disabled\",\"error\":\"联动接口未启用\"}"
+    }
+  ],
+  "legacy": [
+    {
+      "method": "GET",
+      "path": "/api/web-auth/status",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json; charset=utf-8",
+        "content-length": "41",
+        "cache-control": "no-store"
+      },
+      "body_len": 41,
+      "body_prefix": "{\"enabled\": false, \"authenticated\": true}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/transfers/summary",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json; charset=utf-8",
+        "content-length": "219",
+        "cache-control": "no-store"
+      },
+      "body_len": 219,
+      "body_prefix": "{\"downloadBytes\": 0, \"uploadBytes\": 0, \"downloadSpeed\": \"0 KB/s\", \"uploadSpeed\": \"0 KB/s\", \"remainingBytes\": 0, \"remainingText\": \"\", \"etaSeconds\": null, \"etaTex"
+    },
+    {
+      "method": "GET",
+      "path": "/api/settings",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json; charset=utf-8",
+        "content-length": "403",
+        "cache-control": "no-store"
+      },
+      "body_len": 403,
+      "body_prefix": "{\"download_dir\": \"C:/Users/CRUZ/Downloads/光鸭网盘\", \"max_concurrent_downloads\": 3, \"max_concurrent_uploads\": 2, \"file_page_size\": 20, \"download_limit_kbps\""
+    },
+    {
+      "method": "GET",
+      "path": "/api/logs?limit=1",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json; charset=utf-8",
+        "content-length": "353",
+        "cache-control": "no-store"
+      },
+      "body_len": 353,
+      "body_prefix": "{\"logs\": [{\"id\": 2, \"time\": \"2026-12-22 16:23:46\", \"ts\": 1797927826.5424683, \"level\": \"INFO\", \"category\": \"system\", \"message\": \"⚙️ 配置文件持久化保�"
+    },
+    {
+      "method": "GET",
+      "path": "/api/fs/browse",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json; charset=utf-8",
+        "content-length": "160",
+        "cache-control": "no-store"
+      },
+      "body_len": 160,
+      "body_prefix": "{\"currentPath\": \"\", \"folders\": [{\"name\": \"🏠 用户主目录 (C:/Users/CRUZ)\", \"path\": \"C:/Users/CRUZ\"}, {\"name\": \"根目录 (/)\", \"path\": \"/\"}], \"files\": []}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/transfers",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json; charset=utf-8",
+        "content-length": "2",
+        "cache-control": "no-store"
+      },
+      "body_len": 2,
+      "body_prefix": "{}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/transfers/uploads",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json; charset=utf-8",
+        "content-length": "2",
+        "cache-control": "no-store"
+      },
+      "body_len": 2,
+      "body_prefix": "{}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/upload/status?uploadId=nope",
+      "status": 404,
+      "headers": {
+        "content-type": "application/json; charset=utf-8",
+        "content-length": "34",
+        "cache-control": "no-store"
+      },
+      "body_len": 34,
+      "body_prefix": "{\"error\": \"Upload task not found\"}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/strm/config",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json; charset=utf-8",
+        "content-length": "782",
+        "cache-control": "no-store"
+      },
+      "body_len": 782,
+      "body_prefix": "{\"config\": {\"enabled\": true, \"base_url\": \"http://192.168.5.9:8998\", \"output_dir\": \"C:/Users/CRUZ/Downloads/光鸭网盘/STRM影视库\", \"cloud_parent_id\": \"\", \""
+    },
+    {
+      "method": "GET",
+      "path": "/api/nonexistent",
+      "status": 404,
+      "headers": {
+        "content-type": "application/json; charset=utf-8",
+        "content-length": "22",
+        "cache-control": "no-store"
+      },
+      "body_len": 22,
+      "body_prefix": "{\"error\": \"Not Found\"}"
+    },
+    {
+      "method": "OPTIONS",
+      "path": "/api/settings",
+      "status": 200,
+      "headers": {
+        "content-length": "0"
+      },
+      "body_len": 0,
+      "body_prefix": ""
+    },
+    {
+      "method": "OPTIONS",
+      "path": "/api/strm/stream",
+      "status": 200,
+      "headers": {
+        "content-length": "0",
+        "access-control-allow-origin": "*"
+      },
+      "body_len": 0,
+      "body_prefix": ""
+    },
+    {
+      "method": "HEAD",
+      "path": "/api/settings",
+      "status": 200,
+      "headers": {
+        "content-length": "0"
+      },
+      "body_len": 0,
+      "body_prefix": ""
+    },
+    {
+      "method": "HEAD",
+      "path": "/qrcode.min.js",
+      "status": 200,
+      "headers": {
+        "content-length": "0"
+      },
+      "body_len": 0,
+      "body_prefix": ""
+    },
+    {
+      "method": "GET",
+      "path": "/qrcode.min.js",
+      "status": 200,
+      "headers": {
+        "content-type": "application/javascript; charset=utf-8",
+        "content-length": "19927",
+        "cache-control": "public, max-age=86400"
+      },
+      "body_len": 19927,
+      "body_prefix": "var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this.parsedData=[];for(var b=[],d=0,e=this.data.length;e>d;d++){var f=this.data.char"
+    },
+    {
+      "method": "GET",
+      "path": "/icon-256.png",
+      "status": 200,
+      "headers": {
+        "content-type": "image/png",
+        "content-length": "22086",
+        "cache-control": "no-cache, no-store, must-revalidate"
+      },
+      "body_len": 22086,
+      "body_prefix": "�PNG\r\n\u001a\n\u0000\u0000\u0000\rIHDR\u0000\u0000\u0001\u0000\u0000\u0000\u0001\u0000\b\u0006\u0000\u0000\u0000\\r�f\u0000\u0000V\rIDATx��}\u000b�-�Uݞk'<;��\u0019R��\u0018�\f�$�X�`L\f��?8\u0010\u0013��O($�@,(lI�J�*ز�T>U\t�pR1\u0010��S$`>�!�ז�J0\u001f��( TlГ!�P\u0001=Q����M�g����z�s߻��s�]u�"
+    },
+    {
+      "method": "GET",
+      "path": "/api/integration/health",
+      "status": 404,
+      "headers": {
+        "content-type": "application/json; charset=utf-8",
+        "content-length": "54",
+        "cache-control": "no-store"
+      },
+      "body_len": 54,
+      "body_prefix": "{\"error\": \"联动接口未启用\", \"code\": \"disabled\"}"
+    }
+  ]
+}

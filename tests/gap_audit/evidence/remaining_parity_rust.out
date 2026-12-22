@@ -1,0 +1,72 @@
+test_FILE_01_04_user_files_pagination_and_download_url (test_cloud_file_offline_contract.CloudFileOfflineParityTest.test_FILE_01_04_user_files_pagination_and_download_url)
+FILE-01/02/04/12: profile+assets merge, paginated dedup list, download URL. ... ok
+test_FILE_03_08_trash_list_restore_delete_clear (test_cloud_file_offline_contract.CloudFileOfflineParityTest.test_FILE_03_08_trash_list_restore_delete_clear)
+FILE-03/08: trash list params/error and restore/delete/clear operations. ... ok
+test_FILE_05_07_folder_move_delete_and_errors (test_cloud_file_offline_contract.CloudFileOfflineParityTest.test_FILE_05_07_folder_move_delete_and_errors)
+FILE-05/06/07: create-folder, move/fallback, delete and validation. ... ok
+test_OFF_02_04_resolve_magnet_torrent_controls (test_cloud_file_offline_contract.CloudFileOfflineParityTest.test_OFF_02_04_resolve_magnet_torrent_controls)
+OFF-02/03/04/05/06/07/09/10/11: resolve shapes and cloud task controls. ... ok
+test_CFG_13_RATE_10_11_settings_get_post_clamp_and_persist (test_local_http_contract.LocalHttpParityTest.test_CFG_13_RATE_10_11_settings_get_post_clamp_and_persist)
+CFG-13/19 + RATE-09/10/11: startup clamps, get shape, POST subset & persistence. ... ok
+test_CFG_15_RATE_06_settings_download_dir_and_limits (test_local_http_contract.LocalHttpParityTest.test_CFG_15_RATE_06_settings_download_dir_and_limits)
+CFG-15 + RATE-06: download_dir auto-create/persist; empty dir does not overwrite. ... ok
+test_FILE_09_fs_browse_filters_sort_and_missing (test_local_http_contract.LocalHttpParityTest.test_FILE_09_fs_browse_filters_sort_and_missing)
+FILE-09: browse lists dirs/files, filters dot/@ entries, sorts, errors 400. ... ok
+test_FILE_10_17_fs_check_file_sanitize_and_suggestions (test_local_http_contract.LocalHttpParityTest.test_FILE_10_17_fs_check_file_sanitize_and_suggestions)
+FILE-17: check-file target default, sanitization, suggestedName increment, no writes. ... ok
+test_FILE_11_fs_mkdir_contract_and_side_effects (test_local_http_contract.LocalHttpParityTest.test_FILE_11_fs_mkdir_contract_and_side_effects)
+FILE-11: empty path 400; nested mkdir succeeds/idempotent; file conflict 500. ... ok
+test_HTTP_01_ui_shell_and_static_assets_contract (test_local_http_contract.LocalHttpParityTest.test_HTTP_01_ui_shell_and_static_assets_contract)
+HTTP-01..05: embedded UI shell and canonical static asset headers/bytes. ... ok
+test_HTTP_06_08_head_options_unknown_404 (test_local_http_contract.LocalHttpParityTest.test_HTTP_06_08_head_options_unknown_404)
+HTTP-06..09/19: HEAD, OPTIONS, CORS and unknown GET/POST 404 contract. ... FAIL
+test_HTTP_11_12_malformed_and_non_dict_json_body (test_local_http_contract.LocalHttpParityTest.test_HTTP_11_12_malformed_and_non_dict_json_body)
+HTTP-11: malformed JSON -> 400; list/non-dict body -> {}; JSON UTF-8 shape. ... FAIL
+test_LOG_01_03_logs_startup_filters_and_tail (test_local_http_contract.LocalHttpParityTest.test_LOG_01_03_logs_startup_filters_and_tail)
+LOG-01..03: startup logs, category/level/keyword/since_id filters, tail limit. ... ok
+test_LOG_04_06_logs_report_export_clear_side_effects (test_local_http_contract.LocalHttpParityTest.test_LOG_04_06_logs_report_export_clear_side_effects)
+LOG-04..06: export text/plain attachment, report persistence, clear truncates. ... ok
+test_HTTP_13_14_16_STRM_gateway_redirect_cache_and_errors (test_strm_contract.StrmParityTest.test_HTTP_13_14_16_STRM_gateway_redirect_cache_and_errors)
+HTTP-13/14/16 + STRM-08: 302 redirect, cache hits, clear, missing/502. ... ok
+test_HTTP_17_STRM_proxy_range_headers_and_upstream_error (test_strm_contract.StrmParityTest.test_HTTP_17_STRM_proxy_range_headers_and_upstream_error)
+HTTP-17: proxy mode forwards Range and upstream headers/status. ... ok
+test_STRM_01_02_06_config_status_save_and_disable_safety (test_strm_contract.StrmParityTest.test_STRM_01_02_06_config_status_save_and_disable_safety)
+STRM-01/02 + HTTP-15: GET shape, POST merge/clamp/persist, disable blocks. ... ok
+test_STRM_03_04_05_sync_writes_strm_subtitles_and_clean_orphans (test_strm_contract.StrmParityTest.test_STRM_03_04_05_sync_writes_strm_subtitles_and_clean_orphans)
+STRM-03/04/05/06: scan -> .strm, subtitle download, clean orphans, clear-files refusal. ... ok
+test_HTTP_18_version_check_offline_error_and_failure_cache (test_version_upload_contract.VersionUploadParityTest.test_HTTP_18_version_check_offline_error_and_failure_cache)
+HTTP-18: network failure returns error/error_hint; cached 15s unless force. ... ok
+test_HTTP_18_version_check_update_fields_and_force_cache (test_version_upload_contract.VersionUploadParityTest.test_HTTP_18_version_check_update_fields_and_force_cache)
+HTTP-18: GitHub release fields mapped; 300s cache respects force=1. ... ok
+test_UP_01_06_upload_multipart_stream_and_temp_cleanup (test_version_upload_contract.VersionUploadParityTest.test_UP_01_06_upload_multipart_stream_and_temp_cleanup)
+UP-01/06: multipart stream, filename/parentId parsing, temp cleanup. ... ok
+test_UP_01_06_upload_nas_json_task_lifecycle_and_errors (test_version_upload_contract.VersionUploadParityTest.test_UP_01_06_upload_nas_json_task_lifecycle_and_errors)
+UP-01/06/07/13: validation, instant upload task, status/list/clear. ... ok
+test_UP_02_06_upload_nas_folder_validation_and_tree (test_version_upload_contract.VersionUploadParityTest.test_UP_02_06_upload_nas_folder_validation_and_tree)
+UP-02/06: folder validation, cloud tree creation, file upload, status. ... ok
+
+======================================================================
+FAIL: test_HTTP_06_08_head_options_unknown_404 (test_local_http_contract.LocalHttpParityTest.test_HTTP_06_08_head_options_unknown_404)
+HTTP-06..09/19: HEAD, OPTIONS, CORS and unknown GET/POST 404 contract.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "C:\Users\CRUZ\orca\workspaces\guangyapan-fnos-migration\squid\tests\remaining_parity\test_local_http_contract.py", line 128, in test_HTTP_06_08_head_options_unknown_404
+    self.assertEqual(head_other.header("Content-Length"), "0",
+AssertionError: '420' != '0'
+- 420
++ 0
+ : HTTP-07: HEAD other path sets Content-Length 0
+
+======================================================================
+FAIL: test_HTTP_11_12_malformed_and_non_dict_json_body (test_local_http_contract.LocalHttpParityTest.test_HTTP_11_12_malformed_and_non_dict_json_body)
+HTTP-11: malformed JSON -> 400; list/non-dict body -> {}; JSON UTF-8 shape.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "C:\Users\CRUZ\orca\workspaces\guangyapan-fnos-migration\squid\tests\remaining_parity\test_local_http_contract.py", line 190, in test_HTTP_11_12_malformed_and_non_dict_json_body
+    self.assertEqual(non_dict.status, 200,
+AssertionError: 400 != 200 : HTTP-11: non-dict JSON body is treated as empty object
+
+----------------------------------------------------------------------
+Ran 23 tests in 32.955s
+
+FAILED (failures=2)
