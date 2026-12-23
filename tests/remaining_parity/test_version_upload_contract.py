@@ -97,9 +97,9 @@ class VersionUploadParityTest(unittest.TestCase):
     def test_HTTP_18_version_check_update_fields_and_force_cache(self):
         """HTTP-18: GitHub release fields mapped; 300s cache respects force=1."""
         self.cloud.github_release = {
-            "tag_name": "v1.3.0",
-            "html_url": "https://github.com/cruz0407/guangyapan-fnos/releases/tag/v1.3.0",
-            "name": "Release 1.3.0",
+            "tag_name": "v1.3.1",
+            "html_url": "https://github.com/cruz0407/guangyapan-fnos/releases/tag/v1.3.1",
+            "name": "Release 1.3.1",
             "body": "synthetic notes",
             "published_at": "2025-12-01T00:00:00Z",
         }
@@ -110,14 +110,14 @@ class VersionUploadParityTest(unittest.TestCase):
         payload = forced.json
         self.assertEqual(payload.get("current_version"), "1.2.19",
                          "HTTP-18: current_version must be 1.2.19")
-        self.assertEqual(payload.get("latest_version"), "1.3.0",
+        self.assertEqual(payload.get("latest_version"), "1.3.1",
                          "HTTP-18: latest tag must strip leading v")
         self.assertIs(payload.get("has_update"), True,
                       "HTTP-18: newer release must set has_update=true")
         self.assertEqual(payload.get("release_url"),
-                         "https://github.com/cruz0407/guangyapan-fnos/releases/tag/v1.3.0",
+                         "https://github.com/cruz0407/guangyapan-fnos/releases/tag/v1.3.1",
                          "HTTP-18: html_url must map to release_url")
-        self.assertEqual(payload.get("release_title"), "Release 1.3.0",
+        self.assertEqual(payload.get("release_title"), "Release 1.3.1",
                          "HTTP-18: release name must map to release_title")
         self.assertEqual(payload.get("release_notes"), "synthetic notes",
                          "HTTP-18: body must map to release_notes")
@@ -132,7 +132,7 @@ class VersionUploadParityTest(unittest.TestCase):
         self.cloud.github_release = dict(self.cloud.github_release,
                                          tag_name="v1.4.0", name="Release 1.4.0")
         cached = server.request("GET", "/api/version/check")
-        self.assertEqual(cached.json.get("latest_version"), "1.3.0",
+        self.assertEqual(cached.json.get("latest_version"), "1.3.1",
                          "HTTP-18: non-forced call must use the cached result")
         self.assertEqual(len(self._reqs(
             f"/repos/{_github_repo_slug()}/releases/latest")), 1,

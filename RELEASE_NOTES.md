@@ -1,12 +1,20 @@
 ## 发布规则（每次发布必读）
 
-- 每次修改交付对外发布前，必须先在 `packaging/rust/manifest` 递增版本号（例如 `1.3.0` → `1.3.1`），同步更新 `packaging/rust/ui/config`、本文件对应版本小节与产物名（`guangyapan-<version>-x86_64.fpk`、`guangyapan-<version>-arm.fpk`），并创建新的 tag 与 GitHub Release。
+- 每次修改交付对外发布前，必须先在 `packaging/rust/manifest` 递增版本号（例如 `1.3.1` → `1.3.2`），同步更新 `packaging/rust/ui/config`、本文件对应版本小节与产物名（`guangyapan-<version>-x86_64.fpk`、`guangyapan-<version>-arm.fpk`），并创建新的 tag 与 GitHub Release。
 - 禁止复用或移动已发布 tag，禁止覆盖/刷新已有 Release 的资产或正文；`.github/workflows/release.yml` 发布前会检查目标 tag/Release 是否已存在、版本号是否高于现有最新发布，若已存在或未递增则直接失败并提示递增版本号。
 - 应用内「检查更新」基于 GitHub `/releases/latest` 与当前版本号比较，只有递增版本号并发布新 Release 才能让已安装旧版发现更新。
 
-## 光鸭网盘 fnOS 原生适配版 v1.3.0（Rust 正式版）
+## 光鸭网盘 fnOS 原生适配版 v1.3.1（Rust 正式版）
 
-`v1.3.0` 是光鸭网盘 fnOS 套件的 Rust 正式版：以单一 Rust 二进制 `guangyapan-rs` 交付，套件标识 `guangyapan-rust`，默认端口 `8999`，面向 Debian 12（GLIBC <= 2.36）构建，支持 x86_64 与 ARM/ARM64（RK3588 / RK3568 / 斐讯 N1 等）双架构。
+`v1.3.1` 是光鸭网盘 fnOS 原生适配版的当前正式版本，延续 Rust 1.3.0 的完整能力：以单一 Rust 二进制 `guangyapan-rs` 交付，套件标识 `guangyapan-rust`，默认端口 `8999`，面向 Debian 12（GLIBC <= 2.36）构建，支持 x86_64 与 ARM/ARM64（RK3588 / RK3568 / 斐讯 N1 等）双架构。
+
+### 🆕 v1.3.1 更新内容
+
+- **版本递增与更新检查**：`packaging/rust/manifest` 版本递增为 `1.3.1`，与已发布的 `v1.3.0` 形成明确版本次序；应用内「检查更新」基于 GitHub `/releases/latest` 比较版本号，已安装 `1.3.0` 及更早版本可发现并升级到 `v1.3.1`。
+- **发布版本防覆盖校验**：`.github/workflows/release.yml` 发布前调用 `.github/scripts/check_release_version.py`，校验目标 tag/Release 不存在且 manifest 版本高于现有最新发布；校验不通过立即失败，只创建新版本 Release，不改动已发布的 `v1.3.0`、`v1.2.19`、`v1.2.18` 资产与正文，也不复用或移动已发布 tag。
+- **本地测试与基准默认绑定 `127.0.0.1`**：本地测试与基准脚本启动的进程默认仅监听 `127.0.0.1`，避免 Windows 防火墙对每个新构建路径弹出网络授权提示；正式 fnOS 包与生命周期脚本 `packaging/rust/cmd/main` 默认监听 `0.0.0.0:8999` 保持不变。
+- **协议参考文档索引**：新增官方 OpenAPI + Skill 1.0.3 协议参考手册与文档索引，并补充 D58 下载任务暂停/继续（`paused` 状态保留 `.part`/`.segmeta` 及分片元数据、恢复后按 Range 仅补缺失区间）与公平共享限速器说明。
+- **既有 Rust 1.3.0 能力延续**：完整保留官方 Skill 协议上传下载、多连接 Range 分片与断点续传、全局限速与动态并发、批量下载/删除、磁链/BT 云离线、STRM 302 网关、通用联动下载接口、Web 访问密码、日志中心、回收站与 CLI 等全部能力。
 
 ### ⚡ Rust 版相比旧版 Python 的核心优势
 
@@ -59,8 +67,8 @@
 
 ### 📦 安装包
 
-- **Intel / AMD x86_64**: `guangyapan-1.3.0-x86_64.fpk`
-- **ARM / ARM64 (斐讯 N1 / RK3588 / RK3568 等)**: `guangyapan-1.3.0-arm.fpk`
+- **Intel / AMD x86_64**: `guangyapan-1.3.1-x86_64.fpk`
+- **ARM / ARM64 (斐讯 N1 / RK3588 / RK3568 等)**: `guangyapan-1.3.1-arm.fpk`
 - **校验文件**: `SHA256SUMS.txt`
 
 安装后可在飞牛桌面图标打开微应用窗口，或在浏览器访问 `http://<NAS_IP>:8999`。数据与配置保存在 `/vol1/@appdata/guangyapan-rust/config.json`（升级自动保留）。

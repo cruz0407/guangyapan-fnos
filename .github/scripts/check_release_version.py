@@ -26,7 +26,7 @@ BUMP_HINT = "请先在 packaging/rust/manifest 递增版本号并发布新 tag"
 
 
 def version_tuple(value: str):
-    """Return a comparable numeric tuple for a manifest version like 1.3.0."""
+    """Return a comparable numeric tuple for a manifest version like 1.3.1."""
     match = SEMVER_RE.match(value.strip())
     if not match:
         return None

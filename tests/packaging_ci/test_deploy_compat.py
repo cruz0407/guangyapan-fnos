@@ -33,7 +33,7 @@ BASH = shutil.which("bash")
 
 EXPECTED_RUST_APPID = "guangyapan-rust"
 EXPECTED_RUST_PORT = "8999"
-EXPECTED_RUST_VERSION = "1.3.0"
+EXPECTED_RUST_VERSION = "1.3.1"
 EXPECTED_LEGACY_APPID = "guangyapan"
 EXPECTED_LEGACY_PORT = "8998"
 
@@ -167,7 +167,7 @@ class PackageIdentityTests(unittest.TestCase):
         self.assertNotIn("测试", rust["display_name"])
         self.assertNotIn("测试", rust["desc"])
         self.assertTrue(rust["desc"].startswith("光鸭网盘 fnOS 原生适配版"))
-        self.assertTrue(rust["changelog"].startswith("1.3.0:"))
+        self.assertTrue(rust["changelog"].startswith("1.3.1:"))
         self.assertNotIn("测试", rust["changelog"])
         self.assertEqual(
             rust["desktop_applaunchname"], f"{rust['appname']}.Application"
@@ -240,9 +240,9 @@ class ProductionReleaseTests(unittest.TestCase):
                 with self.subTest(file=rel, term=term):
                     self.assertNotIn(term, text)
 
-    def test_manifest_and_desktop_entry_are_production_1_3_0(self) -> None:
+    def test_manifest_and_desktop_entry_are_production_1_3_1(self) -> None:
         rust = parse_fields(RUST_MANIFEST)
-        self.assertEqual(rust["version"], "1.3.0")
+        self.assertEqual(rust["version"], "1.3.1")
         self.assertEqual(rust["appname"], "guangyapan-rust")
         self.assertEqual(rust["service_port"], "8999")
         ui = json.loads(RUST_UI_CONFIG.read_text(encoding="utf-8"))
@@ -308,7 +308,7 @@ class ProductionReleaseTests(unittest.TestCase):
             with self.subTest(forbidden=forbidden):
                 self.assertNotIn(forbidden, script)
 
-    def test_release_notes_extractor_returns_1_3_0_section(self) -> None:
+    def test_release_notes_extractor_returns_1_3_1_section(self) -> None:
         env = dict(os.environ)
         env["PYTHONUTF8"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
@@ -316,7 +316,7 @@ class ProductionReleaseTests(unittest.TestCase):
             [
                 sys.executable,
                 str(REPO_ROOT / ".github" / "scripts" / "extract_release_notes.py"),
-                "1.3.0",
+                "1.3.1",
             ],
             cwd=str(REPO_ROOT),
             env=env,
@@ -327,9 +327,9 @@ class ProductionReleaseTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         notes = result.stdout
-        self.assertTrue(notes.startswith("## 光鸭网盘 fnOS 原生适配版 v1.3.0"))
-        self.assertIn("guangyapan-1.3.0-x86_64.fpk", notes)
-        self.assertIn("guangyapan-1.3.0-arm.fpk", notes)
+        self.assertTrue(notes.startswith("## 光鸭网盘 fnOS 原生适配版 v1.3.1"))
+        self.assertIn("guangyapan-1.3.1-x86_64.fpk", notes)
+        self.assertIn("guangyapan-1.3.1-arm.fpk", notes)
         self.assertNotIn("自动构建发布", notes)
         for term in self.BANNED_TERMS:
             self.assertNotIn(term, notes)
