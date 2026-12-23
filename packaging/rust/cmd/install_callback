@@ -7,7 +7,7 @@ if ! id guangyapan-rust >/dev/null 2>&1; then
     useradd -g guangyapan-rust -s /usr/sbin/nologin -d /home/guangyapan-rust -M guangyapan-rust 2>/dev/null || true
 fi
 
-# 动态解析 TARGET_DIR（仅 Rust 测试包目录，不触碰旧版 guangyapan）
+# 动态解析 TARGET_DIR（仅 Rust 版目录，不触碰旧版 guangyapan）
 if [ -n "$TRIM_APPDEST" ] && [ -d "$TRIM_APPDEST" ]; then
     TARGET_DIR="$TRIM_APPDEST"
 elif [ -d "/var/apps/guangyapan-rust/target" ]; then

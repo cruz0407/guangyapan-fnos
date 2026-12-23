@@ -41,7 +41,7 @@ pub const APP_VERSION: &str = "1.2.19";
 pub const GITHUB_REPO_URL: &str = "https://github.com/lawzhougc/guangyapan-fnos";
 
 /// D47: the Rust FPK package publishes the version in `packaging/rust/manifest`
-/// (currently `1.3.0-rust.1`) and packaging builds inject it through the
+/// (currently `1.3.0`) and packaging builds inject it through the
 /// `GYP_RUNTIME_VERSION` compile-time environment variable. Build injection is
 /// preferred; when absent, a runtime `GYP_RUNTIME_VERSION` value is read once
 /// and cached. Without either injection the frozen legacy contract value
@@ -2501,29 +2501,23 @@ mod tests {
         assert_eq!(APP_VERSION, "1.2.19");
         assert_eq!(resolve_profile_version(None, None), "1.2.19");
         assert_eq!(resolve_profile_version(Some("  "), None), "1.2.19");
+        assert_eq!(resolve_profile_version(None, Some(" 1.3.0 ")), "1.3.0");
         assert_eq!(
-            resolve_profile_version(None, Some(" 1.3.0-rust.1 ")),
-            "1.3.0-rust.1"
-        );
-        assert_eq!(
-            resolve_profile_version(Some("1.3.0-rust.1"), Some("9.9.9")),
-            "1.3.0-rust.1",
+            resolve_profile_version(Some("1.3.0"), Some("9.9.9")),
+            "1.3.0",
             "compile-time packaging injection wins over a runtime environment value"
         );
-        assert_eq!(
-            resolve_profile_version(Some(""), Some("1.3.0-rust.1")),
-            "1.3.0-rust.1"
-        );
+        assert_eq!(resolve_profile_version(Some(""), Some("1.3.0")), "1.3.0");
         assert!(!runtime_profile_version().is_empty());
     }
 
     #[test]
     fn d47_init_log_message_uses_profile_version_without_legacy_dual_display() {
         assert_eq!(
-            init_log_message("1.3.0-rust.1"),
-            "🚀 光鸭网盘客户端核心引擎初始化 (版本: 1.3.0-rust.1)"
+            init_log_message("1.3.0"),
+            "🚀 光鸭网盘客户端核心引擎初始化 (版本: 1.3.0)"
         );
-        assert!(!init_log_message("1.3.0-rust.1").contains("1.2.19"));
+        assert!(!init_log_message("1.3.0").contains("1.2.19"));
         assert_eq!(
             init_log_message(APP_VERSION),
             "🚀 光鸭网盘客户端核心引擎初始化 (版本: 1.2.19)",
@@ -2536,8 +2530,8 @@ mod tests {
         let (dir, store) = temp_config("d47-version", None);
         let legacy = settings_payload_with_version(&store, false, APP_VERSION);
         assert_eq!(legacy["version"], json!("1.2.19"));
-        let injected = settings_payload_with_version(&store, false, "1.3.0-rust.1");
-        assert_eq!(injected["version"], json!("1.3.0-rust.1"));
+        let injected = settings_payload_with_version(&store, false, "1.3.0");
+        assert_eq!(injected["version"], json!("1.3.0"));
         assert!(!injected.to_string().contains("1.2.19"));
         assert_eq!(
             settings_payload(&store)["version"],

@@ -175,3 +175,21 @@
 - 未验真机：需用户在 fnOS 8999 实机确认手机号输入框暗色/圆角/橙色聚焦观感、
   STRM 开关切换即时显隐、应用介绍与 STRM 默认地址显示 8999；未推送、未发布、
   未触碰 NAS/真实云。
+
+## 9. D54 正式发布 1.3.0（方案 A）
+
+- 生产元数据：`packaging/rust/manifest` 版本由预发布号改为正式 `1.3.0`，保持 `appname="guangyapan-rust"`、`service_port="8999"`、`desktop_applaunchname="guangyapan-rust.Application"`；`desc`、`display_name`、`changelog` 与 `packaging/rust/ui/config` 改为正式「光鸭网盘 (Rust 版)」描述。
+- 发布工作流：`.github/workflows/release.yml` 改为 Rust FPK 正式发布，手动 `workflow_dispatch`（`tag_name` 可选，默认 `v<manifest version>` = `v1.3.0`）；在 `ubuntu-22.04` 使用 `./packaging/build_fpk.sh build-rust` 构建 x86_64 与 arm64 二进制，构建 `dist/guangyapan-1.3.0-x86_64.fpk` / `dist/guangyapan-1.3.0-arm.fpk`，执行 GLIBC <= 2.36 与 `verify_fpk.py` 校验，生成 `SHA256SUMS.txt`，由 `.github/scripts/extract_release_notes.py` 提取 1.3.0 说明并创建/刷新当前标签 Release（标题「光鸭网盘 fnOS v1.3.0」，target `main`，`--latest`），不改动历史 v1.2.19 / v1.2.18 发布。
+- 文档：`README.md`、`RELEASE_NOTES.md`、`packaging/README.md`、`packaging/CI.md`、`docs/部署说明.md` 同步为 Rust 1.3.0 生产文档；`tests/packaging_ci` 与 `tests/audit_fix_d47` 的版本期望改为 `1.3.0`。
+- 本地验证（Windows 工作区，2026-12-23）：
+  - `cargo fmt --all -- --check`：PASS。
+  - `cargo clippy --locked --offline --all-targets -- -D warnings`：PASS。
+  - `cargo test --locked --offline`：PASS（库与二进制 176+ 用例、集成测试 1 项全部通过）。
+  - `cargo test --offline --manifest-path packaging/fpk-packager/Cargo.toml`：14 passed。
+  - `python -m unittest -v tests.packaging_ci.test_verify_fpk`：19 passed；`tests.packaging_ci.test_deploy_compat`：18 passed。
+  - `python -m unittest -v tests.packaging_parity.test_packaging_parity tests.packaging_parity.test_lifecycle_stop`：17 passed（Windows 生命周期实机用例按设计跳过 1 项）；`python -m tests.packaging_parity.run_parity`：ok=true。
+  - `python -m unittest -v tests.packaging_audit.test_packaging_audit`：1 passed。
+  - `./packaging/build_fpk.sh build-rust --offline`：成功注入 `GYP_RUNTIME_VERSION=1.3.0`；`target/release/guangyapan-rs.exe --version` 输出 `guangyapan-rs 1.3.0`（忽略运行时 `GYP_RUNTIME_VERSION=9.9.9`）。
+  - `D47_TARGET_EXE=target/release/guangyapan-rs.exe python -m unittest -v tests.audit_fix_d47.test_d47_runtime_version`：通过（编译期注入用例 ok，未注入回退用例因编译期注入按设计跳过）。
+  - 使用本机 PE 二进制经 `packaging/build_fpk.sh build --profile rust --arch all` 生成 `guangyapan-1.3.0-x86_64.fpk`、`guangyapan-1.3.0-arm.fpk`，外层 `manifest` 版本 `1.3.0`、`app.tgz/ui/config` 为「光鸭网盘 (Rust 版)」。
+  - UI 回归 `tests/ui_parity/*.mjs`：4 个脚本共 31/31 检查通过。

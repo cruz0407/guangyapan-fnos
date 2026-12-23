@@ -1,6 +1,6 @@
 """D47 runtime profile version contract against the built Rust Web host.
 
-The Rust FPK manifest version (1.3.0-rust.1) must be the single user-visible
+The Rust FPK manifest version (production 1.3.0) must be the single user-visible
 runtime version in CLI --version, startup init log, /api/settings,
 /api/version/check and integration health.  Legacy Python archive output stays
 1.2.19.  All tests are loopback-only and use a closed localhost HTTPS proxy so
@@ -22,7 +22,20 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-INJECTED = "1.3.0-rust.1"
+
+
+def manifest_version() -> str:
+    manifest = ROOT / "packaging" / "rust" / "manifest"
+    for line in manifest.read_text(encoding="utf-8").splitlines():
+        if line.startswith("version="):
+            value = line.split("=", 1)[1].strip()
+            if len(value) >= 2 and value.startswith('"') and value.endswith('"'):
+                return value[1:-1]
+            return value
+    raise RuntimeError("packaging/rust/manifest version missing")
+
+
+INJECTED = manifest_version()
 LEGACY = "1.2.19"
 TOKEN = secrets.token_urlsafe(24)
 INIT_MARKER = "光鸭网盘客户端核心引擎初始化"

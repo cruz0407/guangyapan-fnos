@@ -1,10 +1,12 @@
-name: Manual Release
+name: Rust FPK Release
 
+# 正式发布：手动触发，构建 Rust 版 x86_64 + arm FPK 并发布到 GitHub Releases。
+# 默认标签为 v<manifest version>（当前 v1.3.0），只刷新当前标签资源，不修改或删除旧发布。
 on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: '可选：指定发布标签；留空则使用 manifest 中的版本'
+        description: '可选：指定发布标签；留空则使用 packaging/rust/manifest 的版本（v1.3.0）'
         required: false
         default: ''
 
@@ -12,42 +14,129 @@ permissions:
   contents: write
 
 concurrency:
-  group: auto-release-main
+  group: rust-fpk-release-main
   cancel-in-progress: false
 
 jobs:
   build-and-release:
-    runs-on: ubuntu-latest
+    name: Build Rust FPK and publish release
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js (frontend JS syntax gate)
-        uses: actions/setup-node@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          node-version: '20'
+          persist-credentials: false
 
-      - name: Resolve version
-        id: version
+      - name: Install build and verification tools (binutils, arm64 cross)
         run: |
-          VERSION=$(grep -m1 '^version=' manifest | \
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq binutils gcc-aarch64-linux-gnu cmake
+
+      - name: Setup Rust 1.97.1
+        # 1.97.1
+        uses: dtolnay/rust-toolchain@da2b554c362a8fbda0a607a8a294b84449b1f5a4
+
+      - name: Add arm64 Linux target
+        run: rustup target add aarch64-unknown-linux-gnu
+
+      - name: Resolve version and tag
+        id: version
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag_name }}
+        run: |
+          VERSION=$(grep -m1 '^version=' packaging/rust/manifest | \
             sed -E 's/^version="([^"]+)".*/\1/')
-          TAG="${{ github.event.inputs.tag_name }}"
-          if [ -z "$TAG" ]; then TAG="v${VERSION}"; fi
+          test -n "$VERSION"
+          TAG="${INPUT_TAG:-v${VERSION}}"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "Resolved version=${VERSION} tag=${TAG}"
+          echo "Resolved Rust FPK version=${VERSION} tag=${TAG}"
+
+      - name: Build x86_64 Rust server binary (inject manifest runtime version)
+        run: |
+          # packaging/build_fpk.sh reads packaging/rust/manifest and exports
+          # GYP_RUNTIME_VERSION so the packaged binary reports 1.3.0 everywhere.
+          ./packaging/build_fpk.sh build-rust --target x86_64-unknown-linux-gnu
+          ls -l target/x86_64-unknown-linux-gnu/release/guangyapan-rs
+
+      - name: Build arm64 Rust server binary (inject manifest runtime version)
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+          AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-ar
+        run: |
+          ./packaging/build_fpk.sh build-rust --target aarch64-unknown-linux-gnu
+          ls -l target/aarch64-unknown-linux-gnu/release/guangyapan-rs
 
       - name: Build FPK packages (x86_64 + arm)
-        run: python3 build_fpk.py --arch all
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          mkdir -p dist
+          ./packaging/build_fpk.sh version
+          ./packaging/build_fpk.sh build \
+            --repo . \
+            --profile rust \
+            --arch x86_64 \
+            --binary target/x86_64-unknown-linux-gnu/release/guangyapan-rs \
+            --scripts packaging/rust/cmd \
+            --out-dir dist
+          ./packaging/build_fpk.sh build \
+            --repo . \
+            --profile rust \
+            --arch arm \
+            --binary target/aarch64-unknown-linux-gnu/release/guangyapan-rs \
+            --scripts packaging/rust/cmd \
+            --out-dir dist
+          test -f "dist/guangyapan-${VERSION}-x86_64.fpk"
+          test -f "dist/guangyapan-${VERSION}-arm.fpk"
+          ls -l dist
 
-      - name: Generate checksums
-        run: sha256sum guangyapan-*.fpk > SHA256SUMS.txt
+      - name: Verify GLIBC <= 2.36, FPK layout and runtime version
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          python3 tests/packaging_ci/check_glibc.py \
+            --max 2.36 \
+            --binary target/x86_64-unknown-linux-gnu/release/guangyapan-rs \
+            --fpk "dist/guangyapan-${VERSION}-x86_64.fpk"
+          python3 tests/packaging_ci/check_glibc.py \
+            --max 2.36 \
+            --binary target/aarch64-unknown-linux-gnu/release/guangyapan-rs \
+            --fpk "dist/guangyapan-${VERSION}-arm.fpk"
+          python3 tests/packaging_ci/verify_fpk.py \
+            --repo . \
+            --arch x86_64 \
+            --target x86_64-unknown-linux-gnu \
+            --fpk "dist/guangyapan-${VERSION}-x86_64.fpk" \
+            --binary target/x86_64-unknown-linux-gnu/release/guangyapan-rs \
+            --smoke-start
+          python3 tests/packaging_ci/verify_fpk.py \
+            --repo . \
+            --arch arm \
+            --target aarch64-unknown-linux-gnu \
+            --fpk "dist/guangyapan-${VERSION}-arm.fpk" \
+            --binary target/aarch64-unknown-linux-gnu/release/guangyapan-rs
+
+      - name: Generate SHA256SUMS.txt
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          (
+            cd dist
+            sha256sum \
+              "guangyapan-${VERSION}-x86_64.fpk" \
+              "guangyapan-${VERSION}-arm.fpk" > SHA256SUMS.txt
+          )
+          cat dist/SHA256SUMS.txt
 
       - name: Extract release notes
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: >-
           python3 .github/scripts/extract_release_notes.py
-          "${{ steps.version.outputs.version }}" > release-notes.md
+          "$VERSION" > release-notes.md
 
       - name: Publish GitHub Release
         env:
@@ -56,15 +145,18 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -e
+          test -s release-notes.md
           if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG already exists, refreshing assets..."
-            gh release upload "$TAG" guangyapan-*.fpk SHA256SUMS.txt --clobber
+            echo "Release $TAG already exists, refreshing Rust FPK assets..."
+            gh release upload "$TAG" \
+              dist/guangyapan-*.fpk dist/SHA256SUMS.txt --clobber
             gh release edit "$TAG" --draft=false --latest \
               --title "光鸭网盘 fnOS v${VERSION}" \
               --notes-file release-notes.md
           else
             echo "Creating release $TAG ..."
-            gh release create "$TAG" guangyapan-*.fpk SHA256SUMS.txt \
+            gh release create "$TAG" \
+              dist/guangyapan-*.fpk dist/SHA256SUMS.txt \
               --target main \
               --title "光鸭网盘 fnOS v${VERSION}" \
               --notes-file release-notes.md \

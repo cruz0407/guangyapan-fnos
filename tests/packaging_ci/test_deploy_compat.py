@@ -12,9 +12,11 @@ issues found on the fnOS device:
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -31,6 +33,7 @@ BASH = shutil.which("bash")
 
 EXPECTED_RUST_APPID = "guangyapan-rust"
 EXPECTED_RUST_PORT = "8999"
+EXPECTED_RUST_VERSION = "1.3.0"
 EXPECTED_LEGACY_APPID = "guangyapan"
 EXPECTED_LEGACY_PORT = "8998"
 
@@ -150,6 +153,7 @@ class PackageIdentityTests(unittest.TestCase):
         legacy = parse_fields(LEGACY_MANIFEST)
         self.assertEqual(rust["appname"], EXPECTED_RUST_APPID)
         self.assertEqual(rust["service_port"], EXPECTED_RUST_PORT)
+        self.assertEqual(rust["version"], EXPECTED_RUST_VERSION)
         self.assertTrue(3 <= len(rust["appname"]) <= 32)
         self.assertRegex(rust["appname"], r"^[a-z0-9][a-z0-9._-]*$")
         self.assertIn("rust", rust["appname"])
@@ -159,6 +163,12 @@ class PackageIdentityTests(unittest.TestCase):
         self.assertGreater(
             version_key(rust["version"]), version_key(legacy["version"])
         )
+        self.assertEqual(rust["display_name"], "光鸭网盘 (Rust 版)")
+        self.assertNotIn("测试", rust["display_name"])
+        self.assertNotIn("测试", rust["desc"])
+        self.assertTrue(rust["desc"].startswith("光鸭网盘 fnOS 原生适配版"))
+        self.assertTrue(rust["changelog"].startswith("1.3.0:"))
+        self.assertNotIn("测试", rust["changelog"])
         self.assertEqual(
             rust["desktop_applaunchname"], f"{rust['appname']}.Application"
         )
@@ -178,6 +188,9 @@ class PackageIdentityTests(unittest.TestCase):
         cfg = apps[rust["desktop_applaunchname"]]
         self.assertEqual(str(cfg["port"]), rust["service_port"])
         self.assertEqual(cfg["url"], "/")
+        self.assertEqual(cfg["title"], "光鸭网盘 (Rust 版)")
+        self.assertNotIn("测试", cfg["title"])
+        self.assertNotIn("测试", cfg["desc"])
 
     def test_legacy_python_package_inputs_untouched(self) -> None:
         legacy_manifest = LEGACY_MANIFEST.read_text(encoding="utf-8")
@@ -193,6 +206,117 @@ class PackageIdentityTests(unittest.TestCase):
         self.assertEqual(legacy_ui[".url"]["guangyapan.Application"]["port"], "8998")
         build_fpk = (REPO_ROOT / "build_fpk.py").read_text(encoding="utf-8")
         self.assertIn('VERSION = "1.2.19"', build_fpk)
+
+
+class ProductionReleaseTests(unittest.TestCase):
+    BANNED_TERMS = (
+        "1.3.0-rust.1",
+        "测试版",
+        "未测试",
+        "未验证",
+        "尚未发布",
+        "开发快照",
+        "未接通",
+    )
+    PRODUCTION_DOCS = (
+        "README.md",
+        "RELEASE_NOTES.md",
+        "packaging/README.md",
+        "packaging/CI.md",
+        "docs/部署说明.md",
+        "packaging/rust/manifest",
+        "packaging/rust/ui/config",
+        "packaging/build_fpk.sh",
+        ".github/workflows/release.yml",
+        ".github/workflows/packaging-ci.yml",
+        "tests/packaging_ci/verify_fpk.py",
+        "tests/packaging_ci/debian12_smoke.sh",
+    )
+
+    def test_production_docs_have_no_stale_or_self_negating_terms(self) -> None:
+        for rel in self.PRODUCTION_DOCS:
+            text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+            for term in self.BANNED_TERMS:
+                with self.subTest(file=rel, term=term):
+                    self.assertNotIn(term, text)
+
+    def test_manifest_and_desktop_entry_are_production_1_3_0(self) -> None:
+        rust = parse_fields(RUST_MANIFEST)
+        self.assertEqual(rust["version"], "1.3.0")
+        self.assertEqual(rust["appname"], "guangyapan-rust")
+        self.assertEqual(rust["service_port"], "8999")
+        ui = json.loads(RUST_UI_CONFIG.read_text(encoding="utf-8"))
+        cfg = ui[".url"]["guangyapan-rust.Application"]
+        self.assertEqual(cfg["title"], "光鸭网盘 (Rust 版)")
+        self.assertEqual(str(cfg["port"]), "8999")
+
+    def test_release_workflow_builds_and_publishes_rust_fpk(self) -> None:
+        workflow = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(
+            encoding="utf-8"
+        )
+        for needle in (
+            "workflow_dispatch:",
+            "tag_name:",
+            "packaging/rust/manifest",
+            "./packaging/build_fpk.sh build-rust",
+            "x86_64-unknown-linux-gnu",
+            "aarch64-unknown-linux-gnu",
+            "guangyapan-${VERSION}-x86_64.fpk",
+            "guangyapan-${VERSION}-arm.fpk",
+            "SHA256SUMS.txt",
+            ".github/scripts/extract_release_notes.py",
+            "gh release create",
+            "gh release edit",
+            "--target main",
+            "--latest",
+            '光鸭网盘 fnOS v${VERSION}',
+            "--notes-file release-notes.md",
+            "GYP_RUNTIME_VERSION",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, workflow)
+        self.assertNotIn("build_fpk.py", workflow)
+        self.assertNotIn("v1.2.19", workflow)
+        self.assertNotIn("v1.2.18", workflow)
+        self.assertNotIn("push:", workflow)
+
+    def test_release_notes_extractor_returns_1_3_0_section(self) -> None:
+        env = dict(os.environ)
+        env["PYTHONUTF8"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(REPO_ROOT / ".github" / "scripts" / "extract_release_notes.py"),
+                "1.3.0",
+            ],
+            cwd=str(REPO_ROOT),
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        notes = result.stdout
+        self.assertTrue(notes.startswith("## 光鸭网盘 fnOS 原生适配版 v1.3.0"))
+        self.assertIn("guangyapan-1.3.0-x86_64.fpk", notes)
+        self.assertIn("guangyapan-1.3.0-arm.fpk", notes)
+        self.assertNotIn("自动构建发布", notes)
+        for term in self.BANNED_TERMS:
+            self.assertNotIn(term, notes)
+
+    def test_release_workflow_yaml_parses_when_pyyaml_available(self) -> None:
+        try:
+            import yaml
+        except ImportError:
+            self.skipTest("PyYAML not installed in this environment")
+        with open(REPO_ROOT / ".github" / "workflows" / "release.yml", encoding="utf-8") as handle:
+            parsed = yaml.safe_load(handle)
+        self.assertIn("jobs", parsed)
+        self.assertIn("build-and-release", parsed["jobs"])
+        triggers = parsed.get("on", parsed.get(True))
+        self.assertIn("workflow_dispatch", triggers)
 
 
 class RustLifecycleContractTests(unittest.TestCase):

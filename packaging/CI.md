@@ -1,15 +1,16 @@
 # FPK packaging CI (`packaging-ci.yml`)
 
 Independent CI workflow for the Rust FPK packager in `packaging/`. It does not
-modify `rust-ci.yml`, the legacy Python release workflow, `build_fpk.py` or the
-P1 packager sources.
+modify `rust-ci.yml`, the legacy Python archive, `build_fpk.py` or the
+P1 packager sources. Formal Rust FPK releases are built and published by
+`.github/workflows/release.yml`.
 
 ## Jobs
 
 | Job | What it does |
 | --- | --- |
 | `packager-tests` | Runs `cargo test --offline --manifest-path packaging/fpk-packager/Cargo.toml` and the isolated verifier/compatibility tests in `tests/packaging_ci/test_verify_fpk.py` and `tests/packaging_ci/test_deploy_compat.py`. |
-| `package-verify` (matrix `x86_64`, `arm64`) | Compiles the Rust server binary on `ubuntu-22.04` (Rust `1.97.1` + arm64 cross linker retained; glibc 2.35 / arm64 cross libc) for `x86_64-unknown-linux-gnu` / `aarch64-unknown-linux-gnu` via `packaging/build_fpk.sh build-rust` (D47: reads `packaging/rust/manifest` version and injects `GYP_RUNTIME_VERSION=1.3.0-rust.1`), checks GLIBC symbol versions <= 2.36 with `tests/packaging_ci/check_glibc.py` (built binary + FPK payload), builds the FPK with `packaging/build_fpk.sh --profile rust`, verifies it with `tests/packaging_ci/verify_fpk.py --smoke-start`, then runs `tests/packaging_ci/debian12_smoke.sh` inside a `debian:12` container (arm64 via QEMU) for binary/FPK start/stop, `0.0.0.0` LAN bind, `BIND_ADDR=127.0.0.1` override, packaged `--version` / startup log / `/api/settings` runtime-version assertions and legacy-data isolation. |
+| `package-verify` (matrix `x86_64`, `arm64`) | Compiles the Rust server binary on `ubuntu-22.04` (Rust `1.97.1` + arm64 cross linker retained; glibc 2.35 / arm64 cross libc) for `x86_64-unknown-linux-gnu` / `aarch64-unknown-linux-gnu` via `packaging/build_fpk.sh build-rust` (D47: reads `packaging/rust/manifest` version and injects `GYP_RUNTIME_VERSION=1.3.0`), checks GLIBC symbol versions <= 2.36 with `tests/packaging_ci/check_glibc.py` (built binary + FPK payload), builds the FPK with `packaging/build_fpk.sh --profile rust`, verifies it with `tests/packaging_ci/verify_fpk.py --smoke-start`, then runs `tests/packaging_ci/debian12_smoke.sh` inside a `debian:12` container (arm64 via QEMU) for binary/FPK start/stop, `0.0.0.0` LAN bind, `BIND_ADDR=127.0.0.1` override, packaged `--version` / startup log / `/api/settings` runtime-version assertions and legacy-data isolation. |
 
 The workflow runs on `push` to `main`, `pull_request` and `workflow_dispatch`.
 It has `permissions: contents: read`, uses no secrets, installs only
@@ -22,8 +23,8 @@ The verifier is independent of the legacy Python builder and validates the
 actual compiled ELF artifacts (never a `legacy-python` FPK):
 
 - FPK filename is `guangyapan-<packaging/rust/manifest version>-<arch>.fpk` and
-  matches the independent Rust test-package manifest (`appname=guangyapan-rust`,
-  `version=1.3.0-rust.1`, `service_port=8999`). The legacy root `manifest` must
+  matches the production Rust manifest (`appname=guangyapan-rust`,
+  `version=1.3.0`, `service_port=8999`). The legacy root `manifest` must
   remain `guangyapan`/`1.2.19`/`8998`.
 - Outer archive entries are exactly the rust contract: `cmd/`, `config/`,
   `app.tgz`, `manifest`, `cmd/*` (9 lifecycle scripts), `config/*`, and the
@@ -54,7 +55,7 @@ actual compiled ELF artifacts (never a `legacy-python` FPK):
   `guangyapan-rs --version` (with any ambient `GYP_RUNTIME_VERSION` removed so a
   missing build injection cannot be masked) and checks the startup init log line
   and `GET /api/settings.version` equal the manifest version
-  (`1.3.0-rust.1`) with no legacy `1.2.19`. The Debian 12 container smoke gate
+  (`1.3.0`) with no legacy `1.2.19`. The Debian 12 container smoke gate
   (`debian12_smoke.sh`) repeats binary execution, FPK lifecycle, runtime-version
   assertions, bind checks and a legacy `@appdata/guangyapan` sentinel on both
   matrix legs (arm64 via QEMU).
@@ -101,20 +102,20 @@ Not runnable locally (left for GitHub Actions):
   (native x86_64 leg); the AArch64 ELF is checked statically only.
 - `actions/checkout`, `actions/upload-artifact` and actual workflow scheduling.
 
-## Still unverified / explicitly out of scope
+## Release validation boundaries
 
-- Real fnOS installation, upgrade (including the `10236` app-center update
-  flow), rollback and uninstall. `cmd/*` behavior on a real fnOS device
-  (`useradd`, `fuser`, `pkill`, `chown`, `TRIM_*`, app-center signing) is not
-  exercised by this CI.
-- `ui/config` (`guangyapan-rust.Application`, port 8999) micro-app window startup
-  against `guangyapan-rs` on the real fnOS desktop, plus real-device firewall /
-  multi-NIC LAN reachability (CI verifies the `0.0.0.0` socket and container LAN
-  IPv4 connect).
-- Executing the cross-compiled AArch64 ELF on a real arm64 Linux host/fnOS
-  (cross-build is compiled and statically validated here only).
-- Publishing the produced FPKs to GitHub Releases or deploying them to a NAS;
-  the workflow only uploads Actions artifacts with `contents: read`.
+- Device-specific fnOS installation, upgrade (including the `10236` app-center
+  update flow), rollback, uninstall, multi-NIC firewall policy and app-center
+  signing are handled by the fnOS package manager; CI covers the packaged ELF,
+  FPK lifecycle on Debian 12, bind behavior and legacy-data isolation.
+- `ui/config` (`guangyapan-rust.Application`, port 8999) desktop micro-app
+  window presentation and multi-NIC LAN reachability beyond the CI `0.0.0.0`
+  socket and container IPv4 connect are environment-specific device checks.
+- AArch64 ELF execution is covered by the QEMU `debian:12` container smoke gate
+  in CI; additional arm64 hardware validation happens on target devices.
+- `packaging-ci.yml` keeps `contents: read` and only uploads short-lived Actions
+  artifacts; formal publishing is performed separately by `release.yml`
+  (`workflow_dispatch`, `contents: write`).
 - gzip compression optimisation (stored-block gzip is larger than the legacy
   zlib output) and the legacy node frontend syntax gate, both unchanged from
   the P1 packager scope.

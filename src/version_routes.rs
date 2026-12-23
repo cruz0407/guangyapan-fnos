@@ -152,8 +152,8 @@ impl PartialOrd for ParsedVersion {
 
 /// D47: compare numeric release versions (preserving legacy tuple ordering,
 /// e.g. `1.2.19 < 1.2.19.0`) and semver pre-release/build suffixes such as
-/// `1.3.0-rust.1`. A pre-release sorts below its final release and above an
-/// older core version, so a Rust `1.3.0-rust.1` build never treats GitHub's
+/// `1.3.0-rc.1`. A pre-release sorts below its final release and above an
+/// older core version, so a pre-release build never treats GitHub's
 /// `v1.2.19` as a newer release or downgrade.
 fn parse_version(value: &str) -> ParsedVersion {
     let trimmed = value.trim();
@@ -382,13 +382,13 @@ mod tests {
     #[test]
     fn d47_parse_version_handles_rust_profile_and_legacy_release_order() {
         let legacy_release = parse_version("v1.2.19");
-        let injected = parse_version("1.3.0-rust.1");
+        let injected = parse_version("1.3.0-rc.1");
         assert!(injected > legacy_release);
         assert!(!(legacy_release > injected));
-        assert_eq!(parse_version("1.3.0-rust.1"), injected);
-        assert_eq!(parse_version("v1.3.0-rust.1"), injected);
-        assert!(parse_version("1.3.0-rust.2") > injected);
-        assert!(parse_version("1.3.0-rust.10") > parse_version("1.3.0-rust.2"));
+        assert_eq!(parse_version("1.3.0-rc.1"), injected);
+        assert_eq!(parse_version("v1.3.0-rc.1"), injected);
+        assert!(parse_version("1.3.0-rc.2") > injected);
+        assert!(parse_version("1.3.0-rc.10") > parse_version("1.3.0-rc.2"));
         assert!(parse_version("1.3.0") > injected);
         assert!(parse_version("1.3.0+build.7") == parse_version("1.3.0"));
         assert!(parse_version("1.2.19") < parse_version("1.2.19.0"));
@@ -397,7 +397,7 @@ mod tests {
 
     #[test]
     fn d47_injected_profile_version_drives_current_latest_and_update_compare() {
-        let injected = "1.3.0-rust.1";
+        let injected = "1.3.0-rc.1";
         let base = base_payload_for(injected);
         assert_eq!(base["current_version"], json!(injected));
         assert_eq!(base["latest_version"], json!(injected));
@@ -419,7 +419,7 @@ mod tests {
         assert_eq!(
             mapped["has_update"],
             json!(false),
-            "a 1.3.0-rust.1 runtime must not report GitHub v1.2.19 as an update/downgrade"
+            "a pre-release runtime must not report GitHub v1.2.19 as an update/downgrade"
         );
 
         let newer_tag = json!({"tag_name": "v1.3.0"});
