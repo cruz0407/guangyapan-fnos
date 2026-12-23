@@ -86,7 +86,7 @@ git grep -n '      .route("' origin/main -- src \
 | 变更 | 位置（Rust `assets/web/index.html`） | 说明 |
 | --- | --- | --- |
 | D27 未登录下拉“登录”误触发退出 | L1927 `#userActionBtn onclick="handleUserAction()"` | 有意偏离旧版；工具函数已存在，按 `isLoggedIn` 分发 `confirmLogout()` / `openLoginModal()`；新增回归测试 `tests/ui_parity/test_login_dropdown_binding.mjs` |
-| D31 文件夹图标统一黄色内联 SVG | L897 `.folder-icon` CSS、L3605–3611 `FOLDER_ICON_SVG`/`getFolderIcon()` 及 20+ 处列表/网格/回收站/树/选择器/上传/STRM/下载弹窗替换 | 有意改动；`folder_rows_render_fixed_svg_icon_without_emoji` 契约测试 |
+| D31/D57 文件夹图标统一 Material Symbols Rounded Filled 内联 SVG | L897 `.folder-icon` CSS、L3605–3611 `FOLDER_ICON_SVG`/`getFolderIcon()` 及 20+ 处列表/网格/回收站/树/选择器/上传/STRM/下载弹窗替换 | 有意改动；`folder_rows_render_fixed_svg_icon_without_emoji` 契约测试 |
 | D41 主题/输入框 token | L33/L74 `--bg-tertiary`（亮/暗）、L101/L133 `color-scheme`、L1243–1245 `input[type=tel/email/url]` 基础控件规则、L3514 `+86` 前缀用 `var(--bg-tertiary)` | 有意改动；修复 `#inputSmsPhone` 原生边框样式；`sms_phone_input_shares_base_control_style_and_theme_tokens` 测试 |
 | D41 STRM 关闭态入口显隐 | L1981 `id="toolbarQuickStrmBtn"`、行内 `.row-strm-btn`、L7310 `refreshStrmQuickActionVisibility()`，由 `applyStrmEnabledState`/`renderFileList` 调用 | 有意改动；`test_d41_inputs_strm_port.mjs` 断言 |
 | D41 去掉写死端口 8998 | L2271 placeholder、L2648/L2651 端口标签、`getCurrentWebAccessInfo()`/`buildAccessUrlForHost()`（L3617–3634）、`loadSettings`/`loadStrmView`/`autoFillStrmBaseUrl` | 有意改动；页面按 `window.location` 动态生成当前协议+端口，旧版无此能力；`test_d41_inputs_strm_port.mjs` 断言无 8998 残留 |
@@ -112,7 +112,7 @@ git grep -n '      .route("' origin/main -- src \
 | 7 | 退出登录（`/api/auth/logout`） | `web_server.py:12600-12605` | `auth_routes.rs:30,249-267`；`account.rs:340-359` | PASS | — | 返回 `{code:0,msg:"已退出登录"}`；前端 `res.ok` 后清空状态并刷新 `/api/user` |
 | 8 | 账号信息/头像/VIP/容量（`/api/user`） | `web_server.py:12178-12189` | `cloud/routes.rs:122-152`；`account.rs:331-339`；`business.rs:69-71` | PASS | — | `is_logged_in/name/nickname/assets.{usedSpaceSize,totalSpaceSize,vipStatus,vipExpireTime}` 对齐；`initUser` 兜底未登录态 |
 | 9 | 文件列表加载/分页/排序/搜索/筛选/空态（`/api/files`） | `web_server.py:12191-12197` | `cloud/routes.rs:154-175`；`index.html:4752,7xxx renderFileList` | PASS | — | 返回 `{list,total}`；分页/排序/搜索为前端本地逻辑，无 API 差异 |
-| 10 | 文件夹图标（列表/网格/回收站/目录树/选择器） | HTML 使用 `📁` emoji（旧缺陷：随系统字体变化） | `index.html:897,3605-3611` + 渲染处；`static_assets.rs:350` 测试 | PASS | — | D31 有意改动；`test_folder_icon_rendering.mjs`（8 项） |
+| 10 | 文件夹图标（列表/网格/回收站/目录树/选择器） | HTML 使用 `📁` emoji（旧缺陷：随系统字体变化） | `index.html:897,3605-3611` + 渲染处；`static_assets.rs:350` 测试 | PASS | — | D31 有意改动，D57 起统一 Material Symbols Rounded Filled；`test_folder_icon_rendering.mjs`（9 项） |
 | 11 | 单文件下载确认→`/api/download-task` | `web_server.py:12691-12710`（旧 `/api/download-task` 处理） | `src/web.rs:228,1039-1091`；`index.html:5300 executeDownload` | PASS | — | 返回 `taskId`；`confirmStartDownload` 先保存设置再探测重复；`tests/download_parity` |
 | 12 | 重复文件检测（`/api/fs/check-file` + 重复弹窗） | `web_server.py:12445-12467` | `src/local_admin/fs.rs:325-355`；`local_admin/mod.rs:370-393` | PASS | — | 返回 `{exists,path,suggestedName}`；Rust 冲突递增算法与旧版一致（README/测试） |
 | 13 | 文件夹下载（单个文件夹递归） | `web_server.py:12718` `/api/batch-download-task` | `src/web.rs` batch 路由 + `transfer_exec/operations.rs`；`src/web.rs:1721` 测试 | PASS | — | D42 已合入并覆盖混合文件夹/文件；`batch_download_route_accepts_mixed_folder_and_file_items` |

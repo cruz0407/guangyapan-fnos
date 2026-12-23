@@ -7,6 +7,7 @@
   <meta http-equiv="Pragma" content="no-cache">
   <meta http-equiv="Expires" content="0">
   <title>光鸭网盘 · 飞牛私有云 (fnOS) 官方适配版</title>
+  <!-- D57: 文件夹图标来自 Google Material Symbols Rounded (Apache-2.0)，内联 SVG，无外部请求。 -->
   <link rel="icon" type="image/x-icon" href="/favicon.ico?v=1.1.1">
   <link rel="icon" type="image/png" sizes="32x32" href="/icon.png?v=1.1.1">
   <link rel="apple-touch-icon" href="/icon.png?v=1.1.1">
@@ -920,13 +921,19 @@
       flex-shrink: 0;
     }
 
-    /* D31: fixed yellow folder glyph (inline SVG), independent of system emoji fonts */
+    /* D31/D57: fixed Material Symbols Rounded Filled folder glyph (inline SVG),
+       independent of system emoji fonts. Apache-2.0 (Google Material Symbols). */
     .folder-icon {
       width: 1em;
       height: 1em;
       display: inline-block;
       vertical-align: middle;
       flex-shrink: 0;
+      color: #D99400;
+      fill: currentColor;
+    }
+    body[data-theme="dark"] .folder-icon {
+      color: #FFC83D;
     }
 
     .file-name-text {
@@ -1991,17 +1998,13 @@
                     <span>上传文件</span>
                   </button>
                   <button type="button" class="dropdown-item" onclick="openFolderUploadModal(); hideUploadDropdown();" style="display: flex; align-items: center; gap: 8px; width: 100%; padding: 9px 14px; background: transparent; border: none; font-size: 13px; font-weight: 500; color: var(--text-main); cursor: pointer; text-align: left; transition: background 0.15s;">
-                    <span style="font-size: 15px;"><svg class="folder-icon" viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="#E0A100" d="M3 6.5A2.5 2.5 0 0 1 5.5 4h3.7c.7 0 1.3.3 1.8.8L12.3 6h6.2A2.5 2.5 0 0 1 21 8.5V11H3V6.5z"/><path fill="#FFC83D" d="M3 8h18a1.5 1.5 0 0 1 1.4 2l-2.2 8.6A2.5 2.5 0 0 1 17.8 20H6.2a2.5 2.5 0 0 1-2.4-1.4L1.6 10A1.5 1.5 0 0 1 3 8z"/></svg></span>
+                    <span style="font-size: 15px;"><svg class="folder-icon" viewBox="0 -960 960 960" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="currentColor" d="M140-160q-24 0-42-18.5T80-220v-520q0-23 18-41.5t42-18.5h256q12 0 23.5 5t19.5 13l42 42h339q23 0 41.5 18.5T880-680v460q0 23-18.5 41.5T820-160H140Z"/></svg></span>
                     <span>上传文件夹</span>
                   </button>
                 </div>
               </div>
               <button class="btn-secondary" onclick="promptCreateFolder()">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
-                  <line x1="12" y1="11" x2="12" y2="17"/>
-                  <line x1="9" y1="14" x2="15" y2="14"/>
-                </svg>
+                <svg class="folder-icon" viewBox="0 -960 960 960" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="currentColor" d="M140-160q-24 0-42-18.5T80-220v-520q0-23 18-41.5t42-18.5h256q12.44 0 23.72 5t19.37 13.09L481-740h339q23 0 41.5 18.5T880-680v460q0 23-18.5 41.5T820-160H140Zm410-250v60q0 12.75 8.68 21.37 8.67 8.63 21.5 8.63 12.82 0 21.32-8.63 8.5-8.62 8.5-21.37v-60h60q12.75 0 21.38-8.68 8.62-8.67 8.62-21.5 0-12.82-8.62-21.32-8.63-8.5-21.38-8.5h-60v-60q0-12.75-8.68-21.38-8.67-8.62-21.5-8.62-12.82 0-21.32 8.62-8.5 8.63-8.5 21.38v60h-60q-12.75 0-21.37 8.68-8.63 8.67-8.63 21.5 0 12.82 8.63 21.32 8.62 8.5 21.37 8.5h60Z"/></svg>
                 <span>新建文件夹</span>
               </button>
               <button class="btn-secondary" onclick="openCloudAddModal()" style="color: var(--brand); border-color: var(--brand-alpha-25);">
@@ -2300,7 +2303,7 @@
                 <label style="font-size: 12.5px; font-weight: 600; color: var(--text-main); display: block; margin-bottom: 6px;">2. NAS 本地 STRM 存放目录（供飞牛影视/Emby 挂载）：</label>
                 <div style="display: flex; gap: 8px;">
                   <input type="text" class="form-input" id="strmOutputDirInput" style="flex: 1; font-family: monospace;" placeholder="/vol1/1000/光鸭网盘/STRM影视库">
-                  <button class="btn-secondary" onclick="openFolderPicker(onStrmOutputFolderPicked, document.getElementById('strmOutputDirInput').value)" style="flex-shrink: 0;">📂 浏览 NAS 目录</button>
+                  <button class="btn-secondary" onclick="openFolderPicker(onStrmOutputFolderPicked, document.getElementById('strmOutputDirInput').value)" style="flex-shrink: 0;"><svg class="folder-icon" viewBox="0 -960 960 960" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="currentColor" d="M140-160q-24 0-42-18.5T80-220v-520q0-23 18-41.5t42-18.5h256q12 0 23.5 5t19.5 13l42 42h339q23 0 41.5 18.5T880-680v460q0 23-18.5 41.5T820-160H140Z"/></svg> 浏览 NAS 目录</button>
                 </div>
                 <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 4px;">在飞牛影视 / Emby / Jellyfin 媒体库中添加该 NAS 目录即可自动刮削海报墙。</div>
               </div>
@@ -2563,7 +2566,7 @@
           <div class="settings-grid">
             <!-- Setting 1: Storage Dir & Concurrency -->
             <div class="setting-card">
-              <div class="setting-card-title"><svg class="folder-icon" viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="#E0A100" d="M3 6.5A2.5 2.5 0 0 1 5.5 4h3.7c.7 0 1.3.3 1.8.8L12.3 6h6.2A2.5 2.5 0 0 1 21 8.5V11H3V6.5z"/><path fill="#FFC83D" d="M3 8h18a1.5 1.5 0 0 1 1.4 2l-2.2 8.6A2.5 2.5 0 0 1 17.8 20H6.2a2.5 2.5 0 0 1-2.4-1.4L1.6 10A1.5 1.5 0 0 1 3 8z"/></svg> NAS 落地下载目录与并发控制</div>
+              <div class="setting-card-title"><svg class="folder-icon" viewBox="0 -960 960 960" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="currentColor" d="M140-160q-24 0-42-18.5T80-220v-520q0-23 18-41.5t42-18.5h256q12 0 23.5 5t19.5 13l42 42h339q23 0 41.5 18.5T880-680v460q0 23-18.5 41.5T820-160H140Z"/></svg> NAS 落地下载目录与并发控制</div>
               <div class="setting-card-desc">指定光鸭网盘文件下载至飞牛 NAS 的本地共享文件夹路径，并设置最大同时下载个数。</div>
               <div style="display: flex; gap: 8px; margin-top: 4px;">
                 <input type="text" class="form-input" id="settingDownloadDirInput" style="flex: 1;" placeholder="/vol1/1000/下载/光鸭网盘">
@@ -2755,7 +2758,7 @@
           <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 6px; font-weight: 500;">选择 NAS 保存目录：</div>
           <div style="display: flex; gap: 8px;">
             <input type="text" id="dlConfirmPathInput" style="flex: 1; height: 38px; font-size: 13px; font-family: monospace; background: var(--bg-input); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 0 12px; color: var(--text-main);" readonly onclick="openFolderPicker(onDlConfirmFolderPicked)">
-            <button class="btn-secondary" onclick="openFolderPicker(onDlConfirmFolderPicked)" style="height: 38px; padding: 0 16px; font-size: 13px; flex-shrink: 0;">📂 浏览目录</button>
+            <button class="btn-secondary" onclick="openFolderPicker(onDlConfirmFolderPicked)" style="height: 38px; padding: 0 16px; font-size: 13px; flex-shrink: 0;"><svg class="folder-icon" viewBox="0 -960 960 960" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="currentColor" d="M140-160q-24 0-42-18.5T80-220v-520q0-23 18-41.5t42-18.5h256q12 0 23.5 5t19.5 13l42 42h339q23 0 41.5 18.5T880-680v460q0 23-18.5 41.5T820-160H140Z"/></svg> 浏览目录</button>
           </div>
           <div id="dlTargetDiskSpace" style="display: none; font-size: 12px; margin-top: 6px; padding: 6px 10px; border-radius: 6px; justify-content: space-between; align-items: center;"></div>
           <div style="font-size: 12px; color: var(--text-muted); margin-top: 6px; line-height: 1.5;">
@@ -2850,7 +2853,7 @@
         <div>
           <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 6px; font-weight: 500;">网盘源目标：</div>
           <div style="background: var(--bg-input); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 12px 14px; display: flex; align-items: center; gap: 10px;">
-            <span style="font-size: 20px; flex-shrink: 0;" id="quickStrmItemIcon"><svg class="folder-icon" viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="#E0A100" d="M3 6.5A2.5 2.5 0 0 1 5.5 4h3.7c.7 0 1.3.3 1.8.8L12.3 6h6.2A2.5 2.5 0 0 1 21 8.5V11H3V6.5z"/><path fill="#FFC83D" d="M3 8h18a1.5 1.5 0 0 1 1.4 2l-2.2 8.6A2.5 2.5 0 0 1 17.8 20H6.2a2.5 2.5 0 0 1-2.4-1.4L1.6 10A1.5 1.5 0 0 1 3 8z"/></svg></span>
+            <span style="font-size: 20px; flex-shrink: 0;" id="quickStrmItemIcon"><svg class="folder-icon" viewBox="0 -960 960 960" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="currentColor" d="M140-160q-24 0-42-18.5T80-220v-520q0-23 18-41.5t42-18.5h256q12 0 23.5 5t19.5 13l42 42h339q23 0 41.5 18.5T880-680v460q0 23-18.5 41.5T820-160H140Z"/></svg></span>
             <div style="font-weight: 600; font-size: 13.5px; line-height: 1.5; color: var(--text-main); word-break: break-all; flex: 1;" id="quickStrmItemName">--</div>
           </div>
         </div>
@@ -2859,7 +2862,7 @@
           <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 6px; font-weight: 500;">NAS 本地 STRM 输出目录：</div>
           <div style="display: flex; gap: 8px;">
             <input type="text" id="quickStrmOutputDirInput" style="flex: 1; height: 38px; font-size: 13px; font-family: monospace; background: var(--bg-input); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 0 12px; color: var(--text-main);">
-            <button class="btn-secondary" onclick="openFolderPicker(onQuickStrmFolderPicked, document.getElementById('quickStrmOutputDirInput').value)" style="height: 38px; padding: 0 16px; font-size: 13px; flex-shrink: 0;">📂 浏览目录</button>
+            <button class="btn-secondary" onclick="openFolderPicker(onQuickStrmFolderPicked, document.getElementById('quickStrmOutputDirInput').value)" style="height: 38px; padding: 0 16px; font-size: 13px; flex-shrink: 0;"><svg class="folder-icon" viewBox="0 -960 960 960" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="currentColor" d="M140-160q-24 0-42-18.5T80-220v-520q0-23 18-41.5t42-18.5h256q12 0 23.5 5t19.5 13l42 42h339q23 0 41.5 18.5T880-680v460q0 23-18.5 41.5T820-160H140Z"/></svg> 浏览目录</button>
           </div>
           <div style="font-size: 12px; color: var(--text-muted); margin-top: 6px; line-height: 1.5;">
             💡 生成的 <code>.strm</code> 文件可直接被 <b>飞牛影视 / Emby / Jellyfin / Infuse</b> 识别刮削并 302 极速直连播放。
@@ -2890,7 +2893,7 @@
     <div class="modal" style="width: 660px; max-width: 95vw; height: 85vh; max-height: 520px;">
       <div class="modal-header">
         <div class="modal-title">
-          <span>📂</span>
+          <span><svg class="folder-icon" viewBox="0 -960 960 960" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="currentColor" d="M140-160q-24 0-42-18.5T80-220v-520q0-23 18-41.5t42-18.5h256q12 0 23.5 5t19.5 13l42 42h339q23 0 41.5 18.5T880-680v460q0 23-18.5 41.5T820-160H140Z"/></svg></span>
           <span>选择 NAS 目录 / 文件夹</span>
         </div>
         <button class="close-btn" onclick="closeModal('folderPickerModal')">&times;</button>
@@ -3077,13 +3080,13 @@
             <span style="color: var(--text-dim); flex-shrink: 0;">添加到:</span>
             <span id="cloudAddTargetFolderDisplay" style="font-weight: 500; color: var(--text); flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">全部文件/来自: 云添加</span>
             <span style="color: var(--text-dim); flex-shrink: 0;">剩余: <span id="cloudAddQuotaDisplay">--</span></span>
-            <span style="font-size: 15px; flex-shrink: 0;"><svg class="folder-icon" viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="#E0A100" d="M3 6.5A2.5 2.5 0 0 1 5.5 4h3.7c.7 0 1.3.3 1.8.8L12.3 6h6.2A2.5 2.5 0 0 1 21 8.5V11H3V6.5z"/><path fill="#FFC83D" d="M3 8h18a1.5 1.5 0 0 1 1.4 2l-2.2 8.6A2.5 2.5 0 0 1 17.8 20H6.2a2.5 2.5 0 0 1-2.4-1.4L1.6 10A1.5 1.5 0 0 1 3 8z"/></svg></span>
+            <span style="font-size: 15px; flex-shrink: 0;"><svg class="folder-icon" viewBox="0 -960 960 960" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="currentColor" d="M140-160q-24 0-42-18.5T80-220v-520q0-23 18-41.5t42-18.5h256q12 0 23.5 5t19.5 13l42 42h339q23 0 41.5 18.5T880-680v460q0 23-18.5 41.5T820-160H140Z"/></svg></span>
           </div>
 
           <div class="cloud-add-actions" style="display: flex; align-items: center; gap: 10px; margin-left: auto;">
             <label id="cloudAddWrapFolderOption" style="display: none; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--bg-input); cursor: pointer; font-size: 12.5px; color: var(--text-main); user-select: none;" title="勾选后将在目标目录下创建与任务同名的文件夹，并把选中的单个文件放进去">
               <input type="checkbox" id="cloudAddWrapFolderCb" onchange="onCloudAddWrapFolderChange(this.checked)" style="width: 16px; height: 16px; accent-color: var(--brand); cursor: pointer;">
-              <span><svg class="folder-icon" viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="#E0A100" d="M3 6.5A2.5 2.5 0 0 1 5.5 4h3.7c.7 0 1.3.3 1.8.8L12.3 6h6.2A2.5 2.5 0 0 1 21 8.5V11H3V6.5z"/><path fill="#FFC83D" d="M3 8h18a1.5 1.5 0 0 1 1.4 2l-2.2 8.6A2.5 2.5 0 0 1 17.8 20H6.2a2.5 2.5 0 0 1-2.4-1.4L1.6 10A1.5 1.5 0 0 1 3 8z"/></svg> 同名文件夹</span>
+              <span><svg class="folder-icon" viewBox="0 -960 960 960" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="currentColor" d="M140-160q-24 0-42-18.5T80-220v-520q0-23 18-41.5t42-18.5h256q12 0 23.5 5t19.5 13l42 42h339q23 0 41.5 18.5T880-680v460q0 23-18.5 41.5T820-160H140Z"/></svg> 同名文件夹</span>
             </label>
             <button class="btn-secondary" onclick="backToCloudAddStep1()" style="padding: 9px 14px; font-size: 13px;">⬅️ 返回修改</button>
             <button class="btn-primary" id="confirmCloudAddBtn" onclick="confirmSubmitCloudAdd()">立即添加</button>
@@ -3123,7 +3126,7 @@
       <!-- Footer Buttons -->
       <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 12px; border-top: 1px solid var(--border-subtle); padding-top: 12px; flex-shrink: 0;">
         <button type="button" class="btn-secondary btn-sm" onclick="promptCreateFolderInTree()" style="display: flex; align-items: center; gap: 6px; padding: 7px 12px; font-size: 12.5px; border-radius: 6px;">
-          <span style="font-size: 14px;"><svg class="folder-icon" viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="#E0A100" d="M3 6.5A2.5 2.5 0 0 1 5.5 4h3.7c.7 0 1.3.3 1.8.8L12.3 6h6.2A2.5 2.5 0 0 1 21 8.5V11H3V6.5z"/><path fill="#FFC83D" d="M3 8h18a1.5 1.5 0 0 1 1.4 2l-2.2 8.6A2.5 2.5 0 0 1 17.8 20H6.2a2.5 2.5 0 0 1-2.4-1.4L1.6 10A1.5 1.5 0 0 1 3 8z"/><path fill="#B37E00" d="M11.25 10.5h1.5V13h2.5v1.5h-2.5V17h-1.5v-2.5h-2.5V13h2.5z"/></svg></span>
+          <span style="font-size: 14px;"><svg class="folder-icon" viewBox="0 -960 960 960" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="currentColor" d="M140-160q-24 0-42-18.5T80-220v-520q0-23 18-41.5t42-18.5h256q12.44 0 23.72 5t19.37 13.09L481-740h339q23 0 41.5 18.5T880-680v460q0 23-18.5 41.5T820-160H140Zm410-250v60q0 12.75 8.68 21.37 8.67 8.63 21.5 8.63 12.82 0 21.32-8.63 8.5-8.62 8.5-21.37v-60h60q12.75 0 21.38-8.68 8.62-8.67 8.62-21.5 0-12.82-8.62-21.32-8.63-8.5-21.38-8.5h-60v-60q0-12.75-8.68-21.38-8.67-8.62-21.5-8.62-12.82 0-21.32 8.62-8.5 8.63-8.5 21.38v60h-60q-12.75 0-21.37 8.68-8.63 8.67-8.63 21.5 0 12.82 8.63 21.32 8.62 8.5 21.37 8.5h60Z"/></svg></span>
           <span>新建文件夹</span>
         </button>
         <div style="display: flex; gap: 8px;">
@@ -3200,11 +3203,7 @@
     <div class="modal" style="width: 440px; max-width: 95vw; border-radius: 14px; padding: 22px;">
       <div class="modal-header" style="border-bottom: 1px solid var(--border-subtle); padding-bottom: 12px; margin-bottom: 14px;">
         <div style="display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15px; color: var(--brand);">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
-            <line x1="12" y1="11" x2="12" y2="17"/>
-            <line x1="9" y1="14" x2="15" y2="14"/>
-          </svg>
+<svg class="folder-icon" viewBox="0 -960 960 960" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="currentColor" d="M140-160q-24 0-42-18.5T80-220v-520q0-23 18-41.5t42-18.5h256q12.44 0 23.72 5t19.37 13.09L481-740h339q23 0 41.5 18.5T880-680v460q0 23-18.5 41.5T820-160H140Zm410-250v60q0 12.75 8.68 21.37 8.67 8.63 21.5 8.63 12.82 0 21.32-8.63 8.5-8.62 8.5-21.37v-60h60q12.75 0 21.38-8.68 8.62-8.67 8.62-21.5 0-12.82-8.62-21.32-8.63-8.5-21.38-8.5h-60v-60q0-12.75-8.68-21.38-8.67-8.62-21.5-8.62-12.82 0-21.32 8.62-8.5 8.63-8.5 21.38v60h-60q-12.75 0-21.37 8.68-8.63 8.67-8.63 21.5 0 12.82 8.63 21.32 8.62 8.5 21.37 8.5h60Z"/></svg>
           <span id="createCloudFolderModalTitle">新建网盘文件夹</span>
         </div>
         <button class="close-btn" onclick="closeModal('createCloudFolderModal')">&times;</button>
@@ -3278,14 +3277,14 @@
         <!-- Destination Cloud Folder Picker Row -->
         <div style="background: var(--bg-subtle); border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; display: flex; align-items: center; justify-content: space-between; gap: 10px;">
           <div style="display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1;">
-            <span style="font-size: 20px; flex-shrink: 0;"><svg class="folder-icon" viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="#E0A100" d="M3 6.5A2.5 2.5 0 0 1 5.5 4h3.7c.7 0 1.3.3 1.8.8L12.3 6h6.2A2.5 2.5 0 0 1 21 8.5V11H3V6.5z"/><path fill="#FFC83D" d="M3 8h18a1.5 1.5 0 0 1 1.4 2l-2.2 8.6A2.5 2.5 0 0 1 17.8 20H6.2a2.5 2.5 0 0 1-2.4-1.4L1.6 10A1.5 1.5 0 0 1 3 8z"/></svg></span>
+            <span style="font-size: 20px; flex-shrink: 0;"><svg class="folder-icon" viewBox="0 -960 960 960" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="currentColor" d="M140-160q-24 0-42-18.5T80-220v-520q0-23 18-41.5t42-18.5h256q12 0 23.5 5t19.5 13l42 42h339q23 0 41.5 18.5T880-680v460q0 23-18.5 41.5T820-160H140Z"/></svg></span>
             <div style="min-width: 0; flex: 1;">
               <div style="font-size: 11px; color: var(--text-muted); line-height: 1.2;">保存到网盘目录：</div>
               <div id="uploadTargetFolderText" style="font-size: 13px; font-weight: 600; color: var(--primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px;">全部文件</div>
             </div>
           </div>
           <button type="button" class="btn-secondary btn-sm" onclick="chooseUploadCloudFolder()" style="flex-shrink: 0; padding: 5px 12px; font-size: 12px; display: flex; align-items: center; gap: 4px; border-radius: 6px;">
-            <span>📂</span>
+            <span><svg class="folder-icon" viewBox="0 -960 960 960" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="currentColor" d="M140-160q-24 0-42-18.5T80-220v-520q0-23 18-41.5t42-18.5h256q12 0 23.5 5t19.5 13l42 42h339q23 0 41.5 18.5T880-680v460q0 23-18.5 41.5T820-160H140Z"/></svg></span>
             <span>更改目录</span>
           </button>
         </div>
@@ -3325,7 +3324,7 @@
           <!-- Manual Path Input -->
           <div style="display: flex; gap: 6px; align-items: center; margin-top: 2px;">
             <input type="text" id="uploadNasManualPath" placeholder="或输入 NAS 绝对路径 (支持逗号分隔多个，如 /path/to/data/movie1.mkv, /path/to/data/movie2.mkv)" oninput="handleNasManualPathChange(this.value)" style="flex: 1; height: 32px; font-size: 12px; font-family: monospace; padding: 0 10px; background: var(--bg-input); border: 1px solid var(--border); border-radius: 6px; color: var(--text-main);">
-            <button type="button" class="btn-secondary btn-sm" onclick="openNasFilePickerModal(handleNasFileChosen)" style="height: 32px; padding: 0 10px; font-size: 12px; flex-shrink: 0;">📂 浏览 NAS</button>
+            <button type="button" class="btn-secondary btn-sm" onclick="openNasFilePickerModal(handleNasFileChosen)" style="height: 32px; padding: 0 10px; font-size: 12px; flex-shrink: 0;"><svg class="folder-icon" viewBox="0 -960 960 960" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="currentColor" d="M140-160q-24 0-42-18.5T80-220v-520q0-23 18-41.5t42-18.5h256q12 0 23.5 5t19.5 13l42 42h339q23 0 41.5 18.5T880-680v460q0 23-18.5 41.5T820-160H140Z"/></svg> 浏览 NAS</button>
           </div>
         </div>
 
@@ -3391,7 +3390,7 @@
     <div class="modal" style="width: 600px; max-width: 95vw;">
       <div class="modal-header">
         <div class="modal-title">
-          <span><svg class="folder-icon" viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="#E0A100" d="M3 6.5A2.5 2.5 0 0 1 5.5 4h3.7c.7 0 1.3.3 1.8.8L12.3 6h6.2A2.5 2.5 0 0 1 21 8.5V11H3V6.5z"/><path fill="#FFC83D" d="M3 8h18a1.5 1.5 0 0 1 1.4 2l-2.2 8.6A2.5 2.5 0 0 1 17.8 20H6.2a2.5 2.5 0 0 1-2.4-1.4L1.6 10A1.5 1.5 0 0 1 3 8z"/></svg></span>
+          <span><svg class="folder-icon" viewBox="0 -960 960 960" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="currentColor" d="M140-160q-24 0-42-18.5T80-220v-520q0-23 18-41.5t42-18.5h256q12 0 23.5 5t19.5 13l42 42h339q23 0 41.5 18.5T880-680v460q0 23-18.5 41.5T820-160H140Z"/></svg></span>
           <span>上传文件夹到光鸭网盘</span>
         </div>
         <button class="close-btn" onclick="closeModal('folderUploadModal')">&times;</button>
@@ -3401,14 +3400,14 @@
         <!-- Destination Cloud Folder Picker Row -->
         <div style="background: var(--bg-subtle); border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; display: flex; align-items: center; justify-content: space-between; gap: 10px;">
           <div style="display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1;">
-            <span style="font-size: 20px; flex-shrink: 0;"><svg class="folder-icon" viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="#E0A100" d="M3 6.5A2.5 2.5 0 0 1 5.5 4h3.7c.7 0 1.3.3 1.8.8L12.3 6h6.2A2.5 2.5 0 0 1 21 8.5V11H3V6.5z"/><path fill="#FFC83D" d="M3 8h18a1.5 1.5 0 0 1 1.4 2l-2.2 8.6A2.5 2.5 0 0 1 17.8 20H6.2a2.5 2.5 0 0 1-2.4-1.4L1.6 10A1.5 1.5 0 0 1 3 8z"/></svg></span>
+            <span style="font-size: 20px; flex-shrink: 0;"><svg class="folder-icon" viewBox="0 -960 960 960" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="currentColor" d="M140-160q-24 0-42-18.5T80-220v-520q0-23 18-41.5t42-18.5h256q12 0 23.5 5t19.5 13l42 42h339q23 0 41.5 18.5T880-680v460q0 23-18.5 41.5T820-160H140Z"/></svg></span>
             <div style="min-width: 0; flex: 1;">
               <div style="font-size: 11px; color: var(--text-muted); line-height: 1.2;">保存到网盘目录：</div>
               <div id="folderUploadTargetFolderText" style="font-size: 13px; font-weight: 600; color: var(--primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px;">全部文件</div>
             </div>
           </div>
           <button type="button" class="btn-secondary btn-sm" onclick="chooseFolderUploadCloudFolder()" style="flex-shrink: 0; padding: 5px 12px; font-size: 12px; display: flex; align-items: center; gap: 4px; border-radius: 6px;">
-            <span>📂</span>
+            <span><svg class="folder-icon" viewBox="0 -960 960 960" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="currentColor" d="M140-160q-24 0-42-18.5T80-220v-520q0-23 18-41.5t42-18.5h256q12 0 23.5 5t19.5 13l42 42h339q23 0 41.5 18.5T880-680v460q0 23-18.5 41.5T820-160H140Z"/></svg></span>
             <span>更改目录</span>
           </button>
         </div>
@@ -3427,7 +3426,7 @@
           <div id="folderUploadNasSelectedCard" style="display: none; padding: 10px 12px; background: var(--bg-card); border: 1px solid var(--primary); border-radius: 10px;">
             <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px;">
               <div style="display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1;">
-                <span style="font-size: 26px; flex-shrink: 0;"><svg class="folder-icon" viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="#E0A100" d="M3 6.5A2.5 2.5 0 0 1 5.5 4h3.7c.7 0 1.3.3 1.8.8L12.3 6h6.2A2.5 2.5 0 0 1 21 8.5V11H3V6.5z"/><path fill="#FFC83D" d="M3 8h18a1.5 1.5 0 0 1 1.4 2l-2.2 8.6A2.5 2.5 0 0 1 17.8 20H6.2a2.5 2.5 0 0 1-2.4-1.4L1.6 10A1.5 1.5 0 0 1 3 8z"/></svg></span>
+                <span style="font-size: 26px; flex-shrink: 0;"><svg class="folder-icon" viewBox="0 -960 960 960" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="currentColor" d="M140-160q-24 0-42-18.5T80-220v-520q0-23 18-41.5t42-18.5h256q12 0 23.5 5t19.5 13l42 42h339q23 0 41.5 18.5T880-680v460q0 23-18.5 41.5T820-160H140Z"/></svg></span>
                 <div style="min-width: 0; flex: 1;">
                   <div id="folderUploadNasFolderName" style="font-size: 13.5px; font-weight: 600; color: var(--text-main); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">--</div>
                   <div style="display: flex; gap: 12px; font-size: 11px; color: var(--text-muted); margin-top: 2px;">
@@ -3449,7 +3448,7 @@
           <!-- Manual Path Input -->
           <div style="display: flex; gap: 6px; align-items: center; margin-top: 2px;">
             <input type="text" id="folderUploadNasManualPath" placeholder="或直接输入/粘贴 NAS 文件夹绝对路径，如 /vol1/1000/MyProject" oninput="handleNasManualFolderPathChange(this.value)" style="flex: 1; height: 32px; font-size: 12px; font-family: monospace; padding: 0 10px; background: var(--bg-input); border: 1px solid var(--border); border-radius: 6px; color: var(--text-main);">
-            <button type="button" class="btn-secondary btn-sm" onclick="openFolderPicker(handleNasFolderChosen)" style="height: 32px; padding: 0 10px; font-size: 12px; flex-shrink: 0;">📂 浏览 NAS</button>
+            <button type="button" class="btn-secondary btn-sm" onclick="openFolderPicker(handleNasFolderChosen)" style="height: 32px; padding: 0 10px; font-size: 12px; flex-shrink: 0;"><svg class="folder-icon" viewBox="0 -960 960 960" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="currentColor" d="M140-160q-24 0-42-18.5T80-220v-520q0-23 18-41.5t42-18.5h256q12 0 23.5 5t19.5 13l42 42h339q23 0 41.5 18.5T880-680v460q0 23-18.5 41.5T820-160H140Z"/></svg> 浏览 NAS</button>
           </div>
         </div>
 
@@ -3457,7 +3456,7 @@
         <div id="folderUploadSectionBrowser" style="display: none; flex-direction: column; gap: 8px;">
           <!-- Dropzone -->
           <div id="folderUploadBrowserDropzone" onclick="document.getElementById('folderUploadBrowserInput').click()" style="padding: 18px 14px; border: 2px dashed var(--border); border-radius: 10px; background: var(--bg-input); cursor: pointer; text-align: center; transition: all 0.2s;">
-            <div style="font-size: 28px; margin-bottom: 4px;">📂</div>
+            <div style="font-size: 28px; margin-bottom: 4px;"><svg class="folder-icon" viewBox="0 -960 960 960" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="currentColor" d="M140-160q-24 0-42-18.5T80-220v-520q0-23 18-41.5t42-18.5h256q12 0 23.5 5t19.5 13l42 42h339q23 0 41.5 18.5T880-680v460q0 23-18.5 41.5T820-160H140Z"/></svg></div>
             <p id="folderUploadBrowserNameText" style="font-size: 13px; font-weight: 500; color: var(--text-main); margin: 0;">点击选择本机电脑上的文件夹</p>
             <span style="font-size: 11px; color: var(--text-muted); display: block; margin-top: 2px;">选择后自动提取完整子目录结构与文件清单流水线上传</span>
             <input type="file" id="folderUploadBrowserInput" webkitdirectory directory multiple style="display: none;" onchange="handleBrowserFolderChosen(this)">
@@ -3467,7 +3466,7 @@
           <div id="folderUploadBrowserSelectedCard" style="display: none; padding: 10px 12px; background: var(--bg-card); border: 1px solid var(--primary); border-radius: 10px;">
             <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px;">
               <div style="display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1;">
-                <span style="font-size: 26px; flex-shrink: 0;"><svg class="folder-icon" viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="#E0A100" d="M3 6.5A2.5 2.5 0 0 1 5.5 4h3.7c.7 0 1.3.3 1.8.8L12.3 6h6.2A2.5 2.5 0 0 1 21 8.5V11H3V6.5z"/><path fill="#FFC83D" d="M3 8h18a1.5 1.5 0 0 1 1.4 2l-2.2 8.6A2.5 2.5 0 0 1 17.8 20H6.2a2.5 2.5 0 0 1-2.4-1.4L1.6 10A1.5 1.5 0 0 1 3 8z"/></svg></span>
+                <span style="font-size: 26px; flex-shrink: 0;"><svg class="folder-icon" viewBox="0 -960 960 960" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="currentColor" d="M140-160q-24 0-42-18.5T80-220v-520q0-23 18-41.5t42-18.5h256q12 0 23.5 5t19.5 13l42 42h339q23 0 41.5 18.5T880-680v460q0 23-18.5 41.5T820-160H140Z"/></svg></span>
                 <div style="min-width: 0; flex: 1;">
                   <div id="folderUploadBrowserFolderName" style="font-size: 13.5px; font-weight: 600; color: var(--text-main); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">--</div>
                   <div style="display: flex; gap: 12px; font-size: 11px; color: var(--text-muted); margin-top: 2px;">
@@ -3663,10 +3662,11 @@
       return "📄";
     }
 
-    // D31: fixed yellow folder icon as inline SVG so the folder appearance does
-    // not depend on the client/system emoji font. Sized in `em` to keep the
-    // existing font-size driven dimensions and layout intact.
-    const FOLDER_ICON_SVG = '<svg class="folder-icon" viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="#E0A100" d="M3 6.5A2.5 2.5 0 0 1 5.5 4h3.7c.7 0 1.3.3 1.8.8L12.3 6h6.2A2.5 2.5 0 0 1 21 8.5V11H3V6.5z"/><path fill="#FFC83D" d="M3 8h18a1.5 1.5 0 0 1 1.4 2l-2.2 8.6A2.5 2.5 0 0 1 17.8 20H6.2a2.5 2.5 0 0 1-2.4-1.4L1.6 10A1.5 1.5 0 0 1 3 8z"/></svg>';
+    // D31/D57: fixed folder icon as inline Material Symbols Rounded Filled SVG
+    // (Apache-2.0) so the folder appearance does not depend on the client/system
+    // emoji font. Sized in `em` to keep the existing font-size driven
+    // dimensions and layout intact; color comes from CSS `currentColor`.
+    const FOLDER_ICON_SVG = '<svg class="folder-icon" viewBox="0 -960 960 960" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="currentColor" d="M140-160q-24 0-42-18.5T80-220v-520q0-23 18-41.5t42-18.5h256q12 0 23.5 5t19.5 13l42 42h339q23 0 41.5 18.5T880-680v460q0 23-18.5 41.5T820-160H140Z"/></svg>';
     function getFolderIcon() {
       return FOLDER_ICON_SVG;
     }
@@ -5845,7 +5845,7 @@
           if (footerEl) footerEl.innerText = path;
           container.innerHTML = `
             <div style="text-align: center; padding: 28px 16px; color: var(--text-muted);">
-              <div style="font-size: 32px; margin-bottom: 6px;">📂</div>
+              <div style="font-size: 32px; margin-bottom: 6px;">${getFolderIcon()}</div>
               <div style="font-size: 14.5px; font-weight: 600; color: var(--text);">已就绪保存目录：<span style="color: var(--primary);">${escapeHtml(folderName)}</span></div>
               <div style="font-size: 12.5px; margin-top: 6px; color: var(--text-dim); line-height: 1.6;">
                 当前文件夹下没有更深层的子文件夹。<br>您可直接点击下方【确定选择该目录】保存到此处，或点击右上角新建子文件夹。
@@ -8559,7 +8559,7 @@
         if (folders.length === 0 && files.length === 0) {
           container.innerHTML = `
             <div style="text-align: center; padding: 36px 16px; color: var(--text-muted);">
-              <div style="font-size: 32px; margin-bottom: 6px;">📂</div>
+              <div style="font-size: 32px; margin-bottom: 6px;">${getFolderIcon()}</div>
               <div style="font-size: 14px; font-weight: 600; color: var(--text);">此目录为空</div>
               <div style="font-size: 12.5px; color: var(--text-dim); margin-top: 4px;">未找到可上传的文件或子文件夹</div>
             </div>

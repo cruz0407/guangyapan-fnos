@@ -10,10 +10,14 @@
 // clicked login. The dispatcher keeps `confirmLogout()` for the logged-in "🚪 退出"
 // label and opens the login modal when logged out.
 //
-// D31: every folder/directory icon rendered by the embedded page is now a fixed
-// yellow inline SVG (`#E0A100`/`#FFC83D`, `.folder-icon`) instead of the 📁
-// emoji, whose appearance differs by client/system emoji font. Only folder
-// iconography changed; file-type emojis, layout and behavior are untouched.
+// D31/D57: every folder/directory icon rendered by the embedded page is now a
+// fixed inline Material Symbols Rounded Filled SVG (`.folder-icon`,
+// viewBox="0 -960 960 960", fill="currentColor") instead of the 📁/📂 emoji,
+// whose appearance differs by client/system emoji font. Colors come from CSS:
+// light `#D99400`, dark `body[data-theme="dark"]` `#FFC83D`. "新建文件夹"
+// buttons use the Material Symbols Rounded `create_new_folder-fill` glyph.
+// Icons are from Google Material Symbols (Apache-2.0). Only folder iconography
+// changed; file-type emojis, layout and behavior are untouched.
 //
 // D41: the embedded page now includes `input[type="tel"]` (plus email/url) in
 // the shared base control rule, defines `--bg-tertiary` in both themes for the
@@ -91,7 +95,12 @@ mod tests {
         // D27: 440_964 legacy HTML bytes + 3 bytes for
         // `confirmLogout()` -> `handleUserAction()` on `#userActionBtn`.
         // D31: + 5_101 bytes replacing the 📁 emoji folder icons with inline
-        // yellow SVG markup/CSS (`getFolderIcon` + `.folder-icon`).
+        // SVG markup/CSS (`getFolderIcon` + `.folder-icon`).
+        // D57: folder icons replaced with Google Material Symbols Rounded
+        // Filled inline SVG paths (`viewBox="0 -960 960 960"`,
+        // `fill="currentColor"`, light `#D99400` / dark `#FFC83D` via CSS);
+        // all visible old dual-color SVGs and 📂 emojis removed; "新建文件夹"
+        // buttons use `create_new_folder-fill`.
         // D41: + 2_700 bytes for the tel/email/url base input selector, theme
         // `--bg-tertiary`/`color-scheme` tokens, STRM quick-action visibility and
         // page-origin-derived access/STRM URLs (no hardcoded 8998).
@@ -118,10 +127,10 @@ mod tests {
         // category filter bar (`.cat-bar`) that always shows all 7 chips right
         // below the file toolbar; no drawer trigger, no collapse state, no
         // backend/API/filter changes (-4_327 bytes).
-        assert_eq!(INDEX_HTML.len(), 483290);
+        assert_eq!(INDEX_HTML.len(), 486267);
         assert_eq!(
             sha(INDEX_HTML),
-            "15ac1961d09ebe9fc02405821ef72e5069e5f8c25f73c41d941981ed66d821a3"
+            "b21074b685c4ed072481ad49e6162a30ae941fade7b54638260690c089cc1cdc"
         );
         assert_eq!(QRCODE_JS.len(), 19_927);
         assert_eq!(
@@ -210,7 +219,8 @@ mod tests {
     fn folder_rows_render_fixed_svg_icon_without_emoji() {
         let html = std::str::from_utf8(INDEX_HTML).expect("HTML is UTF-8");
 
-        // Shared helper: inline yellow SVG, no external URL, no system emoji font.
+        // Shared helper: inline Material Symbols Rounded Filled SVG, no external
+        // URL, no system emoji font.
         let helper = js_function(html, "getFolderIcon");
         assert!(helper.contains("FOLDER_ICON_SVG"), "{helper}");
         let constant = html
@@ -219,18 +229,60 @@ mod tests {
             .expect("missing FOLDER_ICON_SVG constant");
         assert!(constant.contains("<svg"), "{constant}");
         assert!(constant.contains(r#"class="folder-icon""#), "{constant}");
-        assert!(constant.contains("#E0A100"), "{constant}");
-        assert!(constant.contains("#FFC83D"), "{constant}");
+        assert!(
+            constant.contains(r#"viewBox="0 -960 960 960""#),
+            "{constant}"
+        );
+        assert!(constant.contains(r#"fill="currentColor""#), "{constant}");
+        assert!(
+            constant.contains("M140-160q-24 0-42-18.5T80-220v-520q0-23 18-41.5t42-18.5h256q12 0 23.5 5t19.5 13l42 42h339q23 0 41.5 18.5T880-680v460q0 23-18.5 41.5T820-160H140Z"),
+            "{constant}"
+        );
         assert!(!constant.contains("http"), "{constant}");
+        assert!(!constant.contains("#E0A100"), "{constant}");
+        assert!(!constant.contains("#FFC83D"), "{constant}");
+        assert!(!constant.contains("M3 6.5A2.5"), "{constant}");
         assert!(!constant.contains("📁"), "{constant}");
 
-        // CSS keeps the existing em-driven sizing/layout.
+        // No old dual-color SVG, old path or visible folder emoji is left
+        // anywhere in the embedded page; 📁 survives only in the two legacy
+        // folder-name prefix parsing lines of `loadFolderPickerList`.
+        assert!(!html.contains("#E0A100"), "old light folder color remains");
+        assert!(!html.contains("#B37E00"), "old create-folder plus remains");
+        assert!(!html.contains("M3 6.5A2.5"), "old folder path remains");
+        assert!(!html.contains("📂"), "visible folder emoji remains");
+        let legacy_book = html.lines().filter(|l| l.contains("📁")).count();
+        assert_eq!(legacy_book, 2, "📁 must only stay in legacy prefix parsing");
+
+        // CSS keeps the existing em-driven sizing/layout and switches color by
+        // theme: light #D99400, dark body[data-theme="dark"] #FFC83D.
         assert!(html.contains(".folder-icon {"));
-        let css_start = html.find(".folder-icon {").expect("folder-icon css");
-        let css = &html[css_start..css_start + html[css_start..].find('}').unwrap_or(0) + 1];
+        let css = css_rule_starting_at(html, ".folder-icon {");
         assert!(css.contains("width: 1em;"), "{css}");
         assert!(css.contains("height: 1em;"), "{css}");
         assert!(css.contains("flex-shrink: 0;"), "{css}");
+        assert!(css.contains("color: #D99400;"), "{css}");
+        assert!(css.contains("fill: currentColor;"), "{css}");
+        let dark_css = css_rule_starting_at(html, "body[data-theme=\"dark\"] .folder-icon {");
+        assert!(dark_css.contains("color: #FFC83D;"), "{dark_css}");
+
+        // Both "新建文件夹" buttons use the official Material Symbols Rounded
+        // create_new_folder-fill path (folder + plus), inline and 1em sized.
+        let create_new_folder = "M140-160q-24 0-42-18.5T80-220v-520q0-23 18-41.5t42-18.5h256q12.44 0 23.72 5t19.37 13.09L481-740h339q23 0 41.5 18.5T880-680v460q0 23-18.5 41.5T820-160H140Zm410-250v60q0 12.75 8.68 21.37 8.67 8.63 21.5 8.63 12.82 0 21.32-8.63 8.5-8.62 8.5-21.37v-60h60q12.75 0 21.38-8.68 8.62-8.67 8.62-21.5 0-12.82-8.62-21.32-8.63-8.5-21.38-8.5h-60v-60q0-12.75-8.68-21.38-8.67-8.62-21.5-8.62-12.82 0-21.32 8.62-8.5 8.63-8.5 21.38v60h-60q-12.75 0-21.37 8.68-8.63 8.67-8.63 21.5 0 12.82 8.63 21.32 8.62 8.5 21.37 8.5h60Z";
+        assert_eq!(
+            html.matches(create_new_folder).count(),
+            3,
+            "two 新建文件夹 buttons + the 新建网盘文件夹 modal title must use create_new_folder-fill"
+        );
+        for line in html.lines().filter(|l| l.contains("新建文件夹")) {
+            if line.contains("<svg") {
+                assert!(line.contains(r#"class="folder-icon""#), "{line}");
+            }
+        }
+        assert!(
+            html.contains("Google Material Symbols Rounded (Apache-2.0)"),
+            "HTML must keep the Material Symbols attribution comment"
+        );
 
         // File list (table + grid), trash list, cloud folder tree, upload
         // transfer list, download modal and STRM modal no longer emit 📁.

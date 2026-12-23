@@ -465,3 +465,89 @@ cargo fmt --all -- --check
 
 - 未在真实 fnOS/浏览器实测控件视觉与保存回填；`download_connections` 后端行为待 D53 落地后配合验证；
   未推送、未发布、未部署、未触碰真实云/NAS。
+
+---
+
+## D57 · 全站文件夹图标统一为 Material Symbols Rounded Filled（`tests/ui_parity/`）
+
+### 背景
+
+用户确认全站文件夹图标统一采用 Google Material Symbols Rounded **Filled**（Apache-2.0）。
+D31 的旧双色 SVG（`#E0A100`/`#FFC83D`）与残留的 `📂` emoji 全部退场，替换为官方
+`viewBox="0 -960 960 960"` 内联路径，浅色 `#D99400`、深色 `#FFC83D`，由 CSS
+`currentColor` 切换，无外部网络请求。
+
+### 实现
+
+- `assets/web/index.html`：
+  - `.folder-icon` 保持 `width/height: 1em; display: inline-block; vertical-align: middle;
+    flex-shrink: 0;`，新增 `color: #D99400; fill: currentColor;` 与
+    `body[data-theme="dark"] .folder-icon { color: #FFC83D; }`。
+  - `FOLDER_ICON_SVG` / `getFolderIcon()` 改为 Material Symbols Rounded Filled 文件夹路径
+    `M140-160q-24 0-42-18.5T80-220v-520q0-23 18-41.5t42-18.5h256q12 0 23.5 5t19.5 13l42 42h339q23 0 41.5 18.5T880-680v460q0 23-18.5 41.5T820-160H140Z`。
+  - 全部 `folder-icon` 内联调用点统一：文件列表（表格/网格）、回收站、网盘目录树、
+    NAS 文件夹/文件选择器、上传任务列表、上传文件/文件夹弹窗、下载确认弹窗、
+    快速 STRM 弹窗、设置卡片、云添加目标目录与「同名文件夹」、目录选择器/文件选择器
+    空态与标题、上传文件夹 dropzone、各「浏览 NAS/浏览目录」按钮。
+  - 所有旧双色/描边文件夹 SVG 与可见 `📂` emoji 清除；`📁` 仅保留在
+    `loadFolderPickerList` 旧版文件名前缀解析两行（不是显示图标）。
+  - 新建文件夹控件统一使用 Material Symbols Rounded `create_new_folder-fill`
+    （含加号）：工具栏 `promptCreateFolder()` 按钮、云目录树底部
+    `promptCreateFolderInTree()` 按钮、`新建网盘文件夹` 弹窗标题。
+  - HTML 头部注释增加 attribution：文件夹图标来自 Google Material Symbols Rounded (Apache-2.0)。
+  - 保留 D27/D28/D31/D41/D50/D51/D56 全部功能与无感增量更新逻辑。
+- `src/static_assets.rs`：`INDEX_HTML` 钉死长度/哈希更新为 `486_267` /
+  `sha256 b21074b685c4ed072481ad49e6162a30ae941fade7b54638260690c089cc1cdc`；
+  `folder_rows_render_fixed_svg_icon_without_emoji` 契约测试改断言 Material Symbols
+  路径/viewBox/`currentColor`/浅深色 CSS、`create_new_folder-fill` 数量、无旧
+  `#E0A100`/`#B37E00`/旧路径/`📂`，`📁` 仅剩 legacy 前缀解析两行。
+- `tests/ui_parity/test_folder_icon_rendering.mjs`：所有列表/网格/回收站/目录树/
+  选择器/上传用例改用 Material Symbols 断言；新增「new folder controls」用例；
+  总计 9 项。
+
+### 运行
+
+```bash
+node tests/ui_parity/test_folder_icon_rendering.mjs
+node tests/ui_parity/test_d50_incremental_updates.mjs
+node tests/ui_parity/test_d41_inputs_strm_port.mjs
+node tests/ui_parity/test_login_dropdown_binding.mjs
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked --offline
+```
+
+### 覆盖（D57）
+
+| 用例 | 断言 |
+| --- | --- |
+| 标记契约 | 22+ 内联 `.folder-icon` SVG 全为 `viewBox="0 -960 960 960"`、`fill="currentColor"`、1em、无网络 URL；CSS 浅色 `#D99400`、深色 `#FFC83D`；无 `#E0A100`/`#B37E00`/旧路径/`📂`；`📁` 仅 2 行 legacy 解析；有 Apache-2.0 attribution；工具栏 + 云目录树「新建文件夹」按钮 + 「新建网盘文件夹」弹窗标题为 `create_new_folder-fill` 且旧描边加号 SVG 已清除 |
+| 新建文件夹控件 | 工具栏按钮 + 云目录树按钮 + 新建网盘文件夹弹窗标题均为 `create_new_folder-fill` 路径，旧描边加号 SVG 已清除 |
+| 表格/网格/回收站 | 文件夹行/卡片为 Material Symbols 路径且无 `📁`；文件 emoji、点击回调、复选框、STRM 按钮不变 |
+| 目录树/选择器/上传 | 树节点、NAS 文件夹/文件选择器、上传任务列表全部为同一 Material Symbols 图标；`💽`/`🏠`/文件 emoji 不变 |
+
+### 本地验证结果
+
+- `node tests/ui_parity/test_folder_icon_rendering.mjs`：8/8 passed；
+  `test_d50_incremental_updates.mjs`：13/13；`test_d41_inputs_strm_port.mjs`：6/6；
+  `test_login_dropdown_binding.mjs`：4/4。
+- `cargo test --locked --offline --bin guangyapan-rs static_assets::tests`：8/8 passed
+  （`embedded_assets_match_pinned_responses` 新长度/哈希通过）。
+- `cargo fmt --all -- --check`、`cargo clippy --locked --all-targets -- -D warnings`、
+  `cargo test --locked --offline` 见本地运行记录。
+- 未改动 `src/` 后端、旧版 Python `guangyapan/web_server.py`、归档/其他分支/CI 与
+  真实云/NAS；未推送、未发布。
+
+### 真机复测步骤（待用户验证）
+
+1. 实机打开首页文件列表：分别切换「列表 / 网格」，确认文件夹图标为圆角实心黄色
+   （浅色 `#D99400`），无 emoji、无旧双色、无裂图/外链请求。
+2. 依次打开回收站、云添加目标目录树、NAS 文件夹选择器、NAS 文件选择器、上传文件/文件夹
+   弹窗、下载确认弹窗、快速 STRM 弹窗：文件夹图标应与列表一致；存储卷 `💽`、文件类型 emoji 不变。
+3. 分别点工具栏/云目录树底部「新建文件夹」与「新建网盘文件夹」弹窗：图标应为含加号的实心文件夹。
+4. 切换深色主题：文件夹图标应变为 `#FFC83D`；切回浅色恢复 `#D99400`。
+5. 确认上传 dropzone、选择器空态与各「浏览 NAS / 浏览目录」按钮均为同一文件夹图标，页面无 404/外链失败。
+
+### 未验真机项
+
+- 未在真实 fnOS/浏览器实测浅深色视觉与各弹窗布局；未推送、未发布、未部署、未触碰真实云/NAS。
