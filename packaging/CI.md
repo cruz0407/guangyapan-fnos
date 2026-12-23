@@ -13,9 +13,33 @@ P1 packager sources. Formal Rust FPK releases are built and published by
 | `package-verify` (matrix `x86_64`, `arm64`) | Compiles the Rust server binary on `ubuntu-22.04` (Rust `1.97.1` + arm64 cross linker retained; glibc 2.35 / arm64 cross libc) for `x86_64-unknown-linux-gnu` / `aarch64-unknown-linux-gnu` via `packaging/build_fpk.sh build-rust` (D47: reads `packaging/rust/manifest` version and injects `GYP_RUNTIME_VERSION=1.3.1`), checks GLIBC symbol versions <= 2.36 with `tests/packaging_ci/check_glibc.py` (built binary + FPK payload), builds the FPK with `packaging/build_fpk.sh --profile rust`, verifies it with `tests/packaging_ci/verify_fpk.py --smoke-start`, then runs `tests/packaging_ci/debian12_smoke.sh` inside a `debian:12` container (arm64 via QEMU) for binary/FPK start/stop, `0.0.0.0` LAN bind, `BIND_ADDR=127.0.0.1` override, packaged `--version` / startup log / `/api/settings` runtime-version assertions and legacy-data isolation. |
 
 The workflow runs on `push` to `main`, `pull_request` and `workflow_dispatch`.
-It has `permissions: contents: read`, uses no secrets, installs only
-`gcc-aarch64-linux-gnu` and `cmake` on the arm64 matrix leg, and uploads the
-FPK files as short-lived Actions artifacts (no GitHub Release, no push).
+It has `permissions: contents: read`, uses no secrets, detects required tools
+with `command -v` and only installs missing packages through bounded,
+timeout-wrapped apt commands (D65, see below), and uploads the FPK files as
+short-lived Actions artifacts (no GitHub Release, no push).
+
+## Bounded apt tool installation (D65)
+
+`packaging-ci.yml` and `release.yml` no longer run a bare
+`sudo apt-get update -qq`. Each tool-install step has a 10 minute
+`timeout-minutes` cap and works as follows:
+
+1. Detect required tools with `command -v`: `readelf` (binutils) and `cmake`
+   for both matrix legs, plus `aarch64-linux-gnu-gcc` and
+   `aarch64-linux-gnu-ar` (package `gcc-aarch64-linux-gnu`) for the arm64 leg;
+   `release.yml` checks both x86_64 and arm64 tools because it builds both
+   packages. If everything is present, apt is skipped entirely.
+2. For missing tools only, first try
+   `sudo timeout 180s apt-get install -y -qq --no-install-recommends ...`
+   using the runner's existing apt lists (no initial `update`).
+3. If that fails, refresh lists with
+   `sudo timeout 120s apt-get -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=2 -o Acquire::ForceIPv4=true update -qq`,
+   then retry the bounded install (180 s). Failures are not hidden and still
+   fail the job.
+4. Print each required tool's resolved path and version at the end of the step.
+
+`tests/packaging_ci/test_deploy_compat.py` guards both workflows against
+reintroducing an unbounded `apt-get` call or dropping the step timeout.
 
 ## What `verify_fpk.py` asserts
 
@@ -97,10 +121,26 @@ Not runnable locally (left for GitHub Actions):
 - `dtolnay/rust-toolchain` setup on `ubuntu-latest` and `cargo build --locked
   --release --target x86_64-unknown-linux-gnu / aarch64-unknown-linux-gnu`
   (host only has the `x86_64-pc-windows-msvc` target and no Linux cross linker).
-- `apt-get install gcc-aarch64-linux-gnu cmake` on the arm64 leg.
+- Real apt-get install/update execution and timeout behavior on the arm64 leg
+  (the bounded install branches are covered statically and with local stubs).
 - Linux `--smoke-start` execution of `cmd/main` against the real ELF binary
   (native x86_64 leg); the AArch64 ELF is checked statically only.
 - `actions/checkout`, `actions/upload-artifact` and actual workflow scheduling.
+
+### D65 validation record (Windows workspace, 2026-12-24)
+
+- Both workflows parse with PyYAML; the install step `run:` blocks pass
+  `bash -n` (Git Bash).
+- `python -m unittest -v tests.packaging_ci.test_deploy_compat`: 26 passed,
+  including the new D65 check that neither workflow has a bare `apt-get` or an
+  unbounded install/update call and that each install step has
+  `timeout-minutes: 10`.
+- Local stub run of the install logic confirmed: all tools present -> apt
+  skipped; missing packages -> bounded install first, then (on simulated
+  failure) bounded update with Acquire timeouts and bounded retry install;
+  x86_64 leg does not require the arm64 cross tools.
+- Still to confirm on GitHub Actions: real runner apt network behavior and the
+  arm64 / x86_64 package legs.
 
 ## Release validation boundaries
 

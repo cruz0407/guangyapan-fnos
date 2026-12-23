@@ -56,13 +56,69 @@ jobs:
         with:
           persist-credentials: false
       - name: Install verification tools (binutils, arm64 cross)
+        timeout-minutes: 10
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
-          sudo apt-get update -qq
-          if [ "${{ matrix.target }}" = "aarch64-unknown-linux-gnu" ]; then
-            sudo apt-get install -y -qq binutils gcc-aarch64-linux-gnu cmake
-          else
-            sudo apt-get install -y -qq binutils
+          set -euo pipefail
+
+          APT_UPDATE_OPTS=(
+            -o Acquire::http::Timeout=15
+            -o Acquire::https::Timeout=15
+            -o Acquire::Retries=2
+            -o Acquire::ForceIPv4=true
+          )
+          PACKAGES=()
+          TOOLS=(readelf cmake)
+
+          add_package() {
+            local pkg="$1"
+            local existing
+            for existing in "${PACKAGES[@]}"; do
+              if [ "$existing" = "$pkg" ]; then
+                return 0
+              fi
+            done
+            PACKAGES+=("$pkg")
+          }
+
+          require_tool() {
+            local tool="$1"
+            local pkg="$2"
+            if command -v "$tool" >/dev/null 2>&1; then
+              echo "present: $tool -> $(command -v "$tool")"
+            else
+              echo "missing: $tool (package: $pkg)"
+              add_package "$pkg"
+            fi
+          }
+
+          require_tool readelf binutils
+          require_tool cmake cmake
+          if [ "$TARGET" = "aarch64-unknown-linux-gnu" ]; then
+            TOOLS+=(aarch64-linux-gnu-gcc aarch64-linux-gnu-ar)
+            require_tool aarch64-linux-gnu-gcc gcc-aarch64-linux-gnu
+            require_tool aarch64-linux-gnu-ar gcc-aarch64-linux-gnu
           fi
+
+          if [ "${#PACKAGES[@]}" -eq 0 ]; then
+            echo "All required tools are already installed; skipping apt-get."
+          else
+            echo "Installing missing packages: ${PACKAGES[*]}"
+            if ! sudo timeout 180s apt-get install -y -qq \
+              --no-install-recommends "${PACKAGES[@]}"; then
+              echo "Install without update failed; refreshing apt lists..."
+              sudo timeout 120s apt-get "${APT_UPDATE_OPTS[@]}" update -qq
+              sudo timeout 180s apt-get install -y -qq \
+                --no-install-recommends "${PACKAGES[@]}"
+            fi
+          fi
+
+          for tool in "${TOOLS[@]}"; do
+            tool_path=$(command -v "$tool")
+            tool_version=$("$tool" --version 2>&1 | sed -n '1p')
+            echo "$tool: $tool_path (version: $tool_version)"
+          done
       - name: Setup Rust 1.97.1
         # 1.97.1
         uses: dtolnay/rust-toolchain@da2b554c362a8fbda0a607a8a294b84449b1f5a4

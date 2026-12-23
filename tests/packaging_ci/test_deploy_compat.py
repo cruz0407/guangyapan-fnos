@@ -516,6 +516,74 @@ class CiWiringTests(unittest.TestCase):
         self.assertIn("expected_version", verifier)
         self.assertIn("/api/settings", verifier)
 
+    def test_apt_tool_install_is_bounded_and_skips_when_tools_exist(self) -> None:
+        workflows = (
+            ".github/workflows/release.yml",
+            ".github/workflows/packaging-ci.yml",
+        )
+        for rel in workflows:
+            text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+            with self.subTest(file=rel):
+                # D65: no bare/unbounded apt-get invocation may remain.
+                bare = re.compile(r"(?m)^\s*(?:if\s+!\s+)?(?:sudo\s+)?apt-get\b")
+                self.assertIsNone(bare.search(text), bare.search(text))
+                self.assertNotIn("sudo apt-get update -qq", text)
+                self.assertNotIn("sudo apt-get install", text)
+
+                # Every apt-get call must be wrapped in sudo timeout <seconds>.
+                apt_lines = [
+                    line.strip()
+                    for line in text.splitlines()
+                    if re.match(
+                        r"^\s*(?:if\s+!\s+)?sudo\s+timeout\s+\d+s\s+apt-get\b",
+                        line,
+                    )
+                ]
+                self.assertGreaterEqual(len(apt_lines), 3, apt_lines)
+                self.assertIn("if ! sudo timeout 180s apt-get install", text)
+                self.assertIn(
+                    'sudo timeout 120s apt-get "${APT_UPDATE_OPTS[@]}" '
+                    "update -qq",
+                    text,
+                )
+                for option in (
+                    "Acquire::http::Timeout=15",
+                    "Acquire::https::Timeout=15",
+                    "Acquire::Retries=2",
+                    "Acquire::ForceIPv4=true",
+                ):
+                    self.assertIn(option, text)
+                self.assertIn("--no-install-recommends", text)
+
+                # Tools are detected first; existing tools skip apt entirely.
+                self.assertIn("command -v", text)
+                self.assertIn("require_tool readelf binutils", text)
+                self.assertIn("require_tool cmake cmake", text)
+                self.assertIn("aarch64-linux-gnu-gcc", text)
+                self.assertIn("aarch64-linux-gnu-ar", text)
+                self.assertIn("skipping apt-get", text)
+
+                # The install step itself is bounded by timeout-minutes: 10.
+                lines = text.splitlines()
+                install_block = None
+                for index, line in enumerate(lines):
+                    if re.match(r"^\s*-\s+name:\s+Install\b", line):
+                        indent = len(line) - len(line.lstrip())
+                        block = [line]
+                        for nxt in lines[index + 1 :]:
+                            if (
+                                nxt.strip()
+                                and len(nxt) - len(nxt.lstrip()) <= indent
+                                and nxt.lstrip().startswith("- ")
+                            ):
+                                break
+                            block.append(nxt)
+                        install_block = "\n".join(block)
+                        break
+                if install_block is None:
+                    self.fail(f"{rel}: install step not found")
+                self.assertIn("timeout-minutes: 10", install_block)
+
     def test_deploy_scripts_are_lf_and_parse(self) -> None:
         for rel in (
             "tests/packaging_ci/debian12_smoke.sh",
