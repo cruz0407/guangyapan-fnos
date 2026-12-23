@@ -54,7 +54,7 @@ class RemainingFakeCloud(FakeCloud):
         self.upload_token_error: Optional[str] = None
         self.github_release: dict = {
             "tag_name": "v1.2.19",
-            "html_url": "https://github.com/lawzhougc/guangyapan-fnos/releases/tag/v1.2.19",
+            "html_url": "https://github.com/cruz0407/guangyapan-fnos/releases/tag/v1.2.19",
             "name": "v1.2.19",
             "body": "synthetic release notes",
             "published_at": "2025-12-01T00:00:00Z",
@@ -277,7 +277,10 @@ class RemainingFakeCloud(FakeCloud):
             if self.upload_token_error:
                 return {"code": 1, "msg": self.upload_token_error}
             return dict(self.upload_token_response)
-        if path.endswith("/repos/lawzhougc/guangyapan-fnos/releases/latest"):
+        # Serve the synthetic GitHub latest-release payload for both the Rust
+        # repo owner (cruz0407) and the sealed legacy target's frozen owner;
+        # tests assert the exact requested owner for the active target.
+        if path.endswith("/guangyapan-fnos/releases/latest"):
             return dict(self.github_release)
         return super()._respond(method, path, body)
 

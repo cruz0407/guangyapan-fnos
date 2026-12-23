@@ -29,7 +29,23 @@ from harness import (  # noqa: E402
 from fake_cloud_remaining import RemainingFakeCloud  # noqa: E402
 
 SYNTH_TOKEN = "access-synth-remaining-up"
-DEFAULT_RELEASE_URL = "https://github.com/lawzhougc/guangyapan-fnos/releases"
+RUST_RELEASE_URL = "https://github.com/cruz0407/guangyapan-fnos/releases"
+# Frozen sealed legacy target (a422a06) still emits its archived upstream URL.
+LEGACY_RELEASE_URL = "https://github.com/lawzhougc/guangyapan-fnos/releases"
+
+
+def _is_rust_target():
+    """True when the parity target is the Rust binary, not sealed legacy."""
+    exe = (
+        os.environ.get("REMAINING_TARGET_EXE")
+        or os.environ.get("PARITY_TARGET_EXE")
+        or ""
+    )
+    return bool(exe) and "python" not in os.path.basename(exe).lower()
+
+
+def _github_repo_slug():
+    return "cruz0407/guangyapan-fnos" if _is_rust_target() else "lawzhougc/guangyapan-fnos"
 
 
 def multipart_file(fields, file_field, filename, content,
@@ -82,7 +98,7 @@ class VersionUploadParityTest(unittest.TestCase):
         """HTTP-18: GitHub release fields mapped; 300s cache respects force=1."""
         self.cloud.github_release = {
             "tag_name": "v1.3.0",
-            "html_url": "https://github.com/lawzhougc/guangyapan-fnos/releases/tag/v1.3.0",
+            "html_url": "https://github.com/cruz0407/guangyapan-fnos/releases/tag/v1.3.0",
             "name": "Release 1.3.0",
             "body": "synthetic notes",
             "published_at": "2025-12-01T00:00:00Z",
@@ -99,7 +115,7 @@ class VersionUploadParityTest(unittest.TestCase):
         self.assertIs(payload.get("has_update"), True,
                       "HTTP-18: newer release must set has_update=true")
         self.assertEqual(payload.get("release_url"),
-                         "https://github.com/lawzhougc/guangyapan-fnos/releases/tag/v1.3.0",
+                         "https://github.com/cruz0407/guangyapan-fnos/releases/tag/v1.3.0",
                          "HTTP-18: html_url must map to release_url")
         self.assertEqual(payload.get("release_title"), "Release 1.3.0",
                          "HTTP-18: release name must map to release_title")
@@ -109,7 +125,7 @@ class VersionUploadParityTest(unittest.TestCase):
                          "HTTP-18: published_at must pass through")
         self.assertIsNone(payload.get("error"),
                           "HTTP-18: successful check must have error=null")
-        github_calls = self._reqs("/repos/lawzhougc/guangyapan-fnos/releases/latest")
+        github_calls = self._reqs(f"/repos/{_github_repo_slug()}/releases/latest")
         self.assertEqual(len(github_calls), 1,
                          "HTTP-18: force=1 must query GitHub once")
 
@@ -119,14 +135,14 @@ class VersionUploadParityTest(unittest.TestCase):
         self.assertEqual(cached.json.get("latest_version"), "1.3.0",
                          "HTTP-18: non-forced call must use the cached result")
         self.assertEqual(len(self._reqs(
-            "/repos/lawzhougc/guangyapan-fnos/releases/latest")), 1,
+            f"/repos/{_github_repo_slug()}/releases/latest")), 1,
             "HTTP-18: cache hit must not query GitHub again")
 
         refreshed = server.request("GET", "/api/version/check?force=1")
         self.assertEqual(refreshed.json.get("latest_version"), "1.4.0",
                          "HTTP-18: force=1 must refresh the cached result")
         self.assertEqual(len(self._reqs(
-            "/repos/lawzhougc/guangyapan-fnos/releases/latest")), 2,
+            f"/repos/{_github_repo_slug()}/releases/latest")), 2,
             "HTTP-18: force refresh must query GitHub again")
 
         same = server.request("GET", "/api/version/check?force=1")
@@ -149,7 +165,10 @@ class VersionUploadParityTest(unittest.TestCase):
                          "HTTP-18: latest_version defaults to current on failure")
         self.assertIs(payload.get("has_update"), False,
                       "HTTP-18: failed check must not claim an update")
-        self.assertEqual(payload.get("release_url"), DEFAULT_RELEASE_URL,
+        expected_release_url = (
+            RUST_RELEASE_URL if _is_rust_target() else LEGACY_RELEASE_URL
+        )
+        self.assertEqual(payload.get("release_url"), expected_release_url,
                          "HTTP-18: failure keeps the releases URL")
         self.assertTrue(payload.get("error"),
                         "HTTP-18: failure must set error")

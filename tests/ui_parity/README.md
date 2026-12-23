@@ -425,9 +425,9 @@ cargo fmt --all -- --check
 - `loadSettings()`：读取 `d.download_connections` 并回填；缺失/非法按 `0`（自动）写回输入框。
 - `updateTransferLimitStatus()`：状态行追加 `· 连接 <自动|N>`（保留原下载/上传/缓冲文案）；
   `saveTransferLimitFromModal()` 继续传当前 `downloadBufferKb` 与 `downloadConnections`。
-- `src/static_assets.rs`：`INDEX_HTML` 钉死长度/哈希更新为 `487_619` /
-  `sha256 74a3f8a3921d8bbd80ed4aea2bded1910f887cf14ded7d0a038e208c587333aa`
-  （D51 的 `482_924` 上加 4_695 字节）；D50 静态契约测试同步断言 `settingDownloadConnectionsInput`
+- `src/static_assets.rs`：`INDEX_HTML` 钉死长度/哈希在 D54 仓库地址修正后为 `487_617` /
+  `sha256 50ed673e1242d69af02bdf1809f650590db664211ce25b6c997ef636a5babb37`
+  （D53 时为 `487_619` / `74a3f8a3921d8bbd80ed4aea2bded1910f887cf14ded7d0a038e208c587333aa`）；D50 静态契约测试同步断言 `settingDownloadConnectionsInput`
   属性/提示文案、`normalizeDownloadConnections`/`parseDownloadConnectionsInput` 常量与错误文案、
   `applyTransferLimits` 的 `download_connections` payload、`saveTransferLimitSetting` 校验与 4 参调用、
   `loadSettings` 回填；并更新原 `applyTransferLimits(dl, ul, bufferKb)` 断言为 4 参调用。

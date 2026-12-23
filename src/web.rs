@@ -38,7 +38,7 @@ use crate::crypto::{hex_encode, random_bytes};
 use crate::static_assets;
 
 pub const APP_VERSION: &str = "1.2.19";
-pub const GITHUB_REPO_URL: &str = "https://github.com/lawzhougc/guangyapan-fnos";
+pub const GITHUB_REPO_URL: &str = "https://github.com/cruz0407/guangyapan-fnos";
 
 /// D47: the Rust FPK package publishes the version in `packaging/rust/manifest`
 /// (currently `1.3.0`) and packaging builds inject it through the

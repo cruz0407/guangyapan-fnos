@@ -28,7 +28,19 @@ from harness import (  # noqa: E402
 )
 
 APP_VERSION = "1.2.19"
-GITHUB_REPO_URL = "https://github.com/lawzhougc/guangyapan-fnos"
+RUST_GITHUB_REPO_URL = "https://github.com/cruz0407/guangyapan-fnos"
+# Frozen sealed legacy target (a422a06) still emits its archived upstream URL.
+LEGACY_GITHUB_REPO_URL = "https://github.com/lawzhougc/guangyapan-fnos"
+
+
+def _is_rust_target():
+    """True when the parity target is the Rust binary, not sealed legacy."""
+    exe = (
+        os.environ.get("REMAINING_TARGET_EXE")
+        or os.environ.get("PARITY_TARGET_EXE")
+        or ""
+    )
+    return bool(exe) and "python" not in os.path.basename(exe).lower()
 
 
 class LocalHttpParityTest(unittest.TestCase):
@@ -409,7 +421,10 @@ class LocalHttpParityTest(unittest.TestCase):
                          "CFG-19: oversized upload limit must clamp to 1048576")
         self.assertEqual(data["version"], APP_VERSION,
                          "RATE-11: settings must report 1.2.19")
-        self.assertEqual(data["github_url"], GITHUB_REPO_URL,
+        expected_repo_url = (
+            RUST_GITHUB_REPO_URL if _is_rust_target() else LEGACY_GITHUB_REPO_URL
+        )
+        self.assertEqual(data["github_url"], expected_repo_url,
                          "RATE-11: settings must report the repository URL")
         self.assertEqual(data["config_path"], server.config_path.as_posix(),
                          "RATE-11: settings must report the resolved config path")

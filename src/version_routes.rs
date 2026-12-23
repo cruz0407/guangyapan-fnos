@@ -13,7 +13,7 @@ use std::cmp::Ordering;
 use std::net::SocketAddr;
 use std::sync::{Mutex, OnceLock};
 
-const RELEASE_API: &str = "https://api.github.com/repos/lawzhougc/guangyapan-fnos/releases/latest";
+const RELEASE_API: &str = "https://api.github.com/repos/cruz0407/guangyapan-fnos/releases/latest";
 const SUCCESS_TTL_SECS: f64 = 300.0;
 const FAILURE_TTL_SECS: f64 = 15.0;
 const ERROR_HINT: &str =
@@ -355,7 +355,7 @@ mod tests {
         assert!(parse_version("1.2.19") < parse_version("1.2.19.0"));
         let data = json!({
             "tag_name": "v1.3.0",
-            "html_url": "https://github.com/lawzhougc/guangyapan-fnos/releases/tag/v1.3.0",
+            "html_url": "https://github.com/cruz0407/guangyapan-fnos/releases/tag/v1.3.0",
             "name": "Release 1.3.0",
             "body": "synthetic notes",
             "published_at": "2025-12-01T00:00:00Z"
@@ -410,7 +410,7 @@ mod tests {
 
         let legacy_tag = json!({
             "tag_name": "v1.2.19",
-            "html_url": "https://github.com/lawzhougc/guangyapan-fnos/releases/tag/v1.2.19",
+            "html_url": "https://github.com/cruz0407/guangyapan-fnos/releases/tag/v1.2.19",
             "name": "v1.2.19"
         });
         let mapped = apply_release_for(base_payload_for(injected), &legacy_tag, injected);

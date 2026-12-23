@@ -20,7 +20,7 @@
 | 支持架构 | `x86_64`（Intel / AMD）、`arm`（ARM64 / aarch64，如 RK3588 / RK3568 / 斐讯 N1） |
 | 安装包 | `guangyapan-1.3.0-x86_64.fpk`、`guangyapan-1.3.0-arm.fpk` |
 | 校验文件 | `SHA256SUMS.txt` |
-| GitHub Releases | [https://github.com/lawzhougc/guangyapan-fnos/releases](https://github.com/lawzhougc/guangyapan-fnos/releases) |
+| GitHub Releases | [https://github.com/cruz0407/guangyapan-fnos/releases](https://github.com/cruz0407/guangyapan-fnos/releases) |
 | 发布说明 | [RELEASE_NOTES.md](RELEASE_NOTES.md) |
 
 > 🌐 **访问地址**
@@ -101,7 +101,7 @@
 ## 🚀 安装与升级
 
 ### fnOS 手动安装
-1. 从 [GitHub Releases](https://github.com/lawzhougc/guangyapan-fnos/releases) 下载对应架构安装包：
+1. 从 [GitHub Releases](https://github.com/cruz0407/guangyapan-fnos/releases) 下载对应架构安装包：
    - `guangyapan-1.3.0-x86_64.fpk`（Intel / AMD）
    - `guangyapan-1.3.0-arm.fpk`（ARM / ARM64）
    - `SHA256SUMS.txt`（可选校验）
@@ -241,7 +241,7 @@ guangyapan-fnos/
 ## 👤 作者与维护者
 
 - **开发者 / 适配维护者**: chaos
-- **项目仓库**: [https://github.com/lawzhougc/guangyapan-fnos](https://github.com/lawzhougc/guangyapan-fnos)
+- **项目仓库**: [https://github.com/cruz0407/guangyapan-fnos](https://github.com/cruz0407/guangyapan-fnos)
 
 ## 📄 许可证
 

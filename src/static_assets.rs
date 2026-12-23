@@ -111,10 +111,12 @@ mod tests {
         // the download buffer cap, wired into loadSettings/saveTransferLimitSetting/
         // applyTransferLimits (POST only when provided so old 3-arg callers keep
         // their payload). Rust backend is implemented separately.
-        assert_eq!(INDEX_HTML.len(), 487_619);
+        // D54 repo-address fix: fallback release URLs now point to
+        // github.com/cruz0407/guangyapan-fnos (-2 bytes).
+        assert_eq!(INDEX_HTML.len(), 487617);
         assert_eq!(
             sha(INDEX_HTML),
-            "74a3f8a3921d8bbd80ed4aea2bded1910f887cf14ded7d0a038e208c587333aa"
+            "50ed673e1242d69af02bdf1809f650590db664211ce25b6c997ef636a5babb37"
         );
         assert_eq!(QRCODE_JS.len(), 19_927);
         assert_eq!(

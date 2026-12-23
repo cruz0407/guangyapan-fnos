@@ -2785,7 +2785,7 @@
               </div>
               <div style="display: flex; gap: 10px; margin-top: 4px;">
                 <button class="btn-secondary btn-sm" id="checkUpdateBtn" onclick="checkForUpdates(true)">🔄 检查最新版本</button>
-                <a href="https://github.com/lawzhougc/guangyapan-fnos/releases" target="_blank" class="btn-primary btn-sm" id="downloadUpdateBtn" style="display: none; text-decoration: none;">⬇️ 立即获取最新包</a>
+                <a href="https://github.com/cruz0407/guangyapan-fnos/releases" target="_blank" class="btn-primary btn-sm" id="downloadUpdateBtn" style="display: none; text-decoration: none;">⬇️ 立即获取最新包</a>
               </div>
             </div>
           </div>
@@ -6979,7 +6979,7 @@
             desc.innerHTML = `<span style="color: var(--primary); font-weight: 600;">🎉 发现新版本 v${escapeHtml(data.latest_version)} 发布！</span><br><span style="font-size: 12px; color: var(--text-muted);">${escapeHtml(data.release_title || '请前往 GitHub Releases 下载并安装最新 .fpk 套件。')}</span>`;
           }
           if (dlBtn) {
-            dlBtn.href = data.release_url || "https://github.com/lawzhougc/guangyapan-fnos/releases";
+            dlBtn.href = data.release_url || "https://github.com/cruz0407/guangyapan-fnos/releases";
             dlBtn.style.display = "inline-flex";
           }
           if (navBadge) {

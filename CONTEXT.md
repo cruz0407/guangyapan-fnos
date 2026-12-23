@@ -2,7 +2,7 @@
 
 > **文档生成时间**: 2026-10-28  
 > **当前软件版本**: `v1.2.3`  
-> **项目仓库**: [https://github.com/lawzhougc/guangyapan-fnos](https://github.com/lawzhougc/guangyapan-fnos)  
+> **项目仓库**: [https://github.com/cruz0407/guangyapan-fnos](https://github.com/cruz0407/guangyapan-fnos)
 > **开发者 / 适配维护者**: `chaos`  
 > **适配目标系统**: 飞牛私有云 (fnOS / Linux Debian 底层)  
 > **支持硬件架构**: `x86_64` (Intel/AMD)、`arm64` / `aarch64` (RK3588, RK3568 等)  
