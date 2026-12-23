@@ -109,7 +109,7 @@ guangyapan_fnos/
 
 1. 获取归档分支代码：
    ```bash
-   git clone -b archive/python-v1.2.19 https://github.com/lawzhougc/guangyapan-fnos.git
+   git clone -b archive/python-v1.2.19 https://github.com/cruz0407/guangyapan-fnos.git
    cd guangyapan-fnos
    ```
 
@@ -392,7 +392,7 @@ python3 cli.py mkdir "新建文件夹名称" -d <PARENT_FOLDER_ID>
 ## 👤 作者与维护者
 
 - **开发者 / 适配维护者**: chaos
-- **项目仓库**: [https://github.com/lawzhougc/guangyapan-fnos](https://github.com/lawzhougc/guangyapan-fnos)
+- **项目仓库**: [https://github.com/cruz0407/guangyapan-fnos](https://github.com/cruz0407/guangyapan-fnos)
 
 ---
 
