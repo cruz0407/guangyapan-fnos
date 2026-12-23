@@ -79,9 +79,91 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install arm64 cross toolchain
         if: matrix.target == 'aarch64-unknown-linux-gnu'
+        timeout-minutes: 10
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq gcc-aarch64-linux-gnu cmake
+          set -euo pipefail
+
+          APT_UPDATE_OPTS=(
+            -o Acquire::http::Timeout=15
+            -o Acquire::https::Timeout=15
+            -o Acquire::Retries=2
+            -o Acquire::ForceIPv4=true
+          )
+          PACKAGES=()
+          TOOLS=(cmake)
+
+          add_package() {
+            local pkg="$1"
+            local existing
+            for existing in "${PACKAGES[@]}"; do
+              if [ "$existing" = "$pkg" ]; then
+                return 0
+              fi
+            done
+            PACKAGES+=("$pkg")
+          }
+
+          require_tool() {
+            local tool="$1"
+            local pkg="$2"
+            if command -v "$tool" >/dev/null 2>&1; then
+              echo "present: $tool -> $(command -v "$tool")"
+            else
+              echo "missing: $tool (package: $pkg)"
+              add_package "$pkg"
+            fi
+          }
+
+          require_arm64_cross() {
+            local missing=0
+            if ! command -v aarch64-linux-gnu-gcc >/dev/null 2>&1; then
+              echo "missing: aarch64-linux-gnu-gcc"
+              missing=1
+            fi
+            if ! command -v aarch64-linux-gnu-ar >/dev/null 2>&1; then
+              echo "missing: aarch64-linux-gnu-ar"
+              missing=1
+            fi
+            if [ "$missing" -eq 0 ]; then
+              if ! echo '#include <sys/types.h>' | \
+                aarch64-linux-gnu-gcc -E -x c - >/dev/null 2>&1; then
+                echo "missing: aarch64 cross libc headers (sys/types.h)"
+                missing=1
+              fi
+            fi
+            if [ "$missing" -eq 0 ]; then
+              gcc_path=$(command -v aarch64-linux-gnu-gcc)
+              ar_path=$(command -v aarch64-linux-gnu-ar)
+              echo "present: aarch64-linux-gnu-gcc -> ${gcc_path}"
+              echo "present: aarch64-linux-gnu-ar -> ${ar_path}"
+            else
+              add_package gcc-aarch64-linux-gnu
+              add_package libc6-dev-arm64-cross
+            fi
+          }
+
+          require_tool cmake cmake
+          TOOLS+=(aarch64-linux-gnu-gcc aarch64-linux-gnu-ar)
+          require_arm64_cross
+
+          if [ "${#PACKAGES[@]}" -eq 0 ]; then
+            echo "All required tools are already installed; skipping apt-get."
+          else
+            echo "Installing missing packages: ${PACKAGES[*]}"
+            if ! sudo timeout 180s apt-get install -y -qq \
+              --no-install-recommends "${PACKAGES[@]}"; then
+              echo "Install without update failed; refreshing apt lists..."
+              sudo timeout 120s apt-get "${APT_UPDATE_OPTS[@]}" update -qq
+              sudo timeout 180s apt-get install -y -qq \
+                --no-install-recommends "${PACKAGES[@]}"
+            fi
+          fi
+
+          for tool in "${TOOLS[@]}"; do
+            tool_path=$(command -v "$tool")
+            tool_version=$("$tool" --version 2>&1 | sed -n '1p')
+            echo "$tool: $tool_path (version: $tool_version)"
+          done
       - uses: dtolnay/rust-toolchain@1.97.1
         with:
           targets: ${{ matrix.target }}
@@ -126,9 +208,32 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.1
       - name: Install Python cryptography
+        timeout-minutes: 10
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq python3-cryptography
+          set -euo pipefail
+
+          APT_UPDATE_OPTS=(
+            -o Acquire::http::Timeout=15
+            -o Acquire::https::Timeout=15
+            -o Acquire::Retries=2
+            -o Acquire::ForceIPv4=true
+          )
+          if python3 -c "import cryptography" >/dev/null 2>&1; then
+            echo "present: python3 cryptography module"
+          else
+            echo "missing: python3 cryptography (package: python3-cryptography)"
+            if ! sudo timeout 180s apt-get install -y -qq \
+              --no-install-recommends python3-cryptography; then
+              echo "Install without update failed; refreshing apt lists..."
+              sudo timeout 120s apt-get "${APT_UPDATE_OPTS[@]}" update -qq
+              sudo timeout 180s apt-get install -y -qq \
+                --no-install-recommends python3-cryptography
+            fi
+          fi
+
+          command -v python3
+          python3 --version
+          python3 -c 'import cryptography; print(cryptography.__version__)'
       - name: Build Rust server
         run: cargo build --locked --release --bin guangyapan-rs
       - name: Run integration HTTP parity tests

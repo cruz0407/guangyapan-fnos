@@ -18,11 +18,12 @@ with `command -v` and only installs missing packages through bounded,
 timeout-wrapped apt commands (D65, see below), and uploads the FPK files as
 short-lived Actions artifacts (no GitHub Release, no push).
 
-## Bounded apt tool installation (D65)
+## Bounded apt tool installation (D65, extended by D67)
 
 `packaging-ci.yml` and `release.yml` no longer run a bare
-`sudo apt-get update -qq`. Each tool-install step has a 10 minute
-`timeout-minutes` cap and works as follows:
+`sudo apt-get update -qq`; D67 applies the same form to `rust-ci.yml` and
+`offline-parity-ci.yml` (see the D67 section below). Each tool-install step
+has a 10 minute `timeout-minutes` cap and works as follows:
 
 1. Detect required tools with `command -v`: `readelf` (binutils) and `cmake`
    for both matrix legs, plus `aarch64-linux-gnu-gcc` and
@@ -41,8 +42,58 @@ short-lived Actions artifacts (no GitHub Release, no push).
    fail the job.
 4. Print each required tool's resolved path and version at the end of the step.
 
-`tests/packaging_ci/test_deploy_compat.py` guards both workflows against
+`tests/packaging_ci/test_deploy_compat.py` guards all workflows against
 reintroducing an unbounded `apt-get` call or dropping the step timeout.
+
+## All-workflow bounded apt guard (D67)
+
+The 1.3.2 Rust CI (`rust-ci.yml`) and `offline-parity-ci.yml` still carried
+plain `sudo apt-get update -qq` / `sudo apt-get install -y -qq` commands, so
+the arm64 leg could hang on `Run sudo apt-get update -qq`. D67 converts every
+remaining apt step to the same bounded, detection-first pattern as D65 and
+adds a workflow-wide static guard:
+
+- `rust-ci.yml` `Install arm64 cross toolchain` (arm64 matrix leg only):
+  `command -v` probes for `cmake`, `aarch64-linux-gnu-gcc` and
+  `aarch64-linux-gnu-ar`, plus a `#include <sys/types.h>` compile probe with
+  `aarch64-linux-gnu-gcc -E`; missing pieces install
+  `gcc-aarch64-linux-gnu`, `libc6-dev-arm64-cross` (and `cmake`).
+- `rust-ci.yml` `Install Python cryptography` and both
+  `Install python3-cryptography (throwaway CA)` steps in
+  `offline-parity-ci.yml`: `python3 -c "import cryptography"` decides whether
+  `python3-cryptography` is needed.
+- Every apt-carrying step declares `timeout-minutes: 10`, runs under
+  `set -euo pipefail`, first tries
+  `sudo timeout 180s apt-get install -y -qq --no-install-recommends ...`
+  against the runner's existing apt lists, and only on failure refreshes with
+  `sudo timeout 120s apt-get -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=2 -o Acquire::ForceIPv4=true update -qq`
+  followed by one bounded retry install. Failures still fail the job. Each
+  step ends by printing the resolved paths and `--version` output of the
+  required tools / Python module.
+- `tests/packaging_ci/test_deploy_compat.py`
+  (`test_all_workflows_guard_apt_get_in_bounded_conditional_steps`) walks
+  every `.github/workflows/*.yml` and asserts that every apt-get command line
+  is `sudo timeout <seconds> apt-get`, lives inside a step with
+  `timeout-minutes: 10`, a tool/module detection guard, `set -euo pipefail`,
+  `--no-install-recommends` and the four Acquire timeout options, and that
+  only the four expected workflows (`release.yml`, `packaging-ci.yml`,
+  `rust-ci.yml`, `offline-parity-ci.yml`) run apt-get at all. A new workflow
+  containing apt-get fails the guard until it is converted the same way.
+
+### D67 validation record (Windows workspace, 2026-12-24)
+
+- All five `.github/workflows/*.yml` files parse with PyYAML 6.0.3 and every
+  `run:` block passes `bash -n` (Git Bash).
+- `python -m unittest -v tests.packaging_ci.test_deploy_compat`: 27 passed,
+  including the new all-workflow apt guard.
+- Local stubs: all tools/modules present -> zero `sudo` calls (prints
+  `skipping apt-get.`); missing arm64 cross tools -> bounded install, then
+  simulated failure -> bounded update with Acquire timeouts and bounded retry
+  install; simulated apt failure exits non-zero (real errors are not hidden).
+- Negative controls: a synthetic workflow with `sudo apt-get update -qq` or
+  an inline `- run: sudo apt-get ...` is rejected by the static guard.
+- On GitHub Actions: pending confirmation that all four workflows run green
+  and the Rust CI arm64 leg no longer hangs on `apt-get update`.
 
 ## What `verify_fpk.py` asserts
 

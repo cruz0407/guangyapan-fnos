@@ -37,6 +37,57 @@ EXPECTED_RUST_VERSION = "1.3.2"
 EXPECTED_LEGACY_APPID = "guangyapan"
 EXPECTED_LEGACY_PORT = "8998"
 
+# D67: every apt-get command in any workflow must be timeout-wrapped, guarded
+# by a tool/module detection check and live in a step capped by
+# `timeout-minutes: 10`.
+BARE_APT_COMMAND = re.compile(r"(?m)^\s*(?:if\s+!\s+)?(?:sudo\s+)?apt-get\b")
+BOUNDED_APT_COMMAND = re.compile(
+    r"^\s*(?:if\s+!\s+)?sudo\s+timeout\s+\d+s\s+apt-get\b"
+)
+APT_COMMAND_LINE = re.compile(r"\bapt-get\s+(?:install|update|\"|'|-o\b)")
+APT_GUARD_TOKENS = (
+    "command -v",
+    "import cryptography",
+    "require_tool",
+    "require_arm64_cross",
+    "PACKAGES=(",
+)
+WORKFLOWS_WITH_APT = {
+    ".github/workflows/offline-parity-ci.yml",
+    ".github/workflows/packaging-ci.yml",
+    ".github/workflows/release.yml",
+    ".github/workflows/rust-ci.yml",
+}
+
+
+def workflow_step_blocks(text: str) -> list[tuple[int, str]]:
+    """Return (1-based start line, block text) for every workflow step.
+
+    A `steps:` entry starts at `- name:`/`- uses:`/`- run:` with at most 8
+    leading spaces; the block ends at the next non-blank line indented no
+    deeper than the step item itself (sibling key, next step or next job).
+    """
+    lines = text.splitlines()
+    starts = [
+        index
+        for index, line in enumerate(lines)
+        if re.match(r"^ {0,8}- (?:name|uses|run):", line)
+    ]
+    blocks: list[tuple[int, str]] = []
+    for start in starts:
+        step_indent = len(lines[start]) - len(lines[start].lstrip())
+        end = len(lines)
+        for index in range(start + 1, len(lines)):
+            line = lines[index]
+            if not line.strip():
+                continue
+            indent = len(line) - len(line.lstrip())
+            if indent <= step_indent:
+                end = index
+                break
+        blocks.append((start + 1, "\n".join(lines[start:end])))
+    return blocks
+
 
 def parse_fields(path: Path) -> dict[str, str]:
     fields: dict[str, str] = {}
@@ -586,6 +637,116 @@ class CiWiringTests(unittest.TestCase):
                 if install_block is None:
                     self.fail(f"{rel}: install step not found")
                 self.assertIn("timeout-minutes: 10", install_block)
+
+    def test_all_workflows_guard_apt_get_in_bounded_conditional_steps(self) -> None:
+        workflows_dir = REPO_ROOT / ".github" / "workflows"
+        files = sorted(list(workflows_dir.glob("*.yml")) + list(workflows_dir.glob("*.yaml")))
+        self.assertGreaterEqual(len(files), 4)
+        apt_workflows = set()
+        for path in files:
+            rel = path.relative_to(REPO_ROOT).as_posix()
+            text = path.read_text(encoding="utf-8")
+            steps = workflow_step_blocks(text)
+            guarded_lines = 0
+            for start_line, block in steps:
+                if "apt-get" not in block:
+                    continue
+                apt_workflows.add(rel)
+                with self.subTest(file=rel, step_line=start_line):
+                    # D67: the step carrying apt-get must be capped at 10 min.
+                    self.assertIn("timeout-minutes: 10", block)
+                    # A tool/module probe must run before any install attempt.
+                    self.assertTrue(
+                        any(token in block for token in APT_GUARD_TOKENS),
+                        f"{rel}:{start_line}: apt step has no detection guard",
+                    )
+                    # Shell-safe strict mode (arrays/quotes under bash -e).
+                    self.assertIn("set -euo pipefail", block)
+                    # No bare or unbounded apt-get invocation anywhere.
+                    self.assertIsNone(
+                        BARE_APT_COMMAND.search(block),
+                        BARE_APT_COMMAND.search(block),
+                    )
+                    self.assertNotIn("sudo apt-get update -qq", block)
+                    self.assertNotIn("sudo apt-get install", block)
+                    install_lines = 0
+                    for line in block.splitlines():
+                        if not APT_COMMAND_LINE.search(line):
+                            continue
+                        if "apt-get install" in line:
+                            install_lines += 1
+                        self.assertRegex(line.strip(), BOUNDED_APT_COMMAND)
+                        guarded_lines += 1
+                    self.assertGreaterEqual(install_lines, 1)
+                    # Install attempts use --no-install-recommends and the
+                    # update fallback is bounded with Acquire timeouts.
+                    self.assertGreaterEqual(
+                        block.count("--no-install-recommends"), install_lines
+                    )
+                    self.assertIn("update -qq", block)
+                    self.assertIn('apt-get "${APT_UPDATE_OPTS[@]}"', block)
+                    for option in (
+                        "Acquire::http::Timeout=15",
+                        "Acquire::https::Timeout=15",
+                        "Acquire::Retries=2",
+                        "Acquire::ForceIPv4=true",
+                    ):
+                        self.assertIn(option, block)
+                    # Print resolved paths / versions of the required tools.
+                    self.assertIn("--version", block)
+            if "apt-get" in text:
+                self.assertIn(rel, apt_workflows)
+                # Every apt-get command in the file must sit inside a guarded
+                # step block; a bare step would be picked up by the loop above
+                # only if apt-get appears there, so cross-check the count.
+                command_lines = sum(
+                    1
+                    for line in text.splitlines()
+                    if APT_COMMAND_LINE.search(line)
+                )
+                self.assertEqual(
+                    command_lines,
+                    guarded_lines,
+                    f"{rel}: apt-get command outside a guarded step",
+                )
+        # Guard against silently missing a workflow: exactly the four known
+        # workflows may run apt-get, each in a timeout-and-condition protected
+        # step.
+        self.assertEqual(apt_workflows, WORKFLOWS_WITH_APT)
+
+        rust_ci = (REPO_ROOT / ".github" / "workflows" / "rust-ci.yml").read_text(
+            encoding="utf-8"
+        )
+        for needle in (
+            "require_arm64_cross",
+            "aarch64-linux-gnu-gcc",
+            "aarch64-linux-gnu-ar",
+            "gcc-aarch64-linux-gnu",
+            "libc6-dev-arm64-cross",
+            "require_tool cmake cmake",
+            "python3-cryptography",
+            "import cryptography",
+            "--no-install-recommends",
+            "skipping apt-get",
+            "timeout-minutes: 10",
+        ):
+            with self.subTest(workflow="rust-ci.yml", needle=needle):
+                self.assertIn(needle, rust_ci)
+        self.assertGreaterEqual(rust_ci.count("sudo timeout 180s apt-get install"), 4)
+
+        parity_ci = (
+            REPO_ROOT / ".github" / "workflows" / "offline-parity-ci.yml"
+        ).read_text(encoding="utf-8")
+        for needle in (
+            "python3-cryptography",
+            "import cryptography",
+            "Acquire::ForceIPv4=true",
+            "--no-install-recommends",
+            "timeout-minutes: 10",
+        ):
+            with self.subTest(workflow="offline-parity-ci.yml", needle=needle):
+                self.assertIn(needle, parity_ci)
+        self.assertGreaterEqual(parity_ci.count("sudo timeout 180s apt-get install"), 4)
 
     def test_deploy_scripts_are_lf_and_parse(self) -> None:
         for rel in (
