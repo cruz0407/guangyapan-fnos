@@ -29,8 +29,10 @@ mod cloud_routes;
 mod strm_routes;
 #[path = "transfer_routes.rs"]
 mod transfer_routes;
+#[path = "update_routes.rs"]
+mod update_routes;
 #[path = "version_routes.rs"]
-mod version_routes;
+pub(crate) mod version_routes;
 
 #[path = "integration_http.rs"]
 mod integration_http;
@@ -41,7 +43,7 @@ pub const APP_VERSION: &str = "1.2.19";
 pub const GITHUB_REPO_URL: &str = "https://github.com/cruz0407/guangyapan-fnos";
 
 /// D47: the Rust FPK package publishes the version in `packaging/rust/manifest`
-/// (currently `1.3.1`) and packaging builds inject it through the
+/// (currently `1.3.2`) and packaging builds inject it through the
 /// `GYP_RUNTIME_VERSION` compile-time environment variable. Build injection is
 /// preferred; when absent, a runtime `GYP_RUNTIME_VERSION` value is read once
 /// and cached. Without either injection the frozen legacy contract value
@@ -75,6 +77,12 @@ pub fn runtime_profile_version() -> &'static str {
             resolve_profile_version(COMPILED_PROFILE_VERSION, runtime.as_deref())
         })
         .as_str()
+}
+
+/// D66: expose the same semver/tuple comparison used by update checking to
+/// the updater module (rejects downgrade / equal-version packages).
+pub fn version_is_newer(candidate: &str, current: &str) -> bool {
+    version_routes::is_newer(candidate, current)
 }
 
 fn init_log_message(profile_version: &str) -> String {
@@ -271,6 +279,7 @@ pub fn routes(state: Arc<AppState>) -> Router {
         .merge(transfer_routes::routes())
         .merge(strm_routes::routes(strm_runtime.clone()))
         .merge(version_routes::routes())
+        .merge(update_routes::routes())
         .merge(cloud_routes::routes(strm_runtime))
         .merge(auth_routes::routes())
         .route("/api/transfers", get(get_transfers))
@@ -2501,23 +2510,23 @@ mod tests {
         assert_eq!(APP_VERSION, "1.2.19");
         assert_eq!(resolve_profile_version(None, None), "1.2.19");
         assert_eq!(resolve_profile_version(Some("  "), None), "1.2.19");
-        assert_eq!(resolve_profile_version(None, Some(" 1.3.1 ")), "1.3.1");
+        assert_eq!(resolve_profile_version(None, Some(" 1.3.2 ")), "1.3.2");
         assert_eq!(
-            resolve_profile_version(Some("1.3.1"), Some("9.9.9")),
-            "1.3.1",
+            resolve_profile_version(Some("1.3.2"), Some("9.9.9")),
+            "1.3.2",
             "compile-time packaging injection wins over a runtime environment value"
         );
-        assert_eq!(resolve_profile_version(Some(""), Some("1.3.1")), "1.3.1");
+        assert_eq!(resolve_profile_version(Some(""), Some("1.3.2")), "1.3.2");
         assert!(!runtime_profile_version().is_empty());
     }
 
     #[test]
     fn d47_init_log_message_uses_profile_version_without_legacy_dual_display() {
         assert_eq!(
-            init_log_message("1.3.1"),
-            "🚀 光鸭网盘客户端核心引擎初始化 (版本: 1.3.1)"
+            init_log_message("1.3.2"),
+            "🚀 光鸭网盘客户端核心引擎初始化 (版本: 1.3.2)"
         );
-        assert!(!init_log_message("1.3.1").contains("1.2.19"));
+        assert!(!init_log_message("1.3.2").contains("1.2.19"));
         assert_eq!(
             init_log_message(APP_VERSION),
             "🚀 光鸭网盘客户端核心引擎初始化 (版本: 1.2.19)",
@@ -2530,8 +2539,8 @@ mod tests {
         let (dir, store) = temp_config("d47-version", None);
         let legacy = settings_payload_with_version(&store, false, APP_VERSION);
         assert_eq!(legacy["version"], json!("1.2.19"));
-        let injected = settings_payload_with_version(&store, false, "1.3.1");
-        assert_eq!(injected["version"], json!("1.3.1"));
+        let injected = settings_payload_with_version(&store, false, "1.3.2");
+        assert_eq!(injected["version"], json!("1.3.2"));
         assert!(!injected.to_string().contains("1.2.19"));
         assert_eq!(
             settings_payload(&store)["version"],

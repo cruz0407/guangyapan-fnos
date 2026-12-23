@@ -131,10 +131,13 @@ mod tests {
         // downloading/pending/getting_url, a resume button + "已暂停" badge for
         // paused tasks, keep cancel/delete and D50 keyed incremental patching
         // (pauseTransfer/resumeTransfer only patch the changed card).
-        assert_eq!(INDEX_HTML.len(), 488665);
+        // D66 in-app auto update: settings gains "立即更新", progress panel,
+        // unsigned-package fingerprint confirmation modal and start/confirm/
+        // status poll JS; manual release link stays.
+        assert_eq!(INDEX_HTML.len(), 505926);
         assert_eq!(
             sha(INDEX_HTML),
-            "e9b5b3d17ddf7788ad68ee6365c319db8d155c0cbc9904b18dcc1360a1b740f5"
+            "3ab14ce6325fd47225f760c4340c4af0283b47391860fa6477d9770dcf892b0c"
         );
         assert_eq!(QRCODE_JS.len(), 19_927);
         assert_eq!(

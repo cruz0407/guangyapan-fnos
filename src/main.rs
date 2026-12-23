@@ -6,6 +6,7 @@ mod integration;
 mod static_assets;
 mod transfer_host;
 mod transfers;
+mod update;
 mod web;
 
 use std::net::{IpAddr, SocketAddr};
@@ -75,6 +76,21 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             };
             (listen_port, config)
         }
+        cli::Command::UpdateWorker {
+            action,
+            version,
+            fingerprint,
+            state_dir,
+        } => {
+            return update::run_worker(
+                &action,
+                version.as_deref(),
+                fingerprint.as_deref(),
+                state_dir.as_deref(),
+            )
+            .await
+            .map_err(|message| std::io::Error::other(message).into());
+        }
         command => {
             let store = config::ConfigStore::initialize(default_config())?;
             return cli::run(command, store).await;
@@ -112,6 +128,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         logs,
     });
     web::initialize_integration(state.clone()).await;
+    update::resume_after_restart();
     let bind_addr = match env::var("BIND_ADDR") {
         Ok(value) => bind_ip(Some(&value))?,
         Err(env::VarError::NotPresent) => bind_ip(None)?,

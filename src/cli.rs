@@ -85,6 +85,22 @@ pub enum Command {
         #[arg(short, long, default_value = "")]
         dir: String,
     },
+    /// 内部应用更新后台进程（不对外公开）
+    #[command(hide = true)]
+    UpdateWorker {
+        /// prepare | confirm | resume
+        #[arg(long)]
+        action: String,
+        /// 目标版本
+        #[arg(long)]
+        version: Option<String>,
+        /// 用户确认的包校验指纹
+        #[arg(long)]
+        fingerprint: Option<String>,
+        /// 内部状态目录（默认为 /var/tmp/guangyapan-rust-update）
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
 }
 
 // Keep cloud and filesystem work out of the parser, including its exit paths.
@@ -103,6 +119,7 @@ impl Command {
             Self::Tasks => "tasks",
             Self::Upload { .. } => "upload",
             Self::Mkdir { .. } => "mkdir",
+            Self::UpdateWorker { .. } => "update-worker",
         }
     }
 }

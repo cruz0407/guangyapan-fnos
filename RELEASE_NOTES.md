@@ -1,20 +1,20 @@
 ## 发布规则（每次发布必读）
 
-- 每次修改交付对外发布前，必须先在 `packaging/rust/manifest` 递增版本号（例如 `1.3.1` → `1.3.2`），同步更新 `packaging/rust/ui/config`、本文件对应版本小节与产物名（`guangyapan-<version>-x86_64.fpk`、`guangyapan-<version>-arm.fpk`），并创建新的 tag 与 GitHub Release。
+- 每次修改交付对外发布前，必须先在 `packaging/rust/manifest` 递增版本号（例如 `1.3.2` → `1.3.3`），同步更新 `packaging/rust/ui/config`、本文件对应版本小节与产物名（`guangyapan-<version>-x86_64.fpk`、`guangyapan-<version>-arm.fpk`），并创建新的 tag 与 GitHub Release。
 - 禁止复用或移动已发布 tag，禁止覆盖/刷新已有 Release 的资产或正文；`.github/workflows/release.yml` 发布前会检查目标 tag/Release 是否已存在、版本号是否高于现有最新发布，若已存在或未递增则直接失败并提示递增版本号。
 - 应用内「检查更新」基于 GitHub `/releases/latest` 与当前版本号比较，只有递增版本号并发布新 Release 才能让已安装旧版发现更新。
 
-## 光鸭网盘 fnOS 原生适配版 v1.3.1（Rust 正式版）
+## 光鸭网盘 fnOS 原生适配版 v1.3.2（Rust 正式版）
 
-`v1.3.1` 是光鸭网盘 fnOS 原生适配版的当前正式版本，延续 Rust 1.3.0 的完整能力：以单一 Rust 二进制 `guangyapan-rs` 交付，套件标识 `guangyapan-rust`，默认端口 `8999`，面向 Debian 12（GLIBC <= 2.36）构建，支持 x86_64 与 ARM/ARM64（RK3588 / RK3568 / 斐讯 N1 等）双架构。
+`v1.3.2` 是光鸭网盘 fnOS 原生适配版的当前正式版本，延续 Rust 1.3.0/1.3.1 的完整能力：以单一 Rust 二进制 `guangyapan-rs` 交付，套件标识 `guangyapan-rust`，默认端口 `8999`，面向 Debian 12（GLIBC <= 2.36）构建，支持 x86_64 与 ARM/ARM64（RK3588 / RK3568 / 斐讯 N1 等）双架构。
 
-### 🆕 v1.3.1 更新内容
+### 🆕 v1.3.2 更新内容
 
-- **版本递增与更新检查**：`packaging/rust/manifest` 版本递增为 `1.3.1`，与已发布的 `v1.3.0` 形成明确版本次序；应用内「检查更新」基于 GitHub `/releases/latest` 比较版本号，已安装 `1.3.0` 及更早版本可发现并升级到 `v1.3.1`。
-- **发布版本防覆盖校验**：`.github/workflows/release.yml` 发布前调用 `.github/scripts/check_release_version.py`，校验目标 tag/Release 不存在且 manifest 版本高于现有最新发布；校验不通过立即失败，只创建新版本 Release，不改动已发布的 `v1.3.0`、`v1.2.19`、`v1.2.18` 资产与正文，也不复用或移动已发布 tag。
-- **本地测试与基准默认绑定 `127.0.0.1`**：本地测试与基准脚本启动的进程默认仅监听 `127.0.0.1`，避免 Windows 防火墙对每个新构建路径弹出网络授权提示；正式 fnOS 包与生命周期脚本 `packaging/rust/cmd/main` 默认监听 `0.0.0.0:8999` 保持不变。
-- **协议参考文档索引**：新增官方 OpenAPI + Skill 1.0.3 协议参考手册与文档索引，并补充 D58 下载任务暂停/继续（`paused` 状态保留 `.part`/`.segmeta` 及分片元数据、恢复后按 Range 仅补缺失区间）与公平共享限速器说明。
-- **既有 Rust 1.3.0 能力延续**：完整保留官方 Skill 协议上传下载、多连接 Range 分片与断点续传、全局限速与动态并发、批量下载/删除、磁链/BT 云离线、STRM 302 网关、通用联动下载接口、Web 访问密码、日志中心、回收站与 CLI 等全部能力。
+- **应用内自动更新（GitHub FPK 下载/校验 + fnOS 应用中心本机升级）**：设置页「应用介绍与更新检查」在发现新版本后显示「立即更新」按钮（同时保留「立即获取最新包」手动入口）。后端独立 `update-worker` 进程由 `systemd-run --unit=guangyapan-rust-updater --collect` 启动，不随 Web 进程退出；仅允许 HTTPS 访问固定仓库 `cruz0407/guangyapan-fnos`，按本机架构（x86_64/aarch64）下载对应 FPK，校验 GitHub asset digest、Release `SHA256SUMS.txt` 与本地 SHA-256，并解析 FPK manifest 验证 `appname=guangyapan-rust`、版本严格大于当前版本、`service_port=8999`。
+- **fnOS 应用中心 RPC 与本机升级**：通过 `/var/run/com.trim.app.center.sock` 调用应用中心 `download/task` → `download/status` → `update/info` → `update/task` → `common/status` 流程，校验暂存包 appName/版本/installed/packageType，拒绝安装向导包（`wizard.hasWizard`）；自动验证通过且无需确认时直接提交，未签名或未通过自动校验的包返回 `needs_confirmation` 与包校验指纹，用户明确确认后才提交 `signatureConfirmation`，无有效指纹则拒绝；10900 提示重新验证/重试，未知结果提示前往应用中心确认、请勿重复提交。
+- **进度、恢复与并发保护**：`POST /api/update/start`、`POST /api/update/confirm`、`GET /api/update/status`（沿用 Web 访问鉴权，不接受任意 URL/路径/命令，不暴露系统路径与凭据）展示检查/下载/校验/暂存/等待确认/安装/重启阶段与错误；状态 JSON 原子写入并加进程锁防重复提交，Web 重启后可恢复轮询；非 fnOS、缺少应用中心 socket 或 `systemd-run` 时说明原因并回退手动下载。
+- **架构与安全边界**：Windows 等非 Unix 平台不访问 Unix socket，直接返回不支持并回退手动下载；下载重定向仅允许 HTTPS GitHub 固定仓库/GitHub 资产 CDN，失败时不提交更新、不改旧包并清理临时文件。
+- **版本递增与既有能力延续**：`packaging/rust/manifest` 版本递增为 `1.3.2`，同步 `packaging/rust/ui/config`、README、RELEASE_NOTES 与产物名；完整保留 Rust 1.3.1 的协议文档索引、D58 暂停/继续与公平限速、发布防覆盖校验、本地 127.0.0.1 测试绑定及 Rust 1.3.0 全部能力。
 
 ### ⚡ Rust 版相比旧版 Python 的核心优势
 
@@ -67,8 +67,8 @@
 
 ### 📦 安装包
 
-- **Intel / AMD x86_64**: `guangyapan-1.3.1-x86_64.fpk`
-- **ARM / ARM64 (斐讯 N1 / RK3588 / RK3568 等)**: `guangyapan-1.3.1-arm.fpk`
+- **Intel / AMD x86_64**: `guangyapan-1.3.2-x86_64.fpk`
+- **ARM / ARM64 (斐讯 N1 / RK3588 / RK3568 等)**: `guangyapan-1.3.2-arm.fpk`
 - **校验文件**: `SHA256SUMS.txt`
 
 安装后可在飞牛桌面图标打开微应用窗口，或在浏览器访问 `http://<NAS_IP>:8999`。数据与配置保存在 `/vol1/@appdata/guangyapan-rust/config.json`（升级自动保留）。

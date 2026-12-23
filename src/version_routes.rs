@@ -13,7 +13,8 @@ use std::cmp::Ordering;
 use std::net::SocketAddr;
 use std::sync::{Mutex, OnceLock};
 
-const RELEASE_API: &str = "https://api.github.com/repos/cruz0407/guangyapan-fnos/releases/latest";
+pub(crate) const RELEASE_API: &str =
+    "https://api.github.com/repos/cruz0407/guangyapan-fnos/releases/latest";
 const SUCCESS_TTL_SECS: f64 = 300.0;
 const FAILURE_TTL_SECS: f64 = 15.0;
 const ERROR_HINT: &str =
@@ -68,7 +69,7 @@ pub(super) fn now_secs() -> f64 {
         .unwrap_or(0.0)
 }
 
-fn github_client() -> Result<reqwest::Client, String> {
+pub(crate) fn github_client() -> Result<reqwest::Client, String> {
     let mut builder = reqwest::Client::builder()
         .redirect(Policy::none())
         .retry(reqwest::retry::never())
@@ -150,9 +151,13 @@ impl PartialOrd for ParsedVersion {
     }
 }
 
+pub(crate) fn is_newer(candidate: &str, current: &str) -> bool {
+    parse_version(candidate) > parse_version(current)
+}
+
 /// D47: compare numeric release versions (preserving legacy tuple ordering,
 /// e.g. `1.2.19 < 1.2.19.0`) and semver pre-release/build suffixes such as
-/// `1.3.1-rc.1`. A pre-release sorts below its final release and above an
+/// `1.3.2-rc.1`. A pre-release sorts below its final release and above an
 /// older core version, so a pre-release build never treats GitHub's
 /// `v1.2.19` as a newer release or downgrade.
 fn parse_version(value: &str) -> ParsedVersion {
@@ -204,7 +209,7 @@ fn parse_version(value: &str) -> ParsedVersion {
     ParsedVersion { core, prerelease }
 }
 
-async fn fetch_latest_release(client: &reqwest::Client) -> Result<Value, String> {
+pub(crate) async fn fetch_latest_release(client: &reqwest::Client) -> Result<Value, String> {
     let response = client
         .get(RELEASE_API)
         .header("Accept", "application/vnd.github.v3+json")
@@ -229,7 +234,7 @@ async fn fetch_latest_release(client: &reqwest::Client) -> Result<Value, String>
     Ok(data)
 }
 
-fn base_payload_for(version: &str) -> Value {
+pub(crate) fn base_payload_for(version: &str) -> Value {
     json!({
         "current_version": version,
         "latest_version": version,
@@ -246,7 +251,7 @@ fn base_payload() -> Value {
     base_payload_for(runtime_profile_version())
 }
 
-fn apply_release_for(mut result: Value, data: &Value, current_version: &str) -> Value {
+pub(crate) fn apply_release_for(mut result: Value, data: &Value, current_version: &str) -> Value {
     let tag = data["tag_name"]
         .as_str()
         .unwrap_or("")
@@ -283,6 +288,14 @@ async fn version_check(
         query.get("force").map(String::as_str),
         Some("1") | Some("true")
     );
+    let result = latest_status(force).await;
+    json_response(StatusCode::OK, result, None)
+}
+
+/// Shared D62 release check used by `/api/version/check` and the in-app
+/// updater start gate. Uses the same 300s success / 15s failure cache and the
+/// fixed GitHub latest-release endpoint with redirects disabled.
+pub(crate) async fn latest_status(force: bool) -> Value {
     let now = now_secs();
     {
         let guard = cache().lock().unwrap_or_else(|e| e.into_inner());
@@ -295,7 +308,7 @@ async fn version_check(
                 SUCCESS_TTL_SECS
             };
             if !force && now - guard.last_check < ttl {
-                return json_response(StatusCode::OK, cached.clone(), None);
+                return cached.clone();
             }
         }
     }
@@ -311,7 +324,7 @@ async fn version_check(
         guard.last_check = now;
         guard.data = Some(result.clone());
     }
-    json_response(StatusCode::OK, result, None)
+    result
 }
 
 fn failure_payload_for(version: &str, message: String) -> Value {
@@ -350,21 +363,21 @@ mod tests {
 
     #[test]
     fn version_compare_and_release_mapping_follow_legacy_fields() {
-        assert!(parse_version("v1.3.1") > parse_version(APP_VERSION));
+        assert!(parse_version("v1.3.2") > parse_version(APP_VERSION));
         assert!(parse_version("1.2.19") > parse_version("1.2.9"));
         assert!(parse_version("1.2.19") < parse_version("1.2.19.0"));
         let data = json!({
-            "tag_name": "v1.3.1",
-            "html_url": "https://github.com/cruz0407/guangyapan-fnos/releases/tag/v1.3.1",
-            "name": "Release 1.3.1",
+            "tag_name": "v1.3.2",
+            "html_url": "https://github.com/cruz0407/guangyapan-fnos/releases/tag/v1.3.2",
+            "name": "Release 1.3.2",
             "body": "synthetic notes",
             "published_at": "2025-12-01T00:00:00Z"
         });
         let mapped = apply_release(base_payload(), &data);
         assert_eq!(mapped["current_version"], json!(runtime_profile_version()));
-        assert_eq!(mapped["latest_version"], json!("1.3.1"));
+        assert_eq!(mapped["latest_version"], json!("1.3.2"));
         assert_eq!(mapped["has_update"], json!(true));
-        assert_eq!(mapped["release_title"], json!("Release 1.3.1"));
+        assert_eq!(mapped["release_title"], json!("Release 1.3.2"));
         assert_eq!(mapped["release_notes"], json!("synthetic notes"));
         assert_eq!(mapped["error"], Value::Null);
         let failed = failure_payload("无法连接 GitHub API".to_string());
@@ -382,22 +395,22 @@ mod tests {
     #[test]
     fn d47_parse_version_handles_rust_profile_and_legacy_release_order() {
         let legacy_release = parse_version("v1.2.19");
-        let injected = parse_version("1.3.1-rc.1");
+        let injected = parse_version("1.3.2-rc.1");
         assert!(injected > legacy_release);
         assert!(!(legacy_release > injected));
-        assert_eq!(parse_version("1.3.1-rc.1"), injected);
-        assert_eq!(parse_version("v1.3.1-rc.1"), injected);
-        assert!(parse_version("1.3.1-rc.2") > injected);
-        assert!(parse_version("1.3.1-rc.10") > parse_version("1.3.1-rc.2"));
-        assert!(parse_version("1.3.1") > injected);
-        assert!(parse_version("1.3.1+build.7") == parse_version("1.3.1"));
+        assert_eq!(parse_version("1.3.2-rc.1"), injected);
+        assert_eq!(parse_version("v1.3.2-rc.1"), injected);
+        assert!(parse_version("1.3.2-rc.2") > injected);
+        assert!(parse_version("1.3.2-rc.10") > parse_version("1.3.2-rc.2"));
+        assert!(parse_version("1.3.2") > injected);
+        assert!(parse_version("1.3.2+build.7") == parse_version("1.3.2"));
         assert!(parse_version("1.2.19") < parse_version("1.2.19.0"));
         assert!(parse_version("1.2.19") > parse_version("1.2.9"));
     }
 
     #[test]
     fn d47_injected_profile_version_drives_current_latest_and_update_compare() {
-        let injected = "1.3.1-rc.1";
+        let injected = "1.3.2-rc.1";
         let base = base_payload_for(injected);
         assert_eq!(base["current_version"], json!(injected));
         assert_eq!(base["latest_version"], json!(injected));
@@ -422,7 +435,7 @@ mod tests {
             "a pre-release runtime must not report GitHub v1.2.19 as an update/downgrade"
         );
 
-        let newer_tag = json!({"tag_name": "v1.3.1"});
+        let newer_tag = json!({"tag_name": "v1.3.2"});
         let newer = apply_release_for(base_payload_for(injected), &newer_tag, injected);
         assert_eq!(newer["has_update"], json!(true));
     }

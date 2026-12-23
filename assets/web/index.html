@@ -2719,8 +2719,23 @@
                 </div>
                 <div id="updateStatusDesc" style="color: var(--text-muted); font-size: 11px;">点击下方按钮可实时检测 GitHub Releases 最新套件更新。</div>
               </div>
-              <div style="display: flex; gap: 10px; margin-top: 4px;">
+              <div id="updateProgressPanel" style="display: none; background: var(--bg-input); padding: 10px 12px; border-radius: var(--radius-sm); border: 1px solid var(--border-subtle); font-size: 12px; margin-top: 6px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 4px;">
+                  <span id="updateProgressStage" style="font-weight: 600; color: var(--text-main);">准备更新</span>
+                  <span id="updateProgressPercent" style="color: var(--brand); font-weight: 700;">0%</span>
+                </div>
+                <div style="height: 6px; background: var(--bg-card); border-radius: 3px; overflow: hidden; margin-bottom: 6px;">
+                  <div id="updateProgressBar" style="height: 100%; width: 0%; background: var(--brand); transition: width 0.25s;"></div>
+                </div>
+                <div id="updateProgressMessage" style="color: var(--text-muted); font-size: 11px; line-height: 1.5;"></div>
+                <div style="display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap;">
+                  <button type="button" class="btn-primary btn-sm" id="updateReopenConfirmBtn" onclick="reopenUpdateConfirmModal()" style="display: none;">✅ 确认继续更新</button>
+                  <button type="button" class="btn-secondary btn-sm" id="updateReloadBtn" onclick="location.reload()" style="display: none;">🔄 重新加载页面</button>
+                </div>
+              </div>
+              <div style="display: flex; gap: 10px; margin-top: 4px; flex-wrap: wrap;">
                 <button class="btn-secondary btn-sm" id="checkUpdateBtn" onclick="checkForUpdates(true)">🔄 检查最新版本</button>
+                <button class="btn-primary btn-sm" id="installUpdateBtn" onclick="startInAppUpdate()" style="display: none;">🚀 立即更新</button>
                 <a href="https://github.com/cruz0407/guangyapan-fnos/releases" target="_blank" class="btn-primary btn-sm" id="downloadUpdateBtn" style="display: none; text-decoration: none;">⬇️ 立即获取最新包</a>
               </div>
             </div>
@@ -2732,6 +2747,37 @@
   </div>
 
 </div>
+
+<div class="modal-backdrop" id="updateConfirmModal" style="z-index: 1080;">
+    <div class="modal" style="width: 560px; max-width: 95vw;">
+      <div class="modal-header">
+        <div class="modal-title">
+          <span style="font-size: 18px;">⚠️</span>
+          <span>确认安装未签名更新包</span>
+        </div>
+        <button class="close-btn" onclick="closeUpdateConfirmModal()">&times;</button>
+      </div>
+      <div class="modal-body" style="padding: 20px 24px; gap: 14px;">
+        <div style="font-size: 13px; line-height: 1.7; color: var(--text-main);">
+          应用中心未自动验证该安装包（未签名或需要手动确认）。请核对下方指纹，确认来源可信后再继续；如不确认可取消并前往 GitHub Releases 手动下载安装。
+        </div>
+        <div style="background: var(--bg-input); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 12px 14px; font-size: 12px;">
+          <div style="color: var(--text-muted); margin-bottom: 4px;">目标版本: <strong id="updateConfirmVersion" style="color: var(--brand);"></strong></div>
+          <div style="color: var(--text-muted); margin-bottom: 4px;">包校验指纹 (SHA256):</div>
+          <code id="updateConfirmFingerprint" style="display: block; word-break: break-all; font-family: monospace; font-size: 12px; color: var(--text-main);"></code>
+        </div>
+        <div style="font-size: 12px; color: var(--text-muted);">
+          不会自动接受风险：必须由您明确确认后才会提交 signatureConfirmation。也可选择
+          <a id="updateConfirmManualLink" href="https://github.com/cruz0407/guangyapan-fnos/releases" target="_blank" style="color: var(--brand); text-decoration: underline;">前往 GitHub Releases 手动下载</a>。
+        </div>
+        <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 4px; flex-wrap: wrap;">
+          <a id="updateConfirmManualBtn" href="https://github.com/cruz0407/guangyapan-fnos/releases" target="_blank" class="btn-secondary btn-sm" style="text-decoration: none;">⬇️ 手动下载安装包</a>
+          <button type="button" class="btn-secondary btn-sm" onclick="closeUpdateConfirmModal()">取消</button>
+          <button type="button" class="btn-primary btn-sm" id="updateConfirmSubmitBtn" onclick="confirmInAppUpdate()">✅ 我已核对指纹，确认安装</button>
+        </div>
+      </div>
+    </div>
+  </div>
 
 <div class="modal-backdrop" id="downloadConfirmModal">
     <div class="modal" style="width: 620px; max-width: 95vw;">
@@ -6855,6 +6901,294 @@
       promptDeleteOfflineTask(taskId, taskId);
     }
 
+
+    // ================= D66 IN-APP AUTO UPDATE =================
+    let latestUpdateVersion = "";
+    let updateInProgress = false;
+    let updateStarting = false;
+    let updateConfirmBusy = false;
+    let updatePollTimer = null;
+    let updateConfirmShownFor = "";
+    let updateStatusCache = { supported: true, release_url: "https://github.com/cruz0407/guangyapan-fnos/releases" };
+    const UPDATE_ACTIVE_STAGES = ["checking", "downloading", "verifying", "staging", "installing", "restarting"];
+
+    function updateStageLabel(stage) {
+      switch (stage) {
+        case "checking": return "🔍 正在检查新版本";
+        case "downloading": return "⬇️ 正在下载更新包";
+        case "verifying": return "🔐 正在校验安装包";
+        case "staging": return "📦 正在暂存到应用中心";
+        case "awaiting_confirmation": return "⚠️ 等待确认未签名安装包";
+        case "installing": return "⚙️ 正在安装更新";
+        case "restarting": return "🔄 正在完成安装/等待应用重启";
+        case "success": return "✅ 更新完成";
+        case "unknown": return "⚠️ 需前往应用中心确认";
+        case "unsupported": return "ℹ️ 当前环境不支持应用内自动更新";
+        case "failed": return "❌ 更新失败";
+        default: return "准备更新";
+      }
+    }
+
+    function stopUpdatePolling() {
+      if (updatePollTimer) {
+        clearInterval(updatePollTimer);
+        updatePollTimer = null;
+      }
+    }
+
+    function startUpdatePolling() {
+      if (updatePollTimer) return;
+      updatePollTimer = setInterval(() => { pollUpdateStatusOnce(); }, 1500);
+    }
+
+    function openUpdateConfirmModal(st) {
+      const modal = document.getElementById("updateConfirmModal");
+      const fpEl = document.getElementById("updateConfirmFingerprint");
+      const verEl = document.getElementById("updateConfirmVersion");
+      const data = st || updateStatusCache || {};
+      if (fpEl) fpEl.innerText = data.fingerprint || "";
+      if (verEl) verEl.innerText = data.target_version ? ("v" + data.target_version) : "--";
+      const url = data.release_url || "https://github.com/cruz0407/guangyapan-fnos/releases";
+      const link = document.getElementById("updateConfirmManualLink");
+      const manualBtn = document.getElementById("updateConfirmManualBtn");
+      if (link) link.href = url;
+      if (manualBtn) manualBtn.href = url;
+      updateConfirmShownFor = data.fingerprint || "";
+      if (modal) modal.style.display = "flex";
+      const reopen = document.getElementById("updateReopenConfirmBtn");
+      if (reopen) reopen.style.display = "none";
+    }
+
+    function closeUpdateConfirmModal() {
+      const modal = document.getElementById("updateConfirmModal");
+      if (modal) modal.style.display = "none";
+      const reopen = document.getElementById("updateReopenConfirmBtn");
+      if (reopen && updateStatusCache && updateStatusCache.needs_confirmation) {
+        reopen.style.display = "inline-flex";
+      }
+    }
+
+    function reopenUpdateConfirmModal() {
+      if (updateStatusCache && updateStatusCache.needs_confirmation) {
+        openUpdateConfirmModal(updateStatusCache);
+      }
+    }
+
+    function renderUpdateStatus(st) {
+      if (!st) return;
+      updateStatusCache = st;
+      const hasVersion = !!(latestUpdateVersion && latestUpdateVersion.length > 0);
+      const stage = st.stage || "idle";
+      const active = UPDATE_ACTIVE_STAGES.indexOf(stage) >= 0;
+      const supported = st.supported !== false;
+      const panel = document.getElementById("updateProgressPanel");
+      const stageEl = document.getElementById("updateProgressStage");
+      const pctEl = document.getElementById("updateProgressPercent");
+      const barEl = document.getElementById("updateProgressBar");
+      const msgEl = document.getElementById("updateProgressMessage");
+      const reloadBtn = document.getElementById("updateReloadBtn");
+      const reopenBtn = document.getElementById("updateReopenConfirmBtn");
+      const installBtn = document.getElementById("installUpdateBtn");
+      const dlBtn = document.getElementById("downloadUpdateBtn");
+      const desc = document.getElementById("updateStatusDesc");
+      const badge = document.getElementById("updateStatusBadge");
+      const progress = Math.max(0, Math.min(100, parseInt(st.progress, 10) || 0));
+
+      if (panel) panel.style.display = stage === "idle" ? "none" : "block";
+      if (stageEl) stageEl.innerText = updateStageLabel(stage);
+      if (pctEl) pctEl.innerText = progress + "%";
+      if (barEl) barEl.style.width = progress + "%";
+      let message = st.message || "";
+      if (st.error && st.error !== message) message = st.error;
+      if (!supported && st.support_reason) message = st.support_reason;
+      if (msgEl) msgEl.innerText = message;
+      if (reloadBtn) reloadBtn.style.display = stage === "success" ? "inline-flex" : "none";
+
+      if (hasVersion && dlBtn) {
+        dlBtn.style.display = "inline-flex";
+        if (st.release_url) dlBtn.href = st.release_url;
+      }
+      if (!supported && hasVersion && desc && st.support_reason && !desc.innerHTML.includes("应用内自动更新不可用")) {
+        desc.innerHTML += `<br><span style="font-size: 11px; color: var(--text-warning, #f59e0b);">应用内自动更新不可用：${escapeHtml(st.support_reason)}</span>`;
+      }
+
+      if (installBtn) {
+        if (st.needs_confirmation && st.fingerprint) {
+          installBtn.style.display = hasVersion ? "inline-flex" : "none";
+          installBtn.innerText = "⏳ 等待确认";
+          installBtn.disabled = true;
+        } else if (active) {
+          installBtn.style.display = hasVersion ? "inline-flex" : "none";
+          installBtn.innerText = "⏳ 更新中...";
+          installBtn.disabled = true;
+        } else if (stage === "unknown") {
+          installBtn.style.display = hasVersion ? "inline-flex" : "none";
+          installBtn.innerText = "⚠️ 需应用中心确认";
+          installBtn.disabled = true;
+        } else if (hasVersion && supported && !st.blocked_reason) {
+          installBtn.style.display = "inline-flex";
+          installBtn.innerText = "🚀 立即更新";
+          installBtn.disabled = false;
+        } else {
+          installBtn.style.display = "none";
+          installBtn.disabled = false;
+        }
+      }
+
+      if (st.needs_confirmation && st.fingerprint) {
+        updateInProgress = true;
+        const modal = document.getElementById("updateConfirmModal");
+        const modalOpen = modal && modal.style.display === "flex";
+        if (updateConfirmShownFor !== st.fingerprint && !modalOpen) {
+          openUpdateConfirmModal(st);
+        } else if (reopenBtn) {
+          reopenBtn.style.display = modalOpen ? "none" : "inline-flex";
+        }
+      } else {
+        updateConfirmShownFor = "";
+        const modal = document.getElementById("updateConfirmModal");
+        if (modal) modal.style.display = "none";
+        if (reopenBtn) reopenBtn.style.display = "none";
+      }
+
+      if (stage === "success") {
+        updateInProgress = false;
+        stopUpdatePolling();
+        if (msgEl && !message) msgEl.innerText = "更新完成，请重新加载页面或等待应用重启";
+        if (badge) {
+          badge.className = "status-badge status-success";
+          badge.style.background = "rgba(34, 197, 94, 0.15)";
+          badge.style.color = "#22c55e";
+          badge.innerText = `已更新至 v${st.target_version || latestUpdateVersion}`;
+        }
+        if (desc) {
+          desc.innerHTML = `<span style="color: #22c55e; font-weight: 600;">✅ 更新完成！</span> 请重新加载页面或等待应用重启。`;
+        }
+        showToast("更新完成，请重新加载页面或等待应用重启");
+      } else if (stage === "failed") {
+        updateInProgress = false;
+        stopUpdatePolling();
+        showToast(message || "更新失败");
+      } else if (stage === "unknown") {
+        updateInProgress = true;
+        stopUpdatePolling();
+        showToast(message || "需前往应用中心确认更新结果，请勿重复提交");
+      } else if (stage === "unsupported") {
+        updateInProgress = false;
+        stopUpdatePolling();
+      } else if (active || st.needs_confirmation) {
+        updateInProgress = true;
+        startUpdatePolling();
+      } else {
+        updateInProgress = false;
+        stopUpdatePolling();
+      }
+      return st;
+    }
+
+    async function pollUpdateStatusOnce() {
+      try {
+        const res = await fetch("/api/update/status");
+        if (!res.ok) return null;
+        const st = await res.json();
+        return renderUpdateStatus(st);
+      } catch (e) {
+        return null;
+      }
+    }
+
+    async function startInAppUpdate() {
+      if (updateInProgress || updateStarting) {
+        showToast("更新任务正在进行中，请勿重复提交");
+        return;
+      }
+      updateStarting = true;
+      const btn = document.getElementById("installUpdateBtn");
+      const dlBtn = document.getElementById("downloadUpdateBtn");
+      const desc = document.getElementById("updateStatusDesc");
+      if (btn) { btn.disabled = true; btn.innerText = "⏳ 正在启动更新..."; }
+      try {
+        const res = await fetch("/api/update/start", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}"
+        });
+        let data = {};
+        try { data = await res.json(); } catch (e) {}
+        if (!res.ok || data.error) {
+          const msg = data.error || "启动应用内更新失败";
+          if (btn) { btn.disabled = false; btn.innerText = "🚀 立即更新"; }
+          if (data.fallback_manual || data.unsupported) {
+            if (dlBtn) dlBtn.style.display = "inline-flex";
+            if (desc) {
+              desc.innerHTML = `<span style="color: var(--primary); font-weight: 600;">应用内自动更新不可用</span><br>` +
+                `<span style="font-size: 12px; color: var(--text-muted);">${escapeHtml(msg)}</span>`;
+            }
+          }
+          showToast(msg);
+          return;
+        }
+        updateInProgress = true;
+        if (btn) { btn.disabled = true; btn.innerText = "⏳ 更新中..."; }
+        const panel = document.getElementById("updateProgressPanel");
+        if (panel) panel.style.display = "block";
+        const stageEl = document.getElementById("updateProgressStage");
+        if (stageEl) stageEl.innerText = "🔍 正在检查新版本";
+        startUpdatePolling();
+        await pollUpdateStatusOnce();
+      } catch (e) {
+        if (btn) { btn.disabled = false; btn.innerText = "🚀 立即更新"; }
+        if (desc) desc.innerHTML = "启动应用内更新失败，请检查网络或前往 GitHub Releases 手动下载。";
+        showToast("启动应用内更新失败");
+      } finally {
+        updateStarting = false;
+      }
+    }
+
+    async function confirmInAppUpdate() {
+      if (updateConfirmBusy) return;
+      const st = updateStatusCache || {};
+      const fpEl = document.getElementById("updateConfirmFingerprint");
+      const fingerprint = (st.fingerprint || (fpEl ? fpEl.innerText : "") || "").trim();
+      if (!fingerprint) {
+        showToast("缺少包校验指纹，无法确认安装");
+        return;
+      }
+      updateConfirmBusy = true;
+      const submitBtn = document.getElementById("updateConfirmSubmitBtn");
+      if (submitBtn) { submitBtn.disabled = true; submitBtn.innerText = "⏳ 提交中..."; }
+      try {
+        const res = await fetch("/api/update/confirm", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ fingerprint: fingerprint })
+        });
+        let data = {};
+        try { data = await res.json(); } catch (e) {}
+        if (!res.ok || data.error) {
+          showToast(data.error || "确认更新失败");
+          closeUpdateConfirmModal();
+          await pollUpdateStatusOnce();
+          return;
+        }
+        closeUpdateConfirmModal();
+        const modal = document.getElementById("updateConfirmModal");
+        if (modal) modal.style.display = "none";
+        const reopen = document.getElementById("updateReopenConfirmBtn");
+        if (reopen) reopen.style.display = "none";
+        updateInProgress = true;
+        const btn = document.getElementById("installUpdateBtn");
+        if (btn) { btn.disabled = true; btn.innerText = "⏳ 更新中..."; }
+        startUpdatePolling();
+        await pollUpdateStatusOnce();
+      } catch (e) {
+        showToast("确认更新失败，请重试");
+      } finally {
+        updateConfirmBusy = false;
+        if (submitBtn) { submitBtn.disabled = false; submitBtn.innerText = "✅ 我已核对指纹，确认安装"; }
+      }
+    }
+
     // ================= VIEW: SETTINGS & ABOUT =================
     async function loadSettings() {
       const accessInfo = getCurrentWebAccessInfo();
@@ -6910,8 +7244,9 @@
       } catch (e) {
         console.error(e);
       }
-      // Silently check for updates in background
+      // Silently check for updates in background, then restore in-app update state.
       checkForUpdates(false);
+      pollUpdateStatusOnce();
     }
 
     let isCheckingUpdate = false;
@@ -6934,6 +7269,8 @@
         const data = await res.json();
 
         if (data.has_update) {
+          latestUpdateVersion = data.latest_version || "";
+          updateStatusCache.release_url = data.release_url || updateStatusCache.release_url;
           if (badge) {
             badge.className = "status-badge status-warning";
             badge.style.background = "rgba(255, 122, 0, 0.2)";
@@ -6954,6 +7291,7 @@
             showToast(`发现新版本 v${data.latest_version}！`);
           }
         } else {
+          latestUpdateVersion = "";
           if (badge) {
             badge.className = "status-badge status-success";
             badge.style.background = "rgba(34, 197, 94, 0.15)";
@@ -6994,6 +7332,7 @@
           btn.innerText = "🔍 检查更新";
           btn.disabled = false;
         }
+        renderUpdateStatus(updateStatusCache);
       }
     }
 

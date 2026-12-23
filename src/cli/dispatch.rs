@@ -241,7 +241,9 @@ pub async fn run(command: Command, store: ConfigStore) -> CliResult {
             .map_err(|_| CloudError::Persistence)
     });
     match command {
-        Command::Server { .. } | Command::Download { .. } => unreachable!("handled by host"),
+        Command::Server { .. } | Command::Download { .. } | Command::UpdateWorker { .. } => {
+            unreachable!("handled by host")
+        }
         Command::List { parent_id } => table(
             &client
                 .list_files(&parent_id.unwrap_or_default(), 0, 100, 3, 1)

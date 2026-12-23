@@ -162,9 +162,9 @@ class VerifyFpkTests(unittest.TestCase):
 
     def test_package_filenames_use_production_1_3_1(self) -> None:
         self.assertEqual(
-            self.fpks["x86_64"].name, "guangyapan-1.3.1-x86_64.fpk"
+            self.fpks["x86_64"].name, "guangyapan-1.3.2-x86_64.fpk"
         )
-        self.assertEqual(self.fpks["arm"].name, "guangyapan-1.3.1-arm.fpk")
+        self.assertEqual(self.fpks["arm"].name, "guangyapan-1.3.2-arm.fpk")
 
     def test_rejects_crlf_in_cmd_script(self) -> None:
         mutated = mutate_fpk(
