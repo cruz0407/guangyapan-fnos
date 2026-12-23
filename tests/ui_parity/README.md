@@ -551,3 +551,43 @@ cargo test --locked --offline
 ### 未验真机项
 
 - 未在真实 fnOS/浏览器实测浅深色视觉与各弹窗布局；未推送、未发布、未部署、未触碰真实云/NAS。
+
+---
+
+## D58 · 下载传输卡片暂停/继续（`tests/ui_parity/`）
+
+### 背景
+
+旧版传输卡片只有取消/重试/删除，下载任务无法暂停后再续传。D58 后端新增本地任务级 `paused` 状态与 `/api/transfers/pause`、`/api/transfers/resume`（及 pause-all/resume-all），前端需要在不破坏 D50 增量刷新的前提下提供按钮与状态。
+
+### 修复（仅 `assets/web/index.html` + 哈希/测试）
+
+- `buildTransferCardHtml`：`paused` 卡片显示 `已暂停` 徽标、`▶️ 继续`、`⏹️ 取消`、`🗑️ 删除`，不显示速度与 ETA（保留进度条/百分比）；`downloading`/`pending`/`getting_url` 显示 `⏸️ 暂停`；失败/取消保留重试；完成不可暂停/继续。
+- `renderTransfers`：`paused` 归入活动列表（排在运行中/排队之后）并计入活动数，不进入已完成列表；排序/计数/空态逻辑不变；仍使用 D50 `incrementalKeyedPatch(c, rows)`，未变化卡片零 DOM 写入。
+- 新增 `pauseTransfer(taskId)` / `resumeTransfer(taskId)`：POST `/api/transfers/pause|resume`，成功后原地乐观更新 `localDownloadsMap` 状态（`paused`/`pending`、`speed`、`speedBytes=0`、`eta="--"`）并 `renderTransfers()`，随后静默 `loadTransfers()`；`success:false` 不翻转状态并提示；网络错误 `alert` 且不破坏卡片状态。
+- `src/static_assets.rs`：`INDEX_HTML` 钉死长度 `488_665` / `sha256 e9b5b3d17ddf7788ad68ee6365c319db8d155c0cbc9904b18dcc1360a1b740f5`；新增 `d58_transfer_cards_expose_pause_resume_without_breaking_keyed_updates` 静态契约测试；D27/D31/D41/D50 既有断言全部保持。
+
+### 运行
+
+```bash
+node tests/ui_parity/test_d58_pause_resume.mjs
+node tests/ui_parity/test_d50_incremental_updates.mjs
+node tests/ui_parity/test_d41_inputs_strm_port.mjs
+node tests/ui_parity/test_folder_icon_rendering.mjs
+node tests/ui_parity/test_login_dropdown_binding.mjs
+cargo test --locked --offline --bin guangyapan-rs static_assets::tests
+```
+
+### 覆盖（`test_d58_pause_resume.mjs` 5 项）
+
+| 用例 | 断言 |
+| --- | --- |
+| 标记契约 | pauseTransfer/resumeTransfer/POST 路由/按钮/状态字符串存在，卡片构造含 `isPaused`/`canPause`，renderTransfers 仍 keyed patch 且含 paused 过滤 |
+| 卡片状态 | downloading/pending/getting_url 显示暂停与取消/删除、显示速度；paused 显示已暂停+继续+取消+删除、无速度/ETA、保留进度；completed/failed 无暂停/继续，失败保留重试 |
+| 列表/计数/筛选 | paused 留在活动页、计数包含、已完成页不含、排序在运行中/排队之后 |
+| 增量更新 | 相同数据零写入；仅转为 paused 的那张卡原地更新，容器 `innerHTMLWrites` 不变 |
+| 暂停/继续动作 | 请求路径与 `{taskId}` 载荷正确、成功原地翻转、失败不翻转且 toast、网络错误 alert 且状态保留 |
+
+### 未验真机项
+
+- 未在真实 fnOS/浏览器点击验证按钮视觉与滚动位置；未访问真实云/NAS；未推送、未发布。

@@ -96,3 +96,16 @@ Windows 临时导出基线 Cargo.toml、Cargo.lock、assets 和 src，复制本�
 - `stage` 将 provider 传入 `download::PartOptions.connections_provider`。`segment_state(part)` 为 `Incomplete`/`Invalid` 时即使预分配 `.part` 长度已等于 `total` 仍保持 `need_fetch=true`，避免未完成稀疏文件被误判完成并发布；续传时 `downloaded` 与 `SpeedMeter` 起点改为 `segment_progress(part)`（各段已写字节之和）。分段中断（`Transfer`/`Length`）时 `resumable_failure` 识别有效 `.segmeta` 的 `Incomplete` 状态，保留 `.part` + `.segmeta` 与 `partIdentity`，显式重试继续只补缺失区间。
 - 取消、超时、大小/MD5 校验失败、非可续失败以及成功发布（硬链接/排他复制/rename）均同时清理 `.part.segmeta`；无身份已有 `.part` 的丢弃分支也清理 sidecar。D37 的 receipt/partIdentity、MD5、大小校验、硬链接原子发布与目标冲突语义保持不变；D52 并发槽、D48/D49 共享限速、D50 缓冲上限逻辑未改动。
 - 单测（`cargo test --offline --locked --bin guangyapan-rs d53_`）：`transfer_host::tests::d53_download_connections_defaults_clamps_and_reads_cheaply`、`web::tests::d53_*`（GET/POST 与持久化归一化）、`d53_scheduler_connections_provider_runs_parallel_range_and_publishes`（4 段并发、区间完整、发布后无残留）、`d53_scheduler_multi_interrupted_retry_resumes_missing_ranges_and_publishes`（截断后保留 `.part`+`.segmeta`，重试仅请求缺失区间并完成）、`d53_scheduler_multi_cancel_cleans_part_and_segmeta`、`d53_scheduler_multi_md5_mismatch_discards_part_and_segmeta`、`d53_scheduler_multi_wrong_content_range_never_publishes`。
+
+## D58 下载任务级暂停/继续（`paused` 状态）
+
+- 新状态 `paused`（非终态，`KNOWN_STATUSES` 加入，重启恢复保持 `paused`、`errorCode` 清空、`speed` 为「已暂停」、`speedBytes=0.0`、`eta="--"`，不会误判为 `failed` 或完成）。
+- `Scheduler` 新增控制：`pause(id)` / `pause_all()` / `resume(id)` / `resume_all()`，均幂等；未知或终态返回 false，已暂停/已活动的暂停或继续返回 true。`TransferQueue` 内部新增 `pausing` 集合区分「暂停导致的取消」与「用户取消」。
+  - 运行中任务暂停：状态立即置 `paused`/速度 0，取消 worker token；`stage` 暂停分支保留 `.part`/`.segmeta` 并 `sync_part_file`，`execute` 取消分支在 `pausing` 为真且状态为 `paused`/`pending` 时保留半成品、写入最新 `partIdentity` 后提交；worker 退出释放并发槽，末尾 `schedule()` 立即补位排队任务。
+  - 排队中任务暂停：直接置 `paused`，永远不会启动。
+  - `resume`：`paused -> pending` 并 `schedule()`，沿用 D37/D53 断点续传（单流 Range 前缀、多连接仅补缺失段、MD5/大小最终校验、原子发布不变）。暂停后立刻继续（worker 尚未回卷）由 `execute` 识别 `status == pending` 保留 `.part` 并重新排队，避免竞争。
+  - 取消/删除：`cancel` 覆盖 `paused` 并清理 `.part` + `.segmeta` + 清空 `partIdentity`；`remove(Some(id), deleteFile)` 允许删除 `paused`（非 active）且无论 `deleteFile` 均清理其半成品与 sidecar；活动任务取消仍由 worker 清理；`cancel` 永远优先于暂停（移除 `pausing`）。
+- Web 路由（`src/transfer_routes.rs`，沿用 transfers 控制接口鉴权与错误信封）：`POST /api/transfers/pause {taskId}`、`POST /api/transfers/resume {taskId}` 返回 `{"success": bool}`（幂等）；另提供 `POST /api/transfers/pause-all`（`{"success":true,"paused":n}`）与 `POST /api/transfers/resume-all`（`{"success":true,"resumed":n}`）。`/api/transfers/summary` 不计 `paused` 的任务速度与剩余字节。
+- 前端（`assets/web/index.html`）：下载中/pending/getting_url 显示「⏸️ 暂停」，`paused` 显示「已暂停」徽标 +「▶️ 继续」，取消/删除仍可用；暂停卡片不显示速度/ETA；`renderTransfers` 将 `paused` 保留在活动页（计数包含），继续使用 D50 keyed 增量补丁（`pauseTransfer`/`resumeTransfer` 先原地更新该卡片再静默刷新）。`static_assets.rs` 钉死新长度 488_665 / sha256 `e9b5b3d1…` 并新增 D58 静态契约测试；`tests/ui_parity/test_d58_pause_resume.mjs` 5 项通过。
+- 单测（`cargo test --offline --locked --bin guangyapan-rs d58_`）：单流暂停保留前缀/身份 + 恢复 Range 且 MD5 发布会正确；多连接暂停保留 `.segmeta` + 恢复只请求缺失区间且最终校验发布正确；queued 暂停/恢复与槽位释放后下一任务启动；暂停状态跨重启保持并可续传；取消/删除 paused 清理 `.part`/`.segmeta`；2 任务×4 连接稳态合计平均 ≤ 限速 ×1.05、0.8 s 采样不尖峰且任务均衡；`web::tests::d58_pause_resume_routes_auth_idempotent_and_summary_excludes_paused` 覆盖 HTTP 鉴权/错误信封/幂等/摘要排除 paused。
+- 未验证：真实云直链与真实 fnOS/NAS 浏览器暂停/继续交互、断电级持久化（仅进程终止/落盘文件重开模拟）。

@@ -334,28 +334,45 @@ impl Scheduler {
         let mut count = 0;
         let mut cancelled_names: Vec<String> = Vec::new();
         {
-            let QueueState { tasks, active, .. } = &mut *state;
+            let QueueState {
+                tasks,
+                active,
+                pausing,
+                ..
+            } = &mut *state;
             for (key, t) in tasks.iter_mut() {
                 if id.is_some_and(|id| key != id)
                     || !matches!(
                         t["status"].as_str(),
-                        Some("pending" | "getting_url" | "downloading")
+                        Some("pending" | "getting_url" | "downloading" | "paused")
                     )
                 {
                     continue;
                 }
+                let active_token = active.get(key).cloned();
+                let path = t["path"].as_str().unwrap_or_default().to_owned();
+                let file_id = t["fileId"].as_str().unwrap_or_default().to_owned();
                 t["status"] = json!("cancelled");
                 t["speed"] = json!("已取消");
                 t["speedBytes"] = json!(0.0);
                 t["eta"] = json!("--");
                 t["errorCode"] = json!("USER_STOPPED");
+                t["partIdentity"] = Value::Null;
+                // D58: a real cancel always wins over a pending pause.
+                pausing.remove(key);
                 count += 1;
                 cancelled_names.push(format!(
                     "{} (ID: {key})",
                     t["fileName"].as_str().unwrap_or_default()
                 ));
-                if let Some(token) = active.get(key) {
-                    token.cancel()
+                if let Some(token) = active_token {
+                    token.cancel();
+                } else if !path.is_empty() {
+                    // Queued or paused tasks have no worker to clean up their
+                    // resumable `.part`/`.segmeta`: do it here.
+                    let part = part_path(Path::new(&path), key, &file_id);
+                    let _ = fs::remove_file(&part);
+                    download::segments::remove_segment_metadata(&part);
                 }
             }
         }
@@ -428,6 +445,126 @@ impl Scheduler {
         self.schedule();
         true
     }
+    /// D58: pause one unfinished task.
+    ///
+    /// - `pending`: flips to `paused` immediately (never starts).
+    /// - `getting_url` / `downloading`: flips to `paused`, speed 0, cancels the
+    ///   worker token; the worker unwinds gracefully (keeping the verified
+    ///   `.part`/`.segmeta`), releases its concurrency slot and the scheduler
+    ///   starts the next queued task.
+    /// - `paused`: idempotent success. Terminal/unknown ids answer false.
+    pub fn pause(&self, id: &str) -> bool {
+        let (changed, name) = {
+            let mut state = self.lock();
+            let Some(task) = state.tasks.get(id) else {
+                return false;
+            };
+            let name = task["fileName"].as_str().unwrap_or_default().to_owned();
+            match task["status"].as_str().unwrap_or_default() {
+                "paused" => return true,
+                "pending" | "getting_url" | "downloading" => {
+                    let token = state.active.get(id).cloned();
+                    {
+                        let t = &mut state.tasks[id];
+                        t["status"] = json!("paused");
+                        t["speed"] = json!("已暂停");
+                        t["speedBytes"] = json!(0.0);
+                        t["eta"] = json!("--");
+                        t["error"] = Value::Null;
+                        t["errorCode"] = Value::Null;
+                    }
+                    if let Some(token) = token {
+                        state.pausing.insert(id.to_owned());
+                        token.cancel();
+                    }
+                    state.commit();
+                    (true, name)
+                }
+                _ => return false,
+            }
+        };
+        if changed {
+            self.log(
+                "INFO",
+                "download",
+                &format!("⏸️ 暂停下载任务: {name} (ID: {id})"),
+                "",
+            );
+        }
+        changed
+    }
+
+    /// D58: resume one paused task from its verified breakpoint. Sets `pending`
+    /// and reschedules; `pending`/active tasks are an idempotent success,
+    /// terminal/unknown ids answer false.
+    pub fn resume(&self, id: &str) -> bool {
+        let (changed, name) = {
+            let mut state = self.lock();
+            let Some(task) = state.tasks.get(id) else {
+                return false;
+            };
+            let name = task["fileName"].as_str().unwrap_or_default().to_owned();
+            match task["status"].as_str().unwrap_or_default() {
+                "pending" | "getting_url" | "downloading" => return true,
+                "paused" => {
+                    let t = &mut state.tasks[id];
+                    t["status"] = json!("pending");
+                    t["speed"] = json!("排队等待中");
+                    t["speedBytes"] = json!(0.0);
+                    t["eta"] = json!("--");
+                    t["error"] = Value::Null;
+                    t["errorCode"] = Value::Null;
+                    state.commit();
+                    (true, name)
+                }
+                _ => return false,
+            }
+        };
+        if changed {
+            self.log(
+                "INFO",
+                "download",
+                &format!("▶️ 继续下载任务: {name} (ID: {id})"),
+                "",
+            );
+            self.schedule();
+        }
+        changed
+    }
+
+    /// D58: pause every pausable task; returns how many transitioned.
+    pub fn pause_all(&self) -> usize {
+        let ids: Vec<String> = {
+            let state = self.lock();
+            state
+                .tasks
+                .iter()
+                .filter(|(_, task)| {
+                    matches!(
+                        task["status"].as_str(),
+                        Some("pending" | "getting_url" | "downloading")
+                    )
+                })
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
+        ids.into_iter().filter(|id| self.pause(id)).count()
+    }
+
+    /// D58: resume every paused task; returns how many transitioned.
+    pub fn resume_all(&self) -> usize {
+        let ids: Vec<String> = {
+            let state = self.lock();
+            state
+                .tasks
+                .iter()
+                .filter(|(_, task)| task["status"] == "paused")
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
+        ids.into_iter().filter(|id| self.resume(id)).count()
+    }
+
     /// Also drains pending tasks inserted by TransferQueue::enqueue before startup.
     pub fn schedule(&self) {
         loop {
@@ -547,12 +684,40 @@ impl Scheduler {
             } else {
                 state.publishing.remove(id);
                 drop(result);
-                if let Some(t) = state.tasks.get_mut(id) {
-                    t["errorCode"] = json!("USER_STOPPED");
-                    t["partIdentity"] = Value::Null;
+                let pause_requested = state.pausing.remove(id);
+                let status = state
+                    .tasks
+                    .get(id)
+                    .and_then(|task| task["status"].as_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                if pause_requested && matches!(status.as_str(), "paused" | "pending") {
+                    // D58: pause (or a resume requested before the worker
+                    // unwound) keeps the verified `.part` and `.segmeta`.
+                    sync_part_file(&part);
+                    let identity = receipt_json(&part);
+                    if let Some(t) = state.tasks.get_mut(id) {
+                        t["partIdentity"] = identity;
+                        t["error"] = Value::Null;
+                        t["errorCode"] = Value::Null;
+                        t["speedBytes"] = json!(0.0);
+                        t["eta"] = json!("--");
+                        if status == "paused" {
+                            t["status"] = json!("paused");
+                            t["speed"] = json!("已暂停");
+                        } else {
+                            t["status"] = json!("pending");
+                            t["speed"] = json!("排队等待中");
+                        }
+                    }
+                } else {
+                    if let Some(t) = state.tasks.get_mut(id) {
+                        t["errorCode"] = json!("USER_STOPPED");
+                        t["partIdentity"] = Value::Null;
+                    }
+                    let _ = fs::remove_file(&part);
+                    download::segments::remove_segment_metadata(&part);
                 }
-                let _ = fs::remove_file(&part);
-                download::segments::remove_segment_metadata(&part);
                 state.commit();
             }
         }
@@ -819,7 +984,13 @@ impl Scheduler {
                 Ok(n) => downloaded = n,
                 Err(error) => {
                     let failure = download_failure(&error);
-                    if token.is_cancelled()
+                    let pausing = token.is_cancelled() && self.lock().pausing.contains(id);
+                    if pausing {
+                        // D58: pause keeps the verified prefix/sidecar and makes
+                        // the bytes written so far durable; execute() records the
+                        // exact part identity and `paused` state.
+                        sync_part_file(part);
+                    } else if token.is_cancelled()
                         || matches!(
                             error,
                             download::DownloadError::Cancelled | download::DownloadError::Timeout
@@ -988,6 +1159,14 @@ fn download_failure(error: &download::DownloadError) -> Failure {
         E::Status(_) | E::Transfer | E::Io(_) => (error.to_string(), "DOWNLOAD_FAILED"),
     };
     Failure { message, code }
+}
+
+/// D58: best-effort fsync of the deterministic `.part` before pausing so the
+/// verified prefix/segmented file is durable for a later resume.
+fn sync_part_file(part: &Path) {
+    if let Ok(file) = fs::OpenOptions::new().write(true).open(part) {
+        let _ = file.sync_all();
+    }
 }
 
 impl Scheduler {

@@ -2795,4 +2795,183 @@ mod tests {
         assert_eq!(fallback.json()["download_connections"], json!(0));
         fs::remove_dir_all(&dir).unwrap();
     }
+    #[tokio::test]
+    async fn d58_pause_resume_routes_auth_idempotent_and_summary_excludes_paused() {
+        let (dir, store) = temp_config(
+            "d58-pause-routes",
+            Some(json!({
+                "web_password_hash": auth::hash_password("d58-pause-pass"),
+                "web_session_secret": "s".repeat(64)
+            })),
+        );
+        let config = Arc::new(Mutex::new(store));
+        let target = dir.to_string_lossy().replace('\\', "/");
+        let queue = Arc::new(crate::transfers::TransferQueue::new());
+        let task_id = queue.enqueue("f-d58-route", "paused.bin", &target, 4096);
+        // A resolver that never resolves keeps a resumed task in `getting_url`
+        // instead of failing with DOWNLOAD_URL_MISSING.
+        let transfers = Scheduler::new(queue.clone(), 1, move |_| async move {
+            std::future::pending::<Option<String>>().await
+        });
+        let logs = LogStore::with_log_dir(&dir);
+        let state = Arc::new(AppState {
+            config,
+            auth: Mutex::new(AuthRuntime::new()),
+            integration: IntegrationRuntime::new(),
+            transfers,
+            logs,
+        });
+        let addr = spawn_routes(state).await;
+
+        // Auth and body error shapes follow the existing control routes.
+        for path in ["/api/transfers/pause", "/api/transfers/resume"] {
+            let denied = request(
+                addr,
+                "POST",
+                path,
+                &[],
+                Some(&json!({"taskId": task_id}).to_string()),
+            )
+            .await;
+            assert_eq!(denied.status, 401);
+            assert_eq!(
+                denied.json(),
+                json!({"error": "需要验证 Web 访问密码", "web_auth_required": true})
+            );
+        }
+        let login = request(
+            addr,
+            "POST",
+            "/api/web-auth/login",
+            &[],
+            Some(r#"{"password":"d58-pause-pass"}"#),
+        )
+        .await;
+        assert_eq!(login.status, 200);
+        let token = login.json()["session_token"].as_str().unwrap().to_string();
+        let invalid = request(
+            addr,
+            "POST",
+            "/api/transfers/pause",
+            &[("X-Web-Session", &token)],
+            Some("not-json"),
+        )
+        .await;
+        assert_eq!(invalid.status, 400);
+        assert_eq!(invalid.json(), json!({"error": "请求格式无效"}));
+
+        // Pause a queued task: idempotent success, paused snapshot fields.
+        let paused = request(
+            addr,
+            "POST",
+            "/api/transfers/pause",
+            &[("X-Web-Session", &token)],
+            Some(&json!({"taskId": task_id}).to_string()),
+        )
+        .await;
+        assert_eq!(paused.status, 200);
+        assert_eq!(paused.json(), json!({"success": true}));
+        let again = request(
+            addr,
+            "POST",
+            "/api/transfers/pause",
+            &[("X-Web-Session", &token)],
+            Some(&json!({"taskId": task_id}).to_string()),
+        )
+        .await;
+        assert_eq!(again.json(), json!({"success": true}));
+        let listed = request(
+            addr,
+            "GET",
+            "/api/transfers",
+            &[("X-Web-Session", &token)],
+            None,
+        )
+        .await;
+        assert_eq!(listed.status, 200);
+        let task = &listed.json()[task_id.as_str()];
+        assert_eq!(task["status"], json!("paused"));
+        assert_eq!(task["speed"], json!("已暂停"));
+        assert_eq!(task["speedBytes"], json!(0.0));
+        assert_eq!(task["eta"], json!("--"));
+        assert!(task["error"].is_null());
+
+        // Paused tasks never contribute download speed or remaining bytes.
+        let summary = request(
+            addr,
+            "GET",
+            "/api/transfers/summary",
+            &[("X-Web-Session", &token)],
+            None,
+        )
+        .await;
+        assert_eq!(summary.status, 200);
+        assert_eq!(summary.json()["downloadBytes"], json!(0));
+        assert_eq!(summary.json()["downloadSpeed"], json!("0 KB/s"));
+        assert_eq!(summary.json()["remainingBytes"], json!(0));
+        assert_eq!(summary.json()["etaText"], json!("当前无进行中的任务"));
+
+        // Unknown ids answer success:false; resume is idempotent and requeues.
+        let missing = request(
+            addr,
+            "POST",
+            "/api/transfers/pause",
+            &[("X-Web-Session", &token)],
+            Some(r#"{"taskId":"missing-task"}"#),
+        )
+        .await;
+        assert_eq!(missing.json(), json!({"success": false}));
+        let resumed = request(
+            addr,
+            "POST",
+            "/api/transfers/resume",
+            &[("X-Web-Session", &token)],
+            Some(&json!({"taskId": task_id}).to_string()),
+        )
+        .await;
+        assert_eq!(resumed.status, 200);
+        assert_eq!(resumed.json(), json!({"success": true}));
+        let resumed_again = request(
+            addr,
+            "POST",
+            "/api/transfers/resume",
+            &[("X-Web-Session", &token)],
+            Some(&json!({"taskId": task_id}).to_string()),
+        )
+        .await;
+        assert_eq!(resumed_again.json(), json!({"success": true}));
+        let after = request(
+            addr,
+            "GET",
+            "/api/transfers",
+            &[("X-Web-Session", &token)],
+            None,
+        )
+        .await;
+        assert_eq!(
+            after.json()[task_id.as_str()]["status"],
+            json!("getting_url")
+        );
+        // pause-all / resume-all report how many tasks transitioned.
+        let pause_all = request(
+            addr,
+            "POST",
+            "/api/transfers/pause-all",
+            &[("X-Web-Session", &token)],
+            None,
+        )
+        .await;
+        assert_eq!(pause_all.status, 200);
+        assert_eq!(pause_all.json(), json!({"success": true, "paused": 1}));
+        let resume_all = request(
+            addr,
+            "POST",
+            "/api/transfers/resume-all",
+            &[("X-Web-Session", &token)],
+            None,
+        )
+        .await;
+        assert_eq!(resume_all.json(), json!({"success": true, "resumed": 1}));
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

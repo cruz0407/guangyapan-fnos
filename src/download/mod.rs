@@ -1,9 +1,10 @@
 //! Single-attempt HTTP adapter. Queue owns retries and destination reservations.
-pub use gosh_dl::RateLimiter;
+mod limiter;
 use gosh_dl::{
     EngineConfig, EngineError, NetworkErrorKind,
     http::{ConnectionPool, HttpDownloader},
 };
+pub use limiter::RateLimiter;
 use std::{path::Path, sync::Arc, time::Duration};
 use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
@@ -290,13 +291,9 @@ async fn fetch_body(
     if let Some(provider) = &opt.limit_provider {
         limiter.set_limit(provider());
     }
-    // A shared limiter replaces the pool's private budget, never adds to it.
-    let pool_limit = if opt.limiter.is_some() {
-        None
-    } else {
-        config.global_download_limit
-    };
-    let pool = ConnectionPool::with_limits(&config.http, pool_limit, None)?;
+    // D58: the fair limiter (shared or local) owns throttling; the pool's
+    // private one-second-burst budget must never stack on top of it.
+    let pool = ConnectionPool::with_limits(&config.http, None, None)?;
     let mut refresh = tokio::time::interval(Duration::from_millis(250));
     refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     refresh.tick().await;
@@ -401,15 +398,20 @@ async fn fetch_body(
     let mut pending: Vec<u8> = Vec::new();
     let mut eof = false;
     loop {
-        // D49: read at most one batch (legacy `rate_bps / 4`, 16-512 KiB) before
-        // booking limiter credit, so throttling costs ~4 acquires/s at any rate.
-        while !eof
-            && pending.len()
-                < batch_budget(
-                    limiter.limit(),
-                    current_buffer_cap(opt.buffer_cap_provider.as_ref()),
-                )
-        {
+        // D49/D58: read at most one adaptive batch before booking limiter
+        // credit. D58 flushes exact `batch_budget` slices (leaving any tail in
+        // `pending` for the next read) so a coalesced oversized HTTP chunk can
+        // never stall progress behind a large wait, and every progress update
+        // reflects a uniform amount of credit.
+        let read_budget = match limiter.limit() {
+            Some(_) => batch_budget(
+                limiter.limit(),
+                current_buffer_cap(opt.buffer_cap_provider.as_ref()),
+            )
+            .max(1),
+            None => 1,
+        };
+        while !eof && pending.len() < read_budget {
             let Some(chunk) = response
                 .chunk()
                 .await
@@ -444,22 +446,51 @@ async fn fetch_body(
         if token.is_cancelled() {
             return Err(DownloadError::Cancelled);
         }
-        if let Some(provider) = &opt.limit_provider {
-            limiter.set_limit(provider());
+        let mut consumed = 0usize;
+        while consumed < pending.len() {
+            if token.is_cancelled() {
+                return Err(DownloadError::Cancelled);
+            }
+            if let Some(provider) = &opt.limit_provider {
+                limiter.set_limit(provider());
+            }
+            let limit_now = limiter.limit();
+            let remaining = pending.len() - consumed;
+            let take = match limit_now {
+                Some(_) => {
+                    let budget = batch_budget(
+                        limit_now,
+                        current_buffer_cap(opt.buffer_cap_provider.as_ref()),
+                    )
+                    .max(1);
+                    if eof {
+                        remaining.min(budget)
+                    } else if remaining >= budget {
+                        budget
+                    } else {
+                        // Keep the tail for the next read so slices stay uniform.
+                        break;
+                    }
+                }
+                None => remaining,
+            };
+            acquire_with_limit(
+                &limiter,
+                take as u64,
+                &token,
+                &mut refresh,
+                opt.limit_provider.as_ref(),
+            )
+            .await?;
+            file.write_all(&pending[consumed..consumed + take]).await?;
+            consumed += take;
+            received += take as u64;
+            let _ = tx.send((offset + received, expected));
         }
-        acquire_with_limit(
-            &limiter,
-            pending.len() as u64,
-            &token,
-            &mut refresh,
-            opt.limit_provider.as_ref(),
-        )
-        .await?;
-        file.write_all(&pending).await?;
-        received += pending.len() as u64;
-        pending.clear();
-        let _ = tx.send((offset + received, expected));
-        if eof {
+        if consumed > 0 {
+            pending.drain(..consumed);
+        }
+        if eof && pending.is_empty() {
             break;
         }
     }
@@ -517,7 +548,8 @@ async fn fresh_get(
     stage: &Path,
     tx: tokio::sync::mpsc::UnboundedSender<(u64, Option<u64>)>,
 ) -> Result<std::path::PathBuf, DownloadError> {
-    let pool = ConnectionPool::with_limits(&config.http, config.global_download_limit, None)?;
+    let limiter = RateLimiter::new(config.global_download_limit);
+    let pool = ConnectionPool::with_limits(&config.http, None, None)?;
     let mut response = pool
         .client()
         .get(url)
@@ -542,7 +574,7 @@ async fn fresh_get(
         .map_err(|_| DownloadError::Transfer)?
     {
         let n = chunk.len() as u64;
-        pool.acquire_download(n).await;
+        limiter.acquire(n).await;
         file.write_all(&chunk).await?;
         received += n;
         let _ = tx.send((received, total));

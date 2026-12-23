@@ -450,6 +450,43 @@ impl Shared {
     }
 }
 
+/// D58: keeps the durable `.segmeta` in sync even when the segmented run is
+/// dropped abruptly by an outer `CancellationToken` select (pause/cancel).
+/// Normal exit paths persist explicitly and disarm it first.
+struct PersistGuard {
+    shared: Arc<Shared>,
+    part: PathBuf,
+    armed: bool,
+}
+
+impl PersistGuard {
+    fn new(shared: Arc<Shared>, part: PathBuf) -> Self {
+        Self {
+            shared,
+            part,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for PersistGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let meta = SegmentMeta {
+            total: self.shared.total,
+            part: self.shared.identity.clone(),
+            segments: self.shared.snapshot_segments(),
+        };
+        let _ = save_meta(&self.part, &meta);
+    }
+}
+
 enum WorkerFailure {
     /// Range unsupported or non-compliant: abort every segment and restart as
     /// a single stream from byte zero.
@@ -613,35 +650,55 @@ async fn run_segment(job: SegmentJob) -> Result<(), WorkerFailure> {
             let _ = shared.persist(&part).await;
             return Err(WorkerFailure::error(DownloadError::Cancelled));
         }
-        if let Some(provider) = &opt.limit_provider {
-            limiter.set_limit(provider());
+        // D58: slice oversized coalesced chunks by the per-connection budget so
+        // one connection cannot hold a slow limiter for a whole huge chunk.
+        let mut consumed = 0usize;
+        while consumed < pending.len() {
+            if token.is_cancelled() {
+                let _ = shared.persist(&part).await;
+                return Err(WorkerFailure::error(DownloadError::Cancelled));
+            }
+            if let Some(provider) = &opt.limit_provider {
+                limiter.set_limit(provider());
+            }
+            let take = match limiter.limit() {
+                Some(_) => (pending.len() - consumed).min(
+                    segment_batch_budget(
+                        limiter.limit(),
+                        current_buffer_cap(opt.buffer_cap_provider.as_ref()),
+                        connections,
+                    )
+                    .max(1),
+                ),
+                None => pending.len() - consumed,
+            };
+            acquire_with_limit(
+                &limiter,
+                take as u64,
+                &token,
+                &mut refresh,
+                opt.limit_provider.as_ref(),
+            )
+            .await
+            .map_err(WorkerFailure::from)?;
+            let offset = start + written;
+            {
+                let mut handle = file.lock().await;
+                handle
+                    .seek(std::io::SeekFrom::Start(offset))
+                    .await
+                    .map_err(|error| WorkerFailure::error(DownloadError::Io(error)))?;
+                handle
+                    .write_all(&pending[consumed..consumed + take])
+                    .await
+                    .map_err(|error| WorkerFailure::error(DownloadError::Io(error)))?;
+            }
+            written += take as u64;
+            consumed += take;
+            shared.record(index, written, take as u64);
+            let _ = tx.send((shared.downloaded(), Some(total)));
         }
-        acquire_with_limit(
-            &limiter,
-            pending.len() as u64,
-            &token,
-            &mut refresh,
-            opt.limit_provider.as_ref(),
-        )
-        .await
-        .map_err(WorkerFailure::from)?;
-        let offset = start + written;
-        {
-            let mut handle = file.lock().await;
-            handle
-                .seek(std::io::SeekFrom::Start(offset))
-                .await
-                .map_err(|error| WorkerFailure::error(DownloadError::Io(error)))?;
-            handle
-                .write_all(&pending)
-                .await
-                .map_err(|error| WorkerFailure::error(DownloadError::Io(error)))?;
-        }
-        let delta = pending.len() as u64;
-        written += delta;
         pending.clear();
-        shared.record(index, written, delta);
-        let _ = tx.send((shared.downloaded(), Some(total)));
         if read_error {
             let _ = shared.persist(&part).await;
             return Err(WorkerFailure::error(DownloadError::Transfer));
@@ -690,6 +747,7 @@ impl Coordinator {
             tx,
         } = self;
         let total = shared.total;
+        let mut persist_guard = PersistGuard::new(shared.clone(), part.clone());
         let semaphore = Arc::new(tokio::sync::Semaphore::new(workers.max(1)));
         let mut tasks = JoinSet::new();
         for (index, segment) in segments.iter().enumerate() {
@@ -755,12 +813,14 @@ impl Coordinator {
                     handle.sync_data().await.map_err(DownloadError::Io)?;
                 }
                 shared.persist(&part).await.map_err(DownloadError::Io)?;
+                persist_guard.disarm();
                 let _ = tx.send((total, Some(total)));
                 Ok(total)
             }
             Some(WorkerFailure::Fallback) => {
                 // Every segment has been aborted and joined: discard the partial
                 // multi-connection part and restart the existing single stream.
+                persist_guard.disarm();
                 drop(tasks);
                 drop(file);
                 let _ = std::fs::remove_file(&part);
@@ -771,9 +831,17 @@ impl Coordinator {
                 fetch_body(&url, &part, 0, opt, token, tx).await
             }
             Some(WorkerFailure::Error(error)) => {
-                if !matches!(error, DownloadError::Cancelled) {
-                    let _ = shared.persist(&part).await;
+                // D58: flush verified bytes and persist the exact segment offsets
+                // even on cancellation (pause keeps `.part` + `.segmeta`). For a
+                // real cancel the host deletes both afterwards, so the extra
+                // fsync is harmless.
+                {
+                    let mut handle = file.lock().await;
+                    let _ = handle.flush().await;
+                    let _ = handle.sync_data().await;
                 }
+                let _ = shared.persist(&part).await;
+                persist_guard.disarm();
                 Err(error)
             }
         }
@@ -822,12 +890,9 @@ pub async fn fetch_segmented<F: FnMut(Progress)>(
     if let Some(provider) = &opt.limit_provider {
         limiter.set_limit(provider());
     }
-    let pool_limit = if opt.limiter.is_some() {
-        None
-    } else {
-        config.global_download_limit
-    };
-    let pool = ConnectionPool::with_limits(&config.http, pool_limit, None)?;
+    // D58: our fair limiter owns throttling for every connection; the pool's
+    // private one-second burst budget must not stack on top of it.
+    let pool = ConnectionPool::with_limits(&config.http, None, None)?;
     let client = pool.client().clone();
 
     let (meta, file) = match resume {

@@ -81,3 +81,15 @@ serde_json = "1" # 仅探针
 - 限速与内存：所有分段的每个批次都从任务同一个 `Arc<RateLimiter>` 扣令牌，并与 D48/D49 `limit_provider` 的 250ms 刷新及 D50 `buffer_cap_provider` 联动，合计不超过配置限速，运行中调高/调低/设 0 在刷新窗口内生效。每连接批次预算 `min(cap/N, rate/(4N))`（不限速仍逐 chunk 落盘；cap 先钳制到 64 KiB..=8 MiB），N 条连接合计缓冲不超任务 `download_buffer_kb`（另加每连接最多一个 HTTP chunk 余量）；取消令牌在请求、chunk、令牌等待与信号量等待处生效。
 - 进度：按所有分段已写字节数聚合（续传起点为各段 `written` 之和，而非预分配长度），`downloaded` 单调不减、`percent` 基于 `expected`（发布前最多 99%，完成 100%），`SpeedMeter/speedBytes` 反映多连接合计实际吞吐。
 - 单测（`cargo test --offline --locked --lib download`）：计划/自动/手动/`min_segment`/16 上限、每连接批预算、回环真实并发段数与区间完整无重叠、共享限速合计与运行中上调、Range 返回 200 与错误 206 回退/拒绝、截断后续传只补缺失区间、损坏 `.segmeta` 安全重来、小文件/未知大小/`connections=1` 单流、取消及时。真实云（CDN 返回 200 或忽略 Range）与真机 NAS 尚未验证。
+
+## D58 稳定公平的共享下载限速器（`limiter.rs`）与暂停保留断点
+
+- 根因：D48/D49/D53 复用的 `gosh_dl::RateLimiter` 是「立即记债务 + 1 秒突发（`max(rate, 8 KiB)`）」模型且没有公平队列。多任务/多连接会先一起突发掉合计约 1 秒甚至更多的额度，随后各自背负债务互抢，0.8 s 速度采样因此剧烈波动（截图 14.0 + 47.8 = 61.8 MB/s 超限），任务间分配失衡；暂停/取消只能整任务取消重下。
+- 新 `src/download/limiter.rs` 保持兼容 API（`new` / `limit` / `set_limit` / `acquire`），`download` 模块、`segments.rs`、`transfer_exec` 不再直接依赖 `gosh_dl::RateLimiter` 类型（`ConnectionPool::with_limits(..., None, ...)` 不再叠加私有 1 秒预算；`run`/`fresh_get` 也走本限速器）。
+- 设计参数：
+  - **小突发** `burst = clamp(rate / 4, 16 KiB, 1 MiB)`：最多 0.25 s 额度，50 MB/s 时 1 MiB 仅约 20 ms（不再有 1 秒突发）。
+  - **严格 FIFO 公平队列**：等待者按到达顺序服务，只有队首累计令牌；队首请求大于突发时桶上限临时抬到该请求（不超过其需求），完成后下一等待者接棒。同一任务的多连接每批依次排队，多任务获得均衡份额；取消/暂停（future drop）自动移除队列条目并把机会让给下一等待者，不留下幽灵债务。
+  - **即时变速**：`set_limit` 仅在有效速率变化时重置到新速率的小突发并唤醒全部等待者；同值刷新（每 chunk 调用）是无锁竞争的 no-op；未限速/0 立即放行。
+  - **批量切片**：`fetch_body` / `run_segment` 按 `batch_budget`/`segment_batch_budget` 精确切片（保留未满批尾部给下一次读取），合并后的超大 HTTP chunk 不会让慢速限速等待整块，进度粒度均匀；不限速时仍逐 chunk 落盘。
+- 暂停保留：`fetch_body`/`segments` 的取消路径不删除已验证 `.part`，`segments.rs` 新增 `PersistGuard` 在 future 被外层取消直接 drop 时仍以当前 `Shared` 快照原子落盘 `.segmeta`，并在取消错误分支 `flush + sync_data`；`transfer_exec` 在暂停时对 `.part` 做 `sync_all` 并写入 `partIdentity`，恢复时沿用单流 Range 前缀 / 多连接仅补缺失区间 / MD5 与大小最终校验。
+- 单测（`cargo test --offline --locked --lib download::`）：small burst 上下界与不超 1 秒、5 秒 2 等待者平均 ≤ 限速 ×1.05 且份额均衡、FIFO 顺序、请求大于突发不死锁、丢弃等待者可放行下一个、上调即时释放/下调生效、同值 `set_limit` 不重置额度；既有 D37/D48/D49/D50/D53 下载回归全部通过。

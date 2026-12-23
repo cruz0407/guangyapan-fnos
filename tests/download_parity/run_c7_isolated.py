@@ -176,7 +176,7 @@ def sha256_file(path: Path) -> str:
 
 
 def export_module(repo: Path, commit: str, dest: Path) -> tuple[str, str]:
-    """Extract ``src/download/mod.rs`` (and optional ``segments.rs``) from ``commit``."""
+    """Extract ``src/download/mod.rs`` (and optional ``segments.rs``/``limiter.rs``) from ``commit``."""
     rc, out, err = run(["git", "-C", str(repo), "rev-parse", commit + "^{commit}"])
     if rc != 0:
         raise SystemExit("cannot resolve commit %s in %s: %s" % (commit, repo, err.strip()))
@@ -197,9 +197,17 @@ def export_module(repo: Path, commit: str, dest: Path) -> tuple[str, str]:
         except KeyError:
             segments_member = None
         segments_data = segments_member.read() if segments_member is not None else None
+        limiter_member = None
+        try:
+            limiter_member = tf.extractfile("src/download/limiter.rs")
+        except KeyError:
+            limiter_member = None
+        limiter_data = limiter_member.read() if limiter_member is not None else None
     module_dest.write_bytes(data)
     if segments_data is not None:
         (dest / "src" / "download" / "segments.rs").write_bytes(segments_data)
+    if limiter_data is not None:
+        (dest / "src" / "download" / "limiter.rs").write_bytes(limiter_data)
     return resolved, hashlib.sha256(data).hexdigest()
 
 

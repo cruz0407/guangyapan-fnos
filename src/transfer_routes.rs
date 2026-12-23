@@ -9,6 +9,10 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
         .route("/api/transfers/cancel", post(control))
         .route("/api/transfers/cancel-all", post(control))
         .route("/api/transfers/retry", post(control))
+        .route("/api/transfers/pause", post(control))
+        .route("/api/transfers/resume", post(control))
+        .route("/api/transfers/pause-all", post(control))
+        .route("/api/transfers/resume-all", post(control))
         .route("/api/transfers/delete", post(control))
         .route("/api/transfers/clear-completed", post(control))
 }
@@ -19,6 +23,8 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
 ///   (`pending`/`getting_url`/`downloading`);
 /// - `retry` answers `{"success": <task exists and is retryable>}` (any
 ///   terminal task, including a previously completed one, can be retried);
+/// - `pause`/`resume` (D58) are idempotent and answer `{"success": <changed>}`
+///   for unknown/terminal ids and `true` for already-paused/already-active ones;
 /// - `delete` removes terminal tasks only (active tasks stay protected) and
 ///   `deleteFile` removes safe, receipt-verified completed deliveries or
 ///   managed half-products of failed/cancelled tasks;
@@ -95,6 +101,12 @@ async fn control(
             }
         }
         "/api/transfers/cancel-all" => json!({"success":true,"cancelled":queue.cancel_all()}),
+        "/api/transfers/pause-all" => {
+            json!({"success":true,"paused":queue.pause_all()})
+        }
+        "/api/transfers/resume-all" => {
+            json!({"success":true,"resumed":queue.resume_all()})
+        }
         "/api/transfers/clear-completed" => queue.remove(None, delete_file),
         path => {
             // Legacy `body.get("taskId", "")`: a missing id is an empty id,
@@ -110,6 +122,8 @@ async fn control(
                     json!({"success":true})
                 }
                 "/api/transfers/retry" => json!({"success":queue.retry(&id)}),
+                "/api/transfers/pause" => json!({"success":queue.pause(&id)}),
+                "/api/transfers/resume" => json!({"success":queue.resume(&id)}),
                 "/api/transfers/delete" => queue.remove(Some(&id), delete_file),
                 _ => return not_found().await,
             }

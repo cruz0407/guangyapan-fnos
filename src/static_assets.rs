@@ -127,10 +127,14 @@ mod tests {
         // category filter bar (`.cat-bar`) that always shows all 7 chips right
         // below the file toolbar; no drawer trigger, no collapse state, no
         // backend/API/filter changes (-4_327 bytes).
-        assert_eq!(INDEX_HTML.len(), 486267);
+        // D58 download pause/resume: transfer cards gain a pause button for
+        // downloading/pending/getting_url, a resume button + "已暂停" badge for
+        // paused tasks, keep cancel/delete and D50 keyed incremental patching
+        // (pauseTransfer/resumeTransfer only patch the changed card).
+        assert_eq!(INDEX_HTML.len(), 488665);
         assert_eq!(
             sha(INDEX_HTML),
-            "b21074b685c4ed072481ad49e6162a30ae941fade7b54638260690c089cc1cdc"
+            "e9b5b3d17ddf7788ad68ee6365c319db8d155c0cbc9904b18dcc1360a1b740f5"
         );
         assert_eq!(QRCODE_JS.len(), 19_927);
         assert_eq!(
@@ -911,5 +915,34 @@ mod tests {
             load_settings.contains("settingDownloadConnectionsInput"),
             "{load_settings}"
         );
+    }
+    #[test]
+    fn d58_transfer_cards_expose_pause_resume_without_breaking_keyed_updates() {
+        let html = std::str::from_utf8(INDEX_HTML).unwrap();
+        for needle in [
+            "function pauseTransfer(",
+            "function resumeTransfer(",
+            "/api/transfers/pause",
+            "/api/transfers/resume",
+            "⏸️ 暂停",
+            "▶️ 继续",
+            "已暂停",
+        ] {
+            assert!(html.contains(needle), "missing {needle}");
+        }
+        let card = js_function(html, "buildTransferCardHtml");
+        assert!(card.contains("isPaused"), "{card}");
+        assert!(card.contains("canPause"), "{card}");
+        assert!(card.contains("pauseTransfer("), "{card}");
+        assert!(card.contains("resumeTransfer("), "{card}");
+        let render = js_function(html, "renderTransfers");
+        assert!(render.contains("incrementalKeyedPatch(c, rows"), "{render}");
+        assert!(render.contains("t.status === \"paused\""), "{render}");
+        let pause = js_function(html, "pauseTransfer");
+        assert!(pause.contains("/api/transfers/pause"), "{pause}");
+        assert!(pause.contains("taskId"), "{pause}");
+        let resume = js_function(html, "resumeTransfer");
+        assert!(resume.contains("/api/transfers/resume"), "{resume}");
+        assert!(resume.contains("taskId"), "{resume}");
     }
 }

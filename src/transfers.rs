@@ -16,10 +16,11 @@ pub const QUEUE_STORE_VERSION: u64 = 1;
 const RECOVERED_INTERRUPTED_ERROR: &str = "上次运行中断，需手动重试";
 const RECOVERED_VERIFY_ERROR: &str = "上次下载的文件已变更或丢失，需重试";
 const RECOVERED_FAILED_ERROR: &str = "上次下载失败，需重试";
-const KNOWN_STATUSES: [&str; 6] = [
+const KNOWN_STATUSES: [&str; 7] = [
     "pending",
     "getting_url",
     "downloading",
+    "paused",
     "completed",
     "failed",
     "cancelled",
@@ -40,6 +41,10 @@ struct QueueState {
     publishing: HashMap<String, exec::Receipt>,
     tasks: Map<String, Value>,
     active: HashMap<String, tokio_util::sync::CancellationToken>,
+    /// D58: active tasks whose cancellation token was fired by `pause`, not by
+    /// `cancel`. The worker checks this set when it unwinds so a pause keeps
+    /// the verified `.part`/`.segmeta` while a cancel still deletes them.
+    pausing: HashSet<String>,
     store: Option<QueueStore>,
 }
 
@@ -235,6 +240,7 @@ impl QueueState {
             publishing: HashMap::new(),
             tasks: Map::new(),
             active: HashMap::new(),
+            pausing: HashSet::new(),
             store,
         }
     }
@@ -506,6 +512,15 @@ fn recover_task(
                 total = format_size(file_size);
             }
         }
+        "paused" => {
+            // D58: a user-paused task stays paused across restarts (never
+            // downgraded to failed); `.part`/`partIdentity`/`.segmeta` remain
+            // intact so an explicit resume continues from the breakpoint.
+            receipt = None;
+            final_status = "paused".to_owned();
+            error = None;
+            error_code = Value::Null;
+        }
         "pending" | "getting_url" | "downloading" => {
             if let Some(intent) = publishing.filter(|receipt| receipt.matches(path)) {
                 // A durable publish intent plus the exact delivered identity at
@@ -550,6 +565,7 @@ fn recover_task(
         "cancelled" => "已取消",
         "pending" => "排队等待中",
         "getting_url" => "获取直链中...",
+        "paused" => "已暂停",
         _ => "连接中...",
     };
     let eta = if final_status == "completed" {

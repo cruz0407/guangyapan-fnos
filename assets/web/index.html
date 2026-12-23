@@ -6219,13 +6219,16 @@
       const isDone = (t.status === "completed");
       const isFailed = (t.status === "failed");
       const isCancelled = (t.status === "cancelled");
-      const isRunning = !isDone && !isFailed && !isCancelled;
+      const isPaused = (t.status === "paused");
+      const isRunning = !isDone && !isFailed && !isCancelled && !isPaused;
+      const canPause = (t.status === "downloading" || t.status === "pending" || t.status === "getting_url");
 
       let badgeClass = "status-active";
       let statusText = "下载中";
       if (isDone) { badgeClass = "status-success"; statusText = "已完成"; }
       else if (isFailed) { badgeClass = "status-failed"; statusText = "下载失败"; }
       else if (isCancelled) { badgeClass = "status-failed"; statusText = "已取消"; }
+      else if (isPaused) { badgeClass = "status-warning"; statusText = "已暂停"; }
       else if (t.status === "getting_url") { statusText = "获取直链中"; }
       else if (t.status === "pending") {
         badgeClass = "status-warning";
@@ -6241,7 +6244,9 @@
             <div style="display: flex; gap: 8px; align-items: center;">
               <span class="status-badge ${badgeClass}">${statusText}</span>
               ${(isFailed || isCancelled) ? `<button class="btn-secondary btn-sm" onclick="retryTransfer('${t.taskId}')">🔄 重试</button>` : ''}
-              ${isRunning ? `<button class="btn-secondary btn-sm" onclick="cancelTransfer('${t.taskId}')">⏹️ 取消</button>` : ''}
+              ${canPause ? `<button class="btn-secondary btn-sm" onclick="pauseTransfer('${t.taskId}')">⏸️ 暂停</button>` : ''}
+              ${isPaused ? `<button class="btn-primary btn-sm" onclick="resumeTransfer('${t.taskId}')">▶️ 继续</button>` : ''}
+              ${(isRunning || isPaused) ? `<button class="btn-secondary btn-sm" onclick="cancelTransfer('${t.taskId}')">⏹️ 取消</button>` : ''}
               <button class="btn-outline btn-sm" onclick="deleteTransfer('${t.taskId}')">🗑️ 删除</button>
             </div>
           </div>
@@ -6255,6 +6260,7 @@
               ${isRunning ? `<span>⚡ 速度: <strong style="color: #60a5fa;">${t.speed || '0 KB/s'}</strong></span>` : ''}
               <span>进度: ${t.downloaded || '--'} / ${t.total || '--'} (${t.percent || 0}%)</span>
               ${isRunning && t.eta && t.eta !== '--' ? `<span>剩余: ${t.eta}</span>` : ''}
+              ${isPaused ? `<span style="color: var(--text-muted);">已暂停，可点击「继续」断点续传</span>` : ''}
               ${isFailed && t.error ? `<span style="color: #f87171;">原因: ${escapeHtml(t.error)}</span>` : ''}
             </div>
             <div>
@@ -6269,14 +6275,17 @@
       if (!c) return;
       const list = Object.values(localDownloadsMap);
 
-      const activeList = list.filter(t => t.status === "downloading" || t.status === "pending" || t.status === "getting_url");
+      // D58: paused tasks stay in the active tab (they are unfinished and
+      // resumable) but never count as downloading speed/ETA.
+      const activeList = list.filter(t => t.status === "downloading" || t.status === "pending" || t.status === "getting_url" || t.status === "paused");
       const doneList = list.filter(t => t.status === "completed" || t.status === "failed" || t.status === "cancelled");
 
-      // Sort activeList: downloading/getting_url first, then pending in FIFO order (seq)
+      // Sort activeList: downloading/getting_url first, then pending in FIFO order (seq), paused last
+      const activeRank = (t) => (t.status === "downloading" || t.status === "getting_url") ? 0 : (t.status === "pending" ? 1 : 2);
       activeList.sort((a, b) => {
-        const aRunning = (a.status === "downloading" || a.status === "getting_url") ? 0 : 1;
-        const bRunning = (b.status === "downloading" || b.status === "getting_url") ? 0 : 1;
-        if (aRunning !== bRunning) return aRunning - bRunning;
+        const aRank = activeRank(a);
+        const bRank = activeRank(b);
+        if (aRank !== bRank) return aRank - bRank;
         return (a.seq || a.startTime || 0) - (b.seq || b.startTime || 0);
       });
 
@@ -6351,6 +6360,60 @@
         body: JSON.stringify({ taskId })
       });
       showToast("任务已取消");
+      loadTransfers();
+    }
+
+    async function pauseTransfer(taskId) {
+      try {
+        const res = await fetch("/api/transfers/pause", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ taskId })
+        });
+        const d = await res.json();
+        if (d && d.success) {
+          const t = localDownloadsMap[taskId];
+          if (t) {
+            t.status = "paused";
+            t.speed = "已暂停";
+            t.speedBytes = 0;
+            t.eta = "--";
+            renderTransfers();
+          }
+          showToast("任务已暂停");
+        } else {
+          showToast("无法暂停该任务");
+        }
+      } catch (e) {
+        alert("暂停失败: " + e.message);
+      }
+      loadTransfers();
+    }
+
+    async function resumeTransfer(taskId) {
+      try {
+        const res = await fetch("/api/transfers/resume", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ taskId })
+        });
+        const d = await res.json();
+        if (d && d.success) {
+          const t = localDownloadsMap[taskId];
+          if (t) {
+            t.status = "pending";
+            t.speed = "排队等待中";
+            t.speedBytes = 0;
+            t.eta = "--";
+            renderTransfers();
+          }
+          showToast("已继续下载任务");
+        } else {
+          showToast("无法继续该任务");
+        }
+      } catch (e) {
+        alert("继续失败: " + e.message);
+      }
       loadTransfers();
     }
 

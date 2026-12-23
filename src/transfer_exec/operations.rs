@@ -304,7 +304,9 @@ impl Scheduler {
 
     /// D46/G-04/G-07: `None` clears every terminal status (completed, failed,
     /// cancelled), matching legacy `clear_completed_tasks`. Active tasks stay
-    /// protected. Never take a path from a deletion request: only the task's
+    /// protected. D58: `paused` tasks are removable by explicit id even though
+    /// they are non-terminal, and their resumable half-product is always
+    /// cleaned. Never take a path from a deletion request: only the task's
     /// own recorded path is considered.
     pub fn remove(&self, id: Option<&str>, delete_file: bool) -> Value {
         let mut s = self.lock();
@@ -314,7 +316,9 @@ impl Scheduler {
                 .filter(|(k, t)| {
                     !s.active.contains_key(*k)
                         && match id {
-                            Some(id) => *k == id && !live(t),
+                            Some(id) => {
+                                *k == id && (!live(t) || t["status"].as_str() == Some("paused"))
+                            }
                             None => TERMINAL_STATUSES
                                 .contains(&t["status"].as_str().unwrap_or_default()),
                         }
@@ -330,14 +334,45 @@ impl Scheduler {
             let managed = s.managed.remove(key);
             s.publishing.remove(key);
             let receipt = s.delivered.remove(key);
-            if delete_file
+            let status = task["status"].as_str().unwrap_or_default();
+            // D58: deleting a paused task always removes its resumable
+            // half-product (`.part` + `.part.segmeta`), independent of the
+            // `deleteFile` flag which only governs already-published targets.
+            if status == "paused"
                 && let Some(path) = task["path"].as_str().map(Path::new)
                 && !s
                     .tasks
                     .values()
                     .any(|t| live(t) && t["path"] == task["path"])
             {
-                let status = task["status"].as_str().unwrap_or_default();
+                let file_id = task["fileId"].as_str().unwrap_or_default();
+                let part = part_path(path, key, file_id);
+                let base = path.to_string_lossy().to_string();
+                let mut removed = false;
+                for artifact in [
+                    part.clone(),
+                    PathBuf::from(format!("{base}.aria2")),
+                    PathBuf::from(format!("{base}.tmp")),
+                ] {
+                    if fs::symlink_metadata(&artifact)
+                        .map(|m| m.file_type().is_file() || m.file_type().is_symlink())
+                        .unwrap_or(false)
+                        && fs::remove_file(&artifact).is_ok()
+                    {
+                        removed = true;
+                    }
+                }
+                download::segments::remove_segment_metadata(&part);
+                if removed {
+                    files += 1;
+                }
+            } else if delete_file
+                && let Some(path) = task["path"].as_str().map(Path::new)
+                && !s
+                    .tasks
+                    .values()
+                    .any(|t| live(t) && t["path"] == task["path"])
+            {
                 if status == "completed" {
                     // Completed: only a receipt-verified delivered file.
                     if receipt.is_some()
@@ -357,7 +392,7 @@ impl Scheduler {
                     let base = path.to_string_lossy().to_string();
                     let mut removed = false;
                     for artifact in [
-                        part,
+                        part.clone(),
                         PathBuf::from(format!("{base}.aria2")),
                         PathBuf::from(format!("{base}.tmp")),
                     ] {
@@ -369,6 +404,7 @@ impl Scheduler {
                             removed = true;
                         }
                     }
+                    download::segments::remove_segment_metadata(&part);
                     if removed {
                         files += 1;
                     }

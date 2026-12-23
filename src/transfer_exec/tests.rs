@@ -1927,3 +1927,638 @@ async fn d53_scheduler_multi_wrong_content_range_never_publishes() {
     );
     assert_eq!(failed["errorCode"], json!("DOWNLOAD_FAILED"));
 }
+
+// ---------------------------------------------------------------------------
+// D58: download pause/resume + fair limiter verification (loopback only)
+// ---------------------------------------------------------------------------
+
+use guangyapan_hash::download::segments::{
+    SegmentState, meta_path, segment_progress, segment_state,
+};
+
+struct D58Source {
+    url: String,
+    log: Arc<Mutex<Vec<String>>>,
+    body: Arc<Vec<u8>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for D58Source {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl D58Source {
+    fn requests(&self) -> Vec<String> {
+        self.log.lock().unwrap().clone()
+    }
+
+    fn clear_log(&self) {
+        self.log.lock().unwrap().clear();
+    }
+}
+
+fn d58_payload(total: usize) -> Vec<u8> {
+    (0..total).map(|i| ((i * 13 + 7) % 251) as u8).collect()
+}
+
+/// `bytes=start-end` or the open-ended `bytes=start-` used by single-stream
+/// resumes (the end defaults to the last byte).
+fn d58_range(request_lower: &str) -> Option<(u64, Option<u64>)> {
+    request_lower.lines().find_map(|line| {
+        let value = line.strip_prefix("range: bytes=")?;
+        let (start, end) = value.trim().split_once('-')?;
+        let start = start.parse().ok()?;
+        let end = (!end.is_empty()).then(|| end.parse().ok()).flatten();
+        Some((start, end))
+    })
+}
+
+async fn d58_source(total: usize, chunk_size: usize, delay_ms: u64) -> D58Source {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/file", listener.local_addr().unwrap());
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let body: Arc<Vec<u8>> = Arc::new(d58_payload(total));
+    let spawn_log = log.clone();
+    let spawn_body = body.clone();
+    let task = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let log = spawn_log.clone();
+            let body = spawn_body.clone();
+            tokio::spawn(async move {
+                let mut head = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !head.ends_with(b"\r\n\r\n") && head.len() < 16384 {
+                    match socket.read(&mut buf).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => head.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let text = String::from_utf8_lossy(&head).to_ascii_lowercase();
+                log.lock().unwrap().push(text.clone());
+                if text.starts_with("head ") {
+                    let _ = socket
+                        .write_all(
+                            b"HTTP/1.1 405 Nope\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                    return;
+                }
+                let len = body.len();
+                let (slice, header) = match d58_range(&text) {
+                    Some((start, end)) if start < len as u64 => {
+                        let end = end.unwrap_or(len as u64 - 1).min(len as u64 - 1);
+                        if end < start {
+                            let _ = socket
+                                .write_all(
+                                    b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                )
+                                .await;
+                            return;
+                        }
+                        let count = (end - start + 1) as usize;
+                        (
+                            body[start as usize..=end as usize].to_vec(),
+                            format!(
+                                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{len}\r\nContent-Length: {count}\r\nConnection: close\r\n\r\n"
+                            ),
+                        )
+                    }
+                    _ => (
+                        body.as_ref().clone(),
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n"
+                        ),
+                    ),
+                };
+                if socket.write_all(header.as_bytes()).await.is_err() {
+                    return;
+                }
+                for chunk in slice.chunks(chunk_size.max(1)) {
+                    if socket.write_all(chunk).await.is_err() {
+                        return;
+                    }
+                    if delay_ms > 0 {
+                        sleep(Duration::from_millis(delay_ms)).await;
+                    }
+                }
+            });
+        }
+    });
+    D58Source {
+        url,
+        log,
+        body,
+        task,
+    }
+}
+
+fn d58_md5(bytes: &[u8]) -> String {
+    let mut md5 = guangyapan_hash::Md5::new();
+    md5.update(bytes);
+    md5.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn d58_part_in(dir: &Path) -> Option<PathBuf> {
+    fs::read_dir(dir).ok()?.flatten().find_map(|entry| {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        name.ends_with(".part").then(|| entry.path())
+    })
+}
+
+async fn d58_wait_inactive(exec: &Scheduler) {
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if exec.lock().active.is_empty() {
+                break;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("worker did not unwind promptly");
+}
+
+#[tokio::test]
+async fn d58_pause_single_stream_keeps_part_identity_and_resume_verifies_md5() {
+    const TOTAL: usize = 2 * 1024 * 1024;
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let dir_text = dir.path().to_str().unwrap();
+    let source = d58_source(TOTAL, 65536, 40).await;
+    let md5 = d58_md5(&source.body);
+    let url = source.url.clone();
+    let exec = Scheduler::new(q.clone(), 1, move |_| {
+        let url = url.clone();
+        async move { Some(url) }
+    });
+    let id = exec.enqueue_with_md5(
+        "f-d58-single",
+        "single.bin",
+        dir_text,
+        TOTAL as i64,
+        Some(&md5),
+    );
+    wait(&q, &id, "downloading").await;
+    sleep(Duration::from_millis(220)).await;
+
+    assert!(exec.pause(&id), "pause must report success");
+    assert!(exec.pause(&id), "pause must be idempotent");
+    wait(&q, &id, "paused").await;
+    d58_wait_inactive(&exec).await;
+    let paused = q.snapshot()[&id].clone();
+    assert_eq!(paused["status"], json!("paused"));
+    assert_eq!(paused["speedBytes"], json!(0.0));
+    assert_eq!(paused["speed"], json!("已暂停"));
+    assert_eq!(paused["eta"], json!("--"));
+    assert_eq!(paused["error"], Value::Null);
+    assert_eq!(paused["errorCode"], Value::Null);
+    assert!(
+        paused["partIdentity"].is_object(),
+        "part identity must be kept"
+    );
+
+    let part = d58_part_in(dir.path()).expect("paused single-stream part must be kept");
+    assert!(
+        !dir.path().join("single.bin").exists(),
+        "paused task must not publish"
+    );
+    assert_eq!(segment_state(&part), SegmentState::Absent);
+    let len = fs::metadata(&part).unwrap().len();
+    assert!(
+        len > 0 && len < TOTAL as u64,
+        "expected partial prefix, got {len}"
+    );
+    let bytes = fs::read(&part).unwrap();
+    assert_eq!(
+        &bytes[..],
+        &source.body[..len as usize],
+        "kept prefix must be verified bytes"
+    );
+    assert_eq!(
+        paused["partIdentity"],
+        Receipt::capture(&part).unwrap().to_json().unwrap(),
+        "stored partIdentity must match the flushed part"
+    );
+    let requests_before = source.requests().len();
+
+    assert!(exec.resume(&id), "resume must report success");
+    let done = wait(&q, &id, "completed").await;
+    assert_eq!(done["percent"], json!(100));
+    assert_eq!(
+        fs::read(dir.path().join("single.bin")).unwrap(),
+        source.body.as_ref().clone()
+    );
+    assert!(!part.exists(), "published part must be removed");
+    assert!(
+        d58_part_in(dir.path()).is_none(),
+        "no part/segmeta may remain"
+    );
+    let requests = source.requests();
+    assert!(
+        requests.len() > requests_before,
+        "resume must re-request the missing suffix"
+    );
+    assert!(
+        requests
+            .last()
+            .unwrap()
+            .contains(&format!("range: bytes={len}-")),
+        "resume must request Range from the verified prefix: {:?}",
+        requests.last()
+    );
+}
+
+#[tokio::test]
+async fn d58_pause_multi_connection_keeps_segmeta_and_resume_requests_missing_ranges() {
+    const TOTAL: usize = 9 * 1024 * 1024;
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let dir_text = dir.path().to_str().unwrap();
+    let source = d58_source(TOTAL, 65536, 25).await;
+    let md5 = d58_md5(&source.body);
+    let url = source.url.clone();
+    let exec = Scheduler::new(q.clone(), 1, move |_| {
+        let url = url.clone();
+        async move { Some(url) }
+    })
+    .with_download_connections_provider(|| 4);
+    let id = exec.enqueue_with_md5(
+        "f-d58-multi",
+        "multi.bin",
+        dir_text,
+        TOTAL as i64,
+        Some(&md5),
+    );
+    wait(&q, &id, "downloading").await;
+    sleep(Duration::from_millis(160)).await;
+
+    assert!(exec.pause(&id));
+    wait(&q, &id, "paused").await;
+    d58_wait_inactive(&exec).await;
+    let paused = q.snapshot()[&id].clone();
+    assert_eq!(paused["status"], json!("paused"));
+    assert_eq!(paused["speedBytes"], json!(0.0));
+    assert_eq!(paused["speed"], json!("已暂停"));
+
+    let part = d58_part_in(dir.path()).expect("paused multi-connection part must be kept");
+    let meta = meta_path(&part);
+    assert!(
+        meta.exists(),
+        "segmeta must be kept for a paused multi-connection task"
+    );
+    assert_eq!(segment_state(&part), SegmentState::Incomplete);
+    assert_eq!(fs::metadata(&part).unwrap().len(), TOTAL as u64);
+    assert_eq!(
+        paused["partIdentity"],
+        Receipt::capture(&part).unwrap().to_json().unwrap()
+    );
+    let written_before = segment_progress(&part).expect("valid sidecar");
+    assert!(written_before > 0 && written_before < TOTAL as u64);
+    let persisted: Vec<(u64, u64)> = {
+        let value: Value = serde_json::from_slice(&fs::read(&meta).unwrap()).unwrap();
+        value["segments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| {
+                (
+                    item["start"].as_u64().unwrap(),
+                    item["written"].as_u64().unwrap(),
+                )
+            })
+            .collect()
+    };
+    assert!(!dir.path().join("multi.bin").exists());
+
+    source.clear_log();
+    assert!(exec.resume(&id));
+    let done = wait(&q, &id, "completed").await;
+    assert_eq!(done["percent"], json!(100));
+    assert_eq!(
+        fs::read(dir.path().join("multi.bin")).unwrap(),
+        source.body.as_ref().clone()
+    );
+    assert!(
+        !part.exists() && !meta.exists(),
+        "publish must clear part + segmeta"
+    );
+    let mut resumed: Vec<(u64, u64)> = source
+        .requests()
+        .iter()
+        .filter_map(|request| {
+            let lower = request.to_ascii_lowercase();
+            let (start, end) = d58_range(&lower)?;
+            Some((start, end.unwrap_or(TOTAL as u64 - 1)))
+        })
+        .collect();
+    assert_eq!(resumed.len(), 4, "each unfinished segment resumes once");
+    resumed.sort();
+    for (index, (start, _end)) in resumed.iter().enumerate() {
+        let (segment_start, written) = persisted[index];
+        assert_eq!(
+            *start,
+            segment_start + written,
+            "segment {index} must resume at persisted offset"
+        );
+    }
+    let requested: u64 = resumed.iter().map(|(start, end)| end - start + 1).sum();
+    assert_eq!(requested, TOTAL as u64 - written_before);
+}
+
+#[tokio::test]
+async fn d58_pause_queued_task_releases_slot_and_next_queued_task_runs() {
+    const SMALL: usize = 512 * 1024;
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let dir_text = dir.path().to_str().unwrap();
+    let slow = d58_source(2 * 1024 * 1024, 65536, 45).await;
+    let fast_b = d58_source(SMALL, 65536, 0).await;
+    let fast_c = d58_source(SMALL, 65536, 0).await;
+    let (slow_url, b_url, c_url) = (slow.url.clone(), fast_b.url.clone(), fast_c.url.clone());
+    let exec = Scheduler::new(q.clone(), 1, move |id| {
+        let url = match id.as_str() {
+            "f-slow" => slow_url.clone(),
+            "f-b" => b_url.clone(),
+            _ => c_url.clone(),
+        };
+        async move { Some(url) }
+    });
+    let a = exec.enqueue("f-slow", "a.bin", dir_text, 2 * 1024 * 1024);
+    wait(&q, &a, "downloading").await;
+    let b = exec.enqueue("f-b", "b.bin", dir_text, SMALL as i64);
+    let c = exec.enqueue("f-c", "c.bin", dir_text, SMALL as i64);
+    assert_eq!(q.snapshot()[&b]["status"], json!("pending"));
+    assert_eq!(q.snapshot()[&c]["status"], json!("pending"));
+
+    // Queued task pauses without ever starting.
+    assert!(exec.pause(&b));
+    let paused_b = q.snapshot()[&b].clone();
+    assert_eq!(paused_b["status"], json!("paused"));
+    assert_eq!(paused_b["speed"], json!("已暂停"));
+    assert_eq!(paused_b["speedBytes"], json!(0.0));
+    assert!(
+        fast_b.requests().is_empty(),
+        "paused queued task must not be requested"
+    );
+
+    // Pausing the running task frees its slot; the next queued task runs.
+    assert!(exec.pause(&a));
+    wait(&q, &a, "paused").await;
+    let done_c = wait(&q, &c, "completed").await;
+    assert_eq!(done_c["percent"], json!(100));
+    assert_eq!(
+        fs::read(dir.path().join("c.bin")).unwrap(),
+        fast_c.body.as_ref().clone()
+    );
+    assert_eq!(q.snapshot()[&b]["status"], json!("paused"));
+    assert!(
+        fast_b.requests().is_empty(),
+        "paused task must still not have started"
+    );
+    assert!(!dir.path().join("a.bin").exists());
+
+    assert!(exec.resume(&b));
+    let done_b = wait(&q, &b, "completed").await;
+    assert_eq!(done_b["percent"], json!(100));
+    assert_eq!(
+        fs::read(dir.path().join("b.bin")).unwrap(),
+        fast_b.body.as_ref().clone()
+    );
+
+    // Cancelling the paused task removes its part; idempotent API edges.
+    assert!(!exec.pause("missing-task"));
+    assert!(!exec.resume("missing-task"));
+    assert!(exec.cancel(&a));
+    wait(&q, &a, "cancelled").await;
+    assert!(
+        d58_part_in(dir.path()).is_none(),
+        "cancel of paused task must clean its part"
+    );
+    assert!(!exec.pause(&b), "completed task is not pausable");
+    assert!(!exec.resume(&b), "completed task is not resumable");
+}
+
+#[tokio::test]
+async fn d58_paused_status_survives_restart_and_resumes_from_disk_checkpoint() {
+    const TOTAL: usize = 2 * 1024 * 1024;
+    let dir = tempfile::tempdir().unwrap();
+    let dir_text = dir.path().to_str().unwrap();
+    let store = dir.path().join("transfer_queue.json");
+    let source = d58_source(TOTAL, 65536, 40).await;
+    let md5 = d58_md5(&source.body);
+    let url = source.url.clone();
+    let queue = Arc::new(TransferQueue::open(store.clone()));
+    let exec = Scheduler::new(queue.clone(), 1, move |_| {
+        let url = url.clone();
+        async move { Some(url) }
+    });
+    let id = exec.enqueue_with_md5(
+        "f-restart",
+        "restart.bin",
+        dir_text,
+        TOTAL as i64,
+        Some(&md5),
+    );
+    wait(&queue, &id, "downloading").await;
+    sleep(Duration::from_millis(200)).await;
+    assert!(exec.pause(&id));
+    wait(&queue, &id, "paused").await;
+    d58_wait_inactive(&exec).await;
+    let paused = queue.snapshot()[&id].clone();
+    let identity = paused["partIdentity"].clone();
+    assert!(identity.is_object());
+    let part = d58_part_in(dir.path()).expect("part kept");
+    let prefix_len = fs::metadata(&part).unwrap().len();
+    drop(exec);
+    drop(queue);
+
+    // Reopen the durable queue like a real host restart: paused must not turn
+    // into failed, and the part identity/prefix must remain intact.
+    let reopened = Arc::new(TransferQueue::open(store));
+    let snapshot = reopened.snapshot();
+    assert_eq!(snapshot[&id]["status"], json!("paused"));
+    assert_eq!(snapshot[&id]["speed"], json!("已暂停"));
+    assert_eq!(snapshot[&id]["speedBytes"], json!(0.0));
+    assert_eq!(snapshot[&id]["error"], Value::Null);
+    assert_eq!(snapshot[&id]["partIdentity"], identity);
+    assert_eq!(fs::metadata(&part).unwrap().len(), prefix_len);
+    assert!(reopened.snapshot()[&id]["finishTime"].is_null());
+
+    // A new scheduler resumes the persisted paused task from the prefix.
+    let url2 = source.url.clone();
+    let restarted = Scheduler::new(reopened.clone(), 1, move |_| {
+        let url2 = url2.clone();
+        async move { Some(url2) }
+    });
+    assert!(restarted.resume(&id));
+    let done = wait(&reopened, &id, "completed").await;
+    assert_eq!(done["percent"], json!(100));
+    assert_eq!(
+        fs::read(dir.path().join("restart.bin")).unwrap(),
+        source.body.as_ref().clone()
+    );
+    assert!(!part.exists());
+}
+
+#[tokio::test]
+async fn d58_cancel_and_delete_paused_multi_connection_clean_part_and_segmeta() {
+    const TOTAL: usize = 9 * 1024 * 1024;
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let dir_text = dir.path().to_str().unwrap();
+    let source = d58_source(TOTAL, 65536, 25).await;
+    let url = source.url.clone();
+    let exec = Scheduler::new(q.clone(), 2, move |_| {
+        let url = url.clone();
+        async move { Some(url) }
+    })
+    .with_download_connections_provider(|| 4);
+    let first = exec.enqueue("f-cancel", "cancel.bin", dir_text, TOTAL as i64);
+    let second = exec.enqueue("f-delete", "delete.bin", dir_text, TOTAL as i64);
+    wait(&q, &first, "downloading").await;
+    wait(&q, &second, "downloading").await;
+    sleep(Duration::from_millis(140)).await;
+    assert!(exec.pause(&first));
+    assert!(exec.pause(&second));
+    wait(&q, &first, "paused").await;
+    wait(&q, &second, "paused").await;
+    d58_wait_inactive(&exec).await;
+    let parts: Vec<PathBuf> = fs::read_dir(dir.path())
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.to_string_lossy().ends_with(".part"))
+        .collect();
+    assert_eq!(
+        parts.len(),
+        2,
+        "both paused multi-connection parts kept: {parts:?}"
+    );
+    for part in &parts {
+        assert!(meta_path(part).exists(), "segmeta kept while paused");
+        assert_eq!(segment_state(part), SegmentState::Incomplete);
+    }
+
+    // Cancel one paused task: part + segmeta must be deleted.
+    assert!(exec.cancel(&first));
+    wait(&q, &first, "cancelled").await;
+    let first_part = parts
+        .iter()
+        .find(|part| {
+            let name = part.file_name().unwrap().to_string_lossy().to_string();
+            let _ = name;
+            // match through the task's persisted sidecar is not available after
+            // cancel, so check which one disappeared.
+            !part.exists()
+        })
+        .cloned();
+    assert!(
+        first_part.is_some(),
+        "cancel must remove one paused part + segmeta"
+    );
+    let remaining = d58_part_in(dir.path()).expect("deleted task's paused part still present");
+    assert!(meta_path(&remaining).exists());
+
+    // Delete the other paused task (deleteFile=false still cleans half-product).
+    let removed = exec.remove(Some(&second), false);
+    assert_eq!(removed["deleted"], json!(true));
+    assert!(
+        d58_part_in(dir.path()).is_none(),
+        "delete must remove paused part"
+    );
+    assert!(
+        !meta_path(&remaining).exists(),
+        "delete must remove paused segmeta"
+    );
+    assert!(q.snapshot().get(&second).is_none());
+}
+
+#[tokio::test]
+async fn d58_two_multi_connection_tasks_share_limit_smoothly_and_balanced() {
+    const PER_TASK: usize = 20 * 1024 * 1024;
+    const LIMIT_KBPS: u64 = 16 * 1024; // 16 MiB/s total
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let dir_text = dir.path().to_str().unwrap();
+    let source_a = d58_source(PER_TASK, 65536, 0).await;
+    let source_b = d58_source(PER_TASK, 65536, 0).await;
+    let (url_a, url_b) = (source_a.url.clone(), source_b.url.clone());
+    let exec = Scheduler::new(q.clone(), 2, move |id| {
+        let url = if id == "f-a" {
+            url_a.clone()
+        } else {
+            url_b.clone()
+        };
+        async move { Some(url) }
+    })
+    .with_download_connections_provider(|| 4)
+    .with_download_limit_provider(move || Some(LIMIT_KBPS * 1024));
+    let start = std::time::Instant::now();
+    let a = exec.enqueue("f-a", "a.bin", dir_text, PER_TASK as i64);
+    let b = exec.enqueue("f-b", "b.bin", dir_text, PER_TASK as i64);
+    wait(&q, &a, "downloading").await;
+    wait(&q, &b, "downloading").await;
+    let mut samples: Vec<(f64, f64)> = Vec::new();
+    let finishes;
+    loop {
+        let snap = q.snapshot();
+        let sa = snap[&a]["speedBytes"].as_f64().unwrap_or(0.0);
+        let sb = snap[&b]["speedBytes"].as_f64().unwrap_or(0.0);
+        if snap[&a]["status"] == "downloading" && snap[&b]["status"] == "downloading" {
+            samples.push((sa, sb));
+        }
+        if snap[&a]["status"] == "completed" && snap[&b]["status"] == "completed" {
+            finishes = start.elapsed().as_secs_f64();
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "downloads did not finish"
+        );
+        sleep(Duration::from_millis(60)).await;
+    }
+    let limit = (LIMIT_KBPS * 1024) as f64;
+    // 5 s style aggregate check (here 40 MiB at 16 MiB/s ≈ 2.5 s with 1 MiB burst).
+    let total = (2 * PER_TASK) as f64;
+    let average = total / finishes.max(0.001);
+    assert!(
+        average <= limit * 1.05,
+        "aggregate average {average} exceeded 1.05x limit {limit}"
+    );
+    // Only samples after the first 0.8 s speed window can reflect steady state.
+    let steady: Vec<(f64, f64)> = samples
+        .into_iter()
+        .skip(12)
+        .filter(|(sa, sb)| *sa > 0.0 || *sb > 0.0)
+        .collect();
+    assert!(!steady.is_empty(), "no steady speed samples collected");
+    let max_combined = steady.iter().map(|(sa, sb)| sa + sb).fold(0.0f64, f64::max);
+    assert!(
+        max_combined <= limit * 1.20,
+        "0.8 s speed samples spiked: {max_combined} vs limit {limit}"
+    );
+    let avg_a = steady.iter().map(|(sa, _)| *sa).sum::<f64>() / steady.len() as f64;
+    let avg_b = steady.iter().map(|(_, sb)| *sb).sum::<f64>() / steady.len() as f64;
+    let (low, high) = if avg_a > avg_b {
+        (avg_b, avg_a)
+    } else {
+        (avg_a, avg_b)
+    };
+    assert!(low > limit * 0.25, "one task starved: a={avg_a} b={avg_b}");
+    assert!(
+        high <= low * 1.5,
+        "tasks were not served fairly: a={avg_a} b={avg_b}"
+    );
+    assert_eq!(
+        fs::read(dir.path().join("a.bin")).unwrap(),
+        source_a.body.as_ref().clone()
+    );
+    assert_eq!(
+        fs::read(dir.path().join("b.bin")).unwrap(),
+        source_b.body.as_ref().clone()
+    );
+    assert!(d58_part_in(dir.path()).is_none());
+}
