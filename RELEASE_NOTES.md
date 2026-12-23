@@ -1,3 +1,9 @@
+## 发布规则（每次发布必读）
+
+- 每次修改交付对外发布前，必须先在 `packaging/rust/manifest` 递增版本号（例如 `1.3.0` → `1.3.1`），同步更新 `packaging/rust/ui/config`、本文件对应版本小节与产物名（`guangyapan-<version>-x86_64.fpk`、`guangyapan-<version>-arm.fpk`），并创建新的 tag 与 GitHub Release。
+- 禁止复用或移动已发布 tag，禁止覆盖/刷新已有 Release 的资产或正文；`.github/workflows/release.yml` 发布前会检查目标 tag/Release 是否已存在、版本号是否高于现有最新发布，若已存在或未递增则直接失败并提示递增版本号。
+- 应用内「检查更新」基于 GitHub `/releases/latest` 与当前版本号比较，只有递增版本号并发布新 Release 才能让已安装旧版发现更新。
+
 ## 光鸭网盘 fnOS 原生适配版 v1.3.0（Rust 正式版）
 
 `v1.3.0` 是光鸭网盘 fnOS 套件的 Rust 正式版：以单一 Rust 二进制 `guangyapan-rs` 交付，套件标识 `guangyapan-rust`，默认端口 `8999`，面向 Debian 12（GLIBC <= 2.36）构建，支持 x86_64 与 ARM/ARM64（RK3588 / RK3568 / 斐讯 N1 等）双架构。

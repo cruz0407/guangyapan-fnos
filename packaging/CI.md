@@ -115,7 +115,9 @@ Not runnable locally (left for GitHub Actions):
   in CI; additional arm64 hardware validation happens on target devices.
 - `packaging-ci.yml` keeps `contents: read` and only uploads short-lived Actions
   artifacts; formal publishing is performed separately by `release.yml`
-  (`workflow_dispatch`, `contents: write`).
+  (`workflow_dispatch`, `contents: write`). `release.yml` requires a bumped
+  manifest version and a new tag/Release and fails instead of overwriting an
+  existing tag or Release.
 - gzip compression optimisation (stored-block gzip is larger than the legacy
   zlib output) and the legacy node frontend syntax gate, both unchanged from
   the P1 packager scope.

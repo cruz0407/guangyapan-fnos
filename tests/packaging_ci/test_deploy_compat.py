@@ -258,6 +258,8 @@ class ProductionReleaseTests(unittest.TestCase):
             "workflow_dispatch:",
             "tag_name:",
             "packaging/rust/manifest",
+            ".github/scripts/check_release_version.py",
+            "递增版本号",
             "./packaging/build_fpk.sh build-rust",
             "x86_64-unknown-linux-gnu",
             "aarch64-unknown-linux-gnu",
@@ -266,7 +268,6 @@ class ProductionReleaseTests(unittest.TestCase):
             "SHA256SUMS.txt",
             ".github/scripts/extract_release_notes.py",
             "gh release create",
-            "gh release edit",
             "--target main",
             "--latest",
             '光鸭网盘 fnOS v${VERSION}',
@@ -275,10 +276,37 @@ class ProductionReleaseTests(unittest.TestCase):
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, workflow)
-        self.assertNotIn("build_fpk.py", workflow)
-        self.assertNotIn("v1.2.19", workflow)
-        self.assertNotIn("v1.2.18", workflow)
-        self.assertNotIn("push:", workflow)
+        # The version/tag guard must fail fast before any build starts.
+        self.assertLess(
+            workflow.index(".github/scripts/check_release_version.py"),
+            workflow.index("./packaging/build_fpk.sh build-rust"),
+        )
+        for forbidden in (
+            "build_fpk.py",
+            "v1.2.19",
+            "v1.2.18",
+            "push:",
+            "gh release edit",
+            "gh release upload",
+            "--clobber",
+            "refreshing Rust FPK assets",
+        ):
+            with self.subTest(forbidden=forbidden):
+                self.assertNotIn(forbidden, workflow)
+
+    def test_release_guard_script_is_read_only(self) -> None:
+        script = (
+            REPO_ROOT / ".github" / "scripts" / "check_release_version.py"
+        ).read_text(encoding="utf-8")
+        for forbidden in (
+            "gh release create",
+            "gh release edit",
+            "gh release upload",
+            "gh release delete",
+            "--clobber",
+        ):
+            with self.subTest(forbidden=forbidden):
+                self.assertNotIn(forbidden, script)
 
     def test_release_notes_extractor_returns_1_3_0_section(self) -> None:
         env = dict(os.environ)
@@ -317,6 +345,90 @@ class ProductionReleaseTests(unittest.TestCase):
         self.assertIn("build-and-release", parsed["jobs"])
         triggers = parsed.get("on", parsed.get(True))
         self.assertIn("workflow_dispatch", triggers)
+
+
+class ReleaseVersionGuardTests(unittest.TestCase):
+    SCRIPT = REPO_ROOT / ".github" / "scripts" / "check_release_version.py"
+
+    def run_guard(self, version: str, releases: str = "", tags: str = "", extra=()):
+        with tempfile.TemporaryDirectory(prefix="gyp_release_guard_") as temp_dir:
+            manifest = Path(temp_dir) / "manifest"
+            manifest.write_text(
+                f'appname="guangyapan-rust"\nversion="{version}"\n',
+                encoding="utf-8",
+            )
+            env = dict(os.environ)
+            env["PYTHONUTF8"] = "1"
+            env["PYTHONIOENCODING"] = "utf-8"
+            return subprocess.run(
+                [
+                    sys.executable,
+                    str(self.SCRIPT),
+                    "--manifest",
+                    str(manifest),
+                    "--existing-releases",
+                    releases,
+                    "--existing-tags",
+                    tags,
+                    *extra,
+                ],
+                cwd=str(REPO_ROOT),
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+
+    def test_accepts_new_version_higher_than_existing_releases(self) -> None:
+        result = self.run_guard(
+            "1.3.1",
+            releases="v1.3.0,v1.2.19,v1.2.18",
+            tags="v1.3.0,v1.2.19,v1.2.18",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        output = result.stdout + result.stderr
+        self.assertIn("OK:", output)
+        self.assertIn("v1.3.1", output)
+        self.assertIn("v1.3.0", output)
+
+    def test_rejects_existing_release_instead_of_clobbering(self) -> None:
+        result = self.run_guard("1.3.0", releases="v1.3.0", tags="v1.3.0")
+        self.assertNotEqual(result.returncode, 0)
+        output = result.stdout + result.stderr
+        self.assertIn("Release v1.3.0 已存在", output)
+        self.assertIn("禁止覆盖", output)
+        self.assertIn("递增版本号", output)
+
+    def test_rejects_existing_tag_without_release(self) -> None:
+        result = self.run_guard("1.3.0", releases="v1.2.19", tags="v1.3.0")
+        self.assertNotEqual(result.returncode, 0)
+        output = result.stdout + result.stderr
+        self.assertIn("Tag v1.3.0 已存在", output)
+        self.assertIn("递增版本号", output)
+
+    def test_rejects_version_not_higher_than_latest_release(self) -> None:
+        result = self.run_guard("1.3.1", releases="v1.3.2", tags="v1.3.2")
+        self.assertNotEqual(result.returncode, 0)
+        output = result.stdout + result.stderr
+        self.assertIn("必须高于现有最新发布版本 v1.3.2", output)
+        self.assertIn("递增版本号", output)
+
+    def test_rejects_tag_override_that_is_not_the_bumped_manifest_tag(self) -> None:
+        result = self.run_guard(
+            "1.3.1",
+            releases="v1.3.0",
+            tags="v1.3.0",
+            extra=("--tag", "v1.3.0"),
+        )
+        self.assertNotEqual(result.returncode, 0)
+        output = result.stdout + result.stderr
+        self.assertIn("不一致", output)
+        self.assertIn("递增版本号", output)
+
+    def test_does_not_reject_when_repo_has_no_previous_releases(self) -> None:
+        result = self.run_guard("1.3.0", releases="", tags="")
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class RustLifecycleContractTests(unittest.TestCase):

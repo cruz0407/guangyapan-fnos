@@ -23,6 +23,8 @@
 | GitHub Releases | [https://github.com/cruz0407/guangyapan-fnos/releases](https://github.com/cruz0407/guangyapan-fnos/releases) |
 | 发布说明 | [RELEASE_NOTES.md](RELEASE_NOTES.md) |
 
+> 📦 **发布规则**：每次对外发布必须先在 `packaging/rust/manifest` 递增版本号（如 `1.3.0` → `1.3.1`），同步更新 `packaging/rust/ui/config`、`RELEASE_NOTES.md` 与产物名（`guangyapan-<version>-x86_64.fpk` / `guangyapan-<version>-arm.fpk`），并创建新的 tag/Release；禁止复用或移动已发布 tag，禁止覆盖已有 Release 的资产或正文。`.github/workflows/release.yml` 发布前会检查目标 tag/Release 是否已存在、版本号是否高于现有最新发布，若已存在或未递增则直接失败。应用内「检查更新」基于 GitHub `/releases/latest` 的版本号比较，因此递增版本号并发布新 Release 是更新提示生效的前提。
+
 > 🌐 **访问地址**
 > - 飞牛桌面：安装套件后在 fnOS 桌面点击「光鸭网盘」图标打开微应用窗口。
 > - 浏览器直连：`http://<NAS_IP>:8999`
@@ -151,7 +153,7 @@ mkdir -p dist
 ```
 
 - **CI 校验**（`.github/workflows/packaging-ci.yml`）：在 `ubuntu-22.04` 构建 x86_64 / arm64 二进制，检查 GLIBC 符号版本 <= 2.36，验证 FPK 布局/权限/manifest/入口与运行版本，并在 `debian:12` 容器（arm64 经 QEMU）执行二进制与 FPK 启停冒烟。
-- **正式发布**（`.github/workflows/release.yml`）：在 GitHub Actions 手动 `workflow_dispatch` 触发，读取 `packaging/rust/manifest` 版本（默认 `v1.3.0`），构建两份 FPK、生成 `SHA256SUMS.txt`、从 `RELEASE_NOTES.md` 提取对应版本说明并发布到 GitHub Releases；不修改旧版本发布。
+- **正式发布**（`.github/workflows/release.yml`）：在 GitHub Actions 手动 `workflow_dispatch` 触发，读取 `packaging/rust/manifest` 版本（默认 `v1.3.0`），先由 `.github/scripts/check_release_version.py` 校验目标 tag/Release 不存在且版本号高于现有最新发布，再构建两份 FPK、生成 `SHA256SUMS.txt`、从 `RELEASE_NOTES.md` 提取对应版本说明并**仅创建新版本 Release**。每次发布前必须递增 manifest 版本并更新 `packaging/rust/ui/config`、`RELEASE_NOTES.md` 与产物名；禁止复用/移动已发布 tag 或覆盖已有 Release 资产/正文，校验不通过时工作流直接失败并提示递增版本号。
 - **本地开发/测试（Windows）**：`guangyapan-rs` 为兼容 fnOS 局域网访问默认监听 `0.0.0.0`；测试与基准脚本启动的本地进程已统一注入 `BIND_ADDR=127.0.0.1` 仅监听回环，避免 Windows 防火墙对每个新构建路径弹出网络授权提示。手动本地调试也可先设置 `BIND_ADDR=127.0.0.1`（PowerShell：`$env:BIND_ADDR="127.0.0.1"`）；该参数只影响本地进程，正式 fnOS 包与 `packaging/rust/cmd/main` 默认监听 `0.0.0.0` 保持不变。
 - 打包器说明见 [packaging/README.md](packaging/README.md) 与 [packaging/CI.md](packaging/CI.md)，部署细节见 [docs/部署说明.md](docs/部署说明.md)。
 

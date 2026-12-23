@@ -154,4 +154,5 @@ python -m tests.packaging_parity.run_negative_controls
 - 兼容性门禁：`tests/packaging_ci/check_glibc.py --max 2.36` 检查二进制及 FPK 载荷内 `guangyapan-rs` 的 GLIBC 符号版本（Debian 12 兼容）；`packaging-ci.yml` 与 `release.yml` 均复用该门禁。
 - 生命周期与身份：`packaging/rust/cmd/*` 使用独立 appid `guangyapan-rust`、端口 `8999` 与精确进程匹配，不修改旧 Python 包 `@appdata/@appcenter/guangyapan`；`tests/packaging_ci/test_deploy_compat.py` 与 `tests/packaging_ci/test_verify_fpk.py` 持续回归。
 - Rust Web 前端已内嵌于二进制静态资源（`assets/web/`），构建时由 `cargo test --locked` 与静态资源哈希断言校验；旧版 Python 的 `verify_frontend_javascript()` 仍保留于 legacy-python 发布路径。
-- 正式发布由 `.github/workflows/release.yml` 手动触发，构建 x86_64/arm 两份 FPK、生成 `SHA256SUMS.txt` 并发布到 GitHub Releases；发布只刷新当前标签资源，不改动历史版本发布。
+- 正式发布由 `.github/workflows/release.yml` 手动触发，构建 x86_64/arm 两份 FPK、生成 `SHA256SUMS.txt` 并发布到 GitHub Releases；发布前由 `.github/scripts/check_release_version.py` 检查目标 tag/Release 是否已存在、版本号是否高于现有最新发布，若已存在或未递增则直接失败；工作流只创建新版本 Release，绝不覆盖已有版本资产或正文。
+- **发布规则**：每次对外发布（含修复与特性交付）必须先在 `packaging/rust/manifest` 递增版本号（如 `1.3.0` → `1.3.1`），同步更新 `packaging/rust/ui/config`、`RELEASE_NOTES.md` 对应版本小节与产物名（`guangyapan-<version>-x86_64.fpk` / `guangyapan-<version>-arm.fpk`），再创建新的 tag/Release；禁止复用或移动已发布 tag，禁止覆盖已有 Release 资产或正文。应用内「检查更新」按版本号比较 GitHub `/releases/latest`，因此递增版本号并发布新 Release 是更新提示生效的前提。

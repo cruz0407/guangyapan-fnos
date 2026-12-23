@@ -1,7 +1,10 @@
 name: Rust FPK Release
 
 # 正式发布：手动触发，构建 Rust 版 x86_64 + arm FPK 并发布到 GitHub Releases。
-# 默认标签为 v<manifest version>（当前 v1.3.0），只刷新当前标签资源，不修改或删除旧发布。
+# 发布规则：每次对外发布必须先递增 packaging/rust/manifest 版本号并创建新 tag/Release。
+# 发布前会检查目标 tag/Release 是否已存在、版本号是否高于现有最新发布；已存在或未递增
+# 则直接失败，绝不覆盖/刷新已有版本 Release 的资产或正文，也不复用/移动已发布 tag。
+# 默认标签为 v<manifest version>（当前 v1.3.0）。
 on:
   workflow_dispatch:
     inputs:
@@ -27,6 +30,16 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+
+      - name: Check target tag/release is new (version bump required)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ github.event.inputs.tag_name }}
+        run: |
+          python3 .github/scripts/check_release_version.py \
+            --manifest packaging/rust/manifest \
+            --repo "${{ github.repository }}" \
+            --tag "$INPUT_TAG"
 
       - name: Install build and verification tools (binutils, arm64 cross)
         run: |
@@ -138,7 +151,7 @@ jobs:
           python3 .github/scripts/extract_release_notes.py
           "$VERSION" > release-notes.md
 
-      - name: Publish GitHub Release
+      - name: Publish new GitHub Release (never overwrite existing versions)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.version.outputs.tag }}
@@ -147,18 +160,14 @@ jobs:
           set -e
           test -s release-notes.md
           if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG already exists, refreshing Rust FPK assets..."
-            gh release upload "$TAG" \
-              dist/guangyapan-*.fpk dist/SHA256SUMS.txt --clobber
-            gh release edit "$TAG" --draft=false --latest \
-              --title "光鸭网盘 fnOS v${VERSION}" \
-              --notes-file release-notes.md
-          else
-            echo "Creating release $TAG ..."
-            gh release create "$TAG" \
-              dist/guangyapan-*.fpk dist/SHA256SUMS.txt \
-              --target main \
-              --title "光鸭网盘 fnOS v${VERSION}" \
-              --notes-file release-notes.md \
-              --latest
+            echo "ERROR: Release $TAG 已存在，禁止覆盖已有版本 Release 资产或正文；" >&2
+            echo "请先在 packaging/rust/manifest 递增版本号并发布新 tag。" >&2
+            exit 1
           fi
+          echo "Creating new release $TAG ..."
+          gh release create "$TAG" \
+            dist/guangyapan-*.fpk dist/SHA256SUMS.txt \
+            --target main \
+            --title "光鸭网盘 fnOS v${VERSION}" \
+            --notes-file release-notes.md \
+            --latest

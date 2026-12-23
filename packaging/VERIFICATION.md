@@ -179,7 +179,7 @@
 ## 9. D54 正式发布 1.3.0（方案 A）
 
 - 生产元数据：`packaging/rust/manifest` 版本由预发布号改为正式 `1.3.0`，保持 `appname="guangyapan-rust"`、`service_port="8999"`、`desktop_applaunchname="guangyapan-rust.Application"`；`desc`、`display_name`、`changelog` 与 `packaging/rust/ui/config` 改为正式「光鸭网盘 (Rust 版)」描述。
-- 发布工作流：`.github/workflows/release.yml` 改为 Rust FPK 正式发布，手动 `workflow_dispatch`（`tag_name` 可选，默认 `v<manifest version>` = `v1.3.0`）；在 `ubuntu-22.04` 使用 `./packaging/build_fpk.sh build-rust` 构建 x86_64 与 arm64 二进制，构建 `dist/guangyapan-1.3.0-x86_64.fpk` / `dist/guangyapan-1.3.0-arm.fpk`，执行 GLIBC <= 2.36 与 `verify_fpk.py` 校验，生成 `SHA256SUMS.txt`，由 `.github/scripts/extract_release_notes.py` 提取 1.3.0 说明并创建/刷新当前标签 Release（标题「光鸭网盘 fnOS v1.3.0」，target `main`，`--latest`），不改动历史 v1.2.19 / v1.2.18 发布。
+- 发布工作流：`.github/workflows/release.yml` 改为 Rust FPK 正式发布，手动 `workflow_dispatch`（`tag_name` 可选，默认 `v<manifest version>` = `v1.3.0`）；在 `ubuntu-22.04` 使用 `./packaging/build_fpk.sh build-rust` 构建 x86_64 与 arm64 二进制，构建 `dist/guangyapan-1.3.0-x86_64.fpk` / `dist/guangyapan-1.3.0-arm.fpk`，执行 GLIBC <= 2.36 与 `verify_fpk.py` 校验，生成 `SHA256SUMS.txt`，由 `.github/scripts/extract_release_notes.py` 提取 1.3.0 说明；发布前由 `.github/scripts/check_release_version.py` 校验目标 tag/Release 不存在且版本号高于现有最新发布，仅创建新版本 Release（标题「光鸭网盘 fnOS v1.3.0」，target `main`，`--latest`），已存在或未递增时直接失败，不再刷新已有 Release，不改动历史 v1.2.19 / v1.2.18 发布。
 - 文档：`README.md`、`RELEASE_NOTES.md`、`packaging/README.md`、`packaging/CI.md`、`docs/部署说明.md` 同步为 Rust 1.3.0 生产文档；`tests/packaging_ci` 与 `tests/audit_fix_d47` 的版本期望改为 `1.3.0`。
 - 本地验证（Windows 工作区，2026-12-23）：
   - `cargo fmt --all -- --check`：PASS。
