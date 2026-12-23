@@ -71,7 +71,8 @@
 - **官方 Skill 协议对齐**：下载按官方 Skill 协议携带 `downloadRequestId`（`requestId`）获取直链，支持 `Range` 续传与 `Content-Range` 严格校验、确定性 `.part` 临时文件与身份校验、下载大小与 MD5 校验、硬链接/排他复制原子发布；上传支持迅雷哈希（GCID/CID）秒传，秒传未命中时经 STS 签名直传 OSS（整对象 PUT / 分片上传 / abort / 云端 `fileId` 回执确认）。
 - **多连接 Range 分片下载**：设置项 `download_connections` 支持 `0` 自动（≥8 MiB 文件默认 4 连接）、`1` 单连接、`2..16` 手动连接数；对支持 Range 的大文件按段并发下载，断点元数据保存在 `.part.segmeta`，可只补缺失区间继续下载；异常响应自动回退单流并清理临时文件。
 - **断点续传与冲突策略**：网络中断保留已验证前缀与断点，显式重试继续下载；下载任务持久化到 `transfer_queue.json`，服务重启后保留已完成回执并校验目标文件，中断任务标记为可重试。
-- **全局限速**：下载 / 上传独立共享令牌桶（单位 KB/s，`0` 为不限速），所有并发任务合计不超过设定值，运行中调整即时生效；限速下载按批写入磁盘，上传在限速时自动采用顺序分片上传。
+- **任务暂停/继续**：下载任务支持单任务暂停/继续（`/api/transfers/pause`、`/api/transfers/resume`）及全部暂停/继续，`paused` 状态保留 `.part`/`.segmeta` 与分片元数据，恢复后仅补缺失区间继续下载，取消始终优先于暂停。
+- **全局限速**：下载 / 上传独立共享令牌桶（单位 KB/s，`0` 为不限速），下载限速器为公平 FIFO 队列，按到达顺序分配令牌，多任务合计不超过设定值且避免长任务独占，运行中调整即时生效；限速下载按批写入磁盘，上传在限速时自动采用顺序分片上传。
 - **动态并发**：同时下载数 `max_concurrent_downloads`（1..16，默认 3）保存后立即重排队列补位，调小不中断进行中的任务；同时上传数 `max_concurrent_uploads` 独立配置。
 - **下载缓冲上限**：`download_buffer_kb`（64 KiB..8 MiB，默认 512 KiB）限制限速下载单批缓冲大小，内存峰值约等于并发任务数 × 缓冲上限，保存后下一批生效。
 - **任务速度与 ETA**：短窗口瞬时速度采样 + 约 4 秒 EMA 平滑的总速度与完成时间预估，支持取消、重试、删除任务及同步清理本地已下载文件。
@@ -231,6 +232,7 @@ guangyapan-fnos/
 
 - [RELEASE_NOTES.md](RELEASE_NOTES.md)：版本发布说明
 - [docs/部署说明.md](docs/部署说明.md)：fnOS 部署、端口、升级与配置说明
+- [docs/guangyapan-api-skill-reference.md](docs/guangyapan-api-skill-reference.md)：光鸭云盘协议参考手册（官方 OpenAPI 手册 + 官方 Skill 1.0.3，协议任务开工前必读）
 - [docs/integration-api.md](docs/integration-api.md)：联动下载接口（外部调度器）
 - [docs/rust-cli.md](docs/rust-cli.md)：Rust CLI 命令说明
 - [packaging/README.md](packaging/README.md)：FPK 打包器与契约
