@@ -200,7 +200,7 @@ cargo test --locked --bin guangyapan-rs static_assets::tests
 
 ---
 
-## D50 · 无感增量更新 / 首页分类抽拉抽屉 / 设置页下载缓冲上限（`tests/ui_parity/`）
+## D50 · 无感增量更新 / 首页分类筛选栏 / 设置页下载缓冲上限（`tests/ui_parity/`）
 
 ### 背景
 
@@ -242,12 +242,10 @@ cargo test --locked --bin guangyapan-rs static_assets::tests
   筛选/切分类/清空仍走 `renderLogs` 并按原 `forceScroll`/`logAutoScroll` 滚动。
 - **STRM**：`renderStrmStatus` 的 recent 列表改 keyed patch（`buildStrmRecentRowHtml`），
   日志文本用 `setTextIfChanged` 并仅在变化时滚动到底；sync 取消/清空/轮询不再重建未变项。
-- **首页分类抽拉抽屉**：全局 header 内 `#categoryTabsNav` 移入 `#view-files` 工具条右侧，
-  新增入口按钮 `#categoryDrawerToggleBtn`（显示当前分类文案 `#categoryDrawerToggleLabel`，初始“全部 ▾”）、
-  抽屉 `#categoryDrawer`（`.cat-drawer` 默认收起、`opacity/transform/max-height` 过渡展开，
-  `.cat-drawer.open` 才可交互）。保留 7 个 `.cat-tab-item` 与 `switchCategory()` 语义；
-  `switchCategory` 调 `syncCategoryDrawerUI()` 并自动收起；空态“显示当前目录所有文件”同样同步。
-  点击抽屉外部 / `Esc` 自动关闭（`wrap.contains(target)` 判定内部点击不误关）。
+- **首页分类筛选栏**：全局 header 内 `#categoryTabsNav` 移入 `#view-files` 工具条下方，直接展示 7 个
+  分类 chips（全部/最近/视频/图片/文档/音频/安装包）。D56 定稿为常驻单行分类筛选栏 `#categoryBar`
+  （无展开按钮、无收起状态）。保留 7 个 `.cat-tab-item` 与 `switchCategory()` 语义；
+  `switchCategory` 调 `syncCategoryBarUI()` 同步 active；空态“显示当前目录所有文件”同样同步。
 - **设置页下载缓冲上限**：`设置 → 传输限速` 卡片新增 `#settingDownloadBufferInput`
   （`type=number`，`min=64 max=8192 value=512`，单位 KB，文案说明“仅限速时作为每任务批量扣桶上限…
   越大越少限速器开销但内存和进度延迟增加”）。`loadSettings` 读取 `d.download_buffer_kb`；
@@ -284,7 +282,7 @@ cargo test --locked --bin guangyapan-rs static_assets::tests
 | 静默刷新 | 同目录 `loadFiles` 不写“正在加载目录文件...”占位且复用未变行节点 |
 | 回收站 | 相同数据零写入；删除成功原地移除；还原失败回滚并提示；容器未被清空 |
 | 传输/上传队列 | 相同数据轮询零写入、节点不变；仅进度变化的卡被重写 |
-| 分类抽屉 | header 不含 tabs；`#view-files` 内保留 7 个 `.cat-tab-item`；初始收起；点击展开、选类更新文案/active 并收起；外部点击/Esc 关闭，内部点击不关 |
+| 分类筛选栏 | header 不含 tabs；`#view-files` 内 `#categoryBar` 常驻直接展示 7 个 `.cat-tab-item`（无抽屉入口/折叠状态）；默认仅“全部” active；点击分类过滤并同步 active；空态恢复全部 |
 | 设置缓冲上限 | 输入标记 `min=64 max=8192 value=512`、卡片文案齐全；`loadSettings` 读 `d.download_buffer_kb`；合法保存 POST 含 `download_buffer_kb`；63/8193/非数字被拦截且不发请求；服务端回填 2048 同步输入与状态行 |
 
 ### 本地验证结果
@@ -299,7 +297,7 @@ cargo test --locked --bin guangyapan-rs static_assets::tests
 - 首次进入、切换网盘目录（不同 `parentId`）、未登录态：保留“正在加载目录文件...”占位与选择清空。
 - 云文件夹树 `loadTreeFolderChildren(pid)` 仍按需重拉目标子树（节点保留展开状态，未改子树级 diff）；
   文件夹选择器/NAS 选择器导航仍为按需加载（非整页刷新）。
-- `tests/ui_parity` 未在真实浏览器/真机复测：需用户在 8999 实机确认抽屉动画、云添加即时插入无闪动、
+- `tests/ui_parity` 未在真实浏览器/真机复测：需用户在 8999 实机确认分类筛选栏布局、云添加即时插入无闪动、
   文件/回收站删除无闪动、队列进度平滑、下载缓冲上限保存与刷新回填。
 
 ### 未验真机项
@@ -310,41 +308,39 @@ cargo test --locked --bin guangyapan-rs static_assets::tests
 
 ---
 
-## D51 · 首页分类抽屉改为明显的页内正常文档流抽拉抽屉（`tests/ui_parity/`）
+## D56 · 首页分类去掉抽屉按钮，改为常驻单行分类筛选栏（`tests/ui_parity/`）
 
-### 背景与根因
+### 背景与目标
 
-D50 把分类 tabs 从全局 header 移到 `#view-files` 工具条右侧 `.toolbar-right`，入口是一个
-`全部 ▾` 小按钮，抽屉面板 `.cat-drawer` 用 `position: absolute; top: calc(100% + 6px); right: 0;`
-叠加在工具条/表格之上，并受 `.official-card { overflow: hidden; }` 裁剪风险影响。用户真机反馈
-“抽屉坐哪去了，我抽不出来”：入口不显眼、面板被裁剪或无法展开，导致分类筛选实际不可发现/不可用。
+D51 在 `#view-files` 工具条下方放了一个常驻触发条 `🔽 文件分类：全部 ▾`，点击才以 `max-height/opacity`
+展开 7 个分类 chips。用户真机反馈不需要抽屉入口按钮，直接一条展示全部 7 个分类即可。
 
 ### 修复（仅 `assets/web/index.html`）
 
-- **移除**工具条右侧 `.toolbar-right` 内的 `全部 ▾` 绝对定位下拉入口与面板。
-- 在 `#view-files` 内、`.file-toolbar` 正下方（面包屑/文件表格上方）新增**正常文档流**分类抽屉栏
-  `#categoryDrawerWrap`（`.cat-drawer-wrap { display: block; position: static; width: 100%; }`）：
-  - 常驻可见触发条 `#categoryDrawerToggleBtn`：`🔽 文件分类：<当前分类> ▾`（`#categoryDrawerToggleLabel`
-    初始“全部”），整行可点，`aria-expanded` 同步开合状态。
-  - 展开面板 `#categoryDrawer.cat-drawer { position: static; max-height: 0; opacity: 0; overflow: hidden;
-    pointer-events: none; transition: max-height .24s ease, opacity .2s ease, margin-top .2s ease; }`，
-    `.cat-drawer.open { max-height: 480px; margin-top: 8px; opacity: 1; pointer-events: auto; }`；
-    `.cat-drawer-inner` 不再 `overflow: hidden`，`.cat-drawer .cat-tabs` 使用 `flex-wrap: wrap`，
-    7 个分类 chips（全部/最近/视频/图片/文档/音频/安装包）任意宽度都换行/可见、可点。
-  - 因触发条与面板都在 `.official-card` 的 flex 列正常流内，展开时表格区自动压缩滚动，不会被
-    `overflow: hidden` 裁剪，也不依赖绝对定位叠加在工具条/表格上。
-- 交互沿用既有 JS：`toggleCategoryDrawer()` 开合（再点触发条收起）、`switchCategory(cat)` 走原过滤
-  逻辑并 `syncCategoryDrawerUI()` 同步标签/active、选分类后自动收起；外部点击与 `Esc` 仍关闭
-  （`#categoryDrawerWrap.contains(target)` 内部点击不误关）；初始收起但触发条始终可见。
-- 移动端 `@media (max-width: 768px)` 补充 `.cat-drawer-wrap { padding: 8px 12px; }` 与
-  `.cat-drawer .cat-tab-item { padding: 8px 12px; }`。
-- 保留 D50 全部无感增量更新、设置页 `download_buffer_kb` 缓冲输入、所有数据/API/过滤语义不变。
-- `src/static_assets.rs`：`INDEX_HTML` 钉死长度/哈希更新为 `482_924` /
-  `sha256 34c2f7ca4cbe8b7f7b59b45093d9d22b18eb429b8a5dc37e6db7f60588ec4490`
-  （D50 的 `482_144` 上加 780 字节；追加 download_connections 后的新哈希见下一节）；D50 静态契约测试新增/更新 D51 断言（抽屉栏在工具条之后、
-  面包屑之前且不嵌套在 `.file-toolbar`；`.cat-drawer-wrap`/`.cat-drawer` 为 `position: static`、
-  `max-height`/`opacity` 过渡与 `.cat-drawer.open` 展开；`.cat-drawer-inner` `overflow: visible`；
-  触发条含“文件分类：”；7 个 `.cat-tab-item`）。
+- 删除分类抽屉触发条 `#categoryDrawerToggleBtn`、标签 `#categoryDrawerToggleLabel`、折叠容器
+  `#categoryDrawer`/`.cat-drawer-inner` 及全部抽屉 CSS（`.cat-drawer-wrap`/`.cat-drawer-toggle`/
+  `.cat-drawer`/`.cat-drawer.open`/`.cat-drawer-inner`/`.cat-drawer .cat-tabs`）。
+- 在 `#view-files` 内、`.file-toolbar` 正下方（面包屑/表格上方）改为常驻分类筛选栏
+  `#categoryBar.cat-bar { display: block; position: static; width: 100%; padding: 10px 18px;
+  border-bottom: 1px solid var(--border-subtle); background: var(--bg-card); flex-shrink: 0; }`，
+  内含 `#categoryTabsNav.cat-tabs[role="tablist"]` 直接展示 7 个 `.cat-tab-item`
+  （全部/最近/视频/图片/文档/音频/安装包），无展开按钮、无默认隐藏。
+- 桌面端 `.cat-bar .cat-tabs { flex-wrap: nowrap; overflow-x: auto; }` 单行展示（极窄时横向滚动）；
+  移动端 `@media (max-width: 768px)` 中 `.cat-bar { padding: 8px 12px; }`、
+  `.cat-bar .cat-tabs { flex-wrap: wrap; overflow-x: visible; }`、`.cat-bar .cat-tab-item { padding: 7px 12px; }`
+  让 7 个 chips 换行自适应可读可点。
+- JS 清理：删除 `categoryDrawerOpen`、`CATEGORY_LABELS`、`getCategoryLabel()`、
+  `setCategoryDrawerOpen()`、`toggleCategoryDrawer()`、`syncCategoryDrawerUI()` 以及
+  外部点击/`Esc` 关闭抽屉的监听与 `switchView()` 中的收起调用；新增 `syncCategoryBarUI()`
+  只同步 7 个 chips 的 `.active`。`switchCategory(cat)` 仍设置 `activeCategory`、重置页码并
+  `renderFileList()`，过滤语义与空态“显示当前目录所有文件”（`switchCategory('all')`）不变。
+- 保留 D50 全部无感增量更新、设置页 `download_buffer_kb`/`download_connections`、D41 STRM/端口、
+  D31 文件夹 SVG、D27 登录下拉绑定等全部行为。
+- `src/static_assets.rs`：`INDEX_HTML` 钉死长度/哈希更新为 `483_290` /
+  `sha256 15ac1961d09ebe9fc02405821ef72e5069e5f8c25f73c41d941981ed66d821a3`
+  （D54 的 `487_617` 上减少 4_327 字节）；D50 静态契约测试改为断言常驻分类筛选栏存在、
+  抽屉 ID/类名/函数全部移除、`.cat-bar` 正常流不折叠、7 个 `.cat-tab-item`、
+  `switchCategory` 调 `syncCategoryBarUI()` 且不再收起抽屉。
 
 ### 运行
 
@@ -360,37 +356,34 @@ cargo fmt --all -- --check
 隔离性：Node 测试仅读取真实 `assets/web/index.html` 并在 `vm` + 最小 DOM 桩中跑真实 JS，不启动
 服务、不访问网络/云/NAS/真实账号。
 
-### 覆盖（D50 Node 13 项中“分类抽屉”用例已更新；Rust 静态契约同步）
+### 覆盖（D50 Node 13 项中“分类筛选栏”用例已更新；Rust 静态契约同步）
 
 | 用例 | 断言 |
 | --- | --- |
-| 抽屉结构 | header 无 tabs；`#view-files` 内保留 7 个 `.cat-tab-item` 与 `switchCategory()` 绑定；触发条含 `文件分类：` 与当前分类标签“全部” |
-| 正常流/不嵌套 | 用嵌套 `<div>` 计数取出 `.file-toolbar` 完整块：抽屉栏不在工具条内、`.toolbar-right` 不再有 `cat-drawer`；抽屉栏位于工具条之后、面包屑之前 |
-| 无裁剪风险 | `.cat-drawer-wrap`/`.cat-drawer` 均为 `position: static`、无 `absolute/fixed/top/right` 叠加；面板以 `max-height: 0`+`opacity: 0`+`pointer-events: none` 收起，`.cat-drawer.open` `max-height: 480px`+`opacity: 1` 展开；`.cat-drawer-inner` `overflow: visible`、`.cat-tabs` 换行；移动端抽屉栏有 padding |
-| 开合/过滤 | 初始收起；点触发条展开（`aria-expanded=true`）；再点触发条收起；`switchCategory('video')` 更新标签/active/`filtering` 并收起；`doc` 过滤只保留 `.pdf`、`all` 恢复全部；外部点击与 `Esc` 关闭，内部点击不关 |
+| 常驻分类栏结构 | header 不含 tabs；`#view-files` 内 `#categoryBar` + `#categoryTabsNav` 直接含 7 个 `.cat-tab-item` 与 `switchCategory()` 绑定；无 `categoryDrawerToggleBtn`/`categoryDrawerWrap`/`categoryDrawer`/`cat-drawer`/`文件分类：` 等抽屉残留 |
+| 正常流/不嵌套 | 用嵌套 `<div>` 计数取出 `.file-toolbar` 完整块：分类栏不在工具条内；位于工具条之后、面包屑之前 |
+| 常驻可见/无折叠 | `.cat-bar` 为 `display: block` + `position: static`、无 `max-height: 0`/`opacity: 0`/`pointer-events: none`；`.cat-bar .cat-tabs` 桌面 `flex-wrap: nowrap`+`overflow-x: auto`，移动端 `flex-wrap: wrap`+`overflow-x: visible`，移动端分类栏有 padding |
+| 过滤/active/空态 | 默认仅“全部” active；`switchCategory('video')`/`doc` 过滤 `currentRawFiles` 并只高亮对应当前分类；“显示当前目录所有文件” `switchCategory('all')` 恢复全部且 active 回到“全部” |
 
 ### 红绿证据
 
-- 红（对照 `origin/main` 即 D50 的 `c0d9e30` HTML 检查）：`.cat-drawer` 为 `position: absolute`
-  （`true`）、触发条无“文件分类：”文案（`false`）、入口嵌套在 `.toolbar-right`；新断言均不满足。
+- 红（改动前 `origin/main` 的 `e1de967` HTML）：`categoryDrawerToggleBtn`/`categoryDrawerWrap`/`categoryDrawer`/`cat-drawer`/`文件分类：` 均存在、`categoryBar` 不存在，新断言全部失败。
 - 绿（本次修改后）：
   - `node tests/ui_parity/test_d50_incremental_updates.mjs`：13/13 passed；
   - `test_d41_inputs_strm_port.mjs`：6/6；`test_folder_icon_rendering.mjs`：8/8；`test_login_dropdown_binding.mjs`：4/4；
-  - `cargo test --locked --bin guangyapan-rs`：162 passed（`static_assets::tests` 8/8）；
+  - `cargo test --locked --bin guangyapan-rs static_assets::tests`：8/8 passed；
   - `cargo fmt --all -- --check`：通过。
 
 ### 真机复测步骤（待用户验证）
 
-1. 实机打开首页（文件列表页）：工具条下方应始终看到一条整行宽的分类触发条 `🔽 文件分类：全部 ▾`。
-2. 点击该触发条：下方平滑展开 7 个分类 chips（全部/最近/视频/图片/文档/音频/安装包），无被裁剪、
-   无被表格遮挡；再次点击触发条应收起。
-3. 点击“视频”等任一分类：列表按类型过滤，触发条文案变为对应分类且高亮（`.filtering`），面板自动收起；
-   点“全部”恢复。
-4. 分别拉到窄屏/手机宽度确认触发条与 chips 换行可点、可滚动；`Esc` 或点击页面别处应收起面板。
+1. 实机打开首页（文件列表页）：工具条下方应直接常驻显示一条分类筛选栏，7 个分类（全部/最近/视频/图片/文档/音频/安装包）全部可见，无“🔽 文件分类：全部 ▾”按钮。
+2. 点击“视频”等任一分类：列表按类型过滤，且该分类 chip 高亮（active），其它 chip 取消高亮；点“全部”恢复。
+3. 清空/空态下点击“👀 显示当前目录所有文件”：应恢复全部文件且“全部”高亮。
+4. 分别拉到窄屏/手机宽度确认桌面单行不折行（必要时横向滚动）、手机端 chips 换行可读可点。
 
 ### 未验真机项
 
-- 未在真实 fnOS/浏览器打开页面实测动画与不同宽度视觉；未推送、未发布、未部署、未触碰真实云/NAS；
+- 未在真实 fnOS/浏览器打开页面实测不同宽度视觉；未推送、未发布、未部署、未触碰真实云/NAS；
   未改动旧版 Python `guangyapan/web_server.py`、归档/其他分支/CI 与 `src/` 后端。
 
 ---

@@ -411,12 +411,12 @@
       box-shadow: var(--shadow-sm);
     }
 
-    /* D51: in-flow category drawer bar inside #view-files. The trigger bar is
-       always visible in normal document flow (it is never absolutely positioned
-       over the toolbar/table) and the chip panel expands in-flow via max-height/
-       opacity, so the surrounding .official-card overflow:hidden cannot clip it.
-       The same .cat-tab-item entries and switchCategory() wiring stay. */
-    .cat-drawer-wrap {
+    /* D56: persistent single-row category filter bar inside #view-files. All 7
+       category chips are always visible in normal document flow right below the
+       file toolbar — no drawer trigger, no expand/collapse state — so the
+       surrounding .official-card overflow:hidden can never clip them. The same
+       .cat-tab-item entries and switchCategory() wiring stay. */
+    .cat-bar {
       display: block;
       position: static;
       width: 100%;
@@ -426,76 +426,15 @@
       background: var(--bg-card);
       flex-shrink: 0;
     }
-    .cat-drawer-toggle {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      width: 100%;
-      padding: 9px 12px;
+    .cat-bar .cat-tabs {
       background: var(--bg-input);
-      border: 1px solid var(--border);
-      border-radius: var(--radius-sm);
-      color: var(--text-main);
-      font-size: 13px;
-      font-weight: 600;
-      cursor: pointer;
-      text-align: left;
-      transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+      padding: 4px;
+      gap: 4px;
+      flex-wrap: nowrap;
+      overflow-x: auto;
     }
-    .cat-drawer-toggle:hover {
-      border-color: var(--brand);
-    }
-    .cat-drawer-toggle.filtering {
-      color: var(--brand);
-      border-color: var(--brand-alpha-25, var(--brand));
-    }
-    .cat-drawer-toggle-text {
-      color: var(--text-secondary);
-      font-weight: 500;
-    }
-    .cat-drawer-caret {
-      display: inline-block;
-      font-size: 11px;
-      transition: transform 0.2s ease;
-    }
-    .cat-drawer-toggle.open .cat-drawer-caret {
-      transform: rotate(180deg);
-    }
-    .cat-drawer {
-      position: static;
-      display: block;
-      width: 100%;
-      max-height: 0;
-      margin-top: 0;
-      opacity: 0;
-      overflow: hidden;
-      pointer-events: none;
-      transition: max-height 0.24s ease, opacity 0.2s ease, margin-top 0.2s ease;
-    }
-    .cat-drawer.open {
-      max-height: 480px;
-      margin-top: 8px;
-      opacity: 1;
-      pointer-events: auto;
-    }
-    .cat-drawer-inner {
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: var(--radius-md);
-      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.08);
-      padding: 8px;
-      max-height: none;
-      overflow: visible;
-    }
-    .cat-drawer .cat-tabs {
-      background: transparent;
-      padding: 0;
-      flex-wrap: wrap;
-      overflow: visible;
-      gap: 6px;
-    }
-    .cat-drawer .cat-tab-item {
-      padding: 6px 12px;
+    .cat-bar .cat-tab-item {
+      padding: 6px 14px;
     }
 
     /* Header Right Capsule Tools */
@@ -1592,12 +1531,16 @@
         flex-direction: column;
         align-items: stretch;
       }
-      /* D51: keep the in-flow category drawer bar comfortable on phones */
-      .cat-drawer-wrap {
+      /* D56: persistent category bar wraps chips so all 7 stay readable/tappable on phones */
+      .cat-bar {
         padding: 8px 12px;
       }
-      .cat-drawer .cat-tab-item {
-        padding: 8px 12px;
+      .cat-bar .cat-tabs {
+        flex-wrap: wrap;
+        overflow-x: visible;
+      }
+      .cat-bar .cat-tab-item {
+        padding: 7px 12px;
       }
       .toolbar-left, .toolbar-right {
         width: 100%;
@@ -1978,7 +1921,7 @@
         </div>
       </div>
 
-      <!-- Center spacer: D50 moved the category tabs into the files-view drawer -->
+      <!-- Center spacer: D50 moved the category tabs into the files-view category bar -->
       <div class="header-center" id="headerCenterSpacer" aria-hidden="true"></div>
 
       <!-- Right Profile & Storage Capsule -->
@@ -2116,27 +2059,17 @@
             </div>
           </div>
 
-          <!-- D51: always-visible in-flow category drawer bar: trigger row in
-               normal document flow + expandable panel with all 7 category chips -->
-          <div class="cat-drawer-wrap" id="categoryDrawerWrap">
-            <button type="button" class="cat-drawer-toggle" id="categoryDrawerToggleBtn" aria-expanded="false" aria-controls="categoryDrawer" onclick="toggleCategoryDrawer(event)" title="点击展开/收起文件分类筛选">
-              <span class="cat-drawer-toggle-icon" aria-hidden="true">🔽</span>
-              <span class="cat-drawer-toggle-text">文件分类：</span>
-              <span id="categoryDrawerToggleLabel">全部</span>
-              <span class="cat-drawer-caret" id="categoryDrawerCaret">▾</span>
-            </button>
-            <div class="cat-drawer" id="categoryDrawer" role="menu" aria-label="文件分类筛选">
-              <div class="cat-drawer-inner">
-                <div class="cat-tabs" id="categoryTabsNav">
-                  <div class="cat-tab-item active" data-cat="all" onclick="switchCategory('all')">全部</div>
-                  <div class="cat-tab-item" data-cat="recent" onclick="switchCategory('recent')">最近</div>
-                  <div class="cat-tab-item" data-cat="video" onclick="switchCategory('video')">视频</div>
-                  <div class="cat-tab-item" data-cat="img" onclick="switchCategory('img')">图片</div>
-                  <div class="cat-tab-item" data-cat="doc" onclick="switchCategory('doc')">文档</div>
-                  <div class="cat-tab-item" data-cat="audio" onclick="switchCategory('audio')">音频</div>
-                  <div class="cat-tab-item" data-cat="installer" onclick="switchCategory('installer')">安装包</div>
-                </div>
-              </div>
+          <!-- D56: persistent single-row category filter bar below the file
+               toolbar: all 7 categories always visible, no drawer trigger -->
+          <div class="cat-bar" id="categoryBar">
+            <div class="cat-tabs" id="categoryTabsNav" role="tablist" aria-label="文件分类筛选">
+              <div class="cat-tab-item active" data-cat="all" onclick="switchCategory('all')">全部</div>
+              <div class="cat-tab-item" data-cat="recent" onclick="switchCategory('recent')">最近</div>
+              <div class="cat-tab-item" data-cat="video" onclick="switchCategory('video')">视频</div>
+              <div class="cat-tab-item" data-cat="img" onclick="switchCategory('img')">图片</div>
+              <div class="cat-tab-item" data-cat="doc" onclick="switchCategory('doc')">文档</div>
+              <div class="cat-tab-item" data-cat="audio" onclick="switchCategory('audio')">音频</div>
+              <div class="cat-tab-item" data-cat="installer" onclick="switchCategory('installer')">安装包</div>
             </div>
           </div>
 
@@ -4219,51 +4152,21 @@
       return VIDEO_EXTS.includes(ext);
     }
 
-    // D51: the category tabs live in an always-visible in-flow drawer bar inside
-    // #view-files (below the file toolbar). The trigger bar shows the current
-    // category and the panel starts collapsed, expands in-flow via max-height/
-    // opacity, and closes on pick / trigger click / outside click / Esc.
-    // Filtering semantics stay in switchCategory().
-    let categoryDrawerOpen = false;
-    const CATEGORY_LABELS = { all: '全部', recent: '最近', video: '视频', img: '图片', doc: '文档', audio: '音频', installer: '安装包' };
-
-    function getCategoryLabel(cat) {
-      return CATEGORY_LABELS[cat] || '全部';
-    }
-
-    function setCategoryDrawerOpen(open) {
-      categoryDrawerOpen = !!open;
-      const drawer = document.getElementById('categoryDrawer');
-      const btn = document.getElementById('categoryDrawerToggleBtn');
-      if (drawer) drawer.classList.toggle('open', categoryDrawerOpen);
-      if (btn) {
-        btn.classList.toggle('open', categoryDrawerOpen);
-        if (btn.setAttribute) btn.setAttribute('aria-expanded', categoryDrawerOpen ? 'true' : 'false');
-      }
-    }
-
-    function toggleCategoryDrawer(event) {
-      if (event && event.stopPropagation) event.stopPropagation();
-      setCategoryDrawerOpen(!categoryDrawerOpen);
-      return categoryDrawerOpen;
-    }
-
-    function syncCategoryDrawerUI() {
+    // D56: the 7 category chips live in a persistent single-row filter bar
+    // inside #view-files (below the file toolbar). There is no drawer trigger
+    // and no expand/collapse state: every category is always visible and
+    // switchCategory() only filters the current list.
+    function syncCategoryBarUI() {
       document.querySelectorAll('.cat-tab-item').forEach(el => {
         const isActive = el.dataset ? el.dataset.cat === activeCategory : false;
         if (el.classList) el.classList.toggle('active', isActive);
       });
-      const labelEl = document.getElementById('categoryDrawerToggleLabel');
-      if (labelEl) setTextIfChanged(labelEl, getCategoryLabel(activeCategory));
-      const btn = document.getElementById('categoryDrawerToggleBtn');
-      if (btn && btn.classList) btn.classList.toggle('filtering', activeCategory !== 'all');
     }
 
     function switchCategory(cat) {
       activeCategory = cat;
       currentFilePage = 1;
-      syncCategoryDrawerUI();
-      setCategoryDrawerOpen(false);
+      syncCategoryBarUI();
       renderFileList();
     }
 
@@ -4596,7 +4499,6 @@
     function switchView(viewName, options) {
       const viewOpts = options || {};
       currentView = viewName;
-      if (viewName !== 'files' && typeof setCategoryDrawerOpen === 'function') setCategoryDrawerOpen(false);
       document.querySelectorAll(".rail-btn").forEach(el => el.classList.remove("active"));
       document.querySelectorAll(".content-view").forEach(el => el.classList.remove("active"));
 
@@ -10249,17 +10151,6 @@
           loadCloudTasks();
         }
       }
-    });
-
-    // D51: close the files-view category drawer on outside click / Esc.
-    document.addEventListener("click", (e) => {
-      if (!categoryDrawerOpen) return;
-      const wrap = document.getElementById("categoryDrawerWrap");
-      if (wrap && e && e.target && typeof wrap.contains === "function" && wrap.contains(e.target)) return;
-      setCategoryDrawerOpen(false);
-    });
-    window.addEventListener("keydown", (e) => {
-      if (e && e.key === "Escape" && categoryDrawerOpen) setCategoryDrawerOpen(false);
     });
 
     // Desktop Keyboard Ergonomics

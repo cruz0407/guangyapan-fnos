@@ -113,10 +113,15 @@ mod tests {
         // their payload). Rust backend is implemented separately.
         // D54 repo-address fix: fallback release URLs now point to
         // github.com/cruz0407/guangyapan-fnos (-2 bytes).
-        assert_eq!(INDEX_HTML.len(), 487617);
+        // D56: the files-view drawer bar (trigger + max-height/opacity panel +
+        // toggle/Esc/outside-click JS) is replaced by a persistent single-row
+        // category filter bar (`.cat-bar`) that always shows all 7 chips right
+        // below the file toolbar; no drawer trigger, no collapse state, no
+        // backend/API/filter changes (-4_327 bytes).
+        assert_eq!(INDEX_HTML.len(), 483290);
         assert_eq!(
             sha(INDEX_HTML),
-            "50ed673e1242d69af02bdf1809f650590db664211ce25b6c997ef636a5babb37"
+            "15ac1961d09ebe9fc02405821ef72e5069e5f8c25f73c41d941981ed66d821a3"
         );
         assert_eq!(QRCODE_JS.len(), 19_927);
         assert_eq!(
@@ -690,49 +695,56 @@ mod tests {
         let logs = js_function(html, "loadLogs");
         assert!(logs.contains("insertAdjacentHTML(\"beforeend\""), "{logs}");
 
-        // Category drawer moved out of the header into the files view.
+        // Category filter bar: moved out of the header into the files view and
+        // since D56 always visible (no drawer trigger / collapse container).
         assert!(
             !html.contains("<div class=\"header-center\">\n        <div class=\"cat-tabs\""),
             "legacy header category tabs still present"
         );
-        let drawer_tag = element_tag(html, "categoryDrawer");
-        assert!(drawer_tag.contains("role=\"menu\""), "{drawer_tag}");
-        let toggle_tag = element_tag(html, "categoryDrawerToggleBtn");
-        assert!(
-            toggle_tag.contains("toggleCategoryDrawer(event)"),
-            "{toggle_tag}"
-        );
-        assert!(
-            toggle_tag.contains("aria-expanded=\"false\""),
-            "{toggle_tag}"
-        );
-        // D51: the trigger bar lives in normal document flow inside #view-files
-        // (not nested in the toolbar, not absolutely positioned), so the card
-        // overflow:hidden can never clip it; the panel expands via max-height.
-        let wrap_tag = element_tag(html, "categoryDrawerWrap");
-        assert!(wrap_tag.contains("cat-drawer-wrap"), "{wrap_tag}");
+        for gone in [
+            "categoryDrawer",
+            "categoryDrawerWrap",
+            "categoryDrawerToggleBtn",
+            "categoryDrawerToggleLabel",
+            "cat-drawer",
+            "toggleCategoryDrawer",
+            "setCategoryDrawerOpen",
+            "syncCategoryDrawerUI",
+            "getCategoryLabel",
+            "文件分类：",
+        ] {
+            assert!(!html.contains(gone), "drawer remnant still present: {gone}");
+        }
+        let bar_tag = element_tag(html, "categoryBar");
+        assert!(bar_tag.contains("class=\"cat-bar\""), "{bar_tag}");
+        let tabs_tag = element_tag(html, "categoryTabsNav");
+        assert!(tabs_tag.contains("class=\"cat-tabs\""), "{tabs_tag}");
+        assert!(tabs_tag.contains("role=\"tablist\""), "{tabs_tag}");
+        // D56: the persistent bar lives in normal document flow inside
+        // #view-files, right after the file toolbar and before the breadcrumbs,
+        // so the card overflow:hidden can never clip the chips.
         let toolbar_start = html
             .find("<div class=\"file-toolbar\">")
             .unwrap_or_else(|| panic!("missing file toolbar"));
-        let drawer_marker = html
-            .find("<!-- D51: always-visible in-flow category drawer bar")
-            .unwrap_or_else(|| panic!("missing D51 in-flow drawer bar marker"));
+        let bar_marker = html
+            .find("<!-- D56: persistent single-row category filter bar")
+            .unwrap_or_else(|| panic!("missing D56 persistent category bar marker"));
         assert!(
-            drawer_marker > toolbar_start,
-            "drawer bar must follow the file toolbar"
+            bar_marker > toolbar_start,
+            "category bar must follow the file toolbar"
         );
-        let toolbar_markup = &html[toolbar_start..drawer_marker];
+        let toolbar_markup = &html[toolbar_start..bar_marker];
         assert!(
-            !toolbar_markup.contains("cat-drawer"),
-            "category drawer must not sit inside the file toolbar"
+            !toolbar_markup.contains("cat-bar"),
+            "category bar must not sit inside the file toolbar"
         );
         assert!(
-            !toolbar_markup.contains("categoryDrawer"),
-            "old toolbar-right drawer trigger must be gone"
+            !toolbar_markup.contains("categoryBar"),
+            "category bar must not sit inside the file toolbar"
         );
-        let wrap_pos = html
-            .find("id=\"categoryDrawerWrap\"")
-            .unwrap_or_else(|| panic!("missing drawer wrap"));
+        let bar_pos = html
+            .find("id=\"categoryBar\"")
+            .unwrap_or_else(|| panic!("missing category bar"));
         let grid_btn_pos = html
             .find("id=\"viewModeGridBtn\"")
             .unwrap_or_else(|| panic!("missing view switcher"));
@@ -740,44 +752,40 @@ mod tests {
             .find("id=\"breadcrumbs\"")
             .unwrap_or_else(|| panic!("missing breadcrumbs"));
         assert!(
-            wrap_pos > grid_btn_pos,
-            "drawer bar must come after the file toolbar controls"
+            bar_pos > grid_btn_pos,
+            "category bar must come after the file toolbar controls"
         );
         assert!(
-            wrap_pos < breadcrumbs_pos,
-            "drawer bar must come before the breadcrumbs/table"
+            bar_pos < breadcrumbs_pos,
+            "category bar must come before the breadcrumbs/table"
         );
+        let bar_css = css_block(html, ".cat-bar");
+        assert!(bar_css.contains("display: block;"), "{bar_css}");
+        assert!(bar_css.contains("position: static;"), "{bar_css}");
+        assert!(!bar_css.contains("position: absolute"), "{bar_css}");
+        assert!(!bar_css.contains("max-height: 0"), "{bar_css}");
+        assert!(!bar_css.contains("opacity: 0"), "{bar_css}");
+        let bar_tabs_css = css_block(html, ".cat-bar .cat-tabs");
         assert!(
-            html.contains("文件分类："),
-            "trigger bar must carry the visible 文件分类 label"
+            bar_tabs_css.contains("flex-wrap: nowrap;"),
+            "{bar_tabs_css}"
         );
-        let wrap_css = css_block(html, ".cat-drawer-wrap");
-        assert!(wrap_css.contains("display: block;"), "{wrap_css}");
-        assert!(wrap_css.contains("position: static;"), "{wrap_css}");
-        assert!(!wrap_css.contains("position: absolute"), "{wrap_css}");
-        let drawer_css = css_block(html, ".cat-drawer");
-        assert!(drawer_css.contains("position: static;"), "{drawer_css}");
-        assert!(!drawer_css.contains("position: absolute"), "{drawer_css}");
-        assert!(drawer_css.contains("max-height: 0;"), "{drawer_css}");
-        assert!(drawer_css.contains("opacity: 0;"), "{drawer_css}");
-        assert!(drawer_css.contains("transition:"), "{drawer_css}");
-        let open_css = css_block(html, ".cat-drawer.open");
-        assert!(open_css.contains("max-height: 480px;"), "{open_css}");
-        assert!(open_css.contains("opacity: 1;"), "{open_css}");
-        let inner_css = css_block(html, ".cat-drawer-inner");
-        assert!(inner_css.contains("overflow: visible;"), "{inner_css}");
-        assert!(!inner_css.contains("overflow: hidden"), "{inner_css}");
+        assert!(bar_tabs_css.contains("overflow-x: auto;"), "{bar_tabs_css}");
+        assert!(
+            html.contains(".cat-bar .cat-tabs {\n        flex-wrap: wrap;"),
+            "mobile media query must let the chips wrap so all 7 stay readable"
+        );
         assert_eq!(html.matches("class=\"cat-tab-item").count(), 7);
+        assert!(
+            html.contains("function syncCategoryBarUI("),
+            "missing persistent category bar sync"
+        );
         let switch_cat = js_function(html, "switchCategory");
+        assert!(switch_cat.contains("syncCategoryBarUI();"), "{switch_cat}");
         assert!(
-            switch_cat.contains("syncCategoryDrawerUI();"),
+            !switch_cat.contains("setCategoryDrawerOpen"),
             "{switch_cat}"
         );
-        assert!(
-            switch_cat.contains("setCategoryDrawerOpen(false);"),
-            "{switch_cat}"
-        );
-        assert!(html.contains(".cat-drawer.open"), "missing drawer open CSS");
 
         // Settings: download_buffer_kb input, validation and POST wiring.
         let buf_tag = element_tag(html, "settingDownloadBufferInput");

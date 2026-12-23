@@ -1,9 +1,10 @@
 // D50 regression: list/operation views must update incrementally instead of
 // clearing the whole container / rebuilding every card (which made cloud-add,
 // file deletes, trash, transfers, logs and polling visibly flash and lose
-// scroll/selection state). Also covers the files-view category drawer (tabs
-// moved out of the global header, and since D51 an always-visible in-flow
-// drawer bar below the file toolbar) and the settings download_buffer_kb field.
+// scroll/selection state). Also covers the files-view category filter bar (tabs
+// moved out of the global header, and since D56 a persistent single-row bar
+// below the file toolbar with all 7 categories always visible and no drawer)
+// and the settings download_buffer_kb field.
 //
 // Isolated: reads the real embedded HTML/JS from assets/web/index.html and
 // runs the relevant real JS in a vm with minimal DOM stubs and synthetic API
@@ -180,11 +181,8 @@ const CLOUD_FUNCS = [
   "switchView",
 ];
 
-const DRAWER_FUNCS = [
-  "getCategoryLabel",
-  "setCategoryDrawerOpen",
-  "toggleCategoryDrawer",
-  "syncCategoryDrawerUI",
+const CATEGORY_FUNCS = [
+  "syncCategoryBarUI",
   "switchCategory",
 ];
 
@@ -331,8 +329,6 @@ function createRuntime() {
   };
   // Mutable UI state used by the extracted functions.
   Object.assign(sandbox, {
-    CATEGORY_LABELS: { all: "全部", recent: "最近", video: "视频", img: "图片", doc: "文档", audio: "音频", installer: "安装包" },
-    categoryDrawerOpen: false,
     currentView: "files",
     currentParentId: "",
     breadcrumbStack: [{ id: "", name: "网盘文件" }],
@@ -377,16 +373,11 @@ function createRuntime() {
     pendingDeleteCloudTaskId: null,
   });
 
-  const source = [...HELPERS, ...CLOUD_FUNCS, ...DRAWER_FUNCS, ...FILE_FUNCS, ...TRASH_FUNCS, ...TRANSFER_FUNCS, ...SETTINGS_FUNCS]
+  const source = [...HELPERS, ...CLOUD_FUNCS, ...CATEGORY_FUNCS, ...FILE_FUNCS, ...TRASH_FUNCS, ...TRANSFER_FUNCS, ...SETTINGS_FUNCS]
     .map(functionSource)
     .join("\n");
   vm.createContext(sandbox);
   vm.runInContext(source, sandbox);
-  // Register the real drawer outside-click / Esc guards.
-  const guardStart = html.indexOf("// D51: close the files-view category drawer");
-  const guardEnd = html.indexOf("// Desktop Keyboard Ergonomics");
-  assert.ok(guardStart !== -1 && guardEnd > guardStart, "missing drawer guard listeners");
-  vm.runInContext(html.slice(guardStart, guardEnd), sandbox);
   return { sandbox, getEl, calls, listeners, tabs };
 }
 
@@ -811,8 +802,8 @@ await check("transfer/upload queues: poll diff patches only changed cards", () =
   assert.equal(up.innerHTMLWrites, upWrites);
 });
 
-await check("category drawer: D51 always-visible in-flow drawer bar in files view, toggles/closes/updates label", () => {
-  // Header no longer hosts the tabs; the drawer lives inside #view-files.
+await check("category bar: D56 persistent single-row filter bar, all 7 categories always visible, no drawer trigger", () => {
+  // Header no longer hosts the tabs; the persistent bar lives inside #view-files.
   const headerMatch = html.match(/<header[\s\S]*?<\/header>/);
   assert.ok(headerMatch, "missing header markup");
   assert.ok(!headerMatch[0].includes("categoryTabsNav"), "category tabs must be removed from the header");
@@ -820,107 +811,89 @@ await check("category drawer: D51 always-visible in-flow drawer bar in files vie
   const viewStart = html.indexOf('<div class="content-view active" id="view-files">');
   const viewEnd = html.indexOf("<!-- VIEW", viewStart);
   const filesView = html.slice(viewStart, viewEnd);
-  assert.ok(filesView.includes('id="categoryTabsNav"'), "tabs migrated into #view-files");
-  assert.ok(filesView.includes('id="categoryDrawer"'), "drawer container inside #view-files");
-  assert.ok(filesView.includes('id="categoryDrawerToggleBtn"'), "drawer entry button inside #view-files");
-  assert.ok(filesView.includes('id="categoryDrawerToggleLabel">全部<'), "entry button shows the current category");
-  assert.ok(filesView.includes("文件分类："), "trigger bar carries a visible 文件分类 label");
-  assert.equal((html.match(/class="cat-tab-item/g) ?? []).length, 7, "all 7 category entries preserved");
+  assert.ok(filesView.includes('id="categoryBar"'), "persistent category bar inside #view-files");
+  assert.ok(filesView.includes('id="categoryTabsNav"'), "tabs live in the persistent category bar");
+  assert.ok(filesView.includes("文件分类筛选"), "category bar carries an accessible label");
+  assert.equal((html.match(/class="cat-tab-item/g) ?? []).length, 7, "all 7 category entries present");
   for (const cat of ["all", "recent", "video", "img", "doc", "audio", "installer"]) {
     assert.ok(filesView.includes(`data-cat="${cat}"`), `missing category ${cat}`);
   }
   assert.ok(filesView.includes("onclick=\"switchCategory('video')\""), "switchCategory wiring preserved");
+  // No drawer trigger, toggle button, collapse container or drawer JS/CSS remains.
+  for (const gone of [
+    "categoryDrawerToggleBtn",
+    "categoryDrawerToggleLabel",
+    "categoryDrawerWrap",
+    "categoryDrawer",
+    "cat-drawer",
+    "toggleCategoryDrawer",
+    "setCategoryDrawerOpen",
+    "syncCategoryDrawerUI",
+    "getCategoryLabel",
+    "文件分类：",
+  ]) {
+    assert.ok(!html.includes(gone), `drawer remnant must be gone: ${gone}`);
+  }
+  assert.ok(!html.includes("抽屉"), "drawer wording must be gone from the page");
 
-  // D51: the trigger bar + drawer panel live in normal document flow below the
-  // file toolbar (not inside .toolbar-right and never absolutely positioned), so
-  // .official-card overflow:hidden cannot clip them on any viewport width.
+  // Layout: bar in normal flow right after the file toolbar, before breadcrumbs.
   const toolbarStart = filesView.indexOf('<div class="file-toolbar">');
-  const wrapStart = filesView.indexOf('<div class="cat-drawer-wrap" id="categoryDrawerWrap">');
+  const barStart = filesView.indexOf('<div class="cat-bar" id="categoryBar">');
   const breadcrumbsIndex = filesView.indexOf('id="breadcrumbs"');
-  assert.ok(toolbarStart !== -1 && wrapStart !== -1 && breadcrumbsIndex !== -1);
+  assert.ok(toolbarStart !== -1 && barStart !== -1 && breadcrumbsIndex !== -1);
   const toolbarMarkup = divBlockAt(filesView, toolbarStart);
   const toolbarEnd = toolbarStart + toolbarMarkup.length;
-  assert.ok(wrapStart >= toolbarEnd, "drawer bar sits after the file toolbar");
-  assert.ok(wrapStart < breadcrumbsIndex, "drawer bar sits before the breadcrumbs/table");
-  assert.ok(!toolbarMarkup.includes("cat-drawer"), "drawer bar must not be nested inside the toolbar");
-  assert.ok(!toolbarMarkup.includes("categoryDrawer"), "drawer bar must not be nested inside the toolbar");
-  assert.ok(!toolbarMarkup.includes("categoryDrawerToggleBtn"), "old toolbar-right dropdown trigger must be gone");
-  const toolbarRight = divBlockAt(toolbarMarkup, toolbarMarkup.indexOf('<div class="toolbar-right">'));
-  assert.ok(!toolbarRight.includes("categoryDrawer"), "toolbar-right must not host the category dropdown anymore");
-  assert.ok(!toolbarRight.includes("cat-drawer"), "toolbar-right must not host the category dropdown anymore");
+  assert.ok(barStart >= toolbarEnd, "category bar sits after the file toolbar");
+  assert.ok(barStart < breadcrumbsIndex, "category bar sits before the breadcrumbs/table");
+  assert.ok(!toolbarMarkup.includes("cat-bar"), "category bar must not be nested inside the toolbar");
+  assert.ok(!toolbarMarkup.includes("categoryBar"), "category bar must not be nested inside the toolbar");
 
-  // Drawer CSS: normal flow, collapsed by default, expands via max-height/opacity.
-  const wrapCss = html.match(/\.cat-drawer-wrap\s*\{[^}]*\}/);
-  assert.ok(wrapCss, "missing .cat-drawer-wrap CSS");
-  assert.ok(wrapCss[0].includes("display: block;"), "wrap is a block in normal flow");
-  assert.ok(wrapCss[0].includes("position: static;"), "wrap must not be positioned");
-  assert.ok(!/position:\s*(absolute|fixed|relative)/.test(wrapCss[0]), "wrap must not be absolutely positioned");
-  const drawerCss = html.match(/\.cat-drawer\s*\{[^}]*\}/);
-  assert.ok(drawerCss, "missing .cat-drawer CSS");
-  assert.ok(drawerCss[0].includes("position: static;"), "drawer panel is in normal flow");
-  assert.ok(!/position:\s*(absolute|fixed)/.test(drawerCss[0]), "drawer panel must not be absolutely positioned");
-  assert.ok(!/(^|[^-])top:/.test(drawerCss[0]) && !/(^|[^-])right:/.test(drawerCss[0]), "drawer panel must not offset over toolbar/table");
-  assert.ok(drawerCss[0].includes("max-height: 0;"), "drawer collapses via max-height");
-  assert.ok(drawerCss[0].includes("opacity: 0;") && drawerCss[0].includes("pointer-events: none;"));
-  assert.ok(drawerCss[0].includes("overflow: hidden;") && drawerCss[0].includes("transition:"));
-  const drawerOpenCss = html.match(/\.cat-drawer\.open\s*\{[^}]*\}/);
-  assert.ok(drawerOpenCss, "missing .cat-drawer.open CSS");
-  assert.ok(drawerOpenCss[0].includes("max-height:"), "open state expands max-height");
-  assert.ok(drawerOpenCss[0].includes("opacity: 1;") && drawerOpenCss[0].includes("pointer-events: auto;"));
-  const innerCss = html.match(/\.cat-drawer-inner\s*\{[^}]*\}/);
-  assert.ok(innerCss, "missing .cat-drawer-inner CSS");
-  assert.ok(innerCss[0].includes("overflow: visible;"), "inner panel must not clip chips");
-  assert.ok(!innerCss[0].includes("overflow: hidden"), "inner panel must not hide its chips");
-  assert.ok(html.includes("max-height: 480px;"), "open drawer max-height fits wrapped chips on mobile");
-  // Mobile media query keeps the in-flow bar padded and full width.
-  assert.ok(/\.cat-drawer-wrap\s*\{\s*padding:\s*8px 12px;\s*\}/.test(html), "missing mobile padding for drawer bar");
-  // Behaviour in a VM.
-  const { sandbox, getEl, tabs, listeners } = createRuntime();
-  vm.runInContext("syncCategoryDrawerUI()", sandbox);
-  assert.equal(getEl("categoryDrawerToggleLabel").innerText, "全部");
-  assert.equal(getEl("categoryDrawer").classList.contains("open"), false, "drawer starts collapsed");
-  // Trigger bar click opens; clicking the trigger again collapses.
-  vm.runInContext("toggleCategoryDrawer({ stopPropagation() {} })", sandbox);
-  assert.equal(getEl("categoryDrawer").classList.contains("open"), true);
-  assert.equal(getEl("categoryDrawerToggleBtn").getAttribute("aria-expanded"), "true");
-  vm.runInContext("toggleCategoryDrawer({ stopPropagation() {} })", sandbox);
-  assert.equal(getEl("categoryDrawer").classList.contains("open"), false, "second trigger click collapses drawer");
-  assert.equal(getEl("categoryDrawerToggleBtn").getAttribute("aria-expanded"), "false");
-  vm.runInContext("toggleCategoryDrawer({ stopPropagation() {} })", sandbox);
-  vm.runInContext("switchCategory('video')", sandbox);
-  assert.equal(sandbox.activeCategory, "video");
-  assert.equal(getEl("categoryDrawerToggleLabel").innerText, "视频");
-  assert.equal(tabs.find((t) => t.dataset.cat === "video").classList.contains("active"), true);
-  assert.equal(tabs.find((t) => t.dataset.cat === "all").classList.contains("active"), false);
-  assert.equal(getEl("categoryDrawerToggleBtn").classList.contains("filtering"), true);
-  assert.equal(getEl("categoryDrawer").classList.contains("open"), false, "picking a category collapses the drawer");
-  // Empty-state switchCategory('all') syncs the drawer entry label too.
-  vm.runInContext("switchCategory('all')", sandbox);
-  assert.equal(getEl("categoryDrawerToggleLabel").innerText, "全部");
-  assert.equal(getEl("categoryDrawerToggleBtn").classList.contains("filtering"), false);
-  // Picking a category still drives the real filter semantics.
+  // CSS: always visible normal flow (never collapsed/hidden), single desktop row.
+  const barCss = html.match(/\.cat-bar\s*\{[^}]*\}/);
+  assert.ok(barCss, "missing .cat-bar CSS");
+  assert.ok(barCss[0].includes("display: block;"), "bar is a block in normal flow");
+  assert.ok(barCss[0].includes("position: static;"), "bar must not be positioned");
+  assert.ok(!/position:\s*(absolute|fixed|relative)/.test(barCss[0]), "bar must not be absolutely positioned");
+  assert.ok(!barCss[0].includes("max-height: 0"), "bar must never be collapsed");
+  assert.ok(!barCss[0].includes("opacity: 0"), "bar must never be hidden");
+  assert.ok(!barCss[0].includes("pointer-events: none"), "bar must always be interactive");
+  const tabsCss = html.match(/\.cat-bar\s+\.cat-tabs\s*\{[^}]*\}/);
+  assert.ok(tabsCss, "missing .cat-bar .cat-tabs CSS");
+  assert.ok(tabsCss[0].includes("flex-wrap: nowrap;"), "desktop bar keeps all chips on one row");
+  assert.ok(tabsCss[0].includes("overflow-x: auto;"), "narrow desktop scrolls sideways instead of clipping");
+  // Mobile media query keeps the bar padded and wraps chips so all 7 stay readable.
+  assert.ok(/\.cat-bar\s*\{\s*padding:\s*8px 12px;\s*\}/.test(html), "missing mobile padding for category bar");
+  assert.ok(
+    /\.cat-bar\s+\.cat-tabs\s*\{\s*flex-wrap:\s*wrap;\s*overflow-x:\s*visible;\s*\}/.test(html),
+    "mobile category bar wraps chips instead of clipping"
+  );
+
+  // Behaviour in a VM: chips are always active and filter without any drawer state.
+  const { sandbox, tabs } = createRuntime();
+  vm.runInContext("syncCategoryBarUI()", sandbox);
+  assert.equal(tabs.find((t) => t.dataset.cat === "all").classList.contains("active"), true, "all active by default");
+  assert.equal(tabs.filter((t) => t.classList.contains("active")).length, 1);
   sandbox.currentRawFiles = [
     { fileId: "v1", fileName: "电影.mp4", resType: 1, fileSize: 10 },
     { fileId: "d1", fileName: "说明.pdf", resType: 1, fileSize: 20 },
   ];
+  vm.runInContext("switchCategory('video')", sandbox);
+  assert.equal(sandbox.activeCategory, "video");
+  assert.equal(tabs.find((t) => t.dataset.cat === "video").classList.contains("active"), true);
+  assert.equal(tabs.find((t) => t.dataset.cat === "all").classList.contains("active"), false);
+  assert.equal(tabs.filter((t) => t.classList.contains("active")).length, 1, "exactly one chip active");
+  assert.equal(sandbox.currentFilteredFiles.length, 1);
+  assert.equal(sandbox.currentFilteredFiles[0].fileId, "v1");
   vm.runInContext("switchCategory('doc')", sandbox);
   assert.equal(sandbox.currentFilteredFiles.length, 1, "doc category filters currentRawFiles");
   assert.equal(sandbox.currentFilteredFiles[0].fileId, "d1");
-  assert.equal(getEl("categoryDrawerToggleLabel").innerText, "文档");
+  assert.equal(tabs.find((t) => t.dataset.cat === "doc").classList.contains("active"), true);
+  // Empty-state restore button keeps using switchCategory('all').
+  assert.ok(html.includes("onclick=\"switchCategory('all')\""), "empty-state restore button kept");
   vm.runInContext("switchCategory('all')", sandbox);
   assert.equal(sandbox.currentFilteredFiles.length, 2, "all category restores full list");
-  // Outside click closes; click inside the wrap keeps it open.
-  vm.runInContext("setCategoryDrawerOpen(true)", sandbox);
-  assert.equal(listeners.click.length, 1);
-  listeners.click[0]({ target: {} });
-  assert.equal(getEl("categoryDrawer").classList.contains("open"), false, "outside click closes drawer");
-  vm.runInContext("setCategoryDrawerOpen(true)", sandbox);
-  listeners.click[0]({ target: getEl("categoryDrawerWrap") });
-  assert.equal(getEl("categoryDrawer").classList.contains("open"), true, "click inside the drawer keeps it open");
-  // Esc closes.
-  assert.equal(listeners.windowKeydown.length, 1);
-  listeners.windowKeydown[0]({ key: "Escape" });
-  assert.equal(getEl("categoryDrawer").classList.contains("open"), false, "Esc closes drawer");
+  assert.equal(tabs.find((t) => t.dataset.cat === "all").classList.contains("active"), true);
+  assert.equal(tabs.find((t) => t.dataset.cat === "doc").classList.contains("active"), false);
 });
 
 await check("settings: download_buffer_kb (512, 64-8192) + download_connections (0 auto, 0-16) fields, validation, POST and backfill", async () => {
