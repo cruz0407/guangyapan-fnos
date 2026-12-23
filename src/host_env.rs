@@ -7,7 +7,9 @@
 //!   three-step probe (`/volN/<uid>=1000>/光鸭网盘` → `/volN/光鸭网盘` →
 //!   `~/Downloads/光鸭网盘`).
 //! - `detect_local_ip` / cached probe: legacy `detect_local_ip()` UDP probe
-//!   against 223.5.5.5 with hostname fallback.
+//!   against 223.5.5.5 with hostname fallback on Unix/fnOS; Windows skips the
+//!   UDP bind (hostname → 127.0.0.1 only) so local tests/dev runs never bind
+//!   `0.0.0.0` and never trigger Windows Firewall prompts (D64).
 //! - `runtime_port`: the port the Rust host actually listens on (never a
 //!   hard-coded 8998 in generated STRM URLs; the FPK package sets PORT=8999).
 //! - `aria2_available`: runtime `aria2c` probe backing `GET /api/settings`'s
@@ -15,10 +17,12 @@
 
 use std::collections::HashSet;
 use std::fs;
+#[cfg(not(windows))]
 use std::net::UdpSocket;
 use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
+#[cfg(not(windows))]
 use std::time::Duration;
 
 /// Normalise path separators the way the legacy code did (`.replace("\\", "/")`).
@@ -259,8 +263,15 @@ pub fn detect_default_download_dir(preferred: &str) -> String {
 // detect_local_ip (legacy web_server.py:51-70)
 // ---------------------------------------------------------------------------
 
-/// Legacy `detect_local_ip()`: UDP probe to 223.5.5.5:80, hostname fallback,
-/// final fallback 127.0.0.1. Loopback results are rejected at every step.
+/// Legacy `detect_local_ip()` on Unix/fnOS: UDP probe to 223.5.5.5:80,
+/// hostname fallback, final fallback 127.0.0.1. Loopback results are rejected
+/// at every step.
+///
+/// Linux production (including fnOS) keeps this exact UDP probe.  Windows uses
+/// the hostname-only variant below (D64) so `cargo test` and local development
+/// never bind `0.0.0.0:0`, which triggers a Windows Firewall prompt per fresh
+/// test/debug binary.
+#[cfg(not(windows))]
 pub fn detect_local_ip() -> String {
     if let Ok(socket) = UdpSocket::bind("0.0.0.0:0") {
         let _ = socket.set_read_timeout(Some(Duration::from_millis(500)));
@@ -273,6 +284,15 @@ pub fn detect_local_ip() -> String {
             }
         }
     }
+    hostname_ip().unwrap_or_else(|| "127.0.0.1".to_string())
+}
+
+/// Windows variant of `detect_local_ip()` (D64): resolve the hostname and fall
+/// back to 127.0.0.1 without opening any socket, so Windows local tests and
+/// dev runs never bind `0.0.0.0`.  Production fnOS runs the Unix variant above
+/// with the legacy UDP probe unchanged.
+#[cfg(windows)]
+pub fn detect_local_ip() -> String {
     hostname_ip().unwrap_or_else(|| "127.0.0.1".to_string())
 }
 
@@ -479,6 +499,16 @@ mod tests {
             "/home/nas",
         );
         assert_eq!(missing, "/vol1/1000/光鸭网盘");
+    }
+
+    /// D64: the real Windows detection path must not open a `0.0.0.0` UDP
+    /// socket (the old probe triggered Windows Firewall prompts in `cargo test`).
+    #[cfg(windows)]
+    #[test]
+    fn windows_local_ip_detection_uses_hostname_without_unspecified_bind() {
+        let ip = detect_local_ip();
+        assert!(!ip.trim().is_empty());
+        assert!(ip == "127.0.0.1" || !ip.starts_with("127."));
     }
 
     #[test]

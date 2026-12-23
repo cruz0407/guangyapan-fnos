@@ -117,6 +117,14 @@ failure as an observation rather than counting it as a pass.
   for `packaging/rust/cmd/*` static assertions, cargo build on Linux, apt
   `python3-cryptography`, `actions/checkout`/`setup-node`/`rust-toolchain`
   setup, Node.js 20 gate, and actual workflow scheduling/artifacts.
+- D64 (Windows local testing): besides D61's `BIND_ADDR=127.0.0.1` harness
+  default, `cargo test` on Windows no longer binds `0.0.0.0` at all. The
+  `main.rs` unspecified-listener acceptance test is `#[cfg(not(windows))]`
+  (Linux CI/fnOS still runs it) while Windows only asserts the pure
+  `bind_ip(None)` default and a loopback listener; `host_env::detect_local_ip`
+  keeps the legacy UDP probe on Unix/fnOS but uses hostname → `127.0.0.1` on
+  Windows so local tests never trigger Windows Firewall prompts. Production
+  fnOS default `0.0.0.0` listening and packaging are unchanged.
 
 ## Local validation record (Windows workspace, this branch)
 

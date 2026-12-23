@@ -216,6 +216,12 @@ mod tests {
         assert!(bind_ip(Some("localhost")).is_err());
     }
 
+    /// D64: Unix/fnOS (and Linux CI) still prove the default unspecified
+    /// listener accepts loopback connections.  Windows skips this real bind so
+    /// `cargo test` never opens a 0.0.0.0 socket there (Windows Firewall prompts
+    /// for every freshly built test binary); the pure `bind_ip(None)` contract
+    /// stays asserted on all platforms.
+    #[cfg(not(windows))]
     #[tokio::test]
     async fn unspecified_listener_accepts_loopback_connections() {
         let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).await.unwrap();
@@ -225,6 +231,26 @@ mod tests {
         let accept = listener.accept();
         let (client, _server) = tokio::join!(connect, accept);
         client.expect("0.0.0.0 listener must accept loopback connections");
+        _server.expect("listener must accept");
+    }
+
+    /// D64: Windows keeps the default-address contract as a pure assertion
+    /// only and exercises a loopback listener instead of binding 0.0.0.0.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_default_bind_is_pure_and_loopback_listener_works() {
+        assert_eq!(bind_ip(None).unwrap(), IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        let bind_addr = bind_ip(Some("127.0.0.1")).unwrap();
+        let listener = TcpListener::bind(SocketAddr::new(bind_addr, 0))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        assert_eq!(addr.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
+        assert!(!addr.ip().is_unspecified());
+        let connect = tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, addr.port()));
+        let accept = listener.accept();
+        let (client, _server) = tokio::join!(connect, accept);
+        client.expect("loopback listener must accept loopback connections");
         _server.expect("listener must accept");
     }
 
