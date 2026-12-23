@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>专为飞牛私有云 (fnOS) 打造的光鸭网盘原生套件与 Web 管理端</b><br>
-  Rust 单二进制 · 官方 Skill 协议上传下载 · 多连接 Range 断点续传 · 批量下载/删除 · 云离线 · STRM 302 网关 · JavSP 联动接口
+  Rust 单二进制 · 官方 Skill 协议上传下载 · 多连接 Range 断点续传 · 批量下载/删除 · 云离线 · STRM 302 网关 · 外部调度器联动接口
 </p>
 
 ## 版本与发布
@@ -47,7 +47,7 @@
 - **批量下载与批量删除**：勾选多个文件/文件夹递归批量下载并保留子目录结构；支持批量移动与批量删除。
 - **云添加（离线任务）**：磁链 `magnet:`、本地 `.torrent` 种子与 HTTP 直链云端离线，支持解析勾选文件、同名文件夹、暂停/继续/重试/删除与一键清理已完成/失败记录。
 - **上传方式**：NAS 磁盘文件/文件夹直传、浏览器本机文件/文件夹流式上传、文件夹递归建目录与同名同大小文件跳过；浏览器上传经 NAS 暂存并在入库后清理。
-- **后端联动下载接口（JavSP 等）**：`/api/integration/*` 作业接口默认关闭，使用独立 `X-Integration-Token`、令牌哈希、目录白名单、作业持久化、幂等提交、失败重试、半成品隔离与重启对账；详见 [docs/integration-api.md](docs/integration-api.md)。
+- **后端联动下载接口（外部调度器）**：`/api/integration/*` 作业接口默认关闭，使用独立 `X-Integration-Token`、令牌哈希、目录白名单、作业持久化、幂等提交、失败重试、半成品隔离与重启对账；详见 [docs/integration-api.md](docs/integration-api.md)。
 
 ### 🎬 STRM 与 302 网关
 - **STRM 影视库同步**：扫描网盘目录在 NAS 本地生成 `.strm` 映射文件，可选同步外挂字幕与元数据，支持目录/单文件快捷生成、全量同步、增量联动、孤儿清理与总开关。
@@ -196,7 +196,7 @@ guangyapan-fnos/
 
 - [RELEASE_NOTES.md](RELEASE_NOTES.md)：版本发布说明
 - [docs/部署说明.md](docs/部署说明.md)：fnOS 部署、端口、升级与配置说明
-- [docs/integration-api.md](docs/integration-api.md)：联动下载接口（JavSP 等）
+- [docs/integration-api.md](docs/integration-api.md)：联动下载接口（外部调度器）
 - [docs/rust-cli.md](docs/rust-cli.md)：Rust CLI 命令说明
 - [packaging/README.md](packaging/README.md)：FPK 打包器与契约
 - [packaging/CI.md](packaging/CI.md)：打包 CI 门禁说明

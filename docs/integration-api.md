@@ -1,6 +1,6 @@
 # 联动下载接口（默认关闭）
 
-光鸭提供一个通用的、带令牌保护的下载作业接口，供外部调度方（例如 JavSP）提交磁链并查询落盘进度。光鸭本身不包含任何刮削/媒体库/预设逻辑。
+光鸭提供一个通用的、带令牌保护的下载作业接口，供外部调度方提交磁链并查询落盘进度。光鸭本身不包含任何刮削/媒体库/预设逻辑。
 
 ## 配置
 
@@ -40,7 +40,7 @@ python -c "from guangyapan.integration import hash_token; print(hash_token('请�
 - `POST /api/integration/jobs/{job_id}/retry`
 - `POST /api/integration/jobs/{job_id}/cancel`
 
-请求/响应字段与状态机见 JavSP 仓库 `docs/reports/229-javsp-guangyapan-download-contract.md`。
+请求/响应字段与状态机详见本接口说明与 `src/integration_http.rs` 中的契约实现。
 
 ## 测试
 
