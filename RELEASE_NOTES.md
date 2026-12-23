@@ -2,6 +2,13 @@
 
 `v1.3.0` 是光鸭网盘 fnOS 套件的 Rust 正式版：以单一 Rust 二进制 `guangyapan-rs` 交付，套件标识 `guangyapan-rust`，默认端口 `8999`，面向 Debian 12（GLIBC <= 2.36）构建，支持 x86_64 与 ARM/ARM64（RK3588 / RK3568 / 斐讯 N1 等）双架构。
 
+### ⚡ Rust 版相比旧版 Python 的核心优势
+
+- **性能与资源**：单二进制 `guangyapan-rs` 无 Python 运行时、无 GIL，也无需 `pip` / `oss2` / `aria2c` 等外部组件；毫秒级冷启动（基准观测约 5 ms 对比旧版约 100–140 ms），低常驻内存（空闲约 8 MiB 对比旧版约 42 MiB）；原生 MD5/GCID/SHA-1 哈希、HTTP 并发与网络吞吐基准相对旧版持平或领先。
+- **并发与传输**：Tokio 异步运行时支持多并发任务与多连接 Range 分片（`download_connections`：`0` 自动 / `1` 单连接 / `2..16` 手动）；所有任务与连接共享全局限速器，配合批量令牌桶与 `download_buffer_kb` 缓冲上限、`max_concurrent_downloads` 动态并发槽即时补位、0.8 秒短窗口瞬时速度与约 4 秒 EMA ETA、持久化队列与断点续传（`.part` + `.segmeta`）、原子发布与大小/MD5 校验，以及 HTTP 200/非法 Range 回退单流。旧版 Python 限速时切换单流、依赖外部 `aria2c`，且限速无法统一覆盖 `aria2c` 多连接；Rust 版在同一引擎内统一并发、分片与全局限速。
+- **上传、可靠性与安全**：官方 Skill 协议上传与 OSS STS 直传支持迅雷哈希秒传、整对象/分片上传、断点续传、取消 `abort` 与云端回执确认；严格 TLS 校验与下载 host 校验；`PBKDF2-HMAC-SHA256` + HMAC 会话 + 按来源 IP 限流的 Web 访问密码；结构化日志、敏感信息脱敏、权限修复与目录探测；前端 keyed 增量无感更新（云添加、文件、回收站、队列、日志、STRM），消除整表重建闪烁与状态丢失。
+- **兼容与部署**：保留旧版 STRM 与 302 网关、云离线、回收站、Web 密码、日志中心及通用联动下载接口（外部调度器）；独立 `guangyapan-rust` / 端口 `8999` 与旧版 `guangyapan` / `8998` 并存，数据目录独立；单二进制 FPK 覆盖 `x86_64` 与 `arm`，面向 Debian 12（GLIBC <= 2.36），无需 Python 运行时。
+
 ### 核心特性
 
 - **网盘浏览与管理**：官方 OAuth 设备扫码登录、短信登录、Token 导入与登出；文件/文件夹分页浏览、分类筛选与搜索、新建文件夹、移动、删除、回收站恢复/彻底删除/清空、云添加磁链/BT `.torrent`/HTTP 直链与离线任务暂停/继续/重试/清理记录。
