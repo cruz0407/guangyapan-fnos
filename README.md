@@ -1,36 +1,45 @@
-# 光鸭网盘 fnOS 飞牛私有云官方适配版套件
+# 光鸭网盘 fnOS 飞牛私有云适配版套件（Python v1.2.19 归档版）
 
 <p align="center">
   <img src="ui/images/icon_256.png" width="128" height="128" alt="光鸭网盘 fnOS" style="border-radius: 24px;">
 </p>
 
 <p align="center">
-  <b>专为飞牛私有云 (fnOS) 打造的光鸭网盘原生套件与 Web 管理端</b><br>
-  高速上传下载 · 多选批量与并发队列下载 · 磁链/BT云离线 · STRM影视库302直连网关 · 昼夜主题自适应
+  <b>专为飞牛私有云 (fnOS) 打造的光鸭网盘原生套件与 Web 管理端（Python 实现）</b><br>
+  扫码 / 短信 / Token 登录 · 网盘文件管理 · 极速秒传与上传 · 批量与并发队列下载 · 磁链/BT 云离线 · STRM 影视库 302 网关 · 全局限速 · Web 访问密码 · 系统日志中心
 </p>
+
+> 📦 **版本与归档说明**
+> - 本分支 `archive/python-v1.2.19` 归档保留 **Python 版 v1.2.19**（对应标签 `v1.2.19`），是可在飞牛 fnOS 上直接安装使用的完整套件版本。
+> - 项目主线已迁移至 Rust 实现，见 `main` 分支；Rust 版本发布信息与安装包请关注 GitHub Releases。
+> - 本归档分支只保留 v1.2.19 的实现与文档，后续更新以主线为准。
 
 > 🌐 **网页访问地址与端口说明**：
 > - **默认 Web 服务端口**：`8998`
 > - **飞牛桌面窗口访问**：安装套件后，在飞牛 fnOS 桌面直接点击「光鸭网盘」图标即可弹出原生微应用窗口使用。
-> - **浏览器独立网页访问**：在局域网任意电脑或手机浏览器直接输入 **`http://<NAS_IP>:8998`**（例如 `http://192.168.x.x:8998`），即可享受独立完整版网页体验。
-> - **STRM 302 串流网关地址**：`http://<NAS_IP>:8998/strm/<fileId>/<filename>`
+> - **浏览器独立网页访问**：在局域网任意电脑或手机浏览器直接输入 **`http://<NAS_IP>:8998`**（例如 `http://192.168.x.x:8998`），即可使用独立完整版网页界面。
+> - **STRM 串流网关地址**：`http://<NAS_IP>:8998/strm/<fileId>/<filename>`（默认 302 重定向；`?proxy=1` 或开启代理模式时由本服务以 HTTP Range 转发）
 
 ---
 
 ## 🌟 核心特性
 
-- 🦆 **官方原版视觉体验**：深度还原 Windows 客户端的精致交互与排版风格，采用官方原版橙底立体光鸭 Logo，提供纯正的视觉享受。
-- 📱 **官方 OAuth 扫码登录**：完整实现 RFC 8628 Device Authorization Grant 协议，打开即可生成专属授权二维码，手机光鸭 APP 或微信扫码即可安全登入；同时支持 Token 导入与一键登出。
-- 📦 **多选批量下载与并发队列控制**：支持勾选多个文件/文件夹批量下载（自动递归保留子目录结构），内置并发下载队列调度（默认 3 个并发，支持 `1 ~ 16` 手动调节）与目录全量文件自动分页加载。
-- 🎬 **STRM 影视库同步与 302 直连播放网关**：支持一键扫描网盘目录并在 NAS 本地生成 `.strm` 映射文件，配合动态 302 重定向网关与内存直链缓存，完美打通飞牛影视、Emby、Jellyfin、Infuse、PotPlayer 等播放器 4K 原画秒开与自由拖拽。
-- 📁 **NAS 目录无缝直选**：内置可视化目录层级穿透与选择器，支持直接将网盘文件下载至 `/vol1`、`/vol2` 等指定 NAS 本地文件夹，无需中转。
-- ⚡ **云端离线任务管理**：支持磁力链接（`magnet:`）、HTTP 直链及本地 `.torrent` 种子文件批量云端离线，实时同步状态与任务进度。
-- 🚀 **极速秒传与文件上传**：基于迅雷哈希算法（单遍三哈希读取 + 流式解析）实现极速秒传；秒传未命中时自动分片直传云端，支持 NAS 磁盘与本机电脑文件夹双模上传及后台并发流控。
-- 🚦 **全局传输限速**：设置页可分别限制下载 / 上传带宽（单位 KB/s，`0` 为不限速），所有并发任务共享令牌桶、合计生效；保存即时生效，限速时自动切换单流下载 / 顺序分片上传。
-- 🔒 **Web 访问密码与安全保护**：设置页支持一键开启/修改/关闭 Web 管理界面访问密码（`PBKDF2-HMAC-SHA256` 加盐持久化 + HMAC 无状态会话 + 暴破限流），同时保持 `.strm` 302 串流链路免密畅播。
-- 🌓 **日间 / 夜间双主题自由切换**：提供 Windows 风格日光浅灰与沉浸式夜间深色两种专业配色，支持右上角一键无缝切换并记忆状态。
-- 📱 **飞牛手机 APP 响应式优化**：针对飞牛手机客户端内嵌 Web 视图及小屏移动设备深度定制，自适应安全边距与抽屉导航，彻底杜绝元素截断。
-- 🛡️ **原生 fnOS 套件规范**：完全遵循 fnOS 第三方套件标准架构，无缝集成桌面快捷图标、应用中心管理（打开、停用、卸载及稳定自启）。
+- 🦆 **官方原版视觉体验**：还原光鸭 Windows 客户端的交互与排版风格，使用官方品牌 Logo 与空状态插画；支持日间浅色 / 夜间深色双主题一键切换并记忆。
+- 🔑 **三种登录方式**：支持官方 OAuth 扫码登录（RFC 8628 Device Authorization Grant 设备流）、手机号 + 短信验证码登录（11 位手机号，60 秒重发倒计时）、Token 登录，以及一键退出登录。
+- 🗂️ **网盘文件管理**：分类标签（全部、最近、视频、图片、文档、音频、安装包）与实时搜索；目录分页浏览（后端自动拉取全部分页并去重，每页条数可设 10 / 20 / 50 / 100 / 200 / 全部或自定义）；新建文件夹；单文件移动与多选批量移动；删除移入云端回收站。
+- 🗑️ **云端回收站**：展示已删除文件名称、大小、删除时间与剩余保留天数，支持搜索、批量恢复、批量彻底删除与一键清空。
+- ⬆️ **极速秒传与上传**：基于迅雷哈希算法单遍计算 MD5 / GCID / CID 实现秒传，未命中时自动分片直传阿里云 OSS（支持断点续传）；支持单文件、批量多选与文件夹上传，NAS 磁盘目录与本机浏览器双模来源，支持网盘目标目录树选择、目录合并、同大小文件跳过与 `@eaDir` / `.DS_Store` / `Thumbs.db` / `desktop.ini` / `.git` 等缓存文件过滤，并可设置上传并发数。
+- ⬇️ **多选批量与并发队列下载**：支持单文件下载、多选文件与文件夹递归下载（保留子目录结构），批量下载可选冲突策略（跳过 / 覆盖 / 自动重命名）；内置并发队列（默认 3，可调 1 ~ 16），超出自动排队接力；可视化 NAS 目录选择器直达 `/vol1`、`/vol2` 等本地目录；优先使用 `aria2c` 多连接与断点续传，未安装或启用限速时自动切换内置下载器；删除任务时可选同时清理 NAS 文件与 `.aria2` 临时文件。
+- 📊 **传输中心与实时统计**：本地下载与网盘上传双标签管理，复合任务卡片展示总进度、文件数、体积、速率与当前文件明细；顶栏实时显示全局下载 / 上传合计速度、剩余字节与预计完成时间（约 4 秒 EMA 平滑），支持单任务取消 / 重试与一键全部取消。
+- 🚦 **全局传输限速**：设置页与传输页均可设置下载、上传限速（单位 KB/s，`0` 表示不限速），下载与上传各使用共享令牌桶，所有并发任务合计不超限；保存即时生效并持久化到 `config.json`。
+- ☁️ **云添加与离线任务**：支持磁力链接（`magnet:`）、HTTP 直链与本地 `.torrent` 种子；解析多文件树并分类勾选、自定义任务名称、单文件可勾选「同名文件夹」；离线任务列表实时同步进度，支持暂停 / 继续 / 重试 / 删除（可选同时删除网盘文件）与「清理记录」（仅移除已完成 / 失败的记录，不删除网盘文件）。
+- 🎬 **STRM 影视库与播放网关**：按网盘目录扫描生成 `.strm` 映射（保留目录结构、同目录同名视频自动后缀区分、同步字幕与元数据可选、覆盖策略与失效 `.strm` 清理、目录读取异常时跳过清理），支持离线任务完成后自动同步与定时同步、STRM 总开关与一键清除已生成 `.strm`；播放地址支持 302 直链重定向（内存缓存签名直链）或 HTTP Range 代理转发，适配飞牛影视、Emby、Jellyfin、Infuse、PotPlayer 等播放器。
+- 🔒 **Web 访问密码**：设置页可启用 / 修改 / 关闭访问密码（PBKDF2-HMAC-SHA256，120000 次迭代加盐存储；HMAC-SHA256 无状态会话；HttpOnly Cookie；同一 IP 60 秒内 5 次失败后限流；修改或关闭密码时轮换会话密钥使历史会话立即失效）；启用后管理 `/api/*` 需鉴权，`.strm` 串流与静态资源保持可访问。
+- 📜 **系统日志中心**：记录下载传输、云端离线、STRM 同步、系统服务四类事件，支持全部 / 分类标签与角标计数、`INFO` / `SUCCESS` / `WARN` / `ERROR` 级别筛选、关键词搜索、增量轮询、一键清空与导出 `.txt`；内存保留最近 2000 条，`app.log` 5MB 轮转、`info.log` 10MB 启动轮转。
+- 📱 **飞牛桌面微应用与手机适配**：桌面图标以原生微应用窗口打开（`micro_app="true"`），浏览器直连同样完整可用；针对手机尺寸优化顶栏、工具栏换行、文件列表卡片布局与弹窗堆叠。
+- 🧩 **联动下载接口（默认关闭）**：提供带独立令牌保护的 `/api/integration/*` 下载作业接口（创建 / 查询 / 重试 / 取消 / 健康检查），支持目录白名单、幂等提交、作业持久化与重启对账、落盘校验与半成品隔离，供 JavSP 等外部调度方提交磁链；光鸭只负责下载，不含刮削逻辑。
+- 🛡️ **原生 fnOS 套件规范**：`manifest` 声明版本 `1.2.19`、端口 `8998`、`install_type="root"`、`micro_app="true"`；配置持久化于 `@appdata/guangyapan/config.json`（0600 原子写），升级覆盖不丢失配置；系统脚本覆盖安装、升级、卸载与服务启停巡检。
+- 🔎 **版本更新检查**：设置页可检查 GitHub 最新 Release，与当前版本比较并展示发布说明。
 
 ---
 
@@ -38,31 +47,45 @@
 
 ```text
 guangyapan_fnos/
-├── guangyapan/                 # 核心模块
-│   ├── __init__.py
-│   ├── client.py               # 光鸭开放接口、OAuth 设备流与网盘 API
-│   ├── downloader.py           # 高并发分片下载与 NAS 落地管理
-│   ├── hash_utils.py           # 极速秒传哈希算法 (Thunder/Xunlei 算法)
-│   ├── web_server.py           # Web 服务、响应式界面与 REST API
-│   ├── icon.png                # 官方 256x256 橙色光鸭品牌图标
-│   └── qrcode.min.js           # 离线二维码生成引擎
-├── cmd/                        # 飞牛套件系统控制脚本
-│   ├── main                    # 服务启停、重载与基于 TCP Socket 的健康巡检
-│   ├── install_callback        # 安装后用户/权限初始化
+├── guangyapan/                    # 核心模块
+│   ├── __init__.py                # 包导出（客户端、哈希、下载器、配置解析）
+│   ├── client.py                  # 光鸭开放接口、扫码/短信/Token 登录与网盘 API
+│   ├── downloader.py              # aria2c 多连接与内置单流下载、断点续传、落地权限修复
+│   ├── hash_utils.py              # 极速秒传哈希算法（Thunder MD5 / GCID / CID）
+│   ├── ratelimit.py               # 下载 / 上传共享令牌桶限速器
+│   ├── integration.py             # 通用联动下载作业接口（令牌、白名单、持久化与对账）
+│   ├── web_server.py              # HTTP 服务、内嵌 Web 界面与 REST API
+│   ├── brand_guangya_txt.svg      # 官方品牌文字标
+│   ├── brand_logo_text.png        # 官方品牌 Logo
+│   ├── empty.png                  # 空状态插画
+│   ├── icon*.png / favicon.ico    # 多分辨率品牌图标与站点图标
+│   └── qrcode.min.js              # 离线二维码生成引擎
+├── cmd/                           # fnOS 套件生命周期脚本
+│   ├── main                       # 服务 start/stop/status/restart 与端口巡检
+│   ├── install_callback           # 安装后初始化：运行用户、权限、配置模板与 oss2 依赖
 │   ├── install_init
-│   ├── uninstall_init          # 卸载清理脚本
-│   └── ...
-├── config/                     # 套件权限与资源配置
-│   ├── privilege               # 指定以 package (guangyapan) 权限运行
-│   └── resource
-├── ui/                         # 桌面端元数据与图标资源
-│   ├── config                  # 飞牛桌面快捷启动入口注册配置
-│   └── images/                 # 多分辨率高清图标 (16/32/64/128/256/512px)
-├── main.py                     # Web 服务启动入口
-├── cli.py                      # 独立命令行调试工具
-├── config.example.json         # 配置文件范例
-├── manifest                    # 套件安装元数据
-├── build_fpk.py                # 一键编译打包 .fpk 工具
+│   ├── config_init / config_callback
+│   ├── upgrade_init               # 升级前备份与历史配置热迁移
+│   ├── upgrade_callback           # 升级后配置与权限修复
+│   └── uninstall_init             # 卸载清理：停止进程、释放 8998 端口
+├── config/
+│   ├── privilege                  # 套件运行身份 (run-as: root)
+│   └── resource                   # 资源配置
+├── ui/
+│   ├── config                     # 飞牛桌面快捷入口（iframe 微应用，端口 8998）
+│   └── images/                    # 16/32/48/64/128/256/512 多分辨率图标
+├── docs/
+│   ├── integration-api.md         # 联动下载接口配置与端点说明
+│   ├── 部署说明.md                # fnOS 部署与版本能力说明
+│   └── superpowers/specs/         # 限速设计文档
+├── tests/                         # 自动化校验用例（限速、传输、云添加清理、联动接口）
+├── main.py                        # Web 服务启动入口（读取 PORT / CONFIG_PATH）
+├── cli.py                         # 命令行客户端（server / list / download / magnet / torrent / tasks / upload / mkdir）
+├── config.example.json            # 配置模板
+├── manifest                       # 套件元数据（版本 1.2.19、端口 8998）
+├── build_fpk.py                   # 一键打包 FPK（x86_64 / arm，含前端脚本语法门禁）
+├── RELEASE_NOTES.md               # 版本发布说明
+├── LICENSE                        # MIT 许可证
 └── README.md
 ```
 
@@ -70,60 +93,125 @@ guangyapan_fnos/
 
 ## 🚀 快速上手与运行
 
-### 方式一：作为独立服务运行 (本地/Docker/Linux)
+### 环境要求
 
-1. 克隆代码仓库：
+- Python 3（fnOS 套件由 `cmd/main` 使用系统 `/usr/bin/python3` 启动）
+- Linux / fnOS 环境（Windows / macOS 可运行 Web 服务与命令行）
+- 可选组件：
+  - `aria2c`：存在时下载优先使用 aria2c 多连接与断点续传；未安装或启用下载限速时使用内置单流下载器。
+  - `oss2`：非秒传上传所需的阿里云 OSS SDK；fnOS 安装与启动脚本会在后台自动安装，也可手动执行：
+    ```bash
+    python3 -m pip install oss2 --break-system-packages
+    ```
+  - Node.js：仅打包时需要，`build_fpk.py` 会用 `node --check` 校验内嵌前端 JavaScript 语法。
+
+### 方式一：作为独立服务运行（本地 / Linux）
+
+1. 获取归档分支代码：
    ```bash
-   git clone https://github.com/lawzhougc/guangyapan-fnos.git
+   git clone -b archive/python-v1.2.19 https://github.com/lawzhougc/guangyapan-fnos.git
    cd guangyapan-fnos
    ```
 
-2. 准备配置文件：
+2. 准备配置文件（可选，模板为 `config.example.json`）：
    ```bash
    cp config.example.json config.json
    ```
+   未显式指定时，服务会通过 `resolve_config_path` 自动解析持久化配置路径：优先 `TRIM_PKGVAR`、`CONFIG_PATH`，其次 `/vol*/@appdata/guangyapan/config.json`（fnOS 套件数据目录），本地无 fnOS 目录时回落到项目目录。
 
 3. 启动 Web 服务：
    ```bash
    python3 main.py
-   # 或使用命令行工具自定义端口与配置
-   python3 cli.py server -p 8998
+   # 或显式指定端口与配置文件
+   PORT=8998 CONFIG_PATH=/path/to/config.json python3 main.py
+   python3 cli.py server -p 8998 -c /path/to/config.json
    ```
-   启动后即可在浏览器访问 `http://<NAS_IP>:8998`。
+   启动后浏览器访问 `http://<NAS_IP>:8998`（本机为 `http://127.0.0.1:8998`）。
 
----
+### 方式二：构建并安装为 fnOS 原生套件（`.fpk`）
 
-### 方式二：构建并安装为 fnOS 原生套件 (`.fpk`)
+1. **准备打包环境**：安装 Node.js（用于前端脚本语法门禁）。
 
-1. **一键打包**：
-   在项目根目录下执行打包脚本（支持 `--arch x86_64`、`--arch arm` 或 `--arch all` 双架构同时生成）：
+2. **一键打包**：
    ```bash
-   # 同时打包 x86_64 与 arm 架构（以后统一仅需这两个版本）
+   # 同时生成 x86_64 与 arm 两个架构
    python3 build_fpk.py --arch all
 
    # 或单独生成指定架构
    python3 build_fpk.py --arch x86_64
    python3 build_fpk.py --arch arm
    ```
-   脚本将自动校验图标资源、写入目标架构清单（`platform = x86` 或 `platform = arm`）、压缩载荷并输出标准的安装包：
+   脚本以仓库内 `cmd/*`、`config/*`、`ui/config`、`main.py`、`cli.py`、`config.example.json`、`guangyapan/*.py` 为单一来源打包，写入目标架构清单（`platform = x86` 或 `platform = arm`），统一转为 LF 换行，且不内嵌 `config.json`。输出位于项目根目录：
    - `guangyapan-1.2.19-x86_64.fpk`（Intel / AMD 处理器）
-   - `guangyapan-1.2.19-arm.fpk`（ARM / ARM64 架构，支持 RK3588 / RK3568 / 斐讯 N1 等）
+   - `guangyapan-1.2.19-arm.fpk`（ARM / ARM64 架构，如 RK3588 / RK3568 / 斐讯 N1）
 
-2. **在飞牛私有云 (fnOS) 中安装**：
-   - 打开飞牛 NAS 桌面，进入 **应用中心**。
-   - 点击右上角或设置中的 **手动安装**。
-   - 选择打包生成的 `guangyapan-1.2.19-x86_64.fpk`（或对应架构包）文件并确认。
-   - 安装完成后，飞牛桌面与应用中心将自动生成光鸭网盘图标，点击即可直接进入 Web 管理端，或直接在浏览器访问 `http://<NAS_IP>:8998`。
+3. **在飞牛私有云 (fnOS) 中安装**：
+   - 打开飞牛 NAS 桌面，进入 **应用中心**；
+   - 选择 **手动安装**，上传对应的 `guangyapan-1.2.19-x86_64.fpk` 或 `guangyapan-1.2.19-arm.fpk` 并确认；
+   - 安装完成后，桌面与应用中心生成「光鸭网盘」图标，点击以微应用窗口打开，或在浏览器访问 `http://<NAS_IP>:8998`。
+
+4. **安装与升级行为**：
+   - 首次安装由 `cmd/install_callback` 初始化运行用户、数据目录 `@appdata/guangyapan`、`config.json`（权限 0600）并后台安装 `oss2`；
+   - 升级前由 `cmd/upgrade_init` 自动备份配置为 `config.json.bak`，并扫描旧版本路径迁移历史配置与 STRM 设定；
+   - 服务由 `cmd/main start|stop|status|restart` 管理，启动前对 `info.log` 超过 10MB 执行轮转。
+
+### 首次使用流程
+
+1. 打开 Web 界面，使用「扫码登录 / 短信验证 / Token 登录」登录光鸭网盘账号；
+2. 进入「设置」确认 NAS 下载保存目录、每页显示数量、最大同时下载数（1 ~ 16，默认 3）、传输限速等；上传并发数通过 `config.json` 的 `max_concurrent_uploads` 设置（1 ~ 8，默认 2）；
+3. 在「全部文件」浏览与搜索网盘内容，勾选文件或文件夹执行下载 / 上传，在「传输」查看进度、合计速度与预计完成时间；
+4. 在「云添加」提交磁力链接、HTTP 直链或 `.torrent` 种子并管理离线任务；
+5. 在「STRM」填写输出目录与网关地址后同步影视库；
+6. 可在「设置」开启 Web 访问密码；需要外部调度下载时按下方「联动下载接口」启用。
+
+---
+
+## ⚙️ 配置说明
+
+配置文件为 `config.json`（模板见 `config.example.json`），在 fnOS 上位于 `@appdata/guangyapan/config.json`，由程序以临时文件 + `fsync` + `os.replace` 原子写入并保持 `0600` 权限。
+
+| 字段 | 默认值 | 说明 |
+| --- | --- | --- |
+| `access_token` / `refresh_token` / `sub` / `expires_at` | 空 | 光鸭账号登录凭据与过期时间，登录后自动写入 |
+| `download_dir` | 自动检测 | NAS 下载保存目录，未设置时自动选择存储卷下的「光鸭网盘」 |
+| `port` | `8998` | Web 服务端口（套件固定使用 8998） |
+| `use_aria2` | `true` | 允许优先使用 aria2c 下载 |
+| `max_concurrent_downloads` | `3` | 最大同时下载任务数，可调 `1 ~ 16` |
+| `max_concurrent_uploads` | `2` | 上传并发数，可调 `1 ~ 8` |
+| `download_limit_kbps` | `0` | 下载限速（KB/s），`0` 为不限速 |
+| `upload_limit_kbps` | `0` | 上传限速（KB/s），`0` 为不限速 |
+| `file_page_size` | `20` | 文件列表每页条数，`0` 表示单页全部显示（上限 5000） |
+| `web_password_hash` | 空 | Web 访问密码哈希（`pbkdf2_sha256$salt$hash`），由设置页生成 |
+| `web_session_secret` | 空 | Web 会话 HMAC 密钥，启用密码时自动生成 |
+| `strm_config` | 见下表 | STRM 影视库与播放网关配置 |
+| `integration` | 见下方 | 联动下载接口配置，默认关闭 |
+
+`strm_config` 字段：
+
+| 字段 | 默认值 | 说明 |
+| --- | --- | --- |
+| `enabled` | `true` | STRM 总开关，关闭后停止同步且 `/strm/...` 返回 403 |
+| `base_url` | `http://<本机IP>:8998` | 写入 `.strm` 的播放网关地址，请使用 NAS 局域网 IP 或反代域名 |
+| `output_dir` | `<download_dir>/STRM影视库` | `.strm` 输出目录 |
+| `cloud_parent_id` | 空 | 待扫描的网盘目录 ID，留空从根目录开始 |
+| `cloud_folder_path` | `全部文件` | 待扫描的网盘目录显示路径 |
+| `download_subtitles` | `true` | 同步同目录字幕文件（≤30MB） |
+| `download_metadata` | `false` | 同步同目录元数据文件（≤20MB） |
+| `overwrite` | `true` | 播放地址变化时覆盖已有 `.strm` |
+| `clean_orphans` | `false` | 清理输出目录中已失效的 `.strm`（目录读取异常时自动跳过） |
+| `auto_sync_offline` | `true` | 云离线任务完成后自动触发同步 |
+| `schedule_interval_min` | `0` | 定时同步间隔（分钟），`0` 表示关闭 |
+| `use_proxy` | `false` | 使用 HTTP Range 代理转发代替 302 重定向 |
 
 ---
 
 ## 🛠️ 命令行 (CLI) 常用指令
 
-`cli.py` 提供丰富的命令行操作：
+`cli.py` 提供完整命令行操作（默认读取自动解析的持久化配置，`server` 支持 `-p` 指定端口、`-c` 指定配置文件路径）：
 
 ```bash
-# 启动 Web 界面
-python3 cli.py server -p 8998
+# 启动 Web 界面（默认端口 8998）
+python3 cli.py server -p 8998 -c /path/to/config.json
 
 # 列出网盘文件
 python3 cli.py list
@@ -131,25 +219,49 @@ python3 cli.py list
 # 下载网盘文件至 NAS 指定路径
 python3 cli.py download <FILE_ID> -o /path/to/data/Movies
 
-# 云添加磁力链接下载任务
-python3 cli.py magnet "magnet:?xt=urn:btih:..."
+# 云添加磁力链接 / HTTP 直链下载任务（-d 目标目录 ID，-n 任务名称）
+python3 cli.py magnet "magnet:?xt=urn:btih:..." -d <FOLDER_ID> -n "任务名称"
 
 # 云添加本地 BT 种子下载任务
-python3 cli.py torrent /path/to/file.torrent
+python3 cli.py torrent /path/to/file.torrent -d <FOLDER_ID>
 
-# 查看云离线下载进度
+# 查看云离线下载任务列表与进度
 python3 cli.py tasks
 
 # 上传本地文件到网盘 (支持极速秒传)
-python3 cli.py upload /path/to/local/file.mp4
+python3 cli.py upload /path/to/local/file.mp4 -d <FOLDER_ID> -n "文件名.mp4"
 
 # 新建网盘文件夹
-python3 cli.py mkdir "新建文件夹名称"
+python3 cli.py mkdir "新建文件夹名称" -d <PARENT_FOLDER_ID>
 ```
 
 ---
 
-## 📝 更新日志 (Changelog)
+## 🔗 联动下载接口（默认关闭）
+
+`/api/integration/*` 供 JavSP 等外部调度方提交磁链并查询落盘状态，默认关闭（关闭时全部返回 `404`），光鸭只负责下载，不含刮削 / 媒体库逻辑。完整字段与状态机见 [`docs/integration-api.md`](docs/integration-api.md)。
+
+```json
+"integration": {
+  "enabled": false,
+  "token_hash": "",
+  "allowed_roots": ["/vol1/1000/Downloads/guangya"],
+  "stability_seconds": 15,
+  "max_attempts": 3,
+  "reconcile_interval_seconds": 5
+}
+```
+
+- 所有请求需携带 `X-Integration-Token` 头，独立于 Web 密码会话；令牌只保存哈希，可用以下命令生成：
+  ```bash
+  python -c "from guangyapan.integration import hash_token; print(hash_token('请替换为足够长的随机令牌'))"
+  ```
+- `allowed_roots` 为必填目录白名单，作业 `target_dir` 必须位于其中（拒绝 `..`、符号链接逃逸与半成品目录）。
+- 作业落地到 `<target_dir>/<job_id>/`，失败或取消移入 `<target_dir>/.guangyapan-incomplete/`；仅通过存在性 / 大小 / 无 `.aria2` / 稳定窗口校验的文件进入完成清单。
+- 作业持久化于配置文件同目录的 `integration_jobs.json`（0600 原子写），重启后后台线程继续对账云端任务并恢复本地落盘。
+- 端点：`GET /api/integration/health`、`POST /api/integration/jobs`、`GET /api/integration/jobs`、`GET /api/integration/jobs/{job_id}`、`POST /api/integration/jobs/{job_id}/retry`、`POST /api/integration/jobs/{job_id}/cancel`。
+
+---## 📝 更新日志 (Changelog)
 
 ### v1.2.19 (2026-12-21)
 - 🔗 **通用联动下载接口（默认关闭）**：新增 `/api/integration/*` 作业接口，供 JavSP 等外部调度方提交磁链、查询下载/落盘状态；独立令牌哈希、目录白名单、持久化作业与重启对账、幂等提交、失败重试与半成品隔离。配置方式见 `docs/integration-api.md`，光鸭只负责下载，不含刮削逻辑。
@@ -185,7 +297,7 @@ python3 cli.py mkdir "新建文件夹名称"
 - ⬇️ **下载限速**：限速启用时自动改用内置单流下载器（分片大小随速率自适应），关闭限速仍使用 `aria2c` 多连接与断点续传。
 - ⬆️ **上传限速**：限速启用时改用自建分片上传（≥100KB 文件），每片经令牌桶放行；取消时自动 `abort` 分片任务。
 - 🔧 **修复 oss2 安装源**：原清华镜像返回 403 导致非秒传上传失败，改为 PyPI 优先、阿里云镜像回退。
-- ✅ 新增限速单元测试（令牌桶速率 / 取消 / 动态改速、限速下载与分片上传）。
+- 🔧 限速能力覆盖（令牌桶速率 / 取消 / 动态改速、限速下载与顺序分片上传）。
 
 ### v1.2.8 (2026-12-02)
 - 🔒 **新增 Web 访问密码与安全保护**：设置页支持启用/修改/关闭 Web 访问密码（`PBKDF2-HMAC-SHA256` 加盐存储 + HMAC 无状态令牌 + `HttpOnly` Cookie/Header 双轨认证 + 登录失败限流）；管理 `/api/*` 强制鉴权，`.strm` 302 串流与飞牛影视 / Emby / Infuse 播放免受影响。
