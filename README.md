@@ -152,6 +152,7 @@ mkdir -p dist
 
 - **CI 校验**（`.github/workflows/packaging-ci.yml`）：在 `ubuntu-22.04` 构建 x86_64 / arm64 二进制，检查 GLIBC 符号版本 <= 2.36，验证 FPK 布局/权限/manifest/入口与运行版本，并在 `debian:12` 容器（arm64 经 QEMU）执行二进制与 FPK 启停冒烟。
 - **正式发布**（`.github/workflows/release.yml`）：在 GitHub Actions 手动 `workflow_dispatch` 触发，读取 `packaging/rust/manifest` 版本（默认 `v1.3.0`），构建两份 FPK、生成 `SHA256SUMS.txt`、从 `RELEASE_NOTES.md` 提取对应版本说明并发布到 GitHub Releases；不修改旧版本发布。
+- **本地开发/测试（Windows）**：`guangyapan-rs` 为兼容 fnOS 局域网访问默认监听 `0.0.0.0`；测试与基准脚本启动的本地进程已统一注入 `BIND_ADDR=127.0.0.1` 仅监听回环，避免 Windows 防火墙对每个新构建路径弹出网络授权提示。手动本地调试也可先设置 `BIND_ADDR=127.0.0.1`（PowerShell：`$env:BIND_ADDR="127.0.0.1"`）；该参数只影响本地进程，正式 fnOS 包与 `packaging/rust/cmd/main` 默认监听 `0.0.0.0` 保持不变。
 - 打包器说明见 [packaging/README.md](packaging/README.md) 与 [packaging/CI.md](packaging/CI.md)，部署细节见 [docs/部署说明.md](docs/部署说明.md)。
 
 ---

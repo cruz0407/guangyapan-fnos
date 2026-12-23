@@ -28,7 +28,10 @@ synthetic `config.json` (no tokens, no password, integration disabled, STRM
 disabled, download/STRM dirs inside the temp dir, fixed dummy
 `web_session_secret`) is written per run; no user/NAS config is read or
 written. Proxy environment variables are cleared and loopback is added to
-`NO_PROXY`. Both servers are started with explicit `-p <port> -c <config>`:
+`NO_PROXY`. Both servers are started with explicit `-p <port> -c <config>` and
+`BIND_ADDR=127.0.0.1` (D61: loopback-only on Windows/dev hosts so local runs do
+not trigger Windows Firewall prompts; explicit `extra` overrides still win, and
+the production fnOS default remains `0.0.0.0`):
 
 - legacy: `python3 <read-only a422a06 export>/cli.py server -p PORT -c CONFIG`
 - Rust: `target/release/guangyapan-rs server -p PORT -c CONFIG`
@@ -131,7 +134,9 @@ repeats). No apt/pip packages are installed.
 
 ## Local validation (Windows workspace)
 
-Local commands can validate script syntax, YAML, the legacy read-only export,
+Local benchmark server subprocesses are forced to `BIND_ADDR=127.0.0.1`, so a
+Windows local run only listens on loopback; the Rust binary's production
+default (`0.0.0.0`) is unchanged. Local commands can validate script syntax, YAML, the legacy read-only export,
 the Rust helper link/build, and a full local run. What still needs GitHub
 Actions Linux (`ubuntu-latest`): Linux `/proc/<pid>/status` RSS sampling,
 POSIX read-only export enforcement, runner image/OS/CPU metadata,

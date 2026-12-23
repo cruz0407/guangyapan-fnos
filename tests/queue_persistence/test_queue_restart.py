@@ -108,6 +108,8 @@ class Server:
             "GUANGYAPAN_TEST_CLOUD_PROXY": self.cloud.url,
             "GUANGYAPAN_TEST_CLOUD_CA_FILE": self.cloud.ca_file,
             "PYTHONDONTWRITEBYTECODE": "1",
+            # D61: restart test server is loopback-only (no LAN/firewall prompt).
+            "BIND_ADDR": "127.0.0.1",
         })
         return env
 

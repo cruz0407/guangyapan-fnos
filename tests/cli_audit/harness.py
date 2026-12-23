@@ -75,7 +75,7 @@ def free_port():
 def port_is_free(port):
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
-        sock.bind(("0.0.0.0", port))
+        sock.bind(("127.0.0.1", port))
         return True
     except OSError:
         return False
@@ -165,6 +165,7 @@ def isolated_env(tmp, guard=None, extra=None):
     for key in (
         "CONFIG_PATH",
         "PORT",
+        "BIND_ADDR",
         "TRIM_PKGVAR",
         "ALL_PROXY",
         "all_proxy",
@@ -183,6 +184,9 @@ def isolated_env(tmp, guard=None, extra=None):
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONUNBUFFERED"] = "1"
     env["PYTHONDONTWRITEBYTECODE"] = "1"
+    # D61: local CLI/server test processes bind loopback only by default; an
+    # explicit extra_env BIND_ADDR still overrides this below.
+    env["BIND_ADDR"] = "127.0.0.1"
     if target_kind() == "legacy":
         env["PYTHONPATH"] = str(legacy_dir())
     if guard is not None:

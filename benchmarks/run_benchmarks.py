@@ -411,6 +411,10 @@ def base_env(extra: dict[str, str]) -> dict[str, str]:
             "PYTHONUTF8": "1",
             "NO_PROXY": "127.0.0.1,localhost,::1",
             "no_proxy": "127.0.0.1,localhost,::1",
+            # D61: benchmark servers run on ephemeral loopback ports; keep the
+            # Rust binary off LAN interfaces on Windows to avoid firewall
+            # prompts.  Callers can still override BIND_ADDR via `extra`.
+            "BIND_ADDR": "127.0.0.1",
         }
     )
     env.update(extra)

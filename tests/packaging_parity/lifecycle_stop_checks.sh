@@ -110,6 +110,10 @@ fi
 
 export TRIM_APPDEST="$TARGET_DIR"
 export TRIM_PKGVAR="$DATA_DIR"
+# D61: keep lifecycle checks on loopback on Windows/dev hosts; an explicit
+# BIND_ADDR in the caller environment still wins (production default stays
+# 0.0.0.0 in src/main.rs and packaging lifecycle scripts are unchanged).
+export BIND_ADDR="${BIND_ADDR:-127.0.0.1}"
 printf '{"access_token":"KEEP_ME","download_dir":"/tmp/keep"}\n' > "$DATA_DIR/config.json"
 printf 'INITIAL_LOG_MARKER\n' > "$DATA_DIR/info.log"
 

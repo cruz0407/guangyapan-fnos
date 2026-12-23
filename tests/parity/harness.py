@@ -16,6 +16,12 @@ Every test gets an isolated temporary directory (config, data, HOME,
 download dir) and a local "black-hole" HTTP proxy so no test can reach a real
 cloud endpoint.  Requests that bypass the isolation are visible in the mock
 proxy request log.
+
+Local server processes are launched with ``BIND_ADDR=127.0.0.1`` by default so
+Windows test runs never listen on LAN interfaces (and never trigger Windows
+Firewall prompts for each freshly built ``guangyapan-rs`` path).  Tests that
+need an explicit bind address can override it through ``env_extra``; the
+production fnOS default remains ``0.0.0.0`` in ``src/main.rs``.
 """
 
 # ruff: noqa: S104, S110, SIM105, SIM117, BLE001, S105, S603
@@ -96,7 +102,7 @@ def free_port():
 def port_is_free(port):
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
-        sock.bind(("0.0.0.0", port))
+        sock.bind(("127.0.0.1", port))
         return True
     except OSError:
         return False
@@ -298,6 +304,7 @@ class TargetServer:
             "CONFIG_PATH",
             "TRIM_PKGVAR",
             "PORT",
+            "BIND_ADDR",
             "GUANGYAPAN_INTEGRATION_TOKEN",
             "ALL_PROXY",
             "all_proxy",
@@ -315,6 +322,10 @@ class TargetServer:
         env["PYTHONIOENCODING"] = "utf-8"
         env["PYTHONUNBUFFERED"] = "1"
         env["PYTHONDONTWRITEBYTECODE"] = "1"
+        # D61: local test servers bind loopback only by default (Windows must
+        # not pop a firewall prompt per worktree/target exe path).  Explicit
+        # env_extra below still wins for tests that need another address.
+        env["BIND_ADDR"] = "127.0.0.1"
         if self.cloud is not None:
             proxy = self.cloud.url
             env["HTTP_PROXY"] = proxy
@@ -504,7 +515,7 @@ class OccupiedPort:
         exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
         if exclusive is not None:
             self.sock.setsockopt(socket.SOL_SOCKET, exclusive, 1)
-        self.sock.bind(("0.0.0.0", 0))
+        self.sock.bind(("127.0.0.1", 0))
         self.sock.listen(1)
         self.port = self.sock.getsockname()[1]
 
