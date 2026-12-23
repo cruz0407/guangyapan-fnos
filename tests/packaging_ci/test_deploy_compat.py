@@ -559,8 +559,11 @@ class CiWiringTests(unittest.TestCase):
                 self.assertIn("command -v", text)
                 self.assertIn("require_tool readelf binutils", text)
                 self.assertIn("require_tool cmake cmake", text)
+                self.assertIn("require_arm64_cross", text)
                 self.assertIn("aarch64-linux-gnu-gcc", text)
                 self.assertIn("aarch64-linux-gnu-ar", text)
+                self.assertIn("gcc-aarch64-linux-gnu", text)
+                self.assertIn("libc6-dev-arm64-cross", text)
                 self.assertIn("skipping apt-get", text)
 
                 # The install step itself is bounded by timeout-minutes: 10.

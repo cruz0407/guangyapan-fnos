@@ -77,10 +77,37 @@ jobs:
             fi
           }
 
+          require_arm64_cross() {
+            local missing=0
+            if ! command -v aarch64-linux-gnu-gcc >/dev/null 2>&1; then
+              echo "missing: aarch64-linux-gnu-gcc"
+              missing=1
+            fi
+            if ! command -v aarch64-linux-gnu-ar >/dev/null 2>&1; then
+              echo "missing: aarch64-linux-gnu-ar"
+              missing=1
+            fi
+            if [ "$missing" -eq 0 ]; then
+              if ! echo '#include <sys/types.h>' | \
+                aarch64-linux-gnu-gcc -E -x c - >/dev/null 2>&1; then
+                echo "missing: aarch64 cross libc headers (sys/types.h)"
+                missing=1
+              fi
+            fi
+            if [ "$missing" -eq 0 ]; then
+              gcc_path=$(command -v aarch64-linux-gnu-gcc)
+              ar_path=$(command -v aarch64-linux-gnu-ar)
+              echo "present: aarch64-linux-gnu-gcc -> ${gcc_path}"
+              echo "present: aarch64-linux-gnu-ar -> ${ar_path}"
+            else
+              add_package gcc-aarch64-linux-gnu
+              add_package libc6-dev-arm64-cross
+            fi
+          }
+
           require_tool readelf binutils
           require_tool cmake cmake
-          require_tool aarch64-linux-gnu-gcc gcc-aarch64-linux-gnu
-          require_tool aarch64-linux-gnu-ar gcc-aarch64-linux-gnu
+          require_arm64_cross
 
           if [ "${#PACKAGES[@]}" -eq 0 ]; then
             echo "All required tools are already installed; skipping apt-get."

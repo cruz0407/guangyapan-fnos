@@ -27,6 +27,9 @@ short-lived Actions artifacts (no GitHub Release, no push).
 1. Detect required tools with `command -v`: `readelf` (binutils) and `cmake`
    for both matrix legs, plus `aarch64-linux-gnu-gcc` and
    `aarch64-linux-gnu-ar` (package `gcc-aarch64-linux-gnu`) for the arm64 leg;
+   the arm64 path also compiles a `#include <sys/types.h>` probe with
+   `aarch64-linux-gnu-gcc -E` because `--no-install-recommends` does not pull
+   the cross libc headers, so `libc6-dev-arm64-cross` is installed explicitly.
    `release.yml` checks both x86_64 and arm64 tools because it builds both
    packages. If everything is present, apt is skipped entirely.
 2. For missing tools only, first try
@@ -139,6 +142,11 @@ Not runnable locally (left for GitHub Actions):
   skipped; missing packages -> bounded install first, then (on simulated
   failure) bounded update with Acquire timeouts and bounded retry install;
   x86_64 leg does not require the arm64 cross tools.
+- First GitHub Actions run (4a99ec2) showed the arm64 leg installing
+  `gcc-aarch64-linux-gnu` with `--no-install-recommends` but failing on
+  missing `sys/types.h`; fixed by explicitly installing
+  `libc6-dev-arm64-cross` and probing the cross libc headers before skipping
+  apt.
 - Still to confirm on GitHub Actions: real runner apt network behavior and the
   arm64 / x86_64 package legs.
 
