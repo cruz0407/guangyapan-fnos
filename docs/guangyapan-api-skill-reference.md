@@ -8,7 +8,7 @@
 | --- | --- |
 | 文档编号 | D59 |
 | 整理日期 | 2026-12-24 |
-| 基线 | `origin/main = d971399`（D58 在 steelhead 并行，本任务未触碰业务代码） |
+| 基线 | `origin/main = d971399`（D58 在并行工作区进行，本任务未触碰业务代码） |
 | 官方手册版本 | 文档 v1.3（2026-09-20），变更记录含 v1.4（2026-12-07）；本地 HTML 快照 |
 | 官方 Skill 版本 | `@guangyapan/drive-skill` 1.0.3，`versionCode` 28，内置依赖版（bundled） |
 | 编写范围 | 仅 `docs/guangyapan-api-skill-reference.md` |
@@ -34,8 +34,8 @@
 
 | 编号 | 来源 | 路径 | 规模 | 说明 |
 | --- | --- | --- | --- | --- |
-| S1 | 官方开放平台手册快照 | `C:/Users/CRUZ/Downloads/光鸭云盘 (2026_12_22 23：55：44).html` | 474,772 字节（SingleFile 保存；去样式/脚本后可见文本 3,776 行） | 页面 URL `https://www.guangyapan.com/#/app/open-api`，保存时间 2026-12-22 23:55:44（+0800）；正文标题"光鸭盘开放平台 API 接口文档"，文档版本 v1.3 / 更新时间 2026-09-20，第 15 章变更记录含 v1.4（2026-12-07） |
-| S2 | 官方 Skill 1.0.3 包 | `C:/Users/CRUZ/.orca/bots/bot/skills/guangyapan-drive` | `SKILL.md`/`README.md`/`package.json`/`docs`/`references`/`src`/`bin`/`assets` 合计 977,400 字节；另有内置上传 SDK 单文件 `dist/index.js` 1,790,208 字节 | 文本/文档：`SKILL.md`、`README.md`、`docs/usage.md`、`references/{skill.md,operations.md,tasks.md}`；实现：`src/*.mjs`、`bin/*.mjs`、`assets/*`；依赖：`node_modules/@guangyapan/upload-sdk-node-multioss` |
+| S1 | 官方开放平台手册快照 | 官方 OpenAPI 手册 HTML 本地快照（路径/文件名已省略） | 474,772 字节（SingleFile 保存；去样式/脚本后可见文本 3,776 行） | 页面 URL `https://www.guangyapan.com/#/app/open-api`，保存时间 2026-12-22 23:55:44（+0800）；正文标题"光鸭盘开放平台 API 接口文档"，文档版本 v1.3 / 更新时间 2026-09-20，第 15 章变更记录含 v1.4（2026-12-07） |
+| S2 | 官方 Skill 1.0.3 包 | 官方 Skill 1.0.3 安装包（安装目录路径已省略） | `SKILL.md`/`README.md`/`package.json`/`docs`/`references`/`src`/`bin`/`assets` 合计 977,400 字节；另有内置上传 SDK 单文件 `dist/index.js` 1,790,208 字节 | 文本/文档：`SKILL.md`、`README.md`、`docs/usage.md`、`references/{skill.md,operations.md,tasks.md}`；实现：`src/*.mjs`、`bin/*.mjs`、`assets/*`；依赖：`node_modules/@guangyapan/upload-sdk-node-multioss` |
 | S3 | 项目内已有 Rust 实现与审计 | `README.md`、`docs/rust-function-gap-audit.md`、`docs/cloud-web-routes.md`、`src/cloud/README.md`、`src/upload/README.md` | — | 仅用于 D 章"差异与优先级"对照，不作为协议事实来源 |
 
 Skill 包文件结构（实测）：
@@ -482,11 +482,11 @@ Body：`taskIds`（string[]，至少一个；只能取消当前授权用户的�
 
 ## C. 官方 Skill 1.0.3（`@guangyapan/drive-skill`）
 
-> 来源：S2（已安装的官方 Skill 包，本机路径 `C:/Users/CRUZ/.orca/bots/bot/skills/guangyapan-drive`）。以下事实均来自该包的 `package.json`、`.runtime-ready`、`SKILL.md`、`references/*.md`、`docs/usage.md`、`src/*.mjs`、`assets/*` 与内置上传 SDK `node_modules/@guangyapan/upload-sdk-node-multioss/dist/index.js`。
+> 来源：S2（已安装的官方 Skill 包，Skill 根目录）。以下事实均来自该包的 `package.json`、`.runtime-ready`、`SKILL.md`、`references/*.md`、`docs/usage.md`、`src/*.mjs`、`assets/*` 与内置上传 SDK `node_modules/@guangyapan/upload-sdk-node-multioss/dist/index.js`。
 
 ### C.1 安装路径、版本与运行要求
 
-- 安装路径（本机）：`C:/Users/CRUZ/.orca/bots/bot/skills/guangyapan-drive`
+- 安装目录：官方 Skill 1.0.3 安装目录（具体路径已省略）
 - `package.json`：`name=@guangyapan/drive-skill`，`version=1.0.3`，`versionCode=28`，`private=true`，`type=module`，`bin.guangyapan=./bin/guangyapan.mjs`，`engines.node>=20`，`os=[darwin, win32, linux]`，`guangyapanUpdate={environment: production, apiBaseUrl: https://api.guangyapan.com, bootstrap: 1, stateSchema: 1, nodeMajor: 20}`，`guangyapanRuntime={markerRequired: true, edition: bundled}`。
 - 运行就绪记录 `.runtime-ready`：`{"version":"1.0.3","versionCode":28,"edition":"bundled"}`；`config.mjs::assertRuntimeReady` 每次 CLI 启动都核对 `version`/`versionCode`/`edition`，不匹配报 `RUNTIME_NOT_READY`（内置依赖版提示重新安装内置依赖版；精简版提示运行安装脚本）。该文件是运行就绪记录，**不是压缩包完整性证明**。
 - 内置依赖版已携带运行依赖：**不要**运行 `npm install`/`npm ci`/精简版依赖安装脚本；缺少 `scripts/` 目录是预期行为。
