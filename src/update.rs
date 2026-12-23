@@ -256,7 +256,7 @@ fn pid_alive(pid: u32) -> bool {
     }
     #[cfg(target_os = "linux")]
     {
-        return Path::new(&format!("/proc/{pid}")).exists();
+        Path::new(&format!("/proc/{pid}")).exists()
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -1028,10 +1028,11 @@ impl RpcCall for UnixRpc {
             if raw.len() > MAX_HTTP_RESPONSE_BYTES {
                 return Err(RpcError::Protocol("响应超出限制".to_string()));
             }
-            if raw.windows(4).any(|window| window == b"\r\n\r\n") {
-                if let Ok(parsed) = parse_http_response(&raw) {
-                    return Ok(parsed);
-                }
+            if !raw.windows(4).any(|window| window == b"\r\n\r\n") {
+                continue;
+            }
+            if let Ok(parsed) = parse_http_response(&raw) {
+                return Ok(parsed);
             }
         }
         parse_http_response(&raw)
@@ -2221,6 +2222,7 @@ pub fn resume_after_restart() {
 #[cfg(unix)]
 /// Minimal synchronous HTTP-over-Unix-socket helper used by the worker and
 /// the Unix mock tests.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn rpc_call_unix(socket: &Path, path: &str, payload: &Value) -> Result<Value, RpcError> {
     UnixRpc::new(socket.to_path_buf()).call(path, payload)
 }
