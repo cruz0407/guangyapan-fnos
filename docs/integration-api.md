@@ -1,50 +1,113 @@
-# 联动下载接口（默认关闭）
+# 联动下载接口（配对授权，默认关闭）
 
-光鸭提供一个通用的、带令牌保护的下载作业接口，供外部调度方提交磁链并查询落盘进度。光鸭本身不包含任何刮削/媒体库/预设逻辑。
+光鸭提供一个通用的下载作业接口，供外部调度方（如 JavSP）提交磁链并查询落盘进度。光鸭本身不包含任何刮削/媒体库/预设逻辑。
+
+从配对授权版本开始，**不再支持手工令牌**：没有 `token_hash`、`allowed_roots`、`GUANGYAPAN_INTEGRATION_TOKEN`，也没有“生成令牌哈希”的命令。连接只能由外部客户端发起配对、光鸭管理员在设置页“联动授权”区块点击同意后建立。旧配置中的 `token_hash`/`allowed_roots`/手工令牌字段会在启动迁移时被清除，旧手工令牌立即失效，直到重新完成配对。
 
 ## 配置
 
-在持久化的 `config.json` 中增加（`config.example.json` 已给出默认值）：
+在持久化的 `config.json` 中保留 `integration` 段（`config.example.json` 已给出默认值）：
 
 ```json
 "integration": {
   "enabled": false,
-  "token_hash": "",
-  "allowed_roots": ["/vol1/1000/Downloads/guangya"],
   "stability_seconds": 15,
   "max_attempts": 3,
   "reconcile_interval_seconds": 5
 }
 ```
 
-- `enabled` 缺省 `false`；关闭时所有 `/api/integration/*` 返回 `404`。
-- 生成令牌哈希（不要把明文令牌写入 config 或日志）：
+- `enabled` 缺省 `false`；关闭时所有 `/api/integration/*` 返回 `404`。开启后即可使用配对授权与作业接口，无需任何手工令牌。
+- 每个已授权客户端在批准时绑定**唯一一个联动目录**。批准会校验目录已存在、可写、不是符号链接路径、不包含 `..`/半成品隔离目录，并且位于允许的宿主范围内（配置的下载目录、STRM 输出目录或飞牛 `/volN` 卷/共享目录）。
+- 每个作业落地到 `<联动目录>/<job_id>/`；失败/取消时移动到 `<联动目录>/.guangyapan-incomplete/<job_id>-<ts>/`，未校验文件不会出现在完成清单里。
+- 已连接客户端持久化在配置文件同目录的 `integration_clients.json`（0600，原子写）。只保存 `client_id`、客户端名称/版本、凭据的加盐摘要、批准目录、来源 IP、连接/最后活动/撤销时间，**不保存明文凭据**。
+- 作业持久化在 `integration_jobs.json`（0600，原子写）。重启后后台线程（`reconcile_interval_seconds`）会继续对账云端任务、恢复或补建本地下载、补判 `local_done`。
+- 待确认配对请求只存在于内存中，有效期 5 分钟，按来源 IP 限流并限制最大待确认数量，过期后自动清理。
 
-```sh
-python -c "from guangyapan.integration import hash_token; print(hash_token('请替换为足够长的随机令牌'))"
+## 配对授权流程
+
+1. 外部客户端（未登录）发起配对请求：
+
+```http
+POST /api/integration/pair/requests
+Content-Type: application/json
+
+{
+  "client_name": "JavSP",
+  "client_version": "1.0.0",
+  "proposed_dir": "/vol1/1000/飞牛影视/11"
+}
 ```
 
-把输出填入 `token_hash`。也可在仅测试环境使用环境变量 `GUANGYAPAN_INTEGRATION_TOKEN`（仅当 `token_hash` 为空时生效）。
-- `allowed_roots` 必填（启用时）；所有作业 `target_dir` 必须位于其内，拒绝 `..`、符号链接逃逸和半成品隔离目录。
-- 每个作业落地到 `<target_dir>/<job_id>/`；失败/取消时移动到 `<target_dir>/.guangyapan-incomplete/<job_id>-<ts>/`，未校验文件不会出现在完成清单里。
-- 作业持久化在配置文件同目录的 `integration_jobs.json`（0600，原子写）。重启后后台线程（`reconcile_interval_seconds`）会继续对账云端任务、恢复或补建本地下载、补判 `local_done`。
+返回：
 
-## 接口
+```json
+{
+  "request_id": "pair-...",
+  "poll_token": "...",
+  "expires_at": 1760000000.0
+}
+```
 
-所有请求需带 `X-Integration-Token` 头（独立于 Web 密码/Cookie 会话）。
+`poll_token` 只返回给发起方，不进入日志、管理页面或持久化文件；有效期为 5 分钟，同 IP 有限流。
 
-- `GET /api/integration/health`
+2. 光鸭管理员在设置页“联动授权”区块看到待确认请求（来源 IP、客户端名/版本、申请时间、建议目录、剩余有效期），点击 **同意** 或 **拒绝**。
+   同意默认使用客户端建议的现有刮削目录（如 NAS 宿主机 `/vol1/1000/飞牛影视/11`，JavSP 容器通过路径映射提交 `/video`）；管理员也可以显式指定批准目录，但越权/不存在/不可写/符号链接目录会被拒绝。
+
+3. 外部客户端用 `X-Pair-Token` 轮询自己的请求：
+
+```http
+GET /api/integration/pair/requests/{request_id}
+X-Pair-Token: <poll_token>
+```
+
+- 待确认：`200 {"status":"pending", ...}`；
+- 已拒绝：`403 {"status":"rejected","code":"rejected",...}`；
+- 已过期：`410 {"status":"expired","code":"expired",...}`；
+- 已同意后的**第一次**轮询：`200`，一次性返回：
+
+```json
+{
+  "status": "approved",
+  "request_id": "pair-...",
+  "client_id": "client-...",
+  "credential": "...",
+  "approved_dir": "/vol1/1000/飞牛影视/11",
+  "target_dir": "/vol1/1000/飞牛影视/11"
+}
+```
+
+- 已取回后再次轮询：`410 {"status":"consumed","code":"consumed",...}`；请求被消费，不能重复领取凭据。
+- 错误的 `X-Pair-Token` 返回 `403`。
+
+4. 管理员端点（沿用现有光鸭 Web 管理员会话鉴权，Cookie 或 `X-Web-Session`；JavSP 自己不能批准）：
+
+- `GET /api/integration/pair/requests`：列出待确认请求；
+- `POST /api/integration/pair/requests/{request_id}/approve`：同意（请求体可选 `{"approved_dir":"..."}`，默认使用申请中的建议目录）；
+- `POST /api/integration/pair/requests/{request_id}/reject`：拒绝；
+- `GET /api/integration/clients`：列出已连接客户端（名称、版本、来源 IP、批准目录、连接/最后活动时间，不含凭据/哈希）；
+- `DELETE /api/integration/clients/{client_id}` 或 `POST /api/integration/clients/{client_id}/revoke`：断开并吊销凭据，立即失效。
+
+## 作业接口
+
+所有作业请求需带 `X-Integration-Token: <pairing credential>` 头（独立于 Web 密码/Cookie 会话；不再有手工令牌）。作业的 `target_dir` 由服务器按该客户端批准的唯一目录强制生成/校验：可省略（默认使用批准目录），传入其他目录（越权、路径穿越、符号链接或非批准目录）直接 `403` 拒绝。返回的 `files.path` 仍是宿主机绝对路径。
+
+- `GET /api/integration/health`（返回 `enabled`/`version`/`api`/`clients_count`）
 - `POST /api/integration/jobs`
 - `GET /api/integration/jobs`
 - `GET /api/integration/jobs/{job_id}`
 - `POST /api/integration/jobs/{job_id}/retry`
 - `POST /api/integration/jobs/{job_id}/cancel`
 
-请求/响应字段与状态机详见本接口说明与 `src/integration_http.rs` 中的契约实现。
+作业只会出现在所属客户端请求的列表/查询中；其他客户端的 `job_id` 返回 `404`。撤销后旧凭据调用任何作业接口返回 `401`。请求/响应字段与状态机详见 `src/integration/commands.rs` 与 `src/integration_http.rs` 中的契约实现。
+
+## 迁移与回滚
+
+- 启动时旧 `integration.token_hash`、`allowed_roots`、手工令牌字段被移除并写回配置（主配置与 `.bak` 均不再保留），旧手工令牌无法通过作业认证；旧环境中已创建的作业仍按原批准目录继续对账/下载，但不再暴露给新客户端。
+- 回滚到旧版本需恢复旧配置中的 `token_hash`/`allowed_roots`；配对生成的客户端文件 `integration_clients.json` 旧版会忽略。配对凭据只能通过 `integration_clients.json` 的哈希验证，旧版本不会读取。
 
 ## 测试
 
 ```sh
-python -m unittest tests.test_integration_jobs -v
-python -m unittest discover -s tests
+cargo test
 ```

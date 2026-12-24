@@ -138,10 +138,13 @@ mod tests {
         // full-disk search with type filter/load-more/race guard and the
         // settings account-rights panel (`/api/account/rights`, unknown values
         // shown as 未提供).
-        assert_eq!(INDEX_HTML.len(), 528795);
+        // Pairing-only UI: settings gains the "联动授权" card (pending requests
+        // with approve/reject, connected clients with revoke, read-only linked
+        // directory); manual token/allowed-roots/server target inputs are gone.
+        assert_eq!(INDEX_HTML.len(), 539351);
         assert_eq!(
             sha(INDEX_HTML),
-            "3c95346e21aed82a44e91bf039f85d555aceb3547be74dd000f8aa629c3b1aee"
+            "7c0a2d94ae372284cb0c9ca7fa72a8342ef89e4b08365d79ef33c29f6ae4ce69"
         );
         assert_eq!(QRCODE_JS.len(), 19_927);
         assert_eq!(
@@ -952,6 +955,38 @@ mod tests {
         assert!(resume.contains("/api/transfers/resume"), "{resume}");
         assert!(resume.contains("taskId"), "{resume}");
     }
+    #[test]
+    fn pairing_ui_shows_requests_clients_and_no_manual_token_inputs() {
+        let html = std::str::from_utf8(INDEX_HTML).unwrap();
+        for needle in [
+            "id=\"integrationPendingList\"",
+            "id=\"integrationClientList\"",
+            "id=\"integrationDisabledNotice\"",
+            "function loadIntegrationAuth(",
+            "function approveIntegrationRequest(",
+            "function rejectIntegrationRequest(",
+            "function revokeIntegrationClient(",
+            "/api/integration/pair/requests",
+            "/api/integration/clients",
+            "联动授权",
+            "建议联动目录",
+            "联动目录（只读）",
+        ] {
+            assert!(html.contains(needle), "missing {needle}");
+        }
+        for forbidden in [
+            "id=\"settingIntegrationToken\"",
+            "id=\"settingAllowedRoots\"",
+            "id=\"settingIntegrationTargetDir\"",
+            "id=\"settingIntegrationTokenHash\"",
+        ] {
+            assert!(
+                !html.contains(forbidden),
+                "manual token input must be gone: {forbidden}"
+            );
+        }
+    }
+
     #[test]
     fn d69_ui_exposes_server_search_and_account_rights_without_fabricating_values() {
         let html = std::str::from_utf8(INDEX_HTML).unwrap();

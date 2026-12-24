@@ -1,3 +1,4 @@
+use super::pairing::{AuthClient, normalize_approved};
 use super::text;
 use super::{
     JobStore,
@@ -113,6 +114,13 @@ impl JobStore {
             .cloned()
             .ok_or_else(|| Failure(404, "not_found", "作业不存在".into()))
     }
+    fn find_for(&self, id: &str, client_id: &str) -> Result<Value> {
+        self.jobs()
+            .iter()
+            .find(|j| j["job_id"] == id && j["client_id"] == client_id)
+            .cloned()
+            .ok_or_else(|| Failure(404, "not_found", "作业不存在".into()))
+    }
     fn duplicate(&self, key: &Value) -> Option<Reply> {
         self.jobs()
             .iter()
@@ -138,46 +146,51 @@ impl JobStore {
     }
 }
 
-fn target(raw: Option<&str>, roots: &[PathBuf]) -> Result<(String, String)> {
-    let raw = raw.map(str::trim).filter(|value| !value.is_empty());
-    let Some(raw) = raw else {
-        return Err(bad("target_dir 不能为空"));
+fn approved_target(client: &AuthClient) -> Result<String> {
+    normalize_approved(&client.approved_dir).ok_or_else(|| forbidden_target("客户端批准目录不可用"))
+}
+
+fn check_requested_target(raw: Option<&Value>, approved: &str) -> Result<()> {
+    let requested = match raw {
+        None | Some(Value::Null) => return Ok(()),
+        Some(Value::String(text)) if text.trim().is_empty() => return Ok(()),
+        Some(Value::String(text)) => text.trim().to_string(),
+        Some(_) => return Err(bad("target_dir 必须是绝对路径")),
     };
-    if raw.contains('\0') {
+    if requested.contains('\0') {
         return Err(bad("target_dir 非法"));
     }
-    let normalized = raw.replace('\\', "/");
-    let path = Path::new(&normalized);
+    let normalized = requested.replace('\\', "/");
     if normalized.split('/').any(|s| s == "..") {
         return Err(forbidden_target("target_dir 不允许包含 .."));
     }
+    let path = Path::new(&normalized);
     if !path.is_absolute() {
         return Err(bad("target_dir 必须是绝对路径"));
     }
-    if roots.is_empty() {
-        return Err(forbidden_target("光鸭联动未配置 allowed_roots"));
-    }
-    // Do not resolve UNC/device paths from user input (may contact a remote host).
     if normalized.starts_with("//") {
+        return Err(forbidden_target("target_dir 不在允许的下载根目录内"));
+    }
+    let mut current = PathBuf::new();
+    for component in path.components() {
+        current.push(component);
+        if let Ok(meta) = fs::symlink_metadata(&current)
+            && meta.file_type().is_symlink()
+        {
+            return Err(forbidden_target("target_dir 不允许包含符号链接"));
+        }
+    }
+    let meta = fs::symlink_metadata(path)
+        .map_err(|_| forbidden_target("target_dir 不在允许的下载根目录内"))?;
+    if !meta.is_dir() || meta.file_type().is_symlink() {
         return Err(forbidden_target("target_dir 不在允许的下载根目录内"));
     }
     let real = fs::canonicalize(path)
         .map_err(|_| forbidden_target("target_dir 不在允许的下载根目录内"))?;
-    if !real.is_dir() {
+    if slash(&real) != approved {
         return Err(forbidden_target("target_dir 不在允许的下载根目录内"));
     }
-    if real
-        .components()
-        .any(|s| s.as_os_str().eq_ignore_ascii_case(".guangyapan-incomplete"))
-    {
-        return Err(forbidden_target("target_dir 不能位于半成品隔离目录内"));
-    }
-    let root = roots
-        .iter()
-        .filter_map(|r| fs::canonicalize(r).ok())
-        .find(|r| real.starts_with(r))
-        .ok_or_else(|| forbidden_target("target_dir 不在允许的下载根目录内"))?;
-    Ok((slash(&real), slash(&root)))
+    Ok(())
 }
 
 fn selection(raw: &Value) -> Result<Value> {
@@ -223,7 +236,7 @@ fn selection(raw: &Value) -> Result<Value> {
     Ok(out)
 }
 
-fn prepare(body: &Value, roots: &[PathBuf]) -> Result<Value> {
+fn prepare(body: &Value, client: &AuthClient) -> Result<Value> {
     let magnet_raw = match body.get("magnet") {
         None | Some(Value::Null) => return Err(bad("磁力链接不能为空")),
         Some(Value::String(text)) => text.trim(),
@@ -252,7 +265,9 @@ fn prepare(body: &Value, roots: &[PathBuf]) -> Result<Value> {
         .ok_or_else(|| bad("磁力链接缺少有效的 btih"))?
         .to_ascii_uppercase();
     let selection = selection(&body["selection"])?;
-    let (target, base) = target(body["target_dir"].as_str(), roots)?;
+    let target = approved_target(client)?;
+    check_requested_target(body.get("target_dir"), &target)?;
+    let base = target.clone();
     let key = if body["idempotency_key"].is_null() {
         legacy_key(&hash, &selection, &target)
     } else {
@@ -273,7 +288,7 @@ fn prepare(body: &Value, roots: &[PathBuf]) -> Result<Value> {
         .take(200)
         .collect::<String>();
     Ok(json!({
-        "job_id":id,"idempotency_key":key,"name":name,"btih":hash,"magnet":magnet,"magnet_hash":digest(magnet),
+        "job_id":id,"idempotency_key":key,"name":name,"client_id":client.client_id,"btih":hash,"magnet":magnet,"magnet_hash":digest(magnet),
         "selection":selection,"target_dir":target,"base_dir":base,"landing_dir":slash(&Path::new(&target).join(&id)),
         "cloud_parent_id":body["cloud_parent_id"].as_str().unwrap_or_default().trim(),"cloud_task_id":"","cloud_status":null,
         "cloud_done":false,"delivered_files":[],"expected_files":[],"auto_download":body["auto_download"].as_bool().unwrap_or(true),
@@ -281,9 +296,8 @@ fn prepare(body: &Value, roots: &[PathBuf]) -> Result<Value> {
     }))
 }
 
-fn create(shared: &Shared, body: &Value, cloud: &impl Cloud) -> Result<Reply> {
-    let roots = locked(shared, |s| Ok(s.roots.clone()))?;
-    let mut job = prepare(body, &roots)?;
+fn create(shared: &Shared, body: &Value, cloud: &impl Cloud, client: &AuthClient) -> Result<Reply> {
+    let mut job = prepare(body, client)?;
     if let Some(reply) = locked(shared, |s| Ok(s.duplicate(&job["idempotency_key"])))? {
         return Ok(reply);
     }
@@ -375,6 +389,22 @@ fn poll_pending(
 
 /// GET may refresh a submitted task, but never resubmits a pending reservation.
 pub fn refresh(shared: &Mutex<Option<JobStore>>, id: &str) -> io::Result<()> {
+    refresh_inner(shared, id, None)
+}
+
+pub fn refresh_for_client(
+    shared: &Mutex<Option<JobStore>>,
+    id: &str,
+    client_id: &str,
+) -> io::Result<()> {
+    refresh_inner(shared, id, Some(client_id))
+}
+
+fn refresh_inner(
+    shared: &Mutex<Option<JobStore>>,
+    id: &str,
+    client_id: Option<&str>,
+) -> io::Result<()> {
     let pending = {
         let guard = shared
             .lock()
@@ -382,6 +412,10 @@ pub fn refresh(shared: &Mutex<Option<JobStore>>, id: &str) -> io::Result<()> {
         guard
             .as_ref()
             .and_then(|s| {
+                let owned = client_id.is_none_or(|client_id| s.owns(id, client_id));
+                if !owned {
+                    return None;
+                }
                 s.jobs().iter().find(|j| {
                     j["job_id"] == id && j["status"] == "cloud_pending" && j["cloud_done"] != true
                 })
@@ -397,13 +431,18 @@ pub fn refresh(shared: &Mutex<Option<JobStore>>, id: &str) -> io::Result<()> {
         poll_pending(shared, id, &task, &attempts, &cloud::ProxyCloud)
             .map_err(|_| io::Error::other("poll commit failed"))?;
     }
-    locked(shared, |s| delivery::drive(s, id))
-        .map_err(|_| io::Error::other("local delivery failed"))
+    locked(shared, |s| {
+        if client_id.is_some_and(|client_id| !s.owns(id, client_id)) {
+            return Ok(());
+        }
+        delivery::drive(s, id)
+    })
+    .map_err(|_| io::Error::other("local delivery failed"))
 }
 
-fn retry(shared: &Shared, id: &str, cloud: &impl Cloud) -> Result<Reply> {
+fn retry(shared: &Shared, id: &str, cloud: &impl Cloud, client_id: &str) -> Result<Reply> {
     let job = locked(shared, |s| {
-        let mut job = s.find(id)?;
+        let mut job = s.find_for(id, client_id)?;
         let attempts = job["attempts"].as_u64().ok_or_else(conflict)?;
         if job["status"] != "failed" || attempts >= s.max_attempts {
             return Err(conflict());
@@ -438,8 +477,8 @@ fn retry(shared: &Shared, id: &str, cloud: &impl Cloud) -> Result<Reply> {
     Ok((200, json!({"job":view})))
 }
 
-fn cancel(store: &mut JobStore, id: &str) -> Result<Reply> {
-    let job = store.find(id)?;
+fn cancel(store: &mut JobStore, id: &str, client_id: &str) -> Result<Reply> {
+    let job = store.find_for(id, client_id)?;
     if job["status"] == "local_done" {
         return Err(conflict());
     }
@@ -517,11 +556,12 @@ pub fn execute(
     action: Action,
     body: Value,
     query: std::collections::HashMap<String, String>,
+    client: &AuthClient,
 ) -> (u16, Value) {
     let result = match action {
-        Action::Create => create(shared, &body, &cloud::ProxyCloud),
-        Action::Cancel(id) => locked(shared, |s| cancel(s, &id)),
-        Action::Retry(id) => retry(shared, &id, &cloud::ProxyCloud),
+        Action::Create => create(shared, &body, &cloud::ProxyCloud, client),
+        Action::Cancel(id) => locked(shared, |s| cancel(s, &id, &client.client_id)),
+        Action::Retry(id) => retry(shared, &id, &cloud::ProxyCloud, &client.client_id),
         Action::List => locked(shared, |s| {
             let status = query.get("status").map(|s| s.trim()).unwrap_or_default();
             let limit = query
@@ -532,6 +572,7 @@ pub fn execute(
             let mut jobs: Vec<_> = s
                 .jobs()
                 .iter()
+                .filter(|j| j["client_id"] == client.client_id)
                 .filter(|j| status.is_empty() || j["status"] == status)
                 .collect();
             jobs.sort_by(|a, b| {

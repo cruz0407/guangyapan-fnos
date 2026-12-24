@@ -2736,6 +2736,31 @@
               </div>
             </div>
 
+            <!-- Setting 2.6: Integration Pairing Authorization -->
+            <div class="setting-card">
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
+                <div class="setting-card-title" style="margin-bottom: 0;">🔗 联动授权</div>
+                <span class="fnos-badge" id="integrationAuthBadge" style="background: var(--bg-input); color: var(--text-muted); border: 1px solid var(--border-subtle);">未连接</span>
+              </div>
+              <div class="setting-card-desc" style="margin-top: 4px;">
+                外部客户端（如 JavSP）发起连接后，在此确认唯一联动目录。同意后客户端自动取回凭据，无需手工配置令牌；每个客户端只绑定一个获批目录，作业自动落入 &lt;联动目录&gt;/&lt;job_id&gt;/。
+              </div>
+              <div id="integrationDisabledNotice" style="display: none; margin-top: 8px; padding: 8px 10px; background: var(--bg-input); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); font-size: 12px; color: var(--text-muted);">
+                联动接口当前未启用。请在 config.json 的 integration 中开启 enabled 并重启服务后再发起配对。
+              </div>
+              <div style="margin-top: 10px;">
+                <div style="font-size: 13px; font-weight: 600; color: var(--text-main);">⏳ 待确认配对请求</div>
+                <div id="integrationPendingList" style="margin-top: 6px; display: flex; flex-direction: column; gap: 8px; font-size: 12px; color: var(--text-muted);">暂无待确认请求</div>
+              </div>
+              <div style="margin-top: 12px;">
+                <div style="font-size: 13px; font-weight: 600; color: var(--text-main);">✅ 已连接客户端</div>
+                <div id="integrationClientList" style="margin-top: 6px; display: flex; flex-direction: column; gap: 8px; font-size: 12px; color: var(--text-muted);">暂无已连接客户端</div>
+              </div>
+              <div style="display: flex; justify-content: flex-end; margin-top: 8px;">
+                <button type="button" class="btn-secondary btn-sm" onclick="loadIntegrationAuth()">🔄 刷新联动授权</button>
+              </div>
+            </div>
+
             <!-- Setting 3: About & Update Check -->
             <div class="setting-card">
               <div class="setting-card-title">ℹ️ 应用介绍与更新检查</div>
@@ -7537,6 +7562,161 @@
       // Silently check for updates in background, then restore in-app update state.
       checkForUpdates(false);
       pollUpdateStatusOnce();
+      loadIntegrationAuth();
+      if (!integrationAuthTimer) {
+        integrationAuthTimer = setInterval(() => {
+          const view = document.getElementById("view-settings");
+          if (view && view.classList.contains("active")) loadIntegrationAuth();
+        }, 5000);
+      }
+    }
+
+    // ================= INTEGRATION PAIRING AUTHORIZATION =================
+    let integrationAuthTimer = null;
+
+    function integrationRemainingText(seconds) {
+      const value = Math.max(0, Math.ceil(Number(seconds) || 0));
+      if (value >= 60) {
+        const mins = Math.floor(value / 60);
+        const secs = value % 60;
+        return `${mins} 分 ${secs} 秒`;
+      }
+      return `${value} 秒`;
+    }
+
+    function integrationTimeText(ts) {
+      const value = Number(ts);
+      if (!value || !isFinite(value)) return "--";
+      try { return new Date(value * 1000).toLocaleString(); } catch (e) { return "--"; }
+    }
+
+    async function loadIntegrationAuth() {
+      const pendingEl = document.getElementById("integrationPendingList");
+      const clientEl = document.getElementById("integrationClientList");
+      const badgeEl = document.getElementById("integrationAuthBadge");
+      const disabledEl = document.getElementById("integrationDisabledNotice");
+      if (!pendingEl || !clientEl) return;
+      try {
+        const [pendingRes, clientsRes] = await Promise.all([
+          fetch("/api/integration/pair/requests"),
+          fetch("/api/integration/clients"),
+        ]);
+        if (pendingRes.status === 404 && clientsRes.status === 404) {
+          if (disabledEl) disabledEl.style.display = "block";
+          if (badgeEl) { badgeEl.innerText = "未启用"; }
+          pendingEl.innerText = "暂无待确认请求";
+          clientEl.innerText = "暂无已连接客户端";
+          return;
+        }
+        const pendingData = await pendingRes.json().catch(() => ({}));
+        const clientsData = await clientsRes.json().catch(() => ({}));
+        if (!pendingRes.ok || !clientsRes.ok) {
+          throw new Error(pendingData.error || clientsData.error || "加载联动授权信息失败");
+        }
+        if (disabledEl) disabledEl.style.display = "none";
+        const requests = Array.isArray(pendingData.requests) ? pendingData.requests : [];
+        const clients = Array.isArray(clientsData.clients) ? clientsData.clients : [];
+        if (badgeEl) {
+          badgeEl.innerText = clients.length > 0 ? `已连接 ${clients.length}` : "未连接";
+          badgeEl.style.color = clients.length > 0 ? "#10b981" : "var(--text-muted)";
+        }
+        if (requests.length === 0) {
+          pendingEl.innerHTML = '<span style="color: var(--text-muted);">暂无待确认请求</span>';
+        } else {
+          pendingEl.innerHTML = requests.map((r) => {
+            const id = escapeJsAttr(r.request_id || "");
+            const name = escapeHtml(r.client_name || "JavSP");
+            const version = escapeHtml(r.client_version || "");
+            const source = escapeHtml(r.source_ip || "--");
+            const proposed = escapeHtml(r.proposed_dir || "（未提供建议目录）");
+            const created = escapeHtml(integrationTimeText(r.created_at));
+            const remaining = escapeHtml(integrationRemainingText(r.remaining_seconds));
+            return `<div style="padding: 8px 10px; background: var(--bg-input); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm);">
+              <div style="display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; align-items: center;">
+                <div style="color: var(--text-main); font-weight: 600;">${name}${version ? " v" + version : ""}</div>
+                <div style="color: var(--text-muted); font-size: 11px;">剩余有效期: ${remaining}</div>
+              </div>
+              <div style="margin-top: 4px; color: var(--text-muted); font-size: 11.5px;">来源: ${source} · 申请时间: ${created}</div>
+              <div style="margin-top: 4px; color: var(--text-main); font-size: 11.5px; word-break: break-all;">建议联动目录: <code>${proposed}</code></div>
+              <div style="display: flex; gap: 8px; margin-top: 6px;">
+                <button type="button" class="btn-primary btn-sm" onclick="approveIntegrationRequest('${id}')">✅ 同意</button>
+                <button type="button" class="btn-danger btn-sm" onclick="rejectIntegrationRequest('${id}')">❌ 拒绝</button>
+              </div>
+            </div>`;
+          }).join("");
+        }
+        if (clients.length === 0) {
+          clientEl.innerHTML = '<span style="color: var(--text-muted);">暂无已连接客户端</span>';
+        } else {
+          clientEl.innerHTML = clients.map((c) => {
+            const id = escapeJsAttr(c.client_id || "");
+            const name = escapeHtml(c.client_name || "JavSP");
+            const version = escapeHtml(c.client_version || "");
+            const source = escapeHtml(c.source_ip || "--");
+            const dir = escapeHtml(c.approved_dir || "--");
+            const connected = escapeHtml(integrationTimeText(c.connected_at));
+            const lastSeen = escapeHtml(integrationTimeText(c.last_seen_at));
+            return `<div style="padding: 8px 10px; background: var(--bg-input); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm);">
+              <div style="display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; align-items: center;">
+                <div style="color: var(--text-main); font-weight: 600;">${name}${version ? " v" + version : ""}</div>
+                <button type="button" class="btn-danger btn-sm" onclick="revokeIntegrationClient('${id}')">🔌 断开并吊销</button>
+              </div>
+              <div style="margin-top: 4px; color: var(--text-muted); font-size: 11.5px;">来源: ${source} · 连接时间: ${connected} · 最后活动: ${lastSeen}</div>
+              <div style="margin-top: 4px; color: var(--text-main); font-size: 11.5px; word-break: break-all;">联动目录（只读）: <code>${dir}</code></div>
+            </div>`;
+          }).join("");
+        }
+      } catch (e) {
+        pendingEl.innerHTML = `<span style="color: #ef4444;">${escapeHtml(e.message || "加载联动授权信息失败")}</span>`;
+      }
+    }
+
+    async function approveIntegrationRequest(requestId) {
+      try {
+        const res = await fetch(`/api/integration/pair/requests/${encodeURIComponent(requestId)}/approve`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}"
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || "批准失败");
+        showToast("已批准联动连接，等待客户端取回凭据");
+        await loadIntegrationAuth();
+      } catch (e) {
+        alert("批准失败: " + (e.message || e));
+      }
+    }
+
+    async function rejectIntegrationRequest(requestId) {
+      if (!confirm("确认拒绝该联动配对请求？")) return;
+      try {
+        const res = await fetch(`/api/integration/pair/requests/${encodeURIComponent(requestId)}/reject`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}"
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || "拒绝失败");
+        showToast("已拒绝联动配对请求");
+        await loadIntegrationAuth();
+      } catch (e) {
+        alert("拒绝失败: " + (e.message || e));
+      }
+    }
+
+    async function revokeIntegrationClient(clientId) {
+      if (!confirm("确认断开并吊销该客户端？吊销后其凭据立即失效，需要重新配对才能再次连接。")) return;
+      try {
+        const res = await fetch(`/api/integration/clients/${encodeURIComponent(clientId)}`, {
+          method: "DELETE"
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || "断开失败");
+        showToast("已断开并吊销客户端凭据");
+        await loadIntegrationAuth();
+      } catch (e) {
+        alert("断开失败: " + (e.message || e));
+      }
     }
 
     let isCheckingUpdate = false;

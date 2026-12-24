@@ -28,8 +28,6 @@
   },
   "integration": {
     "enabled": false,
-    "token_hash": "",
-    "allowed_roots": [],
     "stability_seconds": 15,
     "max_attempts": 3,
     "reconcile_interval_seconds": 5

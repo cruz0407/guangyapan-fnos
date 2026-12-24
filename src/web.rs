@@ -16,7 +16,7 @@ use serde_json::{Map, Value, json};
 
 use crate::auth;
 use crate::config::ConfigStore;
-use crate::integration::JobStore;
+use crate::integration::{AuthClient, JobStore, PairFailure, PairManager};
 use crate::transfers::exec::Scheduler;
 use guangyapan_hash::host_env;
 use guangyapan_hash::local_admin;
@@ -106,6 +106,7 @@ impl AuthRuntime {
 
 pub struct IntegrationRuntime {
     store: Mutex<Option<JobStore>>,
+    pairing: Mutex<Option<Arc<PairManager>>>,
     open_error: Mutex<Option<String>>,
     initialized: AtomicBool,
     timer_started: AtomicBool,
@@ -115,6 +116,7 @@ impl IntegrationRuntime {
     pub fn new() -> Self {
         Self {
             store: Mutex::new(None),
+            pairing: Mutex::new(None),
             open_error: Mutex::new(None),
             initialized: AtomicBool::new(false),
             timer_started: AtomicBool::new(false),
@@ -142,14 +144,59 @@ impl IntegrationRuntime {
         }
     }
 
-    fn get_job(&self, id: &str) -> io::Result<Option<Value>> {
-        crate::integration::refresh(&self.store, id)?;
+    fn set_pairing_result(&self, result: io::Result<Arc<PairManager>>) {
+        let mut pairing = self
+            .pairing
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut error = self
+            .open_error
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match result {
+            Ok(value) => {
+                *pairing = Some(value);
+                *error = None;
+            }
+            Err(err) => {
+                *pairing = None;
+                *error = Some(sanitize_store_error(&err));
+            }
+        }
+    }
+
+    fn pairing(&self) -> Option<Arc<PairManager>> {
+        self.pairing
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    fn refresh_roots(&self) {
+        let dirs = self
+            .pairing
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .map(|pairing| pairing.all_client_dirs())
+            .unwrap_or_default();
         let mut store = self
             .store
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(store) = store.as_mut() {
-            return store.get_job(id);
+            store.update_client_roots(&dirs);
+        }
+    }
+
+    fn get_job(&self, id: &str, client_id: &str) -> io::Result<Option<Value>> {
+        crate::integration::refresh_for_client(&self.store, id, client_id)?;
+        let mut store = self
+            .store
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(store) = store.as_mut() {
+            return store.get_job_for_client(id, client_id);
         }
         let error = self
             .open_error
@@ -214,19 +261,53 @@ pub async fn initialize_integration(state: Arc<AppState>) {
     };
     let interval = reconcile_interval(&integration);
     let enabled = integration.get("enabled") == Some(&Value::Bool(true));
-    let open_result =
-        match tokio::task::spawn_blocking(move || JobStore::open(&config_path, &integration)).await
-        {
-            Ok(result) => result,
-            Err(err) => Err(io::Error::other(err.to_string())),
-        };
-    let mut open_result = open_result;
-    if let Ok(Some(store)) = &mut open_result {
+    if !enabled {
+        // Disabled integration has neither a paired client store nor jobs.
+        let mut pairing = state
+            .integration
+            .pairing
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *pairing = None;
+        drop(pairing);
+        state.integration.set_open_result(Ok(None));
+        return;
+    }
+    let pair_config_path = config_path.clone();
+    let pair_integration = integration.clone();
+    let pair_open: io::Result<Arc<PairManager>> = match tokio::task::spawn_blocking(move || {
+        PairManager::open(&pair_config_path, &pair_integration)
+    })
+    .await
+    {
+        Ok(result) => result.map(Arc::new),
+        Err(err) => Err(io::Error::other(err.to_string())),
+    };
+    let approved_roots = pair_open
+        .as_ref()
+        .map(|pairing| pairing.all_client_dirs())
+        .unwrap_or_default();
+    let job_open: io::Result<Option<JobStore>> = match tokio::task::spawn_blocking(move || {
+        JobStore::open(&config_path, &integration, &approved_roots)
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(err) => Err(io::Error::other(err.to_string())),
+    };
+    let mut job_open = job_open;
+    if let Ok(Some(store)) = &mut job_open {
         store.transfers = Some(state.transfers.clone());
     }
-    let has_store = matches!(open_result, Ok(Some(_)));
-    state.integration.set_open_result(open_result);
-    if enabled && has_store && !state.integration.timer_started.swap(true, Ordering::SeqCst) {
+    let has_store = matches!(job_open, Ok(Some(_)));
+    let has_pairing = pair_open.is_ok();
+    state.integration.set_pairing_result(pair_open);
+    state.integration.set_open_result(job_open);
+    if enabled
+        && has_store
+        && has_pairing
+        && !state.integration.timer_started.swap(true, Ordering::SeqCst)
+    {
         let weak = Arc::downgrade(&state);
         tokio::spawn(async move {
             loop {
@@ -269,7 +350,9 @@ pub fn routes(state: Arc<AppState>) -> Router {
         .route("/favicon.ico", get(favicon_ico))
         .route(
             "/api/integration/{*rest}",
-            get(integration_get).post(integration_post),
+            get(integration_get)
+                .post(integration_post)
+                .delete(integration_delete),
         )
         .route("/api/web-auth/status", get(web_auth_status))
         .route("/api/web-auth/login", post(web_auth_login))
@@ -497,84 +580,390 @@ fn revoke_token(state: &AppState, token: &str) {
     }
 }
 
-async fn integration_response(
-    state: Arc<AppState>,
-    method: &str,
-    uri: &axum::http::Uri,
-    headers: &HeaderMap,
-    env_token: Option<String>,
-    body: Bytes,
-) -> Response {
-    let token = headers
-        .get("x-integration-token")
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("");
-    let mut data = Map::new();
-    if let Some(cfg) = lock_config(&state).data().get("integration") {
-        data.insert("integration".into(), cfg.clone());
+const INTEGRATION_BODY_LIMIT: usize = 10 * 1024 * 1024;
+
+fn integration_enabled(state: &AppState) -> bool {
+    let store = lock_config(state);
+    store
+        .data()
+        .get("integration")
+        .and_then(|value| value.get("enabled"))
+        == Some(&Value::Bool(true))
+}
+
+fn integration_disabled_response() -> Response {
+    json_response(
+        StatusCode::NOT_FOUND,
+        json!({"error": "联动接口未启用", "code": "disabled"}),
+        None,
+    )
+}
+
+fn integration_not_found_response() -> Response {
+    json_response(
+        StatusCode::NOT_FOUND,
+        json!({"error": "接口不存在", "code": "not_found"}),
+        None,
+    )
+}
+
+fn integration_unauthorized_response() -> Response {
+    json_response(
+        StatusCode::UNAUTHORIZED,
+        json!({"error": "未授权", "code": "unauthorized"}),
+        None,
+    )
+}
+
+fn pair_failure_response(failure: PairFailure) -> Response {
+    json_response(
+        StatusCode::from_u16(failure.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+        failure.body(),
+        None,
+    )
+}
+
+fn integration_storage_error() -> Response {
+    json_response(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        json!({"error": "联动授权存储不可用", "code": "internal"}),
+        None,
+    )
+}
+
+fn parse_integration_json(body: &Bytes) -> Result<Value, Response> {
+    if body.is_empty() {
+        return Ok(json!({}));
     }
-    let method = method.to_owned();
-    let path = uri.path().to_owned();
-    let token = token.to_owned();
-    let Ok(route) = tokio::task::spawn_blocking(move || {
-        let input = integration_http::RequestInput {
-            method: &method,
-            path: &path,
-            token: &token,
-            env_token: env_token.as_deref(),
-            app_version: runtime_profile_version(),
-        };
-        integration_http::resolve(&input, &data)
-    })
-    .await
-    else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-    match route {
-        integration_http::Route::Respond(status, payload) => json_response(status, payload, None),
-        integration_http::Route::Command(action) => {
-            let Query(query) =
-                Query::<HashMap<String, String>>::try_from_uri(uri).unwrap_or_default();
-            // D46/G-27: legacy `do_POST` rejects malformed JSON with
-            // 400 `{"error":"请求格式无效: …","code":"bad_request"}` before
-            // dispatching; non-object JSON is treated as `{}` like legacy
-            // `_read_json_body`. Empty bodies stay `{}`.
-            let parsed = if body.is_empty() {
-                Ok(json!({}))
-            } else {
-                match serde_json::from_slice::<Value>(&body) {
-                    Ok(Value::Object(map)) => Ok(Value::Object(map)),
-                    Ok(_) => Ok(json!({})),
-                    Err(err) => Err(err),
-                }
-            };
-            let body = match parsed {
-                Ok(value) => value,
-                Err(err) => {
-                    return json_response(
-                        StatusCode::BAD_REQUEST,
-                        json!({"error": format!("请求格式无效: {err}"), "code": "bad_request"}),
-                        None,
-                    );
-                }
-            };
-            let result = tokio::task::spawn_blocking(move || {
-                crate::integration::execute(&state.integration.store, action, body, query)
-            })
-            .await;
-            match result {
-                Ok((code, payload)) => json_response(
-                    StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-                    payload,
-                    None,
-                ),
-                Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    match serde_json::from_slice::<Value>(body) {
+        Ok(Value::Object(map)) => Ok(Value::Object(map)),
+        Ok(_) => Ok(json!({})),
+        Err(err) => Err(json_response(
+            StatusCode::BAD_REQUEST,
+            json!({"error": format!("请求格式无效: {err}"), "code": "bad_request"}),
+            None,
+        )),
+    }
+}
+
+fn integration_allowed_roots(state: &AppState) -> Vec<std::path::PathBuf> {
+    let mut roots: Vec<std::path::PathBuf> = Vec::new();
+    {
+        let store = lock_config(state);
+        let data = store.data();
+        if let Some(dir) = data
+            .get("download_dir")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            roots.push(std::path::PathBuf::from(dir));
+        }
+        let effective = effective_download_dir(data);
+        if !effective.trim().is_empty() {
+            roots.push(std::path::PathBuf::from(effective));
+        }
+        if let Some(dir) = data
+            .get("strm_config")
+            .and_then(|value| value.get("output_dir"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            roots.push(std::path::PathBuf::from(dir));
+        }
+    }
+    let discovered = local_admin::FsRoots::discover();
+    for item in discovered.volumes.iter().chain(discovered.shares.iter()) {
+        if let Some(path) = item.get("path").and_then(Value::as_str) {
+            let path = path.trim();
+            if !path.is_empty() {
+                roots.push(std::path::PathBuf::from(path));
             }
         }
-        integration_http::Route::GetJob(job_id) => {
+    }
+    roots
+}
+
+async fn run_pairing<T, F>(f: F) -> Result<T, Response>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, PairFailure> + Send + 'static,
+{
+    match tokio::task::spawn_blocking(f).await {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(failure)) => Err(pair_failure_response(failure)),
+        Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR.into_response()),
+    }
+}
+
+async fn integration_dispatch(
+    state: Arc<AppState>,
+    method: &'static str,
+    request: Request,
+) -> Response {
+    let (parts, body_stream) = request.into_parts();
+    let headers = parts.headers;
+    let uri = parts.uri;
+    let peer = parts
+        .extensions
+        .get::<ConnectInfo<std::net::SocketAddr>>()
+        .map(|info| info.0.ip());
+    let client_ip = resolve_client_ip(peer, &headers);
+    let query = Query::<HashMap<String, String>>::try_from_uri(&uri)
+        .map(|Query(query)| query)
+        .unwrap_or_default();
+    let body = match axum::body::to_bytes(body_stream, INTEGRATION_BODY_LIMIT).await {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                json!({"error": "请求格式无效", "code": "bad_request"}),
+                None,
+            );
+        }
+    };
+    if !integration_enabled(&state) {
+        return integration_disabled_response();
+    }
+    let endpoint = integration_http::classify(method, uri.path());
+    if endpoint == integration_http::Endpoint::NotFound {
+        return integration_not_found_response();
+    }
+    if endpoint.requires_admin() {
+        if !is_authenticated(&state, &headers, Some(&query)) {
+            return unauthorized_response();
+        }
+        return integration_admin(state, endpoint, body).await;
+    }
+    if endpoint.requires_credential() {
+        let token = headers
+            .get("x-integration-token")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        let Some(pairing) = state.integration.pairing() else {
+            return integration_unauthorized_response();
+        };
+        let auth_result = tokio::task::spawn_blocking(move || pairing.authenticate(&token)).await;
+        let client = match auth_result {
+            Ok(Ok(Some(client))) => client,
+            Ok(Ok(None)) => return integration_unauthorized_response(),
+            Ok(Err(failure)) => return pair_failure_response(failure),
+            Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        };
+        return integration_client_api(state, endpoint, body, query, client).await;
+    }
+    match endpoint {
+        integration_http::Endpoint::PairCreate => {
+            integration_pair_create(state, body, client_ip).await
+        }
+        integration_http::Endpoint::PairPoll(request_id) => {
+            let pair_token = headers
+                .get("x-pair-token")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            integration_pair_poll(state, request_id, pair_token).await
+        }
+        _ => integration_not_found_response(),
+    }
+}
+
+async fn integration_pair_create(state: Arc<AppState>, body: Bytes, client_ip: String) -> Response {
+    let parsed = match parse_integration_json(&body) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let client_name = parsed
+        .get("client_name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let client_version = parsed
+        .get("client_version")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let proposed_dir = parsed
+        .get("proposed_dir")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let Some(pairing) = state.integration.pairing() else {
+        return integration_storage_error();
+    };
+    match run_pairing(move || {
+        pairing.create_request(&client_name, &client_version, &proposed_dir, &client_ip)
+    })
+    .await
+    {
+        Ok(payload) => json_response(StatusCode::OK, payload, None),
+        Err(response) => response,
+    }
+}
+
+async fn integration_pair_poll(
+    state: Arc<AppState>,
+    request_id: String,
+    pair_token: String,
+) -> Response {
+    let Some(pairing) = state.integration.pairing() else {
+        return integration_storage_error();
+    };
+    match run_pairing(move || pairing.poll(&request_id, &pair_token)).await {
+        Ok(payload) => {
+            if payload.get("status").and_then(Value::as_str) == Some("approved") {
+                state.integration.refresh_roots();
+            }
+            json_response(StatusCode::OK, payload, None)
+        }
+        Err(response) => response,
+    }
+}
+
+async fn integration_admin(
+    state: Arc<AppState>,
+    endpoint: integration_http::Endpoint,
+    body: Bytes,
+) -> Response {
+    let Some(pairing) = state.integration.pairing() else {
+        return integration_storage_error();
+    };
+    match endpoint {
+        integration_http::Endpoint::AdminPairList => {
+            match run_pairing(move || pairing.list_pending()).await {
+                Ok(payload) => json_response(StatusCode::OK, payload, None),
+                Err(response) => response,
+            }
+        }
+        integration_http::Endpoint::AdminClientsList => {
+            match run_pairing(move || pairing.list_clients()).await {
+                Ok(payload) => json_response(StatusCode::OK, payload, None),
+                Err(response) => response,
+            }
+        }
+        integration_http::Endpoint::AdminApprove(request_id) => {
+            let parsed = match parse_integration_json(&body) {
+                Ok(value) => value,
+                Err(response) => return response,
+            };
+            let requested_dir = parsed
+                .get("approved_dir")
+                .or_else(|| parsed.get("target_dir"))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let allowed_roots = integration_allowed_roots(&state);
+            match run_pairing(move || {
+                pairing.approve(&request_id, requested_dir.as_deref(), &allowed_roots)
+            })
+            .await
+            {
+                Ok(payload) => {
+                    state.integration.refresh_roots();
+                    json_response(StatusCode::OK, payload, None)
+                }
+                Err(response) => response,
+            }
+        }
+        integration_http::Endpoint::AdminReject(request_id) => {
+            match run_pairing(move || pairing.reject(&request_id)).await {
+                Ok(payload) => json_response(StatusCode::OK, payload, None),
+                Err(response) => response,
+            }
+        }
+        integration_http::Endpoint::AdminClientRevoke(client_id) => {
+            match run_pairing(move || pairing.revoke(&client_id)).await {
+                Ok(payload) => {
+                    state.integration.refresh_roots();
+                    json_response(StatusCode::OK, payload, None)
+                }
+                Err(response) => response,
+            }
+        }
+        _ => integration_not_found_response(),
+    }
+}
+
+async fn integration_client_api(
+    state: Arc<AppState>,
+    endpoint: integration_http::Endpoint,
+    body: Bytes,
+    query: HashMap<String, String>,
+    client: AuthClient,
+) -> Response {
+    match endpoint {
+        integration_http::Endpoint::Health => {
+            let count = state
+                .integration
+                .pairing()
+                .map(|pairing| pairing.active_client_count())
+                .unwrap_or(0);
+            json_response(
+                StatusCode::OK,
+                integration_http::health_payload(runtime_profile_version(), count),
+                None,
+            )
+        }
+        integration_http::Endpoint::JobsList => {
+            run_job_action(
+                state,
+                crate::integration::Action::List,
+                json!({}),
+                query,
+                client,
+            )
+            .await
+        }
+        integration_http::Endpoint::JobsCreate => {
+            let parsed = match parse_integration_json(&body) {
+                Ok(value) => value,
+                Err(response) => return response,
+            };
+            run_job_action(
+                state,
+                crate::integration::Action::Create,
+                parsed,
+                query,
+                client,
+            )
+            .await
+        }
+        integration_http::Endpoint::JobRetry(job_id) => {
+            let parsed = match parse_integration_json(&body) {
+                Ok(value) => value,
+                Err(response) => return response,
+            };
+            run_job_action(
+                state,
+                crate::integration::Action::Retry(job_id),
+                parsed,
+                query,
+                client,
+            )
+            .await
+        }
+        integration_http::Endpoint::JobCancel(job_id) => {
+            let parsed = match parse_integration_json(&body) {
+                Ok(value) => value,
+                Err(response) => return response,
+            };
+            run_job_action(
+                state,
+                crate::integration::Action::Cancel(job_id),
+                parsed,
+                query,
+                client,
+            )
+            .await
+        }
+        integration_http::Endpoint::JobGet(job_id) => {
             let task_state = state.clone();
-            let result =
-                tokio::task::spawn_blocking(move || task_state.integration.get_job(&job_id)).await;
+            let client_id = client.client_id;
+            let result = tokio::task::spawn_blocking(move || {
+                task_state.integration.get_job(&job_id, &client_id)
+            })
+            .await;
             match result {
                 Ok(Ok(Some(job))) => json_response(StatusCode::OK, json!({"job": job}), None),
                 Ok(Ok(None)) => json_response(
@@ -589,26 +978,41 @@ async fn integration_response(
                 ),
             }
         }
+        _ => integration_not_found_response(),
     }
 }
 
-async fn integration_get(
-    State(state): State<Arc<AppState>>,
-    uri: axum::http::Uri,
-    headers: HeaderMap,
+async fn run_job_action(
+    state: Arc<AppState>,
+    action: crate::integration::Action,
+    body: Value,
+    query: HashMap<String, String>,
+    client: AuthClient,
 ) -> Response {
-    let env_token = std::env::var("GUANGYAPAN_INTEGRATION_TOKEN").ok();
-    integration_response(state, "GET", &uri, &headers, env_token, Bytes::new()).await
+    let result = tokio::task::spawn_blocking(move || {
+        crate::integration::execute(&state.integration.store, action, body, query, &client)
+    })
+    .await;
+    match result {
+        Ok((code, payload)) => json_response(
+            StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+            payload,
+            None,
+        ),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 
-async fn integration_post(
-    State(state): State<Arc<AppState>>,
-    uri: axum::http::Uri,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let env_token = std::env::var("GUANGYAPAN_INTEGRATION_TOKEN").ok();
-    integration_response(state, "POST", &uri, &headers, env_token, body).await
+async fn integration_get(State(state): State<Arc<AppState>>, request: Request) -> Response {
+    integration_dispatch(state, "GET", request).await
+}
+
+async fn integration_post(State(state): State<Arc<AppState>>, request: Request) -> Response {
+    integration_dispatch(state, "POST", request).await
+}
+
+async fn integration_delete(State(state): State<Arc<AppState>>, request: Request) -> Response {
+    integration_dispatch(state, "DELETE", request).await
 }
 
 async fn index() -> Response {
@@ -3065,6 +3469,237 @@ mod tests {
         )
         .await;
         assert_eq!(resume_all.json(), json!({"success": true, "resumed": 1}));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn pairing_approval_job_credential_revoke_and_legacy_token_flow() {
+        let password_hash = auth::hash_password("admin-pass");
+        let secret = "s".repeat(64);
+        let (dir, mut store) = temp_config(
+            "pair-flow",
+            Some(json!({
+                "web_password_hash": password_hash,
+                "web_session_secret": secret,
+                "integration": {
+                    "enabled": true,
+                    "token_hash": "pbkdf2_sha256$aa$bb",
+                    "allowed_roots": ["/tmp/legacy-root"],
+                    "stability_seconds": 0,
+                    "reconcile_interval_seconds": 60
+                }
+            })),
+        );
+        let media = dir.join("media");
+        let approved = media.join("11");
+        fs::create_dir_all(&approved).unwrap();
+        let outside = dir.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        let approved_text = approved.to_string_lossy().replace('\\', "/");
+        let outside_text = outside.to_string_lossy().replace('\\', "/");
+        let mut updates = Map::new();
+        updates.insert(
+            "download_dir".into(),
+            json!(media.to_string_lossy().replace('\\', "/")),
+        );
+        store.update(updates).unwrap();
+        let state = test_state(store);
+        initialize_integration(state.clone()).await;
+        let addr = spawn_routes(state).await;
+        let session = auth::issue_session_token(&secret, &password_hash, auth::now_secs(), 3600);
+
+        // Legacy config migration removed token_hash/allowed_roots and the old
+        // handwritten token cannot reach any job endpoint.
+        let legacy = request(
+            addr,
+            "POST",
+            "/api/integration/jobs",
+            &[("X-Integration-Token", "legacy-manual-token")],
+            Some(r#"{"magnet":"magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567"}"#),
+        )
+        .await;
+        assert_eq!(legacy.status, 401);
+        assert_eq!(legacy.json()["code"], json!("unauthorized"));
+
+        // Public pairing request creation.
+        let created = request(
+            addr,
+            "POST",
+            "/api/integration/pair/requests",
+            &[],
+            Some(
+                &json!({
+                    "client_name": "JavSP",
+                    "client_version": "2.0.0",
+                    "proposed_dir": approved_text,
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(created.status, 200);
+        let created_json = created.json();
+        let request_id = created_json["request_id"].as_str().unwrap().to_string();
+        let poll_token = created_json["poll_token"].as_str().unwrap().to_string();
+        assert!(request_id.starts_with("pair-"));
+        assert_eq!(poll_token.len(), 64);
+        assert!(created_json["expires_at"].is_number());
+
+        // Admin endpoints require the Web admin session.
+        let no_auth_list = request(addr, "GET", "/api/integration/pair/requests", &[], None).await;
+        assert_eq!(no_auth_list.status, 401);
+        assert_eq!(no_auth_list.json()["web_auth_required"], json!(true));
+        let admin_headers = [("X-Web-Session", session.as_str())];
+        let pending = request(
+            addr,
+            "GET",
+            "/api/integration/pair/requests",
+            &admin_headers,
+            None,
+        )
+        .await;
+        assert_eq!(pending.status, 200);
+        let pending_json = pending.json();
+        assert_eq!(pending_json["requests"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            pending_json["requests"][0]["proposed_dir"],
+            json!(approved_text)
+        );
+        assert!(pending.json().to_string().contains("source_ip"));
+        assert!(!pending.text().contains(&poll_token));
+        assert_eq!(pending_json["requests"][0]["status"], json!("pending"));
+
+        let approve_path = format!("/api/integration/pair/requests/{request_id}/approve");
+        let no_auth_approve = request(addr, "POST", &approve_path, &[], None).await;
+        assert_eq!(no_auth_approve.status, 401);
+        let approved_reply = request(addr, "POST", &approve_path, &admin_headers, None).await;
+        assert_eq!(approved_reply.status, 200);
+        assert_eq!(approved_reply.json()["approved_dir"], json!(approved_text));
+
+        // Wrong pair token cannot poll the approved request.
+        let poll_path = format!("/api/integration/pair/requests/{request_id}");
+        let wrong = request(
+            addr,
+            "GET",
+            &poll_path,
+            &[("X-Pair-Token", "wrong-token")],
+            None,
+        )
+        .await;
+        assert_eq!(wrong.status, 403);
+        let polled = request(
+            addr,
+            "GET",
+            &poll_path,
+            &[("X-Pair-Token", poll_token.as_str())],
+            None,
+        )
+        .await;
+        assert_eq!(polled.status, 200);
+        let polled_json = polled.json();
+        assert_eq!(polled_json["status"], json!("approved"));
+        assert_eq!(polled_json["approved_dir"], json!(approved_text));
+        let client_id = polled_json["client_id"].as_str().unwrap().to_string();
+        let credential = polled_json["credential"].as_str().unwrap().to_string();
+        assert_eq!(credential.len(), 64);
+        let again = request(
+            addr,
+            "GET",
+            &poll_path,
+            &[("X-Pair-Token", poll_token.as_str())],
+            None,
+        )
+        .await;
+        assert_eq!(again.status, 410);
+        assert_eq!(again.json()["code"], json!("consumed"));
+
+        // Credential authenticates health/jobs but is never echoed by admin APIs.
+        let health = request(
+            addr,
+            "GET",
+            "/api/integration/health",
+            &[("X-Integration-Token", credential.as_str())],
+            None,
+        )
+        .await;
+        assert_eq!(health.status, 200);
+        assert_eq!(health.json()["clients_count"], json!(1));
+        assert!(health.json().get("allowed_roots_count").is_none());
+        let clients = request(
+            addr,
+            "GET",
+            "/api/integration/clients",
+            &admin_headers,
+            None,
+        )
+        .await;
+        assert_eq!(clients.status, 200);
+        let clients_json = clients.json();
+        assert_eq!(clients_json["clients"].as_array().unwrap().len(), 1);
+        assert_eq!(clients_json["clients"][0]["client_id"], json!(client_id));
+        assert!(!clients.text().contains(&credential));
+        assert!(!clients.text().contains("credential_hash"));
+
+        // Out-of-scope target_dir from a paired client is rejected before cloud.
+        let denied = request(
+            addr,
+            "POST",
+            "/api/integration/jobs",
+            &[("X-Integration-Token", credential.as_str())],
+            Some(
+                &json!({
+                    "magnet": "magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567",
+                    "target_dir": outside_text,
+                    "auto_download": false,
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(denied.status, 403);
+        assert_eq!(denied.json()["code"], json!("forbidden"));
+
+        // Revocation immediately invalidates the credential (401).
+        let revoked = request(
+            addr,
+            "DELETE",
+            &format!("/api/integration/clients/{client_id}"),
+            &admin_headers,
+            None,
+        )
+        .await;
+        assert_eq!(revoked.status, 200);
+        let after_revoke = request(
+            addr,
+            "GET",
+            "/api/integration/health",
+            &[("X-Integration-Token", credential.as_str())],
+            None,
+        )
+        .await;
+        assert_eq!(after_revoke.status, 401);
+        let jobs_after_revoke = request(
+            addr,
+            "GET",
+            "/api/integration/jobs",
+            &[("X-Integration-Token", credential.as_str())],
+            None,
+        )
+        .await;
+        assert_eq!(jobs_after_revoke.status, 401);
+        let clients_after = request(
+            addr,
+            "GET",
+            "/api/integration/clients",
+            &admin_headers,
+            None,
+        )
+        .await;
+        assert_eq!(clients_after.json()["clients"].as_array().unwrap().len(), 0);
+
+        let jobs_file = fs::read_to_string(dir.join("integration_clients.json")).unwrap();
+        assert!(!jobs_file.contains(&credential));
+        assert!(!jobs_file.contains(&poll_token));
         fs::remove_dir_all(&dir).unwrap();
     }
 }

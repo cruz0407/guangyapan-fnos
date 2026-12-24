@@ -236,6 +236,29 @@ fn write_json_atomic(path: &Path, data: &Value) -> io::Result<()> {
     result
 }
 
+/// Remove legacy handwritten integration token configuration. Old manual
+/// tokens are not read anywhere anymore; paired clients are established only
+/// through the pairing approval flow. Returns true when the config changed.
+fn migrate_integration(data: &mut Map<String, Value>) -> bool {
+    let Some(integration) = data.get_mut("integration").and_then(Value::as_object_mut) else {
+        return false;
+    };
+    let mut changed = false;
+    for key in [
+        "token_hash",
+        "allowed_roots",
+        "token",
+        "integration_token",
+        "env_token",
+        "manual_token",
+    ] {
+        if integration.remove(key).is_some() {
+            changed = true;
+        }
+    }
+    changed
+}
+
 pub struct ConfigStore {
     path: PathBuf,
     data: Map<String, Value>,
@@ -273,7 +296,9 @@ impl ConfigStore {
             };
             // Keep a point-in-time backup of the existing valid config.
             write_json_atomic(&bak, &Value::Object(data.clone()))?;
-            if ensure_secret(&mut data) {
+            let secret_changed = ensure_secret(&mut data);
+            let migrated = migrate_integration(&mut data);
+            if secret_changed || migrated {
                 store.data = data;
                 store.persist()?;
             } else {
@@ -566,6 +591,52 @@ mod tests {
         let secret = after["web_session_secret"].as_str().unwrap();
         assert_eq!(secret.len(), 64);
         assert!(dir.join("config.json.bak").is_file());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn legacy_manual_integration_fields_are_removed_and_old_token_path_closed() {
+        let dir = temp_dir("integration-migrate");
+        let path = dir.join("config.json");
+        let original = json!({
+            "download_dir": "/d",
+            "web_session_secret": "x".repeat(64),
+            "integration": {
+                "enabled": true,
+                "token_hash": "pbkdf2_sha256$aa$bb",
+                "allowed_roots": ["/tmp/old-root"],
+                "token": "legacy-plain",
+                "stability_seconds": 9,
+                "max_attempts": 4,
+                "reconcile_interval_seconds": 7
+            }
+        });
+        fs::write(&path, serde_json::to_string(&original).unwrap()).unwrap();
+        let _store = ConfigStore::initialize(path.clone()).unwrap();
+        let after = read_json(&path);
+        let integration = after["integration"].as_object().unwrap();
+        for key in ["token_hash", "allowed_roots", "token"] {
+            assert!(!integration.contains_key(key), "{key} must be removed");
+        }
+        assert_eq!(integration.get("enabled"), Some(&json!(true)));
+        assert_eq!(integration.get("stability_seconds"), Some(&json!(9)));
+        assert_eq!(integration.get("max_attempts"), Some(&json!(4)));
+        assert_eq!(
+            integration.get("reconcile_interval_seconds"),
+            Some(&json!(7))
+        );
+        // Both main config and backup no longer retain legacy token material.
+        for file in [&path, &dir.join("config.json.bak")] {
+            let content = fs::read_to_string(file).unwrap();
+            assert!(!content.contains("token_hash"), "{file:?}");
+            assert!(!content.contains("allowed_roots"), "{file:?}");
+            assert!(!content.contains("legacy-plain"), "{file:?}");
+        }
+        let restarted = ConfigStore::initialize(path).unwrap();
+        assert_eq!(
+            restarted.data().get("integration"),
+            after.get("integration")
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 

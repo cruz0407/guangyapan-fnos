@@ -20,7 +20,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 mod cloud;
 mod commands;
-pub use commands::{Action, execute, refresh};
+mod pairing;
+pub use commands::{Action, execute, refresh, refresh_for_client};
+pub use pairing::{AuthClient, PairFailure, PairManager};
 #[cfg(test)]
 mod tests;
 mod verify;
@@ -41,6 +43,7 @@ pub struct JobStore {
     data: Value,
     snapshot: Option<Vec<u8>>,
     roots: Vec<PathBuf>,
+    legacy_roots: Vec<PathBuf>,
     stability_seconds: f64,
     max_attempts: u64,
     pub(crate) transfers: Option<crate::transfers::exec::Scheduler>,
@@ -49,8 +52,14 @@ pub struct JobStore {
 
 impl JobStore {
     /// `integration` is the integration subobject, not the entire config.
+    /// `approved_roots` are the paired clients' administrator-approved
+    /// directories (one per client); manual `allowed_roots` no longer exists.
     /// Disabled => None. Invalid stores are never truncated or treated as empty.
-    pub fn open(config_path: &Path, integration: &Value) -> io::Result<Option<Self>> {
+    pub fn open(
+        config_path: &Path,
+        integration: &Value,
+        approved_roots: &[PathBuf],
+    ) -> io::Result<Option<Self>> {
         if integration["enabled"] != true {
             return Ok(None);
         }
@@ -58,16 +67,6 @@ impl JobStore {
             Some(s) if !s.is_empty() => PathBuf::from(s),
             _ => config_path.with_file_name("integration_jobs.json"),
         };
-        let roots = match &integration["allowed_roots"] {
-            Value::String(s) => vec![s.as_str()],
-            Value::Array(items) => items.iter().filter_map(Value::as_str).collect(),
-            _ => vec![],
-        }
-        .into_iter()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .collect();
         let stability_seconds = match &integration["stability_seconds"] {
             Value::String(s) => s.parse().ok(),
             v => v.as_f64(),
@@ -87,11 +86,43 @@ impl JobStore {
             .as_array()
             .ok_or_else(|| invalid("invalid jobs list"))?;
         let mut ids = HashSet::new();
+        let mut legacy_roots: Vec<PathBuf> = Vec::new();
         for job in jobs {
             if !ids.insert(text(job, "job_id")?) {
                 return Err(invalid("duplicate job id"));
             }
             text(job, "status")?;
+            // Legacy manual-token jobs have no client_id; keep them able to
+            // finish after migration without exposing any new auth path.
+            if job
+                .get("client_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .is_empty()
+                && let Some(raw) = job["base_dir"]
+                    .as_str()
+                    .or_else(|| job["target_dir"].as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            {
+                let normalized = raw.replace('\\', "/");
+                let candidate = PathBuf::from(&normalized);
+                if candidate.is_absolute()
+                    && !normalized.split('/').any(|s| s == "..")
+                    && !candidate
+                        .components()
+                        .any(|c| c.as_os_str().eq_ignore_ascii_case(".guangyapan-incomplete"))
+                    && !legacy_roots.iter().any(|existing| existing == &candidate)
+                {
+                    legacy_roots.push(candidate);
+                }
+            }
+        }
+        let mut roots: Vec<PathBuf> = approved_roots.to_vec();
+        for legacy in &legacy_roots {
+            if !roots.iter().any(|root| root == legacy) {
+                roots.push(legacy.clone());
+            }
         }
         let mut store = Self {
             path,
@@ -100,6 +131,7 @@ impl JobStore {
             transfers: None,
             live: HashSet::new(),
             roots,
+            legacy_roots,
             stability_seconds,
             max_attempts: integration["max_attempts"]
                 .as_u64()
@@ -119,6 +151,26 @@ impl JobStore {
         self.reconcile(None)
     }
 
+    pub fn owns(&self, id: &str, client_id: &str) -> bool {
+        self.data["jobs"]
+            .as_array()
+            .map(|jobs| {
+                jobs.iter()
+                    .any(|job| job["job_id"] == id && job["client_id"] == client_id)
+            })
+            .unwrap_or(false)
+    }
+
+    pub fn update_client_roots(&mut self, approved_roots: &[PathBuf]) {
+        let mut roots = approved_roots.to_vec();
+        for legacy in &self.legacy_roots {
+            if !roots.iter().any(|root| root == legacy) {
+                roots.push(legacy.clone());
+            }
+        }
+        self.roots = roots;
+    }
+
     pub fn get_job(&mut self, id: &str) -> io::Result<Option<Value>> {
         self.reconcile(Some(id))?;
         Ok(self.data["jobs"]
@@ -127,6 +179,13 @@ impl JobStore {
             .iter()
             .find(|job| job["job_id"] == id)
             .map(public_job))
+    }
+
+    pub fn get_job_for_client(&mut self, id: &str, client_id: &str) -> io::Result<Option<Value>> {
+        if !self.owns(id, client_id) {
+            return Ok(None);
+        }
+        self.get_job(id)
     }
 
     // Commit the entire snapshot before exposing a transition, including its timestamp.

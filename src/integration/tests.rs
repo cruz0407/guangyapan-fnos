@@ -4,6 +4,7 @@ use std::time::Duration;
 
 struct Fixture {
     dir: PathBuf,
+    root: PathBuf,
     jobs: PathBuf,
     movie: PathBuf,
     config: Value,
@@ -24,9 +25,9 @@ impl Fixture {
         fs::create_dir_all(&landing).unwrap();
         let movie = landing.join("movie.mp4");
         let jobs = dir.join("integration_jobs.json");
-        let config = json!({"enabled":true,"allowed_roots":[root],"stability_seconds":0});
+        let config = json!({"enabled":true,"stability_seconds":0});
         let data = json!({"version":1,"unknown":true,"jobs":[{
-            "job_id":"gy-one","name":"movie","magnet":"secret","future":1,
+            "job_id":"gy-one","client_id":"client-fixture","name":"movie","magnet":"secret","future":1,
             "target_dir":root,"landing_dir":landing,"status":"downloading","cloud_done":true,
             "delivered_files":[{"file_id":"f1","file_name":"movie.mp4","size":10}],
             "files":[{"file_id":"f1","file_name":"movie.mp4","safe_name":"movie.mp4","size":10,
@@ -34,6 +35,7 @@ impl Fixture {
         }]});
         Self {
             dir,
+            root,
             jobs,
             movie,
             config,
@@ -44,7 +46,12 @@ impl Fixture {
         fs::write(&self.jobs, self.data.to_string()).unwrap();
     }
     fn open(&self) -> io::Result<JobStore> {
-        JobStore::open(&self.dir.join("config.json"), &self.config).map(Option::unwrap)
+        JobStore::open(
+            &self.dir.join("config.json"),
+            &self.config,
+            std::slice::from_ref(&self.root),
+        )
+        .map(Option::unwrap)
     }
     fn complete(&self) {
         fs::write(&self.movie, b"0123456789").unwrap();
@@ -156,9 +163,15 @@ fn invalid_store_and_unsafe_paths_do_not_overwrite() {
         assert_eq!(fs::read_to_string(&f.jobs).unwrap(), f.data.to_string());
     }
     f.data["jobs"][0]["files"][0]["safe_name"] = json!("movie.mp4");
-    f.config["allowed_roots"] = json!([f.dir.join("other")]);
     f.seed();
-    assert!(f.open().is_err());
+    assert!(
+        JobStore::open(
+            &f.dir.join("config.json"),
+            &f.config,
+            std::slice::from_ref(&f.dir.join("other"))
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -232,7 +245,7 @@ fn missing_manifest_entry_or_non_regular_file_cannot_complete() {
 fn missing_store_disabled_config_and_explicit_store() {
     let mut f = Fixture::new();
     assert!(
-        JobStore::open(&f.dir.join("config.json"), &Value::Null)
+        JobStore::open(&f.dir.join("config.json"), &Value::Null, &[f.root.clone()])
             .unwrap()
             .is_none()
     );
