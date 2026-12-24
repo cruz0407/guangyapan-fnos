@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -104,12 +104,20 @@ impl AuthRuntime {
     }
 }
 
+pub struct OpenedIntegration {
+    pairing: Arc<PairManager>,
+    store: JobStore,
+}
+
 pub struct IntegrationRuntime {
     store: Mutex<Option<JobStore>>,
     pairing: Mutex<Option<Arc<PairManager>>>,
     open_error: Mutex<Option<String>>,
     initialized: AtomicBool,
     timer_started: AtomicBool,
+    interval_ms: AtomicU64,
+    /// D74: serializes startup initialization and live enable/disable switches.
+    switch_lock: tokio::sync::Mutex<()>,
 }
 
 impl IntegrationRuntime {
@@ -120,48 +128,8 @@ impl IntegrationRuntime {
             open_error: Mutex::new(None),
             initialized: AtomicBool::new(false),
             timer_started: AtomicBool::new(false),
-        }
-    }
-
-    fn set_open_result(&self, result: io::Result<Option<JobStore>>) {
-        let mut store = self
-            .store
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut error = self
-            .open_error
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        match result {
-            Ok(value) => {
-                *store = value;
-                *error = None;
-            }
-            Err(err) => {
-                *store = None;
-                *error = Some(sanitize_store_error(&err));
-            }
-        }
-    }
-
-    fn set_pairing_result(&self, result: io::Result<Arc<PairManager>>) {
-        let mut pairing = self
-            .pairing
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut error = self
-            .open_error
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        match result {
-            Ok(value) => {
-                *pairing = Some(value);
-                *error = None;
-            }
-            Err(err) => {
-                *pairing = None;
-                *error = Some(sanitize_store_error(&err));
-            }
+            interval_ms: AtomicU64::new(5_000),
+            switch_lock: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -170,6 +138,87 @@ impl IntegrationRuntime {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
+    }
+
+    fn has_store(&self) -> bool {
+        self.store
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_some()
+    }
+
+    fn is_ready(&self) -> bool {
+        self.pairing().is_some() && self.has_store()
+    }
+
+    fn update_interval(&self, integration: &Value) {
+        let interval = reconcile_interval(integration);
+        self.interval_ms
+            .store((interval * 1000.0).round() as u64, Ordering::Relaxed);
+    }
+
+    fn reconcile_interval_duration(&self) -> Duration {
+        Duration::from_millis(self.interval_ms.load(Ordering::Relaxed).max(1_000))
+    }
+
+    fn install_enabled(&self, opened: OpenedIntegration, integration: &Value) {
+        self.update_interval(integration);
+        {
+            let mut pairing = self
+                .pairing
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *pairing = Some(opened.pairing);
+        }
+        {
+            let mut store = self
+                .store
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *store = Some(opened.store);
+        }
+        let mut error = self
+            .open_error
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *error = None;
+    }
+
+    fn install_disabled(&self, integration: &Value) {
+        self.update_interval(integration);
+        let previous = {
+            let mut pairing = self
+                .pairing
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            pairing.take()
+        };
+        if let Some(pairing) = previous {
+            // Pending requests live only in memory; clear them before dropping
+            // the manager. Persisted clients/jobs files stay on disk.
+            pairing.clear_pending();
+        }
+        {
+            let mut store = self
+                .store
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *store = None;
+        }
+        let mut error = self
+            .open_error
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *error = None;
+    }
+
+    fn install_error(&self, integration: &Value, message: String) {
+        self.install_disabled(integration);
+        let mut error = self
+            .open_error
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *error = Some(message);
     }
 
     fn refresh_roots(&self) {
@@ -244,6 +293,63 @@ fn reconcile_interval(integration: &Value) -> f64 {
     value.max(1.0)
 }
 
+async fn open_integration_resources(
+    state: &Arc<AppState>,
+    config_path: &std::path::Path,
+    integration: &Value,
+) -> io::Result<OpenedIntegration> {
+    let pair_config_path = config_path.to_path_buf();
+    let pair_integration = integration.clone();
+    let pairing = match tokio::task::spawn_blocking(move || {
+        PairManager::open(&pair_config_path, &pair_integration)
+    })
+    .await
+    {
+        Ok(Ok(pairing)) => Arc::new(pairing),
+        Ok(Err(err)) => return Err(err),
+        Err(err) => return Err(io::Error::other(err.to_string())),
+    };
+    let approved_roots = pairing.all_client_dirs();
+    let job_config_path = config_path.to_path_buf();
+    let job_integration = integration.clone();
+    let mut store = match tokio::task::spawn_blocking(move || {
+        JobStore::open(&job_config_path, &job_integration, &approved_roots)
+    })
+    .await
+    {
+        Ok(Ok(Some(store))) => store,
+        Ok(Ok(None)) => return Err(io::Error::other("jobs store disabled")),
+        Ok(Err(err)) => return Err(err),
+        Err(err) => return Err(io::Error::other(err.to_string())),
+    };
+    store.transfers = Some(state.transfers.clone());
+    Ok(OpenedIntegration { pairing, store })
+}
+
+fn ensure_reconcile_timer(state: &Arc<AppState>) {
+    if state.integration.timer_started.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let weak = Arc::downgrade(state);
+    tokio::spawn(async move {
+        loop {
+            let Some(current) = weak.upgrade() else {
+                break;
+            };
+            let interval = current.integration.reconcile_interval_duration();
+            drop(current);
+            tokio::time::sleep(interval).await;
+            let Some(current) = weak.upgrade() else {
+                break;
+            };
+            if !current.integration.has_store() {
+                continue;
+            }
+            let _ = tokio::task::spawn_blocking(move || current.integration.reconcile_once()).await;
+        }
+    });
+}
+
 pub async fn initialize_integration(state: Arc<AppState>) {
     if state.integration.initialized.swap(true, Ordering::SeqCst) {
         return;
@@ -259,66 +365,22 @@ pub async fn initialize_integration(state: Arc<AppState>) {
                 .unwrap_or(Value::Null),
         )
     };
-    let interval = reconcile_interval(&integration);
-    let enabled = integration.get("enabled") == Some(&Value::Bool(true));
-    if !enabled {
+    let _guard = state.integration.switch_lock.lock().await;
+    if integration.get("enabled") != Some(&Value::Bool(true)) {
         // Disabled integration has neither a paired client store nor jobs.
-        let mut pairing = state
-            .integration
-            .pairing
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *pairing = None;
-        drop(pairing);
-        state.integration.set_open_result(Ok(None));
+        state.integration.install_disabled(&integration);
         return;
     }
-    let pair_config_path = config_path.clone();
-    let pair_integration = integration.clone();
-    let pair_open: io::Result<Arc<PairManager>> = match tokio::task::spawn_blocking(move || {
-        PairManager::open(&pair_config_path, &pair_integration)
-    })
-    .await
-    {
-        Ok(result) => result.map(Arc::new),
-        Err(err) => Err(io::Error::other(err.to_string())),
-    };
-    let approved_roots = pair_open
-        .as_ref()
-        .map(|pairing| pairing.all_client_dirs())
-        .unwrap_or_default();
-    let job_open: io::Result<Option<JobStore>> = match tokio::task::spawn_blocking(move || {
-        JobStore::open(&config_path, &integration, &approved_roots)
-    })
-    .await
-    {
-        Ok(result) => result,
-        Err(err) => Err(io::Error::other(err.to_string())),
-    };
-    let mut job_open = job_open;
-    if let Ok(Some(store)) = &mut job_open {
-        store.transfers = Some(state.transfers.clone());
-    }
-    let has_store = matches!(job_open, Ok(Some(_)));
-    let has_pairing = pair_open.is_ok();
-    state.integration.set_pairing_result(pair_open);
-    state.integration.set_open_result(job_open);
-    if enabled
-        && has_store
-        && has_pairing
-        && !state.integration.timer_started.swap(true, Ordering::SeqCst)
-    {
-        let weak = Arc::downgrade(&state);
-        tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(Duration::from_secs_f64(interval)).await;
-                let Some(state) = weak.upgrade() else {
-                    break;
-                };
-                let _ =
-                    tokio::task::spawn_blocking(move || state.integration.reconcile_once()).await;
-            }
-        });
+    match open_integration_resources(&state, &config_path, &integration).await {
+        Ok(opened) => {
+            state.integration.install_enabled(opened, &integration);
+            ensure_reconcile_timer(&state);
+        }
+        Err(err) => {
+            state
+                .integration
+                .install_error(&integration, sanitize_store_error(&err));
+        }
     }
 }
 
@@ -353,6 +415,10 @@ pub fn routes(state: Arc<AppState>) -> Router {
             get(integration_get)
                 .post(integration_post)
                 .delete(integration_delete),
+        )
+        .route(
+            "/api/integration-config",
+            get(get_integration_config).post(post_integration_config),
         )
         .route("/api/web-auth/status", get(web_auth_status))
         .route("/api/web-auth/login", post(web_auth_login))
@@ -584,11 +650,7 @@ const INTEGRATION_BODY_LIMIT: usize = 10 * 1024 * 1024;
 
 fn integration_enabled(state: &AppState) -> bool {
     let store = lock_config(state);
-    store
-        .data()
-        .get("integration")
-        .and_then(|value| value.get("enabled"))
-        == Some(&Value::Bool(true))
+    store.integration_enabled()
 }
 
 fn integration_disabled_response() -> Response {
@@ -1026,6 +1088,112 @@ async fn integration_post(State(state): State<Arc<AppState>>, request: Request) 
 
 async fn integration_delete(State(state): State<Arc<AppState>>, request: Request) -> Response {
     integration_dispatch(state, "DELETE", request).await
+}
+
+fn integration_config_error(status: StatusCode, message: &str, code: &str) -> Response {
+    json_response(status, json!({"error": message, "code": code}), None)
+}
+
+async fn get_integration_config(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if !is_authenticated(&state, &headers, Some(&query)) {
+        return unauthorized_response();
+    }
+    let enabled = integration_enabled(&state);
+    json_response(StatusCode::OK, json!({"enabled": enabled}), None)
+}
+
+/// D74: live enable/disable switch for the paired integration API. Lives on a
+/// regular Web route (not gated by `integration.enabled`) so a closed switch
+/// can always be turned back on. Strictly validates `{"enabled": bool}`.
+async fn post_integration_config(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Response {
+    if !is_authenticated(&state, &headers, Some(&query)) {
+        return unauthorized_response();
+    }
+    let parsed: Value = match serde_json::from_slice(&body) {
+        Ok(value @ Value::Object(_)) => value,
+        _ => {
+            return integration_config_error(
+                StatusCode::BAD_REQUEST,
+                "请求格式无效：需要 JSON 对象",
+                "bad_request",
+            );
+        }
+    };
+    let Some(enabled) = parsed.get("enabled").and_then(Value::as_bool) else {
+        return integration_config_error(
+            StatusCode::BAD_REQUEST,
+            "enabled 必须为布尔值 true 或 false",
+            "bad_request",
+        );
+    };
+    let _guard = state.integration.switch_lock.lock().await;
+    let (config_path, candidate, current_enabled, writable) = {
+        let store = lock_config(&state);
+        (
+            store.path().to_path_buf(),
+            store.integration_with_enabled(enabled),
+            store.integration_enabled(),
+            store.writable(),
+        )
+    };
+    if !writable {
+        return integration_config_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "配置文件只读，无法保存联动开关",
+            "config_read_only",
+        );
+    }
+    let reuse_existing = enabled && current_enabled && state.integration.is_ready();
+    let opened = if enabled && !reuse_existing {
+        match open_integration_resources(&state, &config_path, &candidate).await {
+            Ok(opened) => Some(opened),
+            Err(_) => {
+                // Opening failed: keep the persisted switch and live runtime
+                // unchanged (no half-enabled state).
+                return integration_config_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "启用联动接口失败：联动授权或作业存储不可用",
+                    "integration_open_failed",
+                );
+            }
+        }
+    } else {
+        None
+    };
+    {
+        let mut store = lock_config(&state);
+        if store.set_integration_enabled(enabled).is_err() {
+            return integration_config_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "保存联动开关配置失败",
+                "config_save_failed",
+            );
+        }
+    }
+    if enabled {
+        if let Some(opened) = opened {
+            state.integration.install_enabled(opened, &candidate);
+        } else {
+            state.integration.update_interval(&candidate);
+        }
+        ensure_reconcile_timer(&state);
+    } else {
+        state.integration.install_disabled(&candidate);
+    }
+    json_response(
+        StatusCode::OK,
+        json!({"success": true, "enabled": enabled}),
+        None,
+    )
 }
 
 async fn index() -> Response {
@@ -3926,6 +4094,525 @@ mod tests {
         assert!(!clients_file.contains(&credential_a));
         assert!(!clients_file.contains(&credential_b));
         assert!(clients_file.contains("revoked_at"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn d74_integration_config_auth_strict_boolean_and_preservation() {
+        let password_hash = auth::hash_password("admin-pass");
+        let secret = "s".repeat(64);
+        let (dir, store) = temp_config(
+            "d74-config-auth",
+            Some(json!({
+                "web_password_hash": password_hash,
+                "web_session_secret": secret,
+                "download_dir": "/data/downloads",
+                "integration": {
+                    "enabled": false,
+                    "stability_seconds": 11,
+                    "max_attempts": 4,
+                    "reconcile_interval_seconds": 60,
+                    "jobs_file": "/tmp/d74-custom-jobs.json",
+                    "future_field": {"keep": true}
+                }
+            })),
+        );
+        let state = test_state(store);
+        initialize_integration(state.clone()).await;
+        let addr = spawn_routes(state).await;
+        let session = auth::issue_session_token(&secret, &password_hash, auth::now_secs(), 3600);
+        let auth_header = [("X-Web-Session", session.as_str())];
+
+        let unauth_get = request(addr, "GET", "/api/integration-config", &[], None).await;
+        assert_eq!(unauth_get.status, 401);
+        let unauth_post = request(
+            addr,
+            "POST",
+            "/api/integration-config",
+            &[],
+            Some(r#"{"enabled":true}"#),
+        )
+        .await;
+        assert_eq!(unauth_post.status, 401);
+
+        let get = request(addr, "GET", "/api/integration-config", &auth_header, None).await;
+        assert_eq!(get.status, 200);
+        assert_eq!(get.json(), json!({"enabled": false}));
+
+        for bad in [
+            r#"{"enabled":"true"}"#,
+            r#"{"enabled":1}"#,
+            r#"{"enabled":null}"#,
+            r#"{}"#,
+            r#"not-json"#,
+            r#"[]"#,
+        ] {
+            let resp = request(
+                addr,
+                "POST",
+                "/api/integration-config",
+                &auth_header,
+                Some(bad),
+            )
+            .await;
+            assert_eq!(resp.status, 400, "body={bad}");
+            let stored: Value =
+                serde_json::from_str(&fs::read_to_string(dir.join("config.json")).unwrap())
+                    .unwrap();
+            assert_eq!(stored["integration"]["enabled"], json!(false), "body={bad}");
+        }
+
+        let enable = request(
+            addr,
+            "POST",
+            "/api/integration-config",
+            &auth_header,
+            Some(r#"{"enabled":true}"#),
+        )
+        .await;
+        assert_eq!(enable.status, 200);
+        assert_eq!(enable.json(), json!({"success": true, "enabled": true}));
+        let stored: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
+        let integration = stored["integration"].as_object().unwrap();
+        assert_eq!(integration.get("enabled"), Some(&json!(true)));
+        assert_eq!(integration.get("stability_seconds"), Some(&json!(11)));
+        assert_eq!(integration.get("max_attempts"), Some(&json!(4)));
+        assert_eq!(
+            integration.get("reconcile_interval_seconds"),
+            Some(&json!(60))
+        );
+        assert_eq!(
+            integration.get("jobs_file"),
+            Some(&json!("/tmp/d74-custom-jobs.json"))
+        );
+        assert_eq!(
+            integration.get("future_field"),
+            Some(&json!({"keep": true}))
+        );
+        let get2 = request(addr, "GET", "/api/integration-config", &auth_header, None).await;
+        assert_eq!(get2.json(), json!({"enabled": true}));
+
+        let disable = request(
+            addr,
+            "POST",
+            "/api/integration-config",
+            &auth_header,
+            Some(r#"{"enabled":false}"#),
+        )
+        .await;
+        assert_eq!(disable.status, 200);
+        assert_eq!(disable.json(), json!({"success": true, "enabled": false}));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn d74_integration_switch_live_pairing_jobs_and_pending_cleanup() {
+        let (dir, mut store) = temp_config(
+            "d74-live-switch",
+            Some(json!({
+                "integration": {
+                    "enabled": false,
+                    "stability_seconds": 0,
+                    "max_attempts": 3,
+                    "reconcile_interval_seconds": 60
+                }
+            })),
+        );
+        let media = dir.join("media");
+        let approved = media.join("11");
+        fs::create_dir_all(&approved).unwrap();
+        let mut updates = Map::new();
+        updates.insert(
+            "download_dir".into(),
+            json!(media.to_string_lossy().replace('\\', "/")),
+        );
+        store.update(updates).unwrap();
+        let approved_text = approved.to_string_lossy().replace('\\', "/");
+        let state = test_state(store);
+        initialize_integration(state.clone()).await;
+        let addr = spawn_routes(state.clone()).await;
+
+        // Disabled by default: all /api/integration/* routes answer 404 disabled.
+        let disabled = request(addr, "GET", "/api/integration/pair/requests", &[], None).await;
+        assert_eq!(disabled.status, 404);
+        assert_eq!(disabled.json()["code"], json!("disabled"));
+
+        let enable = request(
+            addr,
+            "POST",
+            "/api/integration-config",
+            &[],
+            Some(r#"{"enabled":true}"#),
+        )
+        .await;
+        assert_eq!(enable.status, 200);
+        assert_eq!(enable.json()["enabled"], json!(true));
+
+        // Pair and approve one client.
+        let created = request(
+            addr,
+            "POST",
+            "/api/integration/pair/requests",
+            &[],
+            Some(
+                &json!({
+                    "client_name": "JavSP",
+                    "client_version": "2.1.0",
+                    "proposed_dir": approved_text,
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(created.status, 200);
+        let request_id = created.json()["request_id"].as_str().unwrap().to_string();
+        let poll_token = created.json()["poll_token"].as_str().unwrap().to_string();
+        let approved_resp = request(
+            addr,
+            "POST",
+            &format!("/api/integration/pair/requests/{request_id}/approve"),
+            &[],
+            Some(&json!({"approved_dir": approved_text}).to_string()),
+        )
+        .await;
+        assert_eq!(approved_resp.status, 200);
+        let polled = request(
+            addr,
+            "GET",
+            &format!("/api/integration/pair/requests/{request_id}"),
+            &[("X-Pair-Token", poll_token.as_str())],
+            None,
+        )
+        .await;
+        assert_eq!(polled.status, 200);
+        let client_id = polled.json()["client_id"].as_str().unwrap().to_string();
+        let credential = polled.json()["credential"].as_str().unwrap().to_string();
+
+        // Leave a second pending request to verify it is dropped on disable.
+        let pending = request(
+            addr,
+            "POST",
+            "/api/integration/pair/requests",
+            &[],
+            Some(
+                &json!({
+                    "client_name": "JavSP-Pending",
+                    "client_version": "2.1.0",
+                    "proposed_dir": approved_text,
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(pending.status, 200);
+        let list_before = request(addr, "GET", "/api/integration/pair/requests", &[], None).await;
+        assert_eq!(list_before.status, 200);
+        assert_eq!(list_before.json()["requests"].as_array().unwrap().len(), 1);
+
+        // Seed a persisted job for the paired client; disable must not delete it.
+        let landing = approved.join("gy-d74");
+        fs::create_dir_all(&landing).unwrap();
+        let jobs = json!({
+            "version": 1,
+            "jobs": [{
+                "job_id": "gy-d74",
+                "client_id": client_id,
+                "name": "D74 Movie",
+                "magnet": "magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567",
+                "target_dir": approved_text,
+                "base_dir": approved_text,
+                "landing_dir": landing.to_string_lossy().replace('\\', "/"),
+                "status": "downloading",
+                "cloud_done": true,
+                "delivered_files": [{
+                    "file_id": "f1",
+                    "file_name": "movie.mp4",
+                    "size": 10
+                }],
+                "files": [{
+                    "file_id": "f1",
+                    "file_name": "movie.mp4",
+                    "safe_name": "movie.mp4",
+                    "size": 10,
+                    "state": "pending",
+                    "path": null,
+                    "verified_size": 0
+                }]
+            }]
+        });
+        let jobs_path = dir.join("integration_jobs.json");
+        fs::write(&jobs_path, jobs.to_string()).unwrap();
+
+        let disable = request(
+            addr,
+            "POST",
+            "/api/integration-config",
+            &[],
+            Some(r#"{"enabled":false}"#),
+        )
+        .await;
+        assert_eq!(disable.status, 200);
+        let off = request(addr, "GET", "/api/integration-config", &[], None).await;
+        assert_eq!(off.json(), json!({"enabled": false}));
+        let off_pair = request(addr, "GET", "/api/integration/pair/requests", &[], None).await;
+        assert_eq!(off_pair.status, 404);
+        assert_eq!(off_pair.json()["code"], json!("disabled"));
+        let off_health = request(
+            addr,
+            "GET",
+            "/api/integration/health",
+            &[("X-Integration-Token", credential.as_str())],
+            None,
+        )
+        .await;
+        assert_eq!(off_health.status, 404);
+        assert_eq!(off_health.json()["code"], json!("disabled"));
+        let clients_file = fs::read_to_string(dir.join("integration_clients.json")).unwrap();
+        assert!(clients_file.contains(&client_id));
+        assert!(fs::read_to_string(&jobs_path).unwrap().contains("gy-d74"));
+        let stored: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
+        assert_eq!(stored["integration"]["enabled"], json!(false));
+        assert_eq!(stored["integration"]["stability_seconds"], json!(0));
+        assert_eq!(stored["integration"]["max_attempts"], json!(3));
+        assert_eq!(
+            stored["integration"]["reconcile_interval_seconds"],
+            json!(60)
+        );
+
+        // Re-enable: persisted clients/jobs recover; memory-only pending is gone.
+        let enable_again = request(
+            addr,
+            "POST",
+            "/api/integration-config",
+            &[],
+            Some(r#"{"enabled":true}"#),
+        )
+        .await;
+        assert_eq!(enable_again.status, 200);
+        let list_after = request(addr, "GET", "/api/integration/pair/requests", &[], None).await;
+        assert_eq!(list_after.status, 200);
+        assert_eq!(list_after.json()["requests"].as_array().unwrap().len(), 0);
+        let clients = request(addr, "GET", "/api/integration/clients", &[], None).await;
+        assert_eq!(clients.status, 200);
+        assert_eq!(clients.json()["clients"].as_array().unwrap().len(), 1);
+        assert_eq!(clients.json()["clients"][0]["client_id"], json!(client_id));
+        let health = request(
+            addr,
+            "GET",
+            "/api/integration/health",
+            &[("X-Integration-Token", credential.as_str())],
+            None,
+        )
+        .await;
+        assert_eq!(health.status, 200);
+        assert_eq!(health.json()["clients_count"], json!(1));
+        let jobs_list = request(
+            addr,
+            "GET",
+            "/api/integration/jobs",
+            &[("X-Integration-Token", credential.as_str())],
+            None,
+        )
+        .await;
+        assert_eq!(jobs_list.status, 200);
+        let listed = jobs_list.json();
+        let ids: Vec<&str> = listed["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|job| job["job_id"].as_str())
+            .collect();
+        assert_eq!(ids, vec!["gy-d74"]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn d74_integration_enable_failure_rolls_back_and_readonly_is_clear() {
+        let (dir, store) = temp_config(
+            "d74-rollback",
+            Some(json!({"integration": {"enabled": false, "stability_seconds": 0}})),
+        );
+        let clients_path = dir.join("integration_clients.json");
+        fs::write(&clients_path, b"{broken-clients").unwrap();
+        let state = test_state(store);
+        initialize_integration(state.clone()).await;
+        let addr = spawn_routes(state).await;
+
+        let failed = request(
+            addr,
+            "POST",
+            "/api/integration-config",
+            &[],
+            Some(r#"{"enabled":true}"#),
+        )
+        .await;
+        assert_eq!(failed.status, 500);
+        assert_eq!(failed.json()["code"], json!("integration_open_failed"));
+        let cfg: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
+        assert_eq!(cfg["integration"]["enabled"], json!(false));
+        let state_after = request(addr, "GET", "/api/integration-config", &[], None).await;
+        assert_eq!(state_after.json(), json!({"enabled": false}));
+        let still_disabled =
+            request(addr, "GET", "/api/integration/pair/requests", &[], None).await;
+        assert_eq!(still_disabled.status, 404);
+        assert_eq!(still_disabled.json()["code"], json!("disabled"));
+        assert_eq!(fs::read(&clients_path).unwrap(), b"{broken-clients");
+
+        // Pair manager opens now, but corrupt jobs store must also roll back.
+        fs::remove_file(&clients_path).unwrap();
+        let jobs_path = dir.join("integration_jobs.json");
+        fs::write(&jobs_path, b"{broken-jobs").unwrap();
+        let failed_jobs = request(
+            addr,
+            "POST",
+            "/api/integration-config",
+            &[],
+            Some(r#"{"enabled":true}"#),
+        )
+        .await;
+        assert_eq!(failed_jobs.status, 500);
+        assert_eq!(failed_jobs.json()["code"], json!("integration_open_failed"));
+        let cfg: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
+        assert_eq!(cfg["integration"]["enabled"], json!(false));
+        assert_eq!(fs::read(&jobs_path).unwrap(), b"{broken-jobs");
+        fs::remove_dir_all(&dir).unwrap();
+
+        // Corrupt config + backup => read-only store: clear error, no overwrite.
+        let ro_dir = std::env::temp_dir().join(format!(
+            "gyp-d74-readonly-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&ro_dir);
+        fs::create_dir_all(&ro_dir).unwrap();
+        fs::write(ro_dir.join("config.json"), b"{broken-main").unwrap();
+        fs::write(ro_dir.join("config.json.bak"), b"[broken-bak]").unwrap();
+        let ro_store = ConfigStore::initialize(ro_dir.join("config.json")).unwrap();
+        assert!(!ro_store.writable());
+        let ro_state = test_state(ro_store);
+        let ro_addr = spawn_routes(ro_state).await;
+        let ro_get = request(ro_addr, "GET", "/api/integration-config", &[], None).await;
+        assert_eq!(ro_get.status, 200);
+        assert_eq!(ro_get.json(), json!({"enabled": false}));
+        let ro_post = request(
+            ro_addr,
+            "POST",
+            "/api/integration-config",
+            &[],
+            Some(r#"{"enabled":true}"#),
+        )
+        .await;
+        assert_eq!(ro_post.status, 500);
+        assert_eq!(ro_post.json()["code"], json!("config_read_only"));
+        assert!(ro_post.text().contains("只读"));
+        assert_eq!(
+            fs::read(ro_dir.join("config.json")).unwrap(),
+            b"{broken-main"
+        );
+        assert_eq!(
+            fs::read(ro_dir.join("config.json.bak")).unwrap(),
+            b"[broken-bak]"
+        );
+        fs::remove_dir_all(&ro_dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn d74_integration_switch_is_serialized_and_idempotent() {
+        let (dir, store) = temp_config(
+            "d74-concurrent",
+            Some(json!({"integration": {"enabled": false, "reconcile_interval_seconds": 60}})),
+        );
+        let state = test_state(store);
+        initialize_integration(state.clone()).await;
+        // Repeated startup initialization is a no-op.
+        initialize_integration(state.clone()).await;
+        let addr = spawn_routes(state.clone()).await;
+
+        let (a, b, c, d) = tokio::join!(
+            request(
+                addr,
+                "POST",
+                "/api/integration-config",
+                &[],
+                Some(r#"{"enabled":true}"#)
+            ),
+            request(
+                addr,
+                "POST",
+                "/api/integration-config",
+                &[],
+                Some(r#"{"enabled":true}"#)
+            ),
+            request(
+                addr,
+                "POST",
+                "/api/integration-config",
+                &[],
+                Some(r#"{"enabled":true}"#)
+            ),
+            request(
+                addr,
+                "POST",
+                "/api/integration-config",
+                &[],
+                Some(r#"{"enabled":true}"#)
+            ),
+        );
+        for resp in [a, b, c, d] {
+            assert_eq!(resp.status, 200);
+            assert_eq!(resp.json(), json!({"success": true, "enabled": true}));
+        }
+        let on = request(addr, "GET", "/api/integration-config", &[], None).await;
+        assert_eq!(on.json(), json!({"enabled": true}));
+        let active = request(addr, "GET", "/api/integration/pair/requests", &[], None).await;
+        assert_eq!(active.status, 200);
+
+        let (e, f, g, h) = tokio::join!(
+            request(
+                addr,
+                "POST",
+                "/api/integration-config",
+                &[],
+                Some(r#"{"enabled":false}"#)
+            ),
+            request(
+                addr,
+                "POST",
+                "/api/integration-config",
+                &[],
+                Some(r#"{"enabled":false}"#)
+            ),
+            request(
+                addr,
+                "POST",
+                "/api/integration-config",
+                &[],
+                Some(r#"{"enabled":false}"#)
+            ),
+            request(
+                addr,
+                "POST",
+                "/api/integration-config",
+                &[],
+                Some(r#"{"enabled":false}"#)
+            ),
+        );
+        for resp in [e, f, g, h] {
+            assert_eq!(resp.status, 200);
+            assert_eq!(resp.json(), json!({"success": true, "enabled": false}));
+        }
+        let off = request(addr, "GET", "/api/integration-config", &[], None).await;
+        assert_eq!(off.json(), json!({"enabled": false}));
+        let inactive = request(addr, "GET", "/api/integration/pair/requests", &[], None).await;
+        assert_eq!(inactive.status, 404);
+        assert_eq!(inactive.json()["code"], json!("disabled"));
+        let stored: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
+        assert_eq!(stored["integration"]["enabled"], json!(false));
         fs::remove_dir_all(&dir).unwrap();
     }
 }

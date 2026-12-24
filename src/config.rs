@@ -340,9 +340,45 @@ impl ConfigStore {
         &self.data
     }
 
-    #[allow(dead_code)]
     pub fn writable(&self) -> bool {
         self.writable
+    }
+
+    /// D74: `integration.enabled` defaults to false when the section or field
+    /// is missing; only a literal boolean `true` enables the integration API.
+    pub fn integration_enabled(&self) -> bool {
+        self.data
+            .get("integration")
+            .and_then(|value| value.get("enabled"))
+            == Some(&Value::Bool(true))
+    }
+
+    /// D74: build the integration object with `enabled` replaced while
+    /// preserving every other existing integration field (stability_seconds,
+    /// max_attempts, reconcile_interval_seconds, jobs_file, clients_file, ...).
+    /// A missing or non-object `integration` section is created.
+    pub fn integration_with_enabled(&self, enabled: bool) -> Value {
+        let mut integration = match self.data.get("integration") {
+            Some(Value::Object(map)) => map.clone(),
+            _ => Map::new(),
+        };
+        integration.insert("enabled".to_string(), Value::Bool(enabled));
+        Value::Object(integration)
+    }
+
+    /// D74: atomically persist `integration.enabled` (plus preserved fields).
+    pub fn set_integration_enabled(&mut self, enabled: bool) -> io::Result<Value> {
+        if !self.writable {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "配置文件只读，无法保存联动开关",
+            ));
+        }
+        let value = self.integration_with_enabled(enabled);
+        let mut updates = Map::new();
+        updates.insert("integration".to_string(), value.clone());
+        self.update(updates)?;
+        Ok(value)
     }
 
     fn persist(&mut self) -> io::Result<()> {
@@ -670,6 +706,98 @@ mod tests {
         );
         fs::remove_dir_all(&dir).unwrap();
         fs::remove_dir_all(&fresh_dir).unwrap();
+    }
+
+    #[test]
+    fn d74_integration_toggle_preserves_fields_creates_section_and_persists() {
+        let dir = temp_dir("d74-integration-fields");
+        let path = dir.join("config.json");
+        let original = json!({
+            "download_dir": "/d",
+            "web_session_secret": "x".repeat(64),
+            "integration": {
+                "enabled": false,
+                "stability_seconds": 9,
+                "max_attempts": 4,
+                "reconcile_interval_seconds": 7,
+                "jobs_file": "/tmp/custom-jobs.json",
+                "clients_file": "/tmp/custom-clients.json",
+                "future_field": {"keep": true}
+            }
+        });
+        fs::write(&path, serde_json::to_string_pretty(&original).unwrap()).unwrap();
+        let mut store = ConfigStore::initialize(path.clone()).unwrap();
+        assert!(!store.integration_enabled());
+
+        store.set_integration_enabled(true).unwrap();
+        assert!(store.integration_enabled());
+        let after = read_json(&path);
+        let integration = after["integration"].as_object().unwrap();
+        assert_eq!(integration.get("enabled"), Some(&json!(true)));
+        assert_eq!(integration.get("stability_seconds"), Some(&json!(9)));
+        assert_eq!(integration.get("max_attempts"), Some(&json!(4)));
+        assert_eq!(
+            integration.get("reconcile_interval_seconds"),
+            Some(&json!(7))
+        );
+        assert_eq!(
+            integration.get("jobs_file"),
+            Some(&json!("/tmp/custom-jobs.json"))
+        );
+        assert_eq!(
+            integration.get("clients_file"),
+            Some(&json!("/tmp/custom-clients.json"))
+        );
+        assert_eq!(
+            integration.get("future_field"),
+            Some(&json!({"keep": true}))
+        );
+        assert_eq!(read_json(&dir.join("config.json.bak")), after);
+
+        store.set_integration_enabled(false).unwrap();
+        assert!(!store.integration_enabled());
+        let after_off = read_json(&path);
+        assert_eq!(after_off["integration"]["enabled"], json!(false));
+        assert_eq!(after_off["integration"]["stability_seconds"], json!(9));
+
+        // Missing integration section is created on demand.
+        let missing_dir = temp_dir("d74-integration-missing");
+        let missing_path = missing_dir.join("config.json");
+        fs::write(
+            &missing_path,
+            serde_json::to_string(&json!({
+                "download_dir": "/d",
+                "web_session_secret": "y".repeat(64),
+                "custom": 7
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut missing = ConfigStore::initialize(missing_path.clone()).unwrap();
+        assert!(!missing.integration_enabled());
+        missing.set_integration_enabled(true).unwrap();
+        let created = read_json(&missing_path);
+        assert_eq!(created["integration"], json!({"enabled": true}));
+        assert_eq!(created["custom"], json!(7));
+
+        fs::remove_dir_all(&dir).unwrap();
+        fs::remove_dir_all(&missing_dir).unwrap();
+    }
+
+    #[test]
+    fn d74_readonly_store_rejects_integration_toggle_without_overwriting() {
+        let dir = temp_dir("d74-readonly");
+        let path = dir.join("config.json");
+        let bak = dir.join("config.json.bak");
+        fs::write(&path, b"{ broken").unwrap();
+        fs::write(&bak, b"[broken]").unwrap();
+        let mut store = ConfigStore::initialize(path.clone()).unwrap();
+        assert!(!store.writable());
+        let err = store.set_integration_enabled(true).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(fs::read(&path).unwrap(), b"{ broken");
+        assert_eq!(fs::read(&bak).unwrap(), b"[broken]");
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

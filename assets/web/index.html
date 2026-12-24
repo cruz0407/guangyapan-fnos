@@ -2740,19 +2740,26 @@
             <div class="setting-card">
               <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
                 <div class="setting-card-title" style="margin-bottom: 0;">🔗 联动授权</div>
-                <span class="fnos-badge" id="integrationAuthBadge" style="background: var(--bg-input); color: var(--text-muted); border: 1px solid var(--border-subtle);">未连接</span>
+                <span class="fnos-badge" id="integrationAuthBadge" style="background: var(--bg-input); color: var(--text-muted); border: 1px solid var(--border-subtle);">未启用</span>
               </div>
               <div class="setting-card-desc" style="margin-top: 4px;">
                 外部客户端（如 JavSP）发起连接后，在此确认唯一联动目录。同意后客户端自动取回凭据，无需手工配置令牌；每个客户端只绑定一个获批目录，作业自动落入 &lt;联动目录&gt;/&lt;job_id&gt;/。
               </div>
-              <div id="integrationDisabledNotice" style="display: none; margin-top: 8px; padding: 8px 10px; background: var(--bg-input); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); font-size: 12px; color: var(--text-muted);">
-                联动接口当前未启用。请在 config.json 的 integration 中开启 enabled 并重启服务后再发起配对。
+              <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; user-select: none; margin-top: 10px; font-size: 13px; font-weight: 600; color: var(--text-main);">
+                <input type="checkbox" id="integrationEnabledToggle" onchange="toggleIntegrationEnabled(this.checked)" style="width: 18px; height: 18px; cursor: pointer; accent-color: var(--brand);">
+                <span>启用联动接口</span>
+              </label>
+              <div id="integrationConfigHint" style="margin-top: 4px; font-size: 12px; color: var(--text-muted);">
+                联动接口默认关闭；打开开关后外部客户端即可发起配对，无需修改配置文件或重启服务。
               </div>
-              <div style="margin-top: 10px;">
+              <div id="integrationDisabledNotice" style="display: none; margin-top: 8px; padding: 8px 10px; background: var(--bg-input); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); font-size: 12px; color: var(--text-muted);">
+                联动接口已关闭，打开开关后外部客户端即可发起配对
+              </div>
+              <div id="integrationPendingSection" style="margin-top: 10px;">
                 <div style="font-size: 13px; font-weight: 600; color: var(--text-main);">⏳ 待确认配对请求</div>
                 <div id="integrationPendingList" style="margin-top: 6px; display: flex; flex-direction: column; gap: 8px; font-size: 12px; color: var(--text-muted);">暂无待确认请求</div>
               </div>
-              <div style="margin-top: 12px;">
+              <div id="integrationClientSection" style="margin-top: 12px;">
                 <div style="font-size: 13px; font-weight: 600; color: var(--text-main);">✅ 已连接客户端</div>
                 <div id="integrationClientList" style="margin-top: 6px; display: flex; flex-direction: column; gap: 8px; font-size: 12px; color: var(--text-muted);">暂无已连接客户端</div>
               </div>
@@ -7573,6 +7580,7 @@
 
     // ================= INTEGRATION PAIRING AUTHORIZATION =================
     let integrationAuthTimer = null;
+    let integrationSwitchBusy = false;
 
     function integrationRemainingText(seconds) {
       const value = Math.max(0, Math.ceil(Number(seconds) || 0));
@@ -7595,17 +7603,39 @@
       const clientEl = document.getElementById("integrationClientList");
       const badgeEl = document.getElementById("integrationAuthBadge");
       const disabledEl = document.getElementById("integrationDisabledNotice");
+      const pendingSection = document.getElementById("integrationPendingSection");
+      const clientSection = document.getElementById("integrationClientSection");
+      const toggleEl = document.getElementById("integrationEnabledToggle");
       if (!pendingEl || !clientEl) return;
       try {
+        const configRes = await fetch("/api/integration-config");
+        const configData = await configRes.json().catch(() => ({}));
+        if (!configRes.ok) throw new Error(configData.error || "加载联动接口开关状态失败");
+        const enabled = configData.enabled === true;
+        if (toggleEl && !integrationSwitchBusy) toggleEl.checked = enabled;
+        if (!enabled) {
+          if (disabledEl) disabledEl.style.display = "block";
+          if (pendingSection) pendingSection.style.display = "none";
+          if (clientSection) clientSection.style.display = "none";
+          if (badgeEl) { badgeEl.innerText = "未启用"; badgeEl.style.color = "var(--text-muted)"; }
+          pendingEl.innerHTML = "";
+          clientEl.innerHTML = "";
+          return;
+        }
+        if (disabledEl) disabledEl.style.display = "none";
+        if (pendingSection) pendingSection.style.display = "block";
+        if (clientSection) clientSection.style.display = "block";
         const [pendingRes, clientsRes] = await Promise.all([
           fetch("/api/integration/pair/requests"),
           fetch("/api/integration/clients"),
         ]);
         if (pendingRes.status === 404 && clientsRes.status === 404) {
           if (disabledEl) disabledEl.style.display = "block";
-          if (badgeEl) { badgeEl.innerText = "未启用"; }
-          pendingEl.innerText = "暂无待确认请求";
-          clientEl.innerText = "暂无已连接客户端";
+          if (pendingSection) pendingSection.style.display = "none";
+          if (clientSection) clientSection.style.display = "none";
+          if (badgeEl) { badgeEl.innerText = "未启用"; badgeEl.style.color = "var(--text-muted)"; }
+          pendingEl.innerHTML = "";
+          clientEl.innerHTML = "";
           return;
         }
         const pendingData = await pendingRes.json().catch(() => ({}));
@@ -7613,12 +7643,19 @@
         if (!pendingRes.ok || !clientsRes.ok) {
           throw new Error(pendingData.error || clientsData.error || "加载联动授权信息失败");
         }
-        if (disabledEl) disabledEl.style.display = "none";
         const requests = Array.isArray(pendingData.requests) ? pendingData.requests : [];
         const clients = Array.isArray(clientsData.clients) ? clientsData.clients : [];
         if (badgeEl) {
-          badgeEl.innerText = clients.length > 0 ? `已连接 ${clients.length}` : "未连接";
-          badgeEl.style.color = clients.length > 0 ? "#10b981" : "var(--text-muted)";
+          if (requests.length > 0) {
+            badgeEl.innerText = `待确认 ${requests.length}`;
+            badgeEl.style.color = "#f59e0b";
+          } else if (clients.length > 0) {
+            badgeEl.innerText = `已连接 ${clients.length}`;
+            badgeEl.style.color = "#10b981";
+          } else {
+            badgeEl.innerText = "未连接";
+            badgeEl.style.color = "var(--text-muted)";
+          }
         }
         if (requests.length === 0) {
           pendingEl.innerHTML = '<span style="color: var(--text-muted);">暂无待确认请求</span>';
@@ -7667,7 +7704,42 @@
           }).join("");
         }
       } catch (e) {
+        if (pendingSection) pendingSection.style.display = "block";
         pendingEl.innerHTML = `<span style="color: #ef4444;">${escapeHtml(e.message || "加载联动授权信息失败")}</span>`;
+      }
+    }
+
+    async function toggleIntegrationEnabled(enabled) {
+      const toggleEl = document.getElementById("integrationEnabledToggle");
+      if (!toggleEl) return;
+      if (integrationSwitchBusy) {
+        toggleEl.checked = !enabled;
+        return;
+      }
+      const previous = !enabled;
+      if (!enabled && !confirm("关闭联动接口后，外部客户端将无法发起配对或调用联动作业接口（/api/integration/* 将不可用），但已连接的客户端绑定与作业数据会保留，重新开启后可恢复。确认关闭联动接口？")) {
+        toggleEl.checked = previous;
+        return;
+      }
+      integrationSwitchBusy = true;
+      toggleEl.disabled = true;
+      try {
+        const res = await fetch("/api/integration-config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enabled: enabled === true })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || (enabled ? "开启联动接口失败" : "关闭联动接口失败"));
+        toggleEl.checked = enabled === true;
+        showToast(enabled ? "已开启联动接口，外部客户端现在可以发起配对" : "已关闭联动接口");
+        await loadIntegrationAuth();
+      } catch (e) {
+        toggleEl.checked = previous;
+        alert("切换联动接口失败: " + (e.message || e));
+      } finally {
+        integrationSwitchBusy = false;
+        toggleEl.disabled = false;
       }
     }
 

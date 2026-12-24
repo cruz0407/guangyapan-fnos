@@ -469,6 +469,14 @@ impl PairManager {
         &self.path
     }
 
+    /// D74: drop in-memory pending pairing requests when the integration
+    /// switch is turned off. Persisted clients/jobs stay untouched.
+    pub fn clear_pending(&self) {
+        let mut inner = lock(&self.inner);
+        inner.pending.clear();
+        inner.rates.clear();
+    }
+
     fn persist(&self, inner: &Inner) -> Result<(), PairFailure> {
         let data = json!({
             "version": 1,

@@ -141,10 +141,14 @@ mod tests {
         // Pairing-only UI: settings gains the "联动授权" card (pending requests
         // with approve/reject, connected clients with revoke, read-only linked
         // directory); manual token/allowed-roots/server target inputs are gone.
-        assert_eq!(INDEX_HTML.len(), 539351);
+        // D74 integration switch: the "联动授权" card gains an
+        // "启用联动接口" checkbox wired to GET/POST /api/integration-config;
+        // the disabled notice says "联动接口已关闭..." and no longer instructs
+        // users to edit config.json or restart.
+        assert_eq!(INDEX_HTML.len(), 543288);
         assert_eq!(
             sha(INDEX_HTML),
-            "7c0a2d94ae372284cb0c9ca7fa72a8342ef89e4b08365d79ef33c29f6ae4ce69"
+            "950cb450d6bd93e6d937da4b150c1591420ab7bb763832f20d12b981ed9e770e"
         );
         assert_eq!(QRCODE_JS.len(), 19_927);
         assert_eq!(
@@ -962,12 +966,17 @@ mod tests {
             "id=\"integrationPendingList\"",
             "id=\"integrationClientList\"",
             "id=\"integrationDisabledNotice\"",
+            "id=\"integrationEnabledToggle\"",
             "function loadIntegrationAuth(",
+            "function toggleIntegrationEnabled(",
             "function approveIntegrationRequest(",
             "function rejectIntegrationRequest(",
             "function revokeIntegrationClient(",
+            "/api/integration-config",
             "/api/integration/pair/requests",
             "/api/integration/clients",
+            "启用联动接口",
+            "联动接口已关闭，打开开关后外部客户端即可发起配对",
             "联动授权",
             "建议联动目录",
             "联动目录（只读）",
@@ -979,6 +988,7 @@ mod tests {
             "id=\"settingAllowedRoots\"",
             "id=\"settingIntegrationTargetDir\"",
             "id=\"settingIntegrationTokenHash\"",
+            "请在 config.json 的 integration 中开启 enabled",
         ] {
             assert!(
                 !html.contains(forbidden),

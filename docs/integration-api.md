@@ -18,6 +18,10 @@
 ```
 
 - `enabled` 缺省 `false`；关闭时所有 `/api/integration/*` 返回 `404`。开启后即可使用配对授权与作业接口，无需任何手工令牌。
+- **推荐直接在设置页「🔗 联动授权」卡片操作**：卡片内的「启用联动接口」开关默认关闭，打开后即可配对，无需手动修改 `config.json` 或重启服务；关闭前会提示关闭期间外部配对与联动作业接口不可用，但已连接绑定与作业数据保留，重新开启后自动恢复。切换即时生效，也可由管理员直接调用接口：
+  - `GET /api/integration-config`（沿用 Web 管理员会话鉴权）返回 `{"enabled": false}` 或 `{"enabled": true}`；
+  - `POST /api/integration-config` 提交 `{"enabled": true}` 或 `{"enabled": false}`（严格布尔值，非布尔或缺失返回 `400`），原子写入 `config.json` 的 `integration.enabled`，保留 `stability_seconds`、`max_attempts`、`reconcile_interval_seconds`、`jobs_file` 等其它字段（缺失 `integration` 段时自动创建）；配置文件只读时返回清晰错误；
+  - 开启时无需重启即可使用配对授权与作业接口；若联动授权或作业存储打开失败会返回错误并保持原状态；关闭时清空运行态与内存中的待确认请求，已持久化的已连接客户端（`integration_clients.json`）与作业（`integration_jobs.json`）保留，重新开启后恢复。
 - 每个已授权客户端在批准时绑定**唯一一个联动目录**。批准会校验目录已存在、可写、不是符号链接路径、不包含 `..`/半成品隔离目录，并且位于允许的宿主范围内（配置的下载目录、STRM 输出目录或飞牛 `/volN` 卷/共享目录）。
 - 每个作业落地到 `<联动目录>/<job_id>/`；失败/取消时移动到 `<联动目录>/.guangyapan-incomplete/<job_id>-<ts>/`，未校验文件不会出现在完成清单里。
 - 已连接客户端持久化在配置文件同目录的 `integration_clients.json`（0600，原子写）。只保存 `client_id`、客户端名称/版本、凭据的加盐摘要、批准目录、来源 IP、连接/最后活动/撤销时间，**不保存明文凭据**。
