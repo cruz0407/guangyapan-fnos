@@ -33,11 +33,12 @@
 //!   kept), every queued reservation is rescheduled at the new rate in FIFO
 //!   order, and only waiters whose deadline moved earlier are woken. Identical
 //!   refreshes stay a cheap no-op.
-//! - **Wake path**: each waiter sleeps on its exact remaining fixed-point time
-//!   (rounded up to the next nanosecond, capped so timers cannot overflow) and
-//!   is interrupted by its own `Notify` when its deadline is shortened or the
-//!   limiter becomes unlimited. Immediate reservations complete on a single
-//!   lock acquisition without allocating a waiter.
+//! - **Wake path**: each waiter sleeps until its absolute fixed-point deadline
+//!   (rounded up to the next nanosecond, capped so timers cannot overflow, and
+//!   using an absolute timer so CPU preemption cannot add delay to every small
+//!   batch) and is interrupted by its own `Notify` when its deadline is
+//!   shortened or the limiter becomes unlimited. Immediate reservations
+//!   complete on a single lock acquisition without allocating a waiter.
 
 use std::{
     collections::VecDeque,
@@ -60,6 +61,8 @@ const TIME_SCALE: u128 = 1u128 << 64;
 /// very long wait is simply slept in bounded chunks (also avoids tokio's timer
 /// horizon). Cancellation and limit changes still interrupt via `Notify`.
 const MAX_SLEEP: Duration = Duration::from_secs(3600);
+/// `MAX_SLEEP` expressed in fixed-point virtual-time units.
+const MAX_SLEEP_UNITS: u128 = 3600u128 << 64;
 
 /// Small, bounded burst for `rate` bytes/second.
 pub fn burst_for(rate: u64) -> u64 {
@@ -91,10 +94,6 @@ fn units_to_duration_ceil(units: u128) -> Duration {
         return Duration::MAX;
     }
     Duration::new((secs as u64).saturating_add(extra_secs), subsec_nanos)
-}
-
-fn sleep_duration(remaining_units: u128) -> Duration {
-    units_to_duration_ceil(remaining_units).min(MAX_SLEEP)
 }
 
 struct Waiter {
@@ -384,9 +383,22 @@ impl RateLimiter {
                 // Rescheduled to a later deadline while we were waking.
                 continue;
             }
-            let wait = sleep_duration(deadline - now);
+            // Sleep on the absolute deadline rather than a relative wait:
+            // under CPU contention a task can be preempted between reading
+            // `now` and registering a relative timer, which would add that
+            // preemption delay to every small batch. `sleep_until` fires
+            // immediately if the deadline has already passed.
+            let remaining = deadline.saturating_sub(now);
+            let timer = if remaining <= MAX_SLEEP_UNITS {
+                match self.origin.checked_add(units_to_duration_ceil(deadline)) {
+                    Some(at) => tokio::time::sleep_until(tokio::time::Instant::from_std(at)),
+                    None => tokio::time::sleep(MAX_SLEEP),
+                }
+            } else {
+                tokio::time::sleep(MAX_SLEEP)
+            };
             tokio::select! {
-                _ = tokio::time::sleep(wait) => {}
+                _ = timer => {}
                 _ = notify.notified() => {}
             }
         }
@@ -795,7 +807,7 @@ mod tests {
             units_to_duration_ceil(u128::MAX),
             Duration::new(u64::MAX, 0)
         );
-        assert_eq!(sleep_duration(u128::MAX), MAX_SLEEP);
+        assert_eq!(units_to_duration_ceil(u128::MAX).min(MAX_SLEEP), MAX_SLEEP);
     }
 
     #[test]
