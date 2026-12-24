@@ -23,10 +23,11 @@ from harness import (  # noqa: E402
     base_config,
     cookie_from_response,
     make_temp_dir,
+    pair_integration_client,
     pbkdf2_hash,
 )
 
-INTEGRATION_TOKEN = "parity-int-token-rc"
+LEGACY_INTEGRATION_TOKEN = "parity-int-token-rc"
 JOB_ID = "gy-parity-job-0001"
 
 
@@ -46,23 +47,33 @@ class RecoveryParityTest(unittest.TestCase):
         self.addCleanup(server.cleanup)
         return server
 
-    def _integration_config(self, stability_seconds=0):
-        out_dir = os.path.join(self.tmp, "out").replace("\\", "/")
+    def _out_dir(self):
+        out_dir = os.path.join(self.tmp, "downloads", "out").replace("\\", "/")
         os.makedirs(out_dir, exist_ok=True)
+        return out_dir
+
+    def _integration_config(self, stability_seconds=0):
         return base_config(
             self.tmp,
             integration={
                 "enabled": True,
-                "token_hash": pbkdf2_hash(INTEGRATION_TOKEN),
-                "allowed_roots": [out_dir],
                 "stability_seconds": stability_seconds,
                 "max_attempts": 3,
                 "reconcile_interval_seconds": 60,
             },
         )
 
+    def _pair(self, server):
+        payload = pair_integration_client(server, self._out_dir())
+        self.client_id = str(payload.get("client_id") or "")
+        self.credential = str(payload.get("credential") or "")
+        self.approved_dir = str(payload.get("approved_dir") or "")
+        if not self.client_id or not self.credential or not self.approved_dir:
+            self.fail(f"pairing did not issue client_id/credential/approved_dir: {payload}")
+        return payload
+
     def _seed_job(self, *, complete=False, size=100):
-        out_dir = os.path.join(self.tmp, "out").replace("\\", "/")
+        out_dir = getattr(self, "approved_dir", "") or self._out_dir()
         landing = os.path.join(out_dir, JOB_ID).replace("\\", "/")
         os.makedirs(landing, exist_ok=True)
         file_path = os.path.join(landing, "movie.mp4")
@@ -79,6 +90,7 @@ class RecoveryParityTest(unittest.TestCase):
         now = time.time() - 3600
         job = {
             "job_id": JOB_ID,
+            "client_id": getattr(self, "client_id", ""),
             "idempotency_key": "parity-idem-1",
             "name": "Parity Movie",
             "btih": "0123456789ABCDEF0123456789ABCDEF01234567",
@@ -128,11 +140,12 @@ class RecoveryParityTest(unittest.TestCase):
             json.dump({"version": 1, "updated_at": now, "jobs": [job]}, handle)
         return file_path, jobs_path
 
-    def _get_job(self, server):
+    def _get_job(self, server, credential=None):
+        credential = credential or getattr(self, "credential", "")
         resp = server.request(
             "GET",
             f"/api/integration/jobs/{JOB_ID}",
-            headers={"X-Integration-Token": INTEGRATION_TOKEN},
+            headers={"X-Integration-Token": credential},
         )
         self.assertEqual(resp.status, 200, "RC: job query must return 200")
         return resp.json.get("job") or {}
@@ -227,8 +240,12 @@ class RecoveryParityTest(unittest.TestCase):
     def test_RC_03_half_finished_file_not_delivered_after_restart(self):
         """RC-03: a partial file with .aria2 after restart is never local_done/verified."""
         cfg = self._integration_config()
+        pair_server = self.start(config=cfg)
+        self._pair(pair_server)
+        pair_server.signal_terminate()
+        pair_server.wait_exit(timeout=8)
         self._seed_job(complete=False, size=100)
-        server = self.start(config=cfg)
+        server = self.start(prepare_config=False)
         job = self._get_job(server)
         deadline = time.time() + 3.0
         while time.time() < deadline:
@@ -269,8 +286,20 @@ class RecoveryParityTest(unittest.TestCase):
     def test_RC_04_complete_file_after_restart_delivered_once(self):
         """RC-04: a complete stable file becomes local_done once with verified path."""
         cfg = self._integration_config()
+        pair_server = self.start(config=cfg)
+        self._pair(pair_server)
+        pair_server.signal_terminate()
+        pair_server.wait_exit(timeout=8)
         file_path, _jobs_path = self._seed_job(complete=True, size=100)
-        server = self.start(config=cfg)
+        server = self.start(prepare_config=False)
+        # The legacy manual token must stay invalid after restart.
+        legacy = server.request(
+            "GET",
+            f"/api/integration/jobs/{JOB_ID}",
+            headers={"X-Integration-Token": LEGACY_INTEGRATION_TOKEN},
+        )
+        self.assertEqual(legacy.status, 401,
+                         "RC-04: legacy manual token must be rejected after pairing")
         job = self._get_job(server)
         self.assertEqual(job.get("status"), "local_done",
                          "RC-04: complete verified file must reach local_done")

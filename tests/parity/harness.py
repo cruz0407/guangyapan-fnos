@@ -81,8 +81,6 @@ DEFAULT_CONFIG = {
     },
     "integration": {
         "enabled": False,
-        "token_hash": "",
-        "allowed_roots": [],
         "stability_seconds": 15,
         "max_attempts": 3,
         "reconcile_interval_seconds": 5,
@@ -126,6 +124,56 @@ def make_temp_dir(testcase, prefix="gyp-parity-"):
     path = tempfile.mkdtemp(prefix=prefix)
     testcase.addCleanup(shutil.rmtree, path, True)
     return path
+
+
+def pair_integration_client(
+    server, proposed_dir, client_name="JavSP", client_version="parity-test"
+):
+    """Run a real pairing approval flow and return client_id/credential/approved_dir.
+
+    Requires the server's integration to be enabled. Admin endpoints are open
+    when the web password is disabled (the parity test config default), so no
+    session header is needed for approval.
+    """
+    created = server.request(
+        "POST",
+        "/api/integration/pair/requests",
+        body={
+            "client_name": client_name,
+            "client_version": client_version,
+            "proposed_dir": proposed_dir,
+        },
+    )
+    if created.status != 200:
+        raise AssertionError(
+            f"pair request creation must return 200, got {created.status}: {created.text}"
+        )
+    request_id = str((created.json or {}).get("request_id") or "")
+    poll_token = str((created.json or {}).get("poll_token") or "")
+    if not request_id or not poll_token:
+        raise AssertionError(f"pair request missing credentials: {created.text}")
+    approved = server.request(
+        "POST",
+        f"/api/integration/pair/requests/{request_id}/approve",
+        body={},
+    )
+    if approved.status != 200:
+        raise AssertionError(
+            f"pair approval must return 200, got {approved.status}: {approved.text}"
+        )
+    polled = server.request(
+        "GET",
+        f"/api/integration/pair/requests/{request_id}",
+        headers={"X-Pair-Token": poll_token},
+    )
+    if polled.status != 200:
+        raise AssertionError(
+            f"pair poll must return 200, got {polled.status}: {polled.text}"
+        )
+    payload = polled.json or {}
+    if payload.get("status") != "approved" or not payload.get("credential"):
+        raise AssertionError(f"pair poll did not issue a credential: {polled.text}")
+    return payload
 
 
 def base_config(tmp_root, **overrides):

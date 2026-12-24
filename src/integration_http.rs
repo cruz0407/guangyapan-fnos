@@ -255,9 +255,9 @@ mod tests {
     fn endpoint_auth_categories_are_disjoint() {
         assert!(Endpoint::AdminPairList.requires_admin());
         assert!(!Endpoint::AdminPairList.requires_credential());
-        assert!(Endpoint::PairCreate.requires_admin() == false);
+        assert!(!Endpoint::PairCreate.requires_admin());
         assert!(!Endpoint::PairCreate.requires_credential());
-        assert!(Endpoint::PairPoll("x".into()).requires_admin() == false);
+        assert!(!Endpoint::PairPoll("x".into()).requires_admin());
         assert!(!Endpoint::PairPoll("x".into()).requires_credential());
         assert!(Endpoint::JobsList.requires_credential());
         assert!(!Endpoint::JobsList.requires_admin());

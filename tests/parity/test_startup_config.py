@@ -28,6 +28,7 @@ from harness import (  # noqa: E402
     base_config,
     cookie_from_response,
     make_temp_dir,
+    pair_integration_client,
     pbkdf2_hash,
     port_is_free,
 )
@@ -255,15 +256,12 @@ class StartupConfigParityTest(unittest.TestCase):
         self.assertEqual(self.guard.snapshot(), [],
                          "SC-08: disabled integration must not call external network")
 
-    def test_SC_09_integration_token_auth_contract(self):
-        """SC-09: enabled integration requires its token; health reports version."""
-        token = "parity-int-token-901"
+    def test_SC_09_integration_pairing_auth_contract(self):
+        """SC-09: enabled integration requires a paired credential; health reports version."""
         cfg = base_config(
             self.tmp,
             integration={
                 "enabled": True,
-                "token_hash": pbkdf2_hash(token),
-                "allowed_roots": [os.path.join(self.tmp, "downloads").replace("\\", "/")],
                 "stability_seconds": 0,
                 "max_attempts": 3,
                 "reconcile_interval_seconds": 60,
@@ -272,17 +270,29 @@ class StartupConfigParityTest(unittest.TestCase):
         server = self.start(config=cfg)
         no_token = server.request("GET", "/api/integration/health")
         self.assertEqual(no_token.status, 401,
-                         "SC-09: integration without token must return 401")
+                         "SC-09: integration without credential must return 401")
         self.assertEqual(no_token.json.get("code"), "unauthorized",
                          "SC-09: unauthorized code must be stable")
         wrong = server.request("GET", "/api/integration/health",
                                headers={"X-Integration-Token": "wrong"})
         self.assertEqual(wrong.status, 401,
-                         "SC-09: wrong integration token must return 401")
-        good = server.request("GET", "/api/integration/health",
-                              headers={"X-Integration-Token": token})
+                         "SC-09: wrong integration credential must return 401")
+        legacy = server.request(
+            "GET",
+            "/api/integration/health",
+            headers={"X-Integration-Token": "parity-int-token-901"},
+        )
+        self.assertEqual(legacy.status, 401,
+                         "SC-09: legacy manual token must be rejected")
+        download_dir = os.path.join(self.tmp, "downloads").replace("\\", "/")
+        paired = pair_integration_client(server, download_dir)
+        good = server.request(
+            "GET",
+            "/api/integration/health",
+            headers={"X-Integration-Token": paired["credential"]},
+        )
         self.assertEqual(good.status, 200,
-                         "SC-09: valid integration token must return 200")
+                         "SC-09: paired credential health must return 200")
         self.assertTrue(good.json.get("enabled"), "SC-09: health enabled=true")
         self.assertEqual(good.json.get("version"), APP_VERSION,
                          "SC-09: integration health must report version 1.2.19")
@@ -298,11 +308,18 @@ class StartupConfigParityTest(unittest.TestCase):
             "SC-09: API contract version must be distinct from application version",
         )
         self.assertEqual(
-            good.json.get("allowed_roots_count"), 1,
-            "SC-09: health must report allowed_roots_count=1",
+            good.json.get("clients_count"), 1,
+            "SC-09: health must report the paired client count",
         )
+        self.assertNotIn("allowed_roots_count", good.json or {},
+                         "SC-09: health must not report removed manual allowed_roots")
+        saved = server.read_config()
+        self.assertNotIn("token_hash", saved.get("integration") or {},
+                         "SC-09: legacy token_hash must not be present")
+        self.assertNotIn("allowed_roots", saved.get("integration") or {},
+                         "SC-09: legacy allowed_roots must not be present")
         self.assertEqual(self.guard.snapshot(), [],
-                         "SC-09: health/token checks must not call external network")
+                         "SC-09: health/pairing checks must not call external network")
 
     def test_SC_10_default_port_is_8998_when_port_env_unset(self):
         """SC-10: without PORT env the legacy entry listens on default port 8998."""
@@ -381,13 +398,14 @@ class StartupConfigParityTest(unittest.TestCase):
                          "SC-13: same port must work after blocker is released")
 
     def test_SC_14_explicit_disabled_integration_rejects_valid_token(self):
-        """SC-14: explicit integration.enabled=false returns 404 disabled even with a valid token."""
+        """SC-14: explicit integration.enabled=false returns 404 and strips legacy fields."""
         token = "parity-disabled-token"
+        legacy_hash = pbkdf2_hash(token)
         cfg = base_config(
             self.tmp,
             integration={
                 "enabled": False,
-                "token_hash": pbkdf2_hash(token),
+                "token_hash": legacy_hash,
                 "allowed_roots": [os.path.join(self.tmp, "downloads").replace("\\", "/")],
                 "stability_seconds": 0,
                 "max_attempts": 3,
@@ -405,8 +423,10 @@ class StartupConfigParityTest(unittest.TestCase):
         saved = server.read_config()
         self.assertFalse(saved["integration"]["enabled"],
                          "SC-14: explicit disabled flag must persist")
-        self.assertEqual(saved["integration"]["token_hash"], cfg["integration"]["token_hash"],
-                         "SC-14: explicit disabled config must keep token_hash")
+        self.assertNotIn("token_hash", saved["integration"],
+                         "SC-14: legacy token_hash must be removed during migration")
+        self.assertNotIn("allowed_roots", saved["integration"],
+                         "SC-14: legacy allowed_roots must be removed during migration")
         self.assertEqual(self.guard.snapshot(), [],
                          "SC-14: disabled integration must not call external network")
 

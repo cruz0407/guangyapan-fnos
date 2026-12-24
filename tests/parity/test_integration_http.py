@@ -20,11 +20,11 @@ from harness import (  # noqa: E402
     TargetServer,
     base_config,
     make_temp_dir,
-    pbkdf2_hash,
+    pair_integration_client,
 )
 from mock_cloud import FakeCloud  # noqa: E402
 
-TOKEN = "parity-int-http-token-501"
+LEGACY_TOKEN = "parity-int-http-token-501"
 MAGNET = "magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567"
 TASK_DONE = {
     "taskId": "ct-1",
@@ -40,14 +40,15 @@ class IntegrationHttpParityTest(unittest.TestCase):
         self.tmp = make_temp_dir(self)
         self.cloud = FakeCloud()
         self.addCleanup(self.cloud.stop)
-        self.out_dir = os.path.join(self.tmp, "out").replace("\\", "/")
+        self.out_dir = os.path.join(self.tmp, "downloads", "out").replace("\\", "/")
         os.makedirs(self.out_dir, exist_ok=True)
+        self.client_id = ""
+        self.credential = ""
+        self.approved_dir = ""
 
     def config(self, **integration):
         base = {
             "enabled": True,
-            "token_hash": pbkdf2_hash(TOKEN),
-            "allowed_roots": [self.out_dir],
             "stability_seconds": 0,
             "max_attempts": 3,
             "reconcile_interval_seconds": 60,
@@ -55,7 +56,17 @@ class IntegrationHttpParityTest(unittest.TestCase):
         base.update(integration)
         return base_config(self.tmp, integration=base)
 
-    def start(self, **kwargs):
+    def _pair(self, server):
+        payload = pair_integration_client(server, self.out_dir)
+        self.client_id = str(payload.get("client_id") or "")
+        self.credential = str(payload.get("credential") or "")
+        self.approved_dir = str(payload.get("approved_dir") or "")
+        if not self.client_id or not self.credential or not self.approved_dir:
+            self.fail(f"pairing did not return client_id/credential/approved_dir: {payload}")
+        self.out_dir = self.approved_dir
+        return payload
+
+    def start(self, pair=True, **kwargs):
         kwargs.setdefault("cloud", self.cloud)
         server = TargetServer(self.tmp, **kwargs)
         try:
@@ -64,10 +75,12 @@ class IntegrationHttpParityTest(unittest.TestCase):
             server.cleanup()
             raise
         self.addCleanup(server.cleanup)
+        if pair:
+            self._pair(server)
         return server
 
     def _headers(self):
-        return {"X-Integration-Token": TOKEN}
+        return {"X-Integration-Token": self.credential}
 
     def _body(self, **overrides):
         body = {
@@ -101,6 +114,7 @@ class IntegrationHttpParityTest(unittest.TestCase):
         now = time.time() - 3600
         job = {
             "job_id": job_id,
+            "client_id": self.client_id,
             "idempotency_key": f"idem-{job_id}",
             "name": "Parity Movie",
             "btih": "0123456789ABCDEF0123456789ABCDEF01234567",
@@ -180,8 +194,10 @@ class IntegrationHttpParityTest(unittest.TestCase):
                          "INT-01: reconcile must query the fake cloud list once")
         blob = created.text
         self.assertNotIn("magnet:", blob, "INT-01: public job response must not expose magnet")
-        self.assertNotIn(TOKEN, blob, "INT-01: public job response must not expose token")
-        self.assertNotIn(TOKEN, server.output(), "INT-01: logs must not expose token")
+        self.assertNotIn(self.credential, blob,
+                         "INT-01: public job response must not expose credential")
+        self.assertNotIn(self.credential, server.output(),
+                         "INT-01: logs must not expose credential")
 
         dup = server.request("POST", "/api/integration/jobs",
                              body=self._body(), headers=self._headers())
@@ -284,8 +300,7 @@ class IntegrationHttpParityTest(unittest.TestCase):
 
     def test_INT_04_cancel_quarantines_idempotent_and_local_done_409(self):
         """INT-04: cancel quarantines partial landing, is idempotent, and rejects local_done."""
-        server = TargetServer(self.tmp, cloud=self.cloud, config=self.config(),
-                              prepare_config=False)
+        pair_server = self.start(config=self.config())
         landing = os.path.join(self.out_dir, "gy-parity-cancel")
         os.makedirs(landing, exist_ok=True)
         with open(os.path.join(landing, "movie.mp4"), "wb") as handle:
@@ -308,8 +323,9 @@ class IntegrationHttpParityTest(unittest.TestCase):
             }],
         )
         self._write_job(done_job)
-        server.start()
-        self.addCleanup(server.cleanup)
+        pair_server.signal_terminate()
+        pair_server.wait_exit(timeout=8)
+        server = self.start(config=self.config(), prepare_config=False, pair=False)
         self.assertEqual(self.cloud.snapshot(), [],
                          "INT-04: seeded cancellation checks must not call cloud")
 
@@ -360,6 +376,7 @@ class IntegrationHttpParityTest(unittest.TestCase):
 
     def test_INT_05_retry_verifies_complete_and_limits(self):
         """INT-05: retry re-verifies complete file, increments attempts, rejects non-failed/maxed."""
+        pair_server = self.start(config=self.config())
         landing = os.path.join(self.out_dir, "gy-parity-retry")
         os.makedirs(landing, exist_ok=True)
         file_path = os.path.join(landing, "movie.mp4")
@@ -375,7 +392,9 @@ class IntegrationHttpParityTest(unittest.TestCase):
                                   files=[], attempts=3, can_retry=True))
         self._write_job(self._job("gy-parity-pending", status="cloud_pending",
                                   files=[], attempts=0, can_retry=False))
-        server = self.start(config=self.config(), prepare_config=False)
+        pair_server.signal_terminate()
+        pair_server.wait_exit(timeout=8)
+        server = self.start(config=self.config(), prepare_config=False, pair=False)
         self.assertEqual(self.cloud.snapshot(), [],
                          "INT-05: local retry checks must not call cloud")
 
@@ -755,6 +774,50 @@ class IntegrationHttpParityTest(unittest.TestCase):
         for item in final.get("files") or []:
             self.assertIsNone(item.get("path"),
                               "INT-10: failed local transfer must not expose a delivered path")
+
+    def test_INT_11_legacy_manual_token_rejected_and_client_self_revoke(self):
+        """INT-11: legacy manual tokens stay invalid; paired client can self-revoke."""
+        server = self.start(config=self.config())
+        for headers in (None,
+                        {"X-Integration-Token": LEGACY_TOKEN},
+                        {"X-Integration-Token": "wrong"}):
+            denied = server.request("GET", "/api/integration/health", headers=headers)
+            self.assertEqual(denied.status, 401,
+                             "INT-11: missing/legacy/wrong credential must return 401")
+        health = server.request("GET", "/api/integration/health", headers=self._headers())
+        self.assertEqual(health.status, 200, "INT-11: paired credential health must return 200")
+        self.assertEqual(health.json.get("clients_count"), 1,
+                         "INT-11: health reports the connected client count")
+        self.assertNotIn("allowed_roots_count", health.json or {},
+                         "INT-11: health no longer reports manual allowed_roots_count")
+
+        revoked = server.request(
+            "POST", "/api/integration/clients/self/revoke", headers=self._headers()
+        )
+        self.assertEqual(revoked.status, 200,
+                         "INT-11: client self-revoke must return 200")
+        self.assertEqual((revoked.json or {}).get("client_id"), self.client_id,
+                         "INT-11: self-revoke only targets the authenticated client")
+        self.assertNotIn(self.credential, revoked.text,
+                         "INT-11: self-revoke response must not echo credentials")
+        after = server.request("GET", "/api/integration/health", headers=self._headers())
+        self.assertEqual(after.status, 401,
+                         "INT-11: revoked credential must immediately return 401")
+        jobs_after = server.request("GET", "/api/integration/jobs", headers=self._headers())
+        self.assertEqual(jobs_after.status, 401,
+                         "INT-11: revoked credential must not access jobs")
+        self_revoke_after = server.request(
+            "POST", "/api/integration/clients/self/revoke", headers=self._headers()
+        )
+        self.assertEqual(self_revoke_after.status, 401,
+                         "INT-11: revoked credential cannot call self-revoke again")
+        clients = server.request("GET", "/api/integration/clients")
+        self.assertEqual(clients.status, 200,
+                         "INT-11: admin client list must still answer")
+        self.assertEqual(clients.json.get("clients"), [],
+                         "INT-11: revoked client disappears from connected list")
+        self.assertNotIn(self.credential, clients.text,
+                         "INT-11: client list must not expose credentials")
 
 
 if __name__ == "__main__":

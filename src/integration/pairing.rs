@@ -734,10 +734,7 @@ impl PairManager {
             .filter(|value| !value.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| inner.pending[index].proposed_dir.trim().to_string());
-        let validated = match validate_link_dir(&desired, allowed_roots) {
-            Ok(dir) => dir,
-            Err(err) => return Err(err),
-        };
+        let validated = validate_link_dir(&desired, allowed_roots)?;
         if status == PairStatus::Approved {
             let existing = inner.pending[index].approved_dir.as_deref().unwrap_or("");
             if existing == validated {
