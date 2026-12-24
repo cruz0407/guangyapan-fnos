@@ -606,19 +606,16 @@ fn verify_download_sums(local_sha256: &str, sums_text: &str, filename: &str) -> 
     Ok(())
 }
 
-async fn download_and_verify(
+async fn download_package_once(
     client: &reqwest::Client,
     release: &ReleaseInfo,
     dir: &Path,
-    current_version: &str,
     progress: &mut dyn FnMut(u64, u64),
-) -> Result<(PathBuf, String, String), String> {
-    fs::create_dir_all(dir).map_err(|err| format!("无法创建更新下载目录: {err}"))?;
+) -> Result<(PathBuf, String), String> {
     let url = validate_release_download_url(&release.asset.download_url, &release.asset.name)?;
     let mut response = get_checked(client, url, &release.asset.name).await?;
     let total = response.content_length().unwrap_or(0);
     let part_path = dir.join(format!("{}.part", release.asset.name));
-    let final_path = dir.join(&release.asset.name);
     let _ = fs::remove_file(&part_path);
     let mut file = File::create(&part_path).map_err(|err| format!("无法写入更新包: {err}"))?;
     let mut hasher = Sha256::new();
@@ -650,7 +647,24 @@ async fn download_and_verify(
         let _ = fs::remove_file(&part_path);
         return Err(err);
     }
-    let sha256 = hex_encode(&hasher.finalize());
+    Ok((part_path, hex_encode(&hasher.finalize())))
+}
+
+async fn download_and_verify(
+    client: &reqwest::Client,
+    release: &ReleaseInfo,
+    dir: &Path,
+    current_version: &str,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<(PathBuf, String, String), String> {
+    fs::create_dir_all(dir).map_err(|err| format!("无法创建更新下载目录: {err}"))?;
+    // One bounded retry for transient network failures. Each attempt writes a
+    // fresh .part file (removed on failure), so partial bytes are never mixed.
+    let (part_path, sha256) = match download_package_once(client, release, dir, progress).await {
+        Ok(result) => result,
+        Err(_) => download_package_once(client, release, dir, progress).await?,
+    };
+    let final_path = dir.join(&release.asset.name);
     if let Err(message) = verify_download_digest(&sha256, &release.asset.digest) {
         let _ = fs::remove_file(&part_path);
         return Err(message);
@@ -1845,6 +1859,21 @@ async fn run_prepare(dir: &Path, requested_version: &str) -> Result<(), String> 
             None,
         );
     }
+    // Version checks keep the short fast-fail client; the large FPK and
+    // SHA256SUMS.txt download uses the dedicated download-budget client.
+    let download_client = match crate::web::version_routes::github_download_client() {
+        Ok(client) => client,
+        Err(message) => {
+            return finish_outcome(
+                dir,
+                state,
+                Err(UpdateError::Failed(format!(
+                    "更新下载客户端不可用: {message}"
+                ))),
+                None,
+            );
+        }
+    };
     state.stage = "downloading".to_string();
     state.progress = 5;
     state.message = "正在下载更新包...".to_string();
@@ -1861,8 +1890,14 @@ async fn run_prepare(dir: &Path, requested_version: &str) -> Result<(), String> 
         state.updated_at = now_unix();
         let _ = write_state(&dir_owned, &state);
     };
-    let downloaded =
-        download_and_verify(&client, &release, dir, &current, &mut download_progress).await;
+    let downloaded = download_and_verify(
+        &download_client,
+        &release,
+        dir,
+        &current,
+        &mut download_progress,
+    )
+    .await;
     let _ = download_progress;
     let (package_path, sha256, manifest_version) = match downloaded {
         Ok(value) => value,

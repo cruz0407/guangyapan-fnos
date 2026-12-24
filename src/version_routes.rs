@@ -26,6 +26,18 @@ const ERROR_HINT: &str =
     "无法连接 GitHub API 或仓库为私有，请直接访问 GitHub Releases 页面查看最新发布包";
 const MAX_RELEASE_BYTES: usize = 2 * 1024 * 1024;
 
+/// Version checks are tiny GitHub API/HTML requests and must keep fast-fail
+/// semantics: a stalled network surfaces as "请求超时" within seconds.
+pub(crate) const VERSION_CHECK_CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
+pub(crate) const VERSION_CHECK_TIMEOUT: Duration = Duration::from_secs(4);
+/// Update downloads fetch a ~17 MiB FPK plus SHA256SUMS.txt through GitHub's
+/// release CDN. A 4s total budget killed downloads mid-stream (observed at
+/// 24%), so downloads get a bounded connect/read/total budget instead while
+/// keeping the same TLS/proxy/redirect policy as the version-check client.
+pub(crate) const DOWNLOAD_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const DOWNLOAD_READ_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const DOWNLOAD_TOTAL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+
 /// D46/G-18: legacy `result["error"] = str(e)` for `urllib.error.HTTPError` is
 /// `HTTP Error <code>: <reason>` (e.g. `HTTP Error 403: Forbidden`). Keep the
 /// same text for non-200 answers; network/TLS/JSON failures keep the clearer
@@ -74,14 +86,22 @@ pub(super) fn now_secs() -> f64 {
         .unwrap_or(0.0)
 }
 
-pub(crate) fn github_client() -> Result<reqwest::Client, String> {
-    let mut builder = reqwest::Client::builder()
+/// Security baseline shared by every GitHub client: no automatic redirects
+/// (callers validate each Location manually), no retry loop, HTTPS only,
+/// fixed User-Agent and explicit env-proxy handling (never ambient fallback).
+fn github_base_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
         .redirect(Policy::none())
         .retry(reqwest::retry::never())
-        .connect_timeout(Duration::from_secs(4))
-        .timeout(Duration::from_secs(4))
         .https_only(true)
-        .user_agent("Guangyapan-fnOS");
+        .user_agent("Guangyapan-fnOS")
+}
+
+/// Applies the existing `HTTPS_PROXY` / `SSL_CERT_FILE` isolation contract
+/// without any direct-network fallback or certificate-bypass switch.
+fn apply_github_network_env(
+    mut builder: reqwest::ClientBuilder,
+) -> Result<reqwest::ClientBuilder, String> {
     if let Ok(raw) = std::env::var("HTTPS_PROXY") {
         let parsed = reqwest::Url::parse(raw.trim()).map_err(|_| "代理地址无效".to_string())?;
         if parsed.scheme() != "http" || parsed.host_str().is_none() {
@@ -101,9 +121,51 @@ pub(crate) fn github_client() -> Result<reqwest::Client, String> {
             .map_err(|_| "版本检查信任证书不可用".to_string())?;
         builder = builder.tls_certs_only([ca]);
     }
+    Ok(builder)
+}
+
+fn apply_github_timeouts(
+    mut builder: reqwest::ClientBuilder,
+    connect_timeout: Duration,
+    total_timeout: Duration,
+    read_timeout: Option<Duration>,
+) -> reqwest::ClientBuilder {
+    builder = builder
+        .connect_timeout(connect_timeout)
+        .timeout(total_timeout);
+    if let Some(read_timeout) = read_timeout {
+        builder = builder.read_timeout(read_timeout);
+    }
     builder
-        .build()
-        .map_err(|_| "版本检查客户端不可用".to_string())
+}
+
+/// Short-lived client for `/api/version/check` and the updater's release
+/// metadata probe. Keeps the 4s fast-fail contract.
+pub(crate) fn github_client() -> Result<reqwest::Client, String> {
+    let builder = apply_github_network_env(github_base_builder())?;
+    apply_github_timeouts(
+        builder,
+        VERSION_CHECK_CONNECT_TIMEOUT,
+        VERSION_CHECK_TIMEOUT,
+        None,
+    )
+    .build()
+    .map_err(|_| "版本检查客户端不可用".to_string())
+}
+
+/// Client for large release assets (FPK + SHA256SUMS.txt). Same redirect,
+/// HTTPS, proxy and CA policy as `github_client()` but with download-sized
+/// connect/read/total budgets so a ~17 MiB asset is not killed mid-stream.
+pub(crate) fn github_download_client() -> Result<reqwest::Client, String> {
+    let builder = apply_github_network_env(github_base_builder())?;
+    apply_github_timeouts(
+        builder,
+        DOWNLOAD_CONNECT_TIMEOUT,
+        DOWNLOAD_TOTAL_TIMEOUT,
+        Some(DOWNLOAD_READ_TIMEOUT),
+    )
+    .build()
+    .map_err(|_| "更新下载客户端不可用".to_string())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -675,6 +737,13 @@ mod tests {
     fn spawn_github_mock_server(
         responses: Vec<MockResponse>,
     ) -> (SocketAddr, std::thread::JoinHandle<Vec<String>>) {
+        spawn_github_mock_server_delayed(responses, Duration::ZERO)
+    }
+
+    fn spawn_github_mock_server_delayed(
+        responses: Vec<MockResponse>,
+        delay: Duration,
+    ) -> (SocketAddr, std::thread::JoinHandle<Vec<String>>) {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind test listener");
         let addr = listener.local_addr().expect("listener addr");
@@ -695,46 +764,125 @@ mod tests {
                 .expect("test cert"),
         );
         let handle = std::thread::spawn(move || {
-            let mut observed = Vec::new();
+            let mut workers = Vec::new();
             for (status, headers, body) in responses {
                 let Ok((stream, _)) = listener.accept() else {
                     break;
                 };
-                let connection = rustls::ServerConnection::new(config.clone()).expect("tls");
-                let mut tls = rustls::StreamOwned::new(connection, stream);
-                let mut request = Vec::new();
-                let mut chunk = [0u8; 2048];
-                loop {
-                    match tls.read(&mut chunk) {
-                        Ok(0) => break,
-                        Ok(read) => {
-                            request.extend_from_slice(&chunk[..read]);
-                            if request.windows(4).any(|window| window == b"\r\n\r\n") {
-                                break;
+                let config = config.clone();
+                workers.push(std::thread::spawn(move || {
+                    let connection = rustls::ServerConnection::new(config).expect("tls");
+                    let mut tls = rustls::StreamOwned::new(connection, stream);
+                    let mut request = Vec::new();
+                    let mut chunk = [0u8; 2048];
+                    loop {
+                        match tls.read(&mut chunk) {
+                            Ok(0) => break,
+                            Ok(read) => {
+                                request.extend_from_slice(&chunk[..read]);
+                                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                                    break;
+                                }
                             }
+                            Err(_) => break,
                         }
-                        Err(_) => break,
                     }
-                }
-                if request.is_empty() {
-                    continue;
-                }
-                observed.push(String::from_utf8_lossy(&request).into_owned());
-                let mut raw = format!("HTTP/1.1 {status} Mock\r\n");
-                for (name, value) in headers {
-                    raw.push_str(&format!("{name}: {value}\r\n"));
-                }
-                raw.push_str(&format!(
-                    "Content-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    body.len(),
-                    body
-                ));
-                let _ = tls.write_all(raw.as_bytes());
-                let _ = tls.flush();
+                    if request.is_empty() {
+                        return String::new();
+                    }
+                    if !delay.is_zero() {
+                        std::thread::sleep(delay);
+                    }
+                    let mut raw = format!("HTTP/1.1 {status} Mock\r\n");
+                    for (name, value) in headers {
+                        raw.push_str(&format!("{name}: {value}\r\n"));
+                    }
+                    raw.push_str(&format!(
+                        "Content-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    ));
+                    let _ = tls.write_all(raw.as_bytes());
+                    let _ = tls.flush();
+                    String::from_utf8_lossy(&request).into_owned()
+                }));
             }
-            observed
+            workers
+                .into_iter()
+                .filter_map(|worker| worker.join().ok())
+                .filter(|observed| !observed.is_empty())
+                .collect()
         });
         (addr, handle)
+    }
+
+    #[test]
+    fn update_download_client_has_download_sized_timeout_budget() {
+        assert_eq!(VERSION_CHECK_CONNECT_TIMEOUT, Duration::from_secs(4));
+        assert_eq!(VERSION_CHECK_TIMEOUT, Duration::from_secs(4));
+        assert_eq!(DOWNLOAD_CONNECT_TIMEOUT, Duration::from_secs(10));
+        assert!(DOWNLOAD_READ_TIMEOUT > VERSION_CHECK_TIMEOUT);
+        assert!(DOWNLOAD_TOTAL_TIMEOUT >= Duration::from_secs(10 * 60));
+        assert!(DOWNLOAD_TOTAL_TIMEOUT <= Duration::from_secs(30 * 60));
+    }
+
+    #[tokio::test]
+    async fn update_download_client_survives_response_past_version_check_timeout() {
+        let delay = Duration::from_millis(4500);
+        let (addr, handle) = spawn_github_mock_server_delayed(
+            vec![
+                (
+                    200,
+                    vec![("Content-Type", "text/plain".to_string())],
+                    "ok".to_string(),
+                ),
+                (
+                    200,
+                    vec![("Content-Type", "text/plain".to_string())],
+                    "ok".to_string(),
+                ),
+            ],
+            delay,
+        );
+        let pem = include_bytes!("../tests/fixtures/cloud_tls/ca.pem");
+        let short_client = apply_github_timeouts(
+            github_base_builder(),
+            VERSION_CHECK_CONNECT_TIMEOUT,
+            VERSION_CHECK_TIMEOUT,
+            None,
+        )
+        .tls_certs_only([reqwest::Certificate::from_pem(pem).expect("test root")])
+        .tls_danger_accept_invalid_hostnames(true)
+        .resolve("api.github.com", addr)
+        .build()
+        .expect("short test client");
+        let download_client = apply_github_timeouts(
+            github_base_builder(),
+            DOWNLOAD_CONNECT_TIMEOUT,
+            DOWNLOAD_TOTAL_TIMEOUT,
+            Some(DOWNLOAD_READ_TIMEOUT),
+        )
+        .tls_certs_only([reqwest::Certificate::from_pem(pem).expect("test root")])
+        .tls_danger_accept_invalid_hostnames(true)
+        .resolve("github.com", addr)
+        .build()
+        .expect("download test client");
+
+        let (short_result, download_result) = tokio::join!(
+            short_client
+                .get("https://api.github.com/repos/cruz0407/guangyapan-fnos/releases/latest")
+                .send(),
+            download_client
+                .get("https://github.com/cruz0407/guangyapan-fnos/releases/download/v1.3.8/guangyapan-1.3.8-x86_64.fpk")
+                .send(),
+        );
+        let short_err = short_result.expect_err("version check client must time out within 4s");
+        assert!(short_err.is_timeout(), "unexpected error: {short_err}");
+        let response = download_result.expect("download client must survive response past 4s");
+        assert_eq!(response.status().as_u16(), 200);
+        assert_eq!(response.text().await.expect("body"), "ok");
+        let observed = handle.join().expect("server thread");
+        assert_eq!(observed.len(), 2);
     }
 
     #[tokio::test]
