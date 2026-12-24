@@ -38,7 +38,9 @@ pub(super) fn routes(runtime: Arc<super::strm_routes::StrmRuntime>) -> Router<Ar
     let uploads = Arc::new(UploadRuntime::new());
     let json_routes = Router::new()
         .route("/api/user", get(get_user))
+        .route("/api/account/rights", get(get_account_rights))
         .route("/api/files", get(get_files))
+        .route("/api/files/search", get(get_files_search))
         .route("/api/trash", get(get_trash))
         .route("/api/download-url", get(get_download_url))
         .route("/api/cloud-add/tasks", get(get_cloud_tasks))
@@ -275,14 +277,216 @@ async fn get_user(
         }
     };
     let mut user = client.get_user_profile().await;
-    if user["is_logged_in"] == true
-        && let Ok(assets) = client.get_user_assets().await
-        && assets["code"].as_f64() == Some(0.0)
-        && let Some(data) = assets.get("data").filter(|value| value.is_object())
-    {
-        user["assets"] = data.clone();
+    if user["is_logged_in"] == true {
+        let mut rights = client.get_account_rights().await;
+        if let Some(assets) = rights.get("assets").filter(|value| value.is_object()) {
+            user["assets"] = assets.clone();
+        }
+        if let Some(object) = rights.as_object_mut() {
+            object.remove("assets");
+        }
+        user["rights"] = rights;
     }
     json_response(StatusCode::OK, user, None)
+}
+
+fn rights_unavailable_payload(status: &str, message: &str) -> Value {
+    json!({
+        "status": status,
+        "is_logged_in": false,
+        "reported": false,
+        "space": Value::Null,
+        "upload_traffic": Value::Null,
+        "high_speed_download_traffic": Value::Null,
+        "membership": Value::Null,
+        "capabilities": Value::Null,
+        "error": message
+    })
+}
+
+async fn get_account_rights(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers, &query) {
+        return response;
+    }
+    if !has_account(&state) {
+        return json_response(
+            StatusCode::OK,
+            rights_unavailable_payload("not_logged_in", "未登录光鸭网盘账号"),
+            None,
+        );
+    }
+    let client = match cloud_client(&state) {
+        Ok(client) => client,
+        Err(_) => {
+            return json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                rights_unavailable_payload("unavailable", "云端客户端不可用"),
+                None,
+            );
+        }
+    };
+    let mut rights = client.get_account_rights().await;
+    if let Some(object) = rights.as_object_mut() {
+        object.remove("assets");
+    }
+    json_response(StatusCode::OK, rights, None)
+}
+
+const SEARCH_KEYWORD_MAX: usize = 200;
+const SEARCH_PARENT_MAX: usize = 128;
+const SEARCH_PAGE_SIZE_MAX: u32 = 100;
+const SEARCH_FILE_TYPE_MAX: usize = 20;
+
+fn query_u32_param(
+    query: &HashMap<String, String>,
+    key: &str,
+    default: u32,
+) -> std::result::Result<u32, String> {
+    match query.get(key) {
+        None => Ok(default),
+        Some(raw) if raw.trim().is_empty() => Ok(default),
+        Some(raw) => raw
+            .trim()
+            .parse::<u32>()
+            .map_err(|_| format!("请求格式无效: 参数 {key} 必须是非负整数")),
+    }
+}
+
+fn parse_search_file_types(raw: Option<&String>) -> std::result::Result<Option<Vec<u32>>, String> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    if raw.trim().is_empty() {
+        return Ok(None);
+    }
+    let mut types: Vec<u32> = Vec::new();
+    for token in raw.split(',') {
+        let token = token.trim();
+        if token.is_empty() {
+            continue;
+        }
+        let kind = token
+            .parse::<u32>()
+            .map_err(|_| "请求格式无效: 参数 fileTypes 必须是整数列表".to_owned())?;
+        if !(1..=11).contains(&kind) {
+            return Err("请求格式无效: 参数 fileTypes 仅支持 1-11".to_owned());
+        }
+        if !types.contains(&kind) {
+            types.push(kind);
+        }
+        if types.len() > SEARCH_FILE_TYPE_MAX {
+            return Err("请求格式无效: 参数 fileTypes 超出数量上限".to_owned());
+        }
+    }
+    Ok((!types.is_empty()).then_some(types))
+}
+
+fn search_item_payload(item: &Value, fallback_parent: &str) -> Value {
+    let directory = item["type"].as_str() == Some("directory");
+    let size = item["size"].as_u64().unwrap_or(0);
+    let id = item["id"].clone();
+    let name = item["name"].clone();
+    let parent_id = item["parent_id"]
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .unwrap_or(fallback_parent)
+        .to_owned();
+    json!({
+        "id": id,
+        "name": name,
+        "type": if directory { "directory" } else { "file" },
+        "size": size,
+        "parent_id": parent_id,
+        "fileId": item["id"],
+        "fileName": item["name"],
+        "resType": if directory { 2 } else { 1 },
+        "fileSize": size,
+        "parentId": parent_id
+    })
+}
+
+fn build_search_response(keyword: &str, data: &Value) -> Value {
+    let items: Vec<Value> = data["items"]
+        .as_array()
+        .map(|array| {
+            array
+                .iter()
+                .map(|item| search_item_payload(item, ""))
+                .collect()
+        })
+        .unwrap_or_default();
+    json!({
+        "keyword": keyword,
+        "items": items,
+        "page": data["page"],
+        "page_size": data["page_size"],
+        "total": data["total"],
+        "has_more": data["has_more"],
+        "pageSize": data["page_size"],
+        "hasMore": data["has_more"]
+    })
+}
+
+async fn get_files_search(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers, &query) {
+        return response;
+    }
+    let keyword = query.get("keyword").map(|value| value.trim()).unwrap_or("");
+    if keyword.is_empty() {
+        return error_json(StatusCode::BAD_REQUEST, "搜索关键词不能为空");
+    }
+    if keyword.chars().count() > SEARCH_KEYWORD_MAX {
+        return error_json(StatusCode::BAD_REQUEST, "搜索关键词过长");
+    }
+    let parent_id = query
+        .get("parentId")
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty());
+    if parent_id.is_some_and(|value| value.chars().count() > SEARCH_PARENT_MAX) {
+        return error_json(StatusCode::BAD_REQUEST, "请求格式无效: 父目录 ID 过长");
+    }
+    let page = match query_u32_param(&query, "page", 0) {
+        Ok(page) => page,
+        Err(message) => return error_json(StatusCode::BAD_REQUEST, &message),
+    };
+    let page_size = match query_u32_param(&query, "pageSize", SEARCH_PAGE_SIZE_MAX) {
+        Ok(size) if (1..=SEARCH_PAGE_SIZE_MAX).contains(&size) => size,
+        Ok(_) => {
+            return error_json(
+                StatusCode::BAD_REQUEST,
+                "请求格式无效: 参数 pageSize 必须在 1-100 之间",
+            );
+        }
+        Err(message) => return error_json(StatusCode::BAD_REQUEST, &message),
+    };
+    let file_types = match parse_search_file_types(query.get("fileTypes")) {
+        Ok(types) => types,
+        Err(message) => return error_json(StatusCode::BAD_REQUEST, &message),
+    };
+    let client = match cloud_client(&state) {
+        Ok(client) => client,
+        Err(_) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, "云端客户端不可用"),
+    };
+    match client
+        .search_files(keyword, parent_id, page, page_size, file_types.as_deref())
+        .await
+    {
+        Ok(data) => json_response(StatusCode::OK, build_search_response(keyword, &data), None),
+        Err(guangyapan_hash::cloud::CloudError::Unauthorized) => json_response(
+            StatusCode::UNAUTHORIZED,
+            json!({"error": "登录状态已失效，请重新登录", "code": 401}),
+            None,
+        ),
+        Err(err) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    }
 }
 
 async fn get_files(
@@ -3995,5 +4199,91 @@ mod d45_tests {
         assert_eq!(move_file_ids(&body), vec!["abc"]);
         let body: Map<String, Value> = serde_json::from_value(json!({"fileId": "single"})).unwrap();
         assert_eq!(move_file_ids(&body), vec!["single"]);
+    }
+}
+
+#[cfg(test)]
+mod d69_tests {
+    use super::*;
+
+    #[test]
+    fn d69_search_file_types_are_validated_and_deduplicated() {
+        assert_eq!(
+            parse_search_file_types(Some(&"2, 2, 3".to_owned())).unwrap(),
+            Some(vec![2, 3])
+        );
+        assert_eq!(
+            parse_search_file_types(Some(&"   ".to_owned())).unwrap(),
+            None
+        );
+        assert_eq!(parse_search_file_types(None).unwrap(), None);
+        for invalid in ["0", "12", "x", "2,0", "2,-1"] {
+            assert!(
+                parse_search_file_types(Some(&invalid.to_owned())).is_err(),
+                "{invalid} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn d69_search_query_params_reject_negative_and_non_numeric_values() {
+        let mut query = HashMap::new();
+        assert_eq!(query_u32_param(&query, "page", 0).unwrap(), 0);
+        query.insert("page".into(), "2".into());
+        assert_eq!(query_u32_param(&query, "page", 0).unwrap(), 2);
+        for bad in ["-1", "abc", "1.5", "999999999999999999999"] {
+            query.insert("page".into(), bad.into());
+            assert!(query_u32_param(&query, "page", 0).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn d69_search_response_maps_ui_fields_and_preserves_pagination() {
+        let data = json!({
+            "items": [
+                {"id": "f-1", "name": "Movie.mp4", "type": "file", "size": 512, "parent_id": "p-1"},
+                {"id": "d-1", "name": "Movies", "type": "directory", "size": 0, "parent_id": ""}
+            ],
+            "page": 1,
+            "page_size": 50,
+            "total": null,
+            "has_more": true
+        });
+        let response = build_search_response("movie", &data);
+        assert_eq!(response["keyword"], json!("movie"));
+        assert_eq!(response["page"], json!(1));
+        assert_eq!(response["page_size"], json!(50));
+        assert_eq!(response["pageSize"], json!(50));
+        assert_eq!(response["total"], Value::Null);
+        assert_eq!(response["has_more"], json!(true));
+        assert_eq!(response["hasMore"], json!(true));
+        let items = response["items"].as_array().expect("items");
+        assert_eq!(items.len(), 2);
+        assert_eq!(
+            items[0],
+            json!({
+                "id": "f-1", "name": "Movie.mp4", "type": "file", "size": 512, "parent_id": "p-1",
+                "fileId": "f-1", "fileName": "Movie.mp4", "resType": 1, "fileSize": 512, "parentId": "p-1"
+            })
+        );
+        assert_eq!(items[1]["resType"], json!(2));
+        assert_eq!(items[1]["fileName"], json!("Movies"));
+        assert_eq!(items[1]["parentId"], json!(""));
+    }
+
+    #[test]
+    fn d69_rights_unavailable_payload_never_fabricates_values() {
+        let payload = rights_unavailable_payload("not_logged_in", "未登录光鸭网盘账号");
+        assert_eq!(payload["status"], json!("not_logged_in"));
+        assert_eq!(payload["reported"], json!(false));
+        for key in [
+            "space",
+            "upload_traffic",
+            "high_speed_download_traffic",
+            "membership",
+            "capabilities",
+        ] {
+            assert_eq!(payload[key], Value::Null, "{key}");
+        }
     }
 }

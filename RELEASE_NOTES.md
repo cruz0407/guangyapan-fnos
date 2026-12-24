@@ -4,17 +4,17 @@
 - 禁止复用或移动已发布 tag，禁止覆盖/刷新已有 Release 的资产或正文；`.github/workflows/release.yml` 发布前会检查目标 tag/Release 是否已存在、版本号是否高于现有最新发布，若已存在或未递增则直接失败并提示递增版本号。
 - 应用内「检查更新」基于 GitHub `/releases/latest` 与当前版本号比较，只有递增版本号并发布新 Release 才能让已安装旧版发现更新。
 
-## 光鸭网盘 fnOS 原生适配版 v1.3.2（Rust 正式版）
+## 光鸭网盘 fnOS 原生适配版 v1.3.3（Rust 正式版）
 
-`v1.3.2` 是光鸭网盘 fnOS 原生适配版的当前正式版本，延续 Rust 1.3.0/1.3.1 的完整能力：以单一 Rust 二进制 `guangyapan-rs` 交付，套件标识 `guangyapan-rust`，默认端口 `8999`，面向 Debian 12（GLIBC <= 2.36）构建，支持 x86_64 与 ARM/ARM64（RK3588 / RK3568 / 斐讯 N1 等）双架构。
+`v1.3.3` 是光鸭网盘 fnOS 原生适配版的当前正式版本，延续 Rust 正式版全部能力：以单一 Rust 二进制 `guangyapan-rs` 交付，套件标识 `guangyapan-rust`，默认端口 `8999`，面向 Debian 12（GLIBC <= 2.36）构建，支持 x86_64 与 ARM/ARM64（RK3588 / RK3568 / 斐讯 N1 等）双架构。
 
-### 🆕 v1.3.2 更新内容
+### 🆕 v1.3.3 更新内容
 
-- **应用内自动更新（GitHub FPK 下载/校验 + fnOS 应用中心本机升级）**：设置页「应用介绍与更新检查」在发现新版本后显示「立即更新」按钮（同时保留「立即获取最新包」手动入口）。后端独立 `update-worker` 进程由 `systemd-run --unit=guangyapan-rust-updater --collect` 启动，不随 Web 进程退出；仅允许 HTTPS 访问固定仓库 `cruz0407/guangyapan-fnos`，按本机架构（x86_64/aarch64）下载对应 FPK，校验 GitHub asset digest、Release `SHA256SUMS.txt` 与本地 SHA-256，并解析 FPK manifest 验证 `appname=guangyapan-rust`、版本严格大于当前版本、`service_port=8999`。
-- **fnOS 应用中心 RPC 与本机升级**：通过 `/var/run/com.trim.app.center.sock` 调用应用中心 `download/task` → `download/status` → `update/info` → `update/task` → `common/status` 流程，校验暂存包 appName/版本/installed/packageType，拒绝安装向导包（`wizard.hasWizard`）；自动验证通过且无需确认时直接提交，未签名或未通过自动校验的包返回 `needs_confirmation` 与包校验指纹，用户明确确认后才提交 `signatureConfirmation`，无有效指纹则拒绝；10900 提示重新验证/重试，未知结果提示前往应用中心确认、请勿重复提交。
-- **进度、恢复与并发保护**：`POST /api/update/start`、`POST /api/update/confirm`、`GET /api/update/status`（沿用 Web 访问鉴权，不接受任意 URL/路径/命令，不暴露系统路径与凭据）展示检查/下载/校验/暂存/等待确认/安装/重启阶段与错误；状态 JSON 原子写入并加进程锁防重复提交，Web 重启后可恢复轮询；非 fnOS、缺少应用中心 socket 或 `systemd-run` 时说明原因并回退手动下载。
-- **架构与安全边界**：Windows 等非 Unix 平台不访问 Unix socket，直接返回不支持并回退手动下载；下载重定向仅允许 HTTPS GitHub 固定仓库/GitHub 资产 CDN，失败时不提交更新、不改旧包并清理临时文件。
-- **版本递增与既有能力延续**：`packaging/rust/manifest` 版本递增为 `1.3.2`，同步 `packaging/rust/ui/config`、README、RELEASE_NOTES 与产物名；完整保留 Rust 1.3.1 的协议文档索引、D58 暂停/继续与公平限速、发布防覆盖校验、本地 127.0.0.1 测试绑定及 Rust 1.3.0 全部能力。
+- **服务端全盘搜索（对齐官方 Skill `search`）**：`CloudClient` 新增 `search_files`，调用 `POST /userres/v1/file/search_files`（`api.guangyapan.com`，沿用现有认证、设备头、错误映射与响应脱敏），请求体发送 `name`、可选 `parentId`（仅非空字符串时发送）、`page`（0 起）、`pageSize`（1–100）与可选 `fileTypes`（整数数组，最多 20 项，省略/空表示全部，`0` 不被当作全部），响应按 Skill 映射 `items`（`id`/`name`/`type=file|directory`/`size`/`parent_id`）与分页 `page`/`page_size`/`total`/`has_more`，兼容缺省/null/假值 `code` 与嵌套 `data` 形状；错误不泄露原始敏感内容。
+- **搜索路由与文件页体验**：新增 `GET /api/files/search`（沿用 Web 访问鉴权；`keyword` 必填且去空白非空、长度上限 200，`parentId` 可选/空表示全盘，`page`、`pageSize` 非法值返回 400，`fileTypes` 仅接受 1–11），返回兼容 UI 的 `fileId/fileName/resType/fileSize/parentId` 字段并保留分页信息，不改变现有 `/api/files` 契约。前端文件页搜索框改为 300ms 防抖调用服务端全盘搜索（默认不再只过滤当前目录已加载列表），支持文件类型下拉筛选与「加载更多搜索结果」，结果可正常打开文件夹/下载/移动/删除；请求使用序号 + `AbortController` 防止旧响应覆盖新结果；清空搜索后恢复当前目录视图与分类栏；空结果、加载中、错误与登录失效均有明确提示；STRM、回收站、云添加、日志等本地搜索保持原行为。
+- **账号权益完整展示（对齐官方 Skill `account_rights`）**：`get_assets` 请求体更新为 `{needRights:true, needTrafficData:true}`，新增 `get_user_rights` 调用 `POST /nd.bizassets.s/v1/get_user_rights`（`{}`）；后端并发调用两接口并合并返回 `space`、`upload_traffic`、`high_speed_download_traffic`、`membership`、`capabilities`，`reported=false` 或 `null` 保持未知、不补成 0，字节额度保持十进制字符串（不转 float 丢精度）；单接口失败或未登录时返回清晰状态且不伪造权益；`/api/user` 保留兼容原有 `assets` 字段并附带 `rights`。
+- **权益路由与设置页展示**：新增 `GET /api/account/rights`（沿用 Web 访问鉴权），返回合并权益或明确的未登录/部分可用/不可用/登录失效状态；设置页账号卡片新增存储空间、上传流量、高速下载流量、会员与能力状态展示及「刷新权益」按钮，未知项统一显示「未提供」，不破坏现有布局与 D50 增量无感更新，不向页面或日志输出凭据/原始响应。
+- **版本递增与既有能力延续**：`packaging/rust/manifest` 版本递增为 `1.3.3`，同步 `packaging/rust/ui/config`、README、RELEASE_NOTES 与产物名；完整保留应用内自动更新、D58 暂停/继续与公平限速、多连接 Range 分片、断点续传、STRM 302 网关、回收站/云添加闭环、Web 访问密码与日志中心等既有能力。
 
 ### ⚡ Rust 版相比旧版 Python 的核心优势
 
@@ -51,7 +51,7 @@
 
 ### 核心特性
 
-- **网盘浏览与管理**：官方 OAuth 设备扫码登录、短信登录、Token 导入与登出；文件/文件夹分页浏览、分类筛选与搜索、新建文件夹、移动、删除、回收站恢复/彻底删除/清空、云添加磁链/BT `.torrent`/HTTP 直链与离线任务暂停/继续/重试/清理记录。
+- **网盘浏览与管理**：官方 OAuth 设备扫码登录、短信登录、Token 导入与登出；文件/文件夹分页浏览、分类筛选与真正的服务端全盘搜索（关键词/文件类型/分页加载更多）、新建文件夹、移动、删除、回收站恢复/彻底删除/清空、账号权益完整展示（空间/上传流量/高速下载流量/会员/能力）、云添加磁链/BT `.torrent`/HTTP 直链与离线任务暂停/继续/重试/清理记录。
 - **官方 Skill 协议上传下载**：下载携带 `requestId` 获取直链，支持 `Range` 断点续传、`Content-Range` 严格校验、`.part` 临时文件与身份校验、大小/MD5 校验以及硬链接/排他复制原子发布；上传支持迅雷哈希秒传与 STS 签名 OSS 物理上传（整对象 PUT / 分片上传 / abort / 云端确认）。
 - **多连接 Range 分片下载**：`download_connections` 支持 `0` 自动（大文件默认 4 连接）、`1` 单连接、`2..16` 手动连接数；实测分段并发、缺失区间续传与损坏 `.segmeta` 安全回退。
 - **任务暂停/继续与公平限速**：下载任务支持单个/全部暂停与继续（`paused` 状态），暂停保留 `.part`/`.segmeta` 与分片元数据、恢复后按 Range 仅补缺失区间；共享下载限速器改为 FIFO 公平队列，多任务按到达顺序公平分配令牌、合计不超限且避免长任务独占。
@@ -67,8 +67,8 @@
 
 ### 📦 安装包
 
-- **Intel / AMD x86_64**: `guangyapan-1.3.2-x86_64.fpk`
-- **ARM / ARM64 (斐讯 N1 / RK3588 / RK3568 等)**: `guangyapan-1.3.2-arm.fpk`
+- **Intel / AMD x86_64**: `guangyapan-1.3.3-x86_64.fpk`
+- **ARM / ARM64 (斐讯 N1 / RK3588 / RK3568 等)**: `guangyapan-1.3.3-arm.fpk`
 - **校验文件**: `SHA256SUMS.txt`
 
 安装后可在飞牛桌面图标打开微应用窗口，或在浏览器访问 `http://<NAS_IP>:8999`。数据与配置保存在 `/vol1/@appdata/guangyapan-rust/config.json`（升级自动保留）。

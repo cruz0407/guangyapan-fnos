@@ -2,6 +2,7 @@
 //! All requests go through the same isolated `CloudClient` transport; raw
 //! envelopes are cleaned before they are returned or turned into errors.
 use super::*;
+use serde_json::Map;
 use std::collections::HashSet;
 use std::time::Duration;
 
@@ -98,9 +99,644 @@ fn item_text(item: &Value, keys: &[&str]) -> String {
     String::new()
 }
 
+/// D69: accept absent/null/false/string-zero business codes and unwrap a
+/// nested `data.data` wrapper the same way the official Skill does.
+fn checked_loose(mut envelope: Value) -> Result<Value> {
+    if !envelope.is_object() {
+        return Err(CloudError::InvalidResponse);
+    }
+    if !code_zero(&envelope["code"]) {
+        let message = envelope["msg"]
+            .as_str()
+            .or_else(|| envelope["message"].as_str())
+            .unwrap_or("未知错误");
+        let safe: String = message
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .take(256)
+            .collect();
+        return Err(CloudError::Api(safe));
+    }
+    match envelope["data"].take() {
+        Value::Null => Ok(json!({})),
+        data @ Value::Object(_) => Ok(unwrap_nested_data(&data)),
+        _ => Err(CloudError::InvalidResponse),
+    }
+}
+
+/// Skill responses sometimes wrap the payload as `{data:{data:{...}}}`;
+/// unwrap pure wrappers while keeping real payload containers intact.
+fn unwrap_nested_data(value: &Value) -> Value {
+    if let Value::Object(map) = value
+        && let Some(inner) = map.get("data")
+        && inner.is_object()
+        && map.keys().all(|key| {
+            matches!(
+                key.as_str(),
+                "data" | "code" | "msg" | "message" | "success"
+            )
+        })
+    {
+        return unwrap_nested_data(inner);
+    }
+    value.clone()
+}
+
+fn text_value(item: &Value, keys: &[&str]) -> String {
+    for key in keys {
+        if let Some(value) = item.get(*key) {
+            match value {
+                Value::String(text) if !text.trim().is_empty() => return text.trim().to_owned(),
+                Value::Number(number) => return number.to_string(),
+                _ => (),
+            }
+        }
+    }
+    String::new()
+}
+
+fn map_search_item(item: &Value) -> Option<Value> {
+    let id = text_value(item, &["id", "fileId", "resId"]);
+    if id.is_empty() {
+        return None;
+    }
+    let name = text_value(item, &["name", "fileName"]);
+    let explicit = item
+        .get("type")
+        .and_then(Value::as_str)
+        .map(|value| value.trim().to_ascii_lowercase());
+    let directory = match explicit.as_deref() {
+        Some("directory" | "dir" | "folder") => true,
+        Some("file") => false,
+        _ => {
+            numeric_eq(&item["resType"], 2.0) || truthy(&item["isDir"]) || truthy(&item["isFolder"])
+        }
+    };
+    let size = item
+        .get("size")
+        .or_else(|| item.get("fileSize"))
+        .and_then(|value| match value {
+            Value::Number(number) => number.as_u64(),
+            Value::String(text) => text.trim().parse::<u64>().ok(),
+            _ => None,
+        })
+        .unwrap_or(0);
+    let parent_id = text_value(item, &["parent_id", "parentId"]);
+    Some(json!({
+        "id": id,
+        "name": name,
+        "type": if directory { "directory" } else { "file" },
+        "size": size,
+        "parent_id": parent_id
+    }))
+}
+
+/// Map the Skill `search` payload (`items`, `page`, `page_size`, `total`,
+/// `has_more`). Missing totals stay `null` instead of being invented.
+fn map_search_data(data: &Value, requested_page: u32, requested_page_size: u32) -> Value {
+    let items: Vec<Value> = data
+        .get("items")
+        .or_else(|| data.get("list"))
+        .or_else(|| data.get("records"))
+        .and_then(Value::as_array)
+        .map(|array| array.iter().filter_map(map_search_item).collect())
+        .unwrap_or_default();
+    let page = data
+        .get("page")
+        .and_then(Value::as_u64)
+        .map(|value| value.min(u64::from(u32::MAX)) as u32)
+        .unwrap_or(requested_page);
+    let page_size = data
+        .get("pageSize")
+        .or_else(|| data.get("page_size"))
+        .and_then(Value::as_u64)
+        .map(|value| value.clamp(1, 100) as u32)
+        .unwrap_or(requested_page_size);
+    let total = data
+        .get("total")
+        .or_else(|| data.get("totalCount"))
+        .and_then(Value::as_u64);
+    let has_more = match data.get("hasMore").or_else(|| data.get("has_more")) {
+        Some(Value::Bool(flag)) => *flag,
+        Some(Value::Number(number)) => number.as_f64().is_some_and(|value| value != 0.0),
+        Some(Value::String(text)) => matches!(text.trim(), "true" | "1"),
+        _ => match total {
+            Some(total) => (u64::from(page) + 1) * u64::from(page_size) < total,
+            None => items.len() as u32 >= page_size,
+        },
+    };
+    json!({
+        "items": items,
+        "page": page,
+        "page_size": page_size,
+        "total": total,
+        "has_more": has_more
+    })
+}
+
+fn decimal_text(value: &Value) -> Option<String> {
+    match value {
+        Value::Number(number) => Some(number.to_string()),
+        Value::String(text) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                None
+            } else if trimmed.parse::<f64>().is_ok() {
+                Some(trimmed.to_owned())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn find_decimal(data: &Value, keys: &[&str]) -> Option<String> {
+    keys.iter()
+        .find_map(|key| data.get(*key).and_then(decimal_text))
+}
+
+/// Big-integer decimal subtraction (non-negative integers only) so byte
+/// quotas are never rounded through `f64`.
+fn subtract_decimal(total: &str, used: &str) -> Option<String> {
+    let (a, b) = (total.trim(), used.trim());
+    if a.is_empty()
+        || b.is_empty()
+        || !a.bytes().all(|byte| byte.is_ascii_digit())
+        || !b.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let (a, b) = (a.trim_start_matches('0'), b.trim_start_matches('0'));
+    if a.len() < b.len() || (a.len() == b.len() && a < b) {
+        return Some("0".to_owned());
+    }
+    let mut digits = Vec::with_capacity(a.len());
+    let (mut borrow, mut ai, mut bi) = (0i32, a.len(), b.len());
+    let a_bytes = a.as_bytes();
+    let b_bytes = b.as_bytes();
+    while ai > 0 {
+        let da = i32::from(a_bytes[ai - 1]) - 48;
+        let db = if bi > 0 {
+            bi -= 1;
+            i32::from(b_bytes[bi]) - 48
+        } else {
+            0
+        };
+        let mut value = da - db - borrow;
+        if value < 0 {
+            value += 10;
+            borrow = 1;
+        } else {
+            borrow = 0;
+        }
+        digits.push(char::from(b'0' + value as u8));
+        ai -= 1;
+    }
+    while digits.len() > 1 && digits.last() == Some(&'0') {
+        digits.pop();
+    }
+    Some(digits.into_iter().rev().collect())
+}
+
+fn reported_value(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Object(map) => {
+            !matches!(map.get("reported"), Some(Value::Bool(false) | Value::Null))
+        }
+        _ => true,
+    }
+}
+
+/// Preserve reported values while converting numeric byte amounts into
+/// decimal strings; `reported:false`/`null` children become `null`, never 0.
+fn normalize_rights_value(value: &Value, stringify_numbers: bool) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut out = Map::new();
+            for (key, child) in map {
+                if key == "reported" {
+                    out.insert(key.clone(), child.clone());
+                    continue;
+                }
+                if !reported_value(child) {
+                    out.insert(key.clone(), Value::Null);
+                    continue;
+                }
+                out.insert(
+                    key.clone(),
+                    normalize_rights_value(child, stringify_numbers),
+                );
+            }
+            Value::Object(out)
+        }
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| {
+                    if reported_value(item) {
+                        normalize_rights_value(item, stringify_numbers)
+                    } else {
+                        Value::Null
+                    }
+                })
+                .collect(),
+        ),
+        Value::Number(number) if stringify_numbers => Value::String(number.to_string()),
+        other => other.clone(),
+    }
+}
+
+fn lookup_category(root: &Value, aliases: &[&str]) -> Option<Value> {
+    let object = root.as_object()?;
+    for alias in aliases {
+        if let Some(value) = object.get(*alias)
+            && reported_value(value)
+        {
+            return Some(value.clone());
+        }
+    }
+    for container in ["rights", "data", "result", "resources", "assets"] {
+        if let Some(inner) = object.get(container).and_then(Value::as_object) {
+            for alias in aliases {
+                if let Some(value) = inner.get(*alias)
+                    && reported_value(value)
+                {
+                    return Some(value.clone());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn space_from_assets(data: &Value) -> Option<Value> {
+    let total = find_decimal(
+        data,
+        &[
+            "totalSpaceSize",
+            "totalSpace",
+            "total_space",
+            "spaceTotal",
+            "totalStorage",
+            "capacity",
+            "total",
+        ],
+    );
+    let used = find_decimal(
+        data,
+        &[
+            "usedSpaceSize",
+            "usedSpace",
+            "used_space",
+            "spaceUsed",
+            "usedStorage",
+            "used",
+        ],
+    );
+    let remaining = find_decimal(
+        data,
+        &[
+            "remainSpaceSize",
+            "remainSpace",
+            "remainingSpace",
+            "freeSpace",
+            "availableSpace",
+        ],
+    )
+    .or_else(|| subtract_decimal(total.as_deref()?, used.as_deref()?));
+    if total.is_none() && used.is_none() && remaining.is_none() {
+        return None;
+    }
+    let mut out = Map::new();
+    out.insert("reported".into(), json!(true));
+    if let Some(total) = total {
+        out.insert("total".into(), json!(total));
+    }
+    if let Some(used) = used {
+        out.insert("used".into(), json!(used));
+    }
+    if let Some(remaining) = remaining {
+        out.insert("remaining".into(), json!(remaining));
+    }
+    Some(Value::Object(out))
+}
+
+fn membership_from_assets(data: &Value) -> Option<Value> {
+    for key in ["membership", "vipInfo", "vip_info", "vip", "member"] {
+        if let Some(value) = data.get(key)
+            && reported_value(value)
+        {
+            return Some(normalize_rights_value(value, false));
+        }
+    }
+    let status = data
+        .get("vipStatus")
+        .or_else(|| data.get("vipLevel"))
+        .or_else(|| data.get("vipType"));
+    let expire = data
+        .get("vipExpireTime")
+        .or_else(|| data.get("vipExpire"))
+        .or_else(|| data.get("vip_expire_time"));
+    if status.is_none() && expire.is_none() {
+        return None;
+    }
+    let mut out = Map::new();
+    out.insert("reported".into(), json!(true));
+    if let Some(status) = status {
+        out.insert("status".into(), status.clone());
+        out.insert("vipStatus".into(), status.clone());
+        out.insert("active".into(), json!(status.as_f64() == Some(2.0)));
+    }
+    if let Some(expire) = expire {
+        out.insert("expire_time".into(), expire.clone());
+        out.insert("vipExpireTime".into(), expire.clone());
+    }
+    Some(Value::Object(out))
+}
+
+fn traffic_from_assets(data: &Value, aliases: &[&str]) -> Option<Value> {
+    for source in [data, &data["trafficData"], &data["traffic_data"]] {
+        for alias in aliases {
+            if let Some(value) = source.get(*alias)
+                && reported_value(value)
+            {
+                return Some(normalize_rights_value(value, true));
+            }
+        }
+    }
+    None
+}
+
+fn merge_category(rights: Option<Value>, assets: Option<Value>) -> Option<Value> {
+    match (rights, assets) {
+        (Some(Value::Object(mut primary)), Some(Value::Object(fallback))) => {
+            for (key, value) in fallback {
+                primary.entry(key).or_insert(value);
+            }
+            Some(Value::Object(primary))
+        }
+        (Some(primary), _) => Some(primary),
+        (None, fallback) => fallback,
+    }
+}
+
+const SPACE_ALIASES: &[&str] = &[
+    "space",
+    "spaceInfo",
+    "space_info",
+    "storage",
+    "storageSpace",
+    "storage_space",
+    "quota",
+    "capacity",
+];
+const UPLOAD_TRAFFIC_ALIASES: &[&str] = &[
+    "upload_traffic",
+    "uploadTraffic",
+    "uploadTrafficInfo",
+    "upload_traffic_info",
+    "uploadTrafficData",
+    "upload",
+];
+const HIGH_SPEED_TRAFFIC_ALIASES: &[&str] = &[
+    "high_speed_download_traffic",
+    "highSpeedDownloadTraffic",
+    "highSpeedDownloadTrafficInfo",
+    "high_speed_download_traffic_info",
+    "highSpeedTraffic",
+    "highSpeedDownload",
+];
+const MEMBERSHIP_ALIASES: &[&str] = &[
+    "membership",
+    "member",
+    "vip",
+    "vipInfo",
+    "vip_info",
+    "userRights",
+    "user_rights",
+];
+const CAPABILITIES_ALIASES: &[&str] = &[
+    "capabilities",
+    "capability",
+    "abilities",
+    "features",
+    "featureFlags",
+    "rights",
+    "permissions",
+];
+
+fn error_status(error: &CloudError) -> &'static str {
+    match error {
+        CloudError::Unauthorized => "unauthorized",
+        _ => "unavailable",
+    }
+}
+
+fn status_error(status: &str) -> &'static str {
+    match status {
+        "unauthorized" => "登录状态已失效，请重新登录",
+        _ => "账号权益接口暂不可用",
+    }
+}
+
 impl CloudClient {
+    /// D69: Skill `account_rights` queries `get_assets` with rights and traffic
+    /// flags enabled. The raw envelope stays available for legacy `/api/user`
+    /// `assets` compatibility.
     pub async fn get_user_assets(&self) -> Result<Value> {
-        self.post("/assets/v1/get_assets", json!({})).await
+        self.post(
+            "/assets/v1/get_assets",
+            json!({"needRights": true, "needTrafficData": true}),
+        )
+        .await
+    }
+
+    /// D69: Skill `get_user_rights` (`POST {}`) returning the cleaned payload.
+    pub async fn get_user_rights(&self) -> Result<Value> {
+        let envelope = self
+            .post("/nd.bizassets.s/v1/get_user_rights", json!({}))
+            .await?;
+        checked_loose(envelope)
+    }
+
+    /// D69: merge `get_assets` and `get_user_rights` into the Skill account
+    /// rights shape. Unknown values stay `null` (never 0); byte quotas remain
+    /// decimal strings; failures surface a clear status without inventing
+    /// entitlements.
+    pub async fn get_account_rights(&self) -> Value {
+        let (assets_reply, rights_reply) =
+            tokio::join!(self.get_user_assets(), self.get_user_rights());
+        let assets_result = assets_reply.and_then(checked_loose);
+        let (assets_data, assets_status, assets_error) = match assets_result {
+            Ok(data) => (data, "ok", None),
+            Err(error) => (json!({}), "failed", Some(error)),
+        };
+        let (rights_data, rights_status, rights_error) = match rights_reply {
+            Ok(data) => (data, "ok", None),
+            Err(error) => (json!({}), "failed", Some(error)),
+        };
+        let rights_ok = rights_status == "ok";
+        let assets_ok = assets_status == "ok";
+
+        let rights_space = if rights_ok {
+            lookup_category(&rights_data, SPACE_ALIASES)
+                .map(|value| normalize_rights_value(&value, true))
+        } else {
+            None
+        };
+        let rights_upload = if rights_ok {
+            lookup_category(&rights_data, UPLOAD_TRAFFIC_ALIASES)
+                .map(|value| normalize_rights_value(&value, true))
+        } else {
+            None
+        };
+        let rights_high_speed = if rights_ok {
+            lookup_category(&rights_data, HIGH_SPEED_TRAFFIC_ALIASES)
+                .map(|value| normalize_rights_value(&value, true))
+        } else {
+            None
+        };
+        let rights_membership = if rights_ok {
+            lookup_category(&rights_data, MEMBERSHIP_ALIASES)
+                .map(|value| normalize_rights_value(&value, false))
+        } else {
+            None
+        };
+        let rights_capabilities = if rights_ok {
+            lookup_category(&rights_data, CAPABILITIES_ALIASES)
+                .map(|value| normalize_rights_value(&value, false))
+        } else {
+            None
+        };
+
+        let assets_space = if assets_ok {
+            space_from_assets(&assets_data)
+        } else {
+            None
+        };
+        let assets_upload = if assets_ok {
+            traffic_from_assets(&assets_data, UPLOAD_TRAFFIC_ALIASES)
+        } else {
+            None
+        };
+        let assets_high_speed = if assets_ok {
+            traffic_from_assets(&assets_data, HIGH_SPEED_TRAFFIC_ALIASES)
+        } else {
+            None
+        };
+        let assets_membership = if assets_ok {
+            membership_from_assets(&assets_data)
+        } else {
+            None
+        };
+        let assets_capabilities = if assets_ok {
+            lookup_category(&assets_data, CAPABILITIES_ALIASES)
+                .map(|value| normalize_rights_value(&value, false))
+        } else {
+            None
+        };
+
+        let space = merge_category(rights_space, assets_space);
+        let upload_traffic = merge_category(rights_upload, assets_upload);
+        let high_speed_download_traffic = merge_category(rights_high_speed, assets_high_speed);
+        let membership = merge_category(rights_membership, assets_membership);
+        let capabilities = merge_category(rights_capabilities, assets_capabilities);
+        let reported = space.is_some()
+            || upload_traffic.is_some()
+            || high_speed_download_traffic.is_some()
+            || membership.is_some()
+            || capabilities.is_some();
+        let status = match (assets_ok, rights_ok) {
+            (true, true) => "ok",
+            (true, false) | (false, true) => "partial",
+            (false, false) => {
+                let statuses = [
+                    assets_error.as_ref().map(error_status),
+                    rights_error.as_ref().map(error_status),
+                ];
+                if statuses
+                    .iter()
+                    .flatten()
+                    .any(|value| *value == "unauthorized")
+                {
+                    "unauthorized"
+                } else {
+                    "unavailable"
+                }
+            }
+        };
+        let mut out = Map::new();
+        out.insert("status".into(), json!(status));
+        out.insert("reported".into(), json!(reported));
+        out.insert("space".into(), space.unwrap_or(Value::Null));
+        out.insert(
+            "upload_traffic".into(),
+            upload_traffic.unwrap_or(Value::Null),
+        );
+        out.insert(
+            "high_speed_download_traffic".into(),
+            high_speed_download_traffic.unwrap_or(Value::Null),
+        );
+        out.insert("membership".into(), membership.unwrap_or(Value::Null));
+        out.insert("capabilities".into(), capabilities.unwrap_or(Value::Null));
+        out.insert("assets_status".into(), json!(assets_status));
+        out.insert("user_rights_status".into(), json!(rights_status));
+        if assets_ok {
+            out.insert("assets".into(), assets_data);
+        }
+        if status != "ok" {
+            out.insert("error".into(), json!(status_error(status)));
+        }
+        Value::Object(out)
+    }
+
+    /// D69: server-side full-disk search aligned with the Skill `search`
+    /// operation (`POST /userres/v1/file/search_files`). `parent_id` is only
+    /// sent when it is a non-empty string; omitting it searches all folders.
+    pub async fn search_files(
+        &self,
+        keyword: &str,
+        parent_id: Option<&str>,
+        page: u32,
+        page_size: u32,
+        file_types: Option<&[u32]>,
+    ) -> Result<Value> {
+        let keyword = keyword.trim();
+        if keyword.is_empty() {
+            return Err(CloudError::Api("搜索关键词不能为空".into()));
+        }
+        let mut body = Map::new();
+        body.insert("name".into(), json!(keyword));
+        if let Some(parent) = parent_id.map(str::trim).filter(|value| !value.is_empty()) {
+            body.insert("parentId".into(), json!(parent));
+        }
+        let page_size = page_size.clamp(1, 100);
+        body.insert("page".into(), json!(page));
+        body.insert("pageSize".into(), json!(page_size));
+        if let Some(types) = file_types
+            && !types.is_empty()
+        {
+            let mut dedup: Vec<u32> = Vec::new();
+            for kind in types {
+                if !(1..=11).contains(kind) {
+                    return Err(CloudError::Api("无效的文件类型".into()));
+                }
+                if !dedup.contains(kind) {
+                    dedup.push(*kind);
+                }
+            }
+            if dedup.len() > 20 {
+                return Err(CloudError::Api("文件类型数量超出上限".into()));
+            }
+            body.insert("fileTypes".into(), json!(dedup));
+        }
+        let envelope = self
+            .post("/userres/v1/file/search_files", Value::Object(body))
+            .await?;
+        let data = checked_loose(envelope)?;
+        Ok(map_search_data(&data, page, page_size))
     }
 
     pub async fn list_all_files(&self, parent: &str) -> Result<Vec<Value>> {

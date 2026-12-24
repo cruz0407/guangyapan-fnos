@@ -675,3 +675,409 @@ async fn magnet_without_subfiles_drops_file_indexes_before_create_task() {
         json!({"url": multi_url, "parentId": "p2", "fileIndexes": [1], "newName": "Name"})
     );
 }
+
+// ---------------- D69: server-side search & account rights ----------------
+
+struct RouteResponse {
+    status: u16,
+    fragment: &'static str,
+    body: &'static str,
+}
+
+fn spawn_route_capture_server(
+    responses: Vec<RouteResponse>,
+) -> (SocketAddr, std::thread::JoinHandle<Vec<String>>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind test listener");
+    let addr = listener.local_addr().expect("test listener addr");
+    let config = test_server_config();
+    let handle = std::thread::spawn(move || {
+        let mut observed = Vec::new();
+        for _ in 0..responses.len() {
+            let Ok((stream, _)) = listener.accept() else {
+                break;
+            };
+            let connection = rustls::ServerConnection::new(config.clone()).expect("tls conn");
+            let mut tls = rustls::StreamOwned::new(connection, stream);
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let mut expected_total = None;
+            loop {
+                match tls.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(read) => {
+                        request.extend_from_slice(&chunk[..read]);
+                        let text = String::from_utf8_lossy(&request);
+                        if let Some(end) = text.find("\r\n\r\n") {
+                            if expected_total.is_none() {
+                                let length = text[..end]
+                                    .lines()
+                                    .find_map(|line| {
+                                        let lower = line.to_ascii_lowercase();
+                                        lower
+                                            .strip_prefix("content-length:")
+                                            .and_then(|value| value.trim().parse::<usize>().ok())
+                                    })
+                                    .unwrap_or(0);
+                                expected_total = Some(end + 4 + length);
+                            }
+                            if request.len() >= expected_total.unwrap_or(0) {
+                                break;
+                            }
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            if request.is_empty() {
+                continue;
+            }
+            let text = String::from_utf8_lossy(&request).into_owned();
+            let response = responses
+                .iter()
+                .find(|candidate| text.starts_with(&format!("POST {}", candidate.fragment)))
+                .or_else(|| responses.first())
+                .expect("route response");
+            let reason = if response.status == 200 {
+                "OK"
+            } else {
+                "Error"
+            };
+            let raw = format!(
+                "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                response.status,
+                reason,
+                response.body.len(),
+                response.body
+            );
+            let _ = tls.write_all(raw.as_bytes());
+            let _ = tls.flush();
+            observed.push(text);
+        }
+        observed
+    });
+    (addr, handle)
+}
+
+async fn capture_client_route_result(
+    response_body: &'static str,
+    call: impl FnOnce(
+        CloudClient,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value>> + Send>>,
+) -> (String, Result<Value>) {
+    let (addr, handle) = spawn_capture_server(response_body);
+    let ca = Certificate::from_pem(TEST_CA_PEM).expect("test root");
+    let http = http_builder()
+        .tls_certs_only([ca])
+        .resolve("api.guangyapan.com", addr)
+        .build()
+        .expect("client");
+    let client = CloudClient::from_http(
+        http,
+        &json!({"access_token":"synthetic-access","refresh_token":"","device_id":"0123456789abcdef0123456789abcdef"}),
+    )
+    .expect("session");
+    let result = call(client).await;
+    let observed = handle.join().expect("server thread").expect("request");
+    (observed, result)
+}
+
+fn request_body(observed: &str) -> Value {
+    let (_, body) = observed.split_once("\r\n\r\n").expect("body separator");
+    serde_json::from_str(body.trim()).expect("json body")
+}
+
+#[tokio::test]
+async fn d69_search_files_request_matches_skill_and_omits_empty_parent() {
+    let (observed, result) = capture_client_route_result(
+        r#"{"code":0,"data":{"items":[],"page":0,"page_size":50,"total":0,"has_more":false}}"#,
+        |client| Box::pin(async move { client.search_files("  movie  ", None, 0, 50, None).await }),
+    )
+    .await;
+    result.expect("search envelope");
+    assert!(
+        observed.starts_with("POST /userres/v1/file/search_files HTTP/1.1"),
+        "{observed}"
+    );
+    let body = request_body(&observed);
+    assert_eq!(body, json!({"name":"movie","page":0,"pageSize":50}));
+    assert!(body.get("parentId").is_none(), "{body}");
+    assert!(body.get("fileTypes").is_none(), "{body}");
+
+    let (observed, result) = capture_client_route_result(
+        r#"{"data":{"items":[],"page":2,"page_size":100,"has_more":false}}"#,
+        |client| {
+            Box::pin(async move {
+                client
+                    .search_files("clip", Some("  p-1 "), 2, 100, Some(&[2, 3, 2]))
+                    .await
+            })
+        },
+    )
+    .await;
+    result.expect("search envelope without code");
+    let body = request_body(&observed);
+    assert_eq!(
+        body,
+        json!({"name":"clip","parentId":"p-1","page":2,"pageSize":100,"fileTypes":[2,3]})
+    );
+
+    let (observed, result) =
+        capture_client_route_result(r#"{"code":0,"data":{"items":[]}}"#, |client| {
+            Box::pin(async move {
+                client
+                    .search_files("clip", Some("   "), 0, 500, Some(&[]))
+                    .await
+            })
+        })
+        .await;
+    result.expect("blank parent and empty types omitted");
+    let body = request_body(&observed);
+    assert_eq!(body, json!({"name":"clip","page":0,"pageSize":100}));
+    assert!(body.get("parentId").is_none());
+    assert!(body.get("fileTypes").is_none());
+}
+
+#[tokio::test]
+async fn d69_search_files_rejects_zero_and_out_of_range_file_types() {
+    let client = CloudClient::from_http(
+        production_http_client().expect("production client"),
+        &json!({"access_token":"synthetic","refresh_token":""}),
+    )
+    .expect("session");
+    for invalid in [vec![0u32], vec![12u32], vec![2, 0]] {
+        let error = client
+            .search_files("x", None, 0, 20, Some(&invalid))
+            .await
+            .expect_err("invalid file type must fail before any request");
+        assert!(error.to_string().contains("无效的文件类型"), "{error}");
+    }
+    let empty = client.search_files(" ", None, 0, 20, None).await;
+    assert!(empty.is_err(), "blank keyword must fail");
+}
+
+#[tokio::test]
+async fn d69_search_files_maps_items_pagination_and_nested_data() {
+    let (_, result) = capture_client_route_result(
+        r#"{"code":false,"data":{"data":{"items":[{"id":"f-1","name":"a.mp4","type":"file","size":123,"parent_id":"p-1"},{"fileId":"d-1","fileName":"Movies","resType":2,"fileSize":0}],"page":1,"page_size":30,"total":null,"has_more":true}}}"#,
+        |client| Box::pin(async move { client.search_files("a", None, 0, 20, None).await }),
+    )
+    .await;
+    let mapped = result.expect("false code is treated as success");
+    assert_eq!(mapped["page"], json!(1));
+    assert_eq!(mapped["page_size"], json!(30));
+    assert_eq!(mapped["total"], Value::Null);
+    assert_eq!(mapped["has_more"], json!(true));
+    let items = mapped["items"].as_array().expect("items array");
+    assert_eq!(items.len(), 2, "{mapped}");
+    assert_eq!(
+        items[0],
+        json!({"id":"f-1","name":"a.mp4","type":"file","size":123,"parent_id":"p-1"})
+    );
+    assert_eq!(
+        items[1],
+        json!({"id":"d-1","name":"Movies","type":"directory","size":0,"parent_id":""})
+    );
+
+    let (_, result) = capture_client_route_result(
+        r#"{"data":{"list":[{"fileId":"f-2","fileName":"b.mkv","fileSize":"9","parentId":"p-2","isDir":true}]}}"#,
+        |client| Box::pin(async move { client.search_files("b", None, 0, 50, None).await }),
+    )
+    .await;
+    let mapped = result.expect("absent code and list shape accepted");
+    assert_eq!(mapped["page"], json!(0));
+    assert_eq!(mapped["page_size"], json!(50));
+    assert_eq!(mapped["total"], Value::Null);
+    assert_eq!(mapped["has_more"], json!(false));
+    assert_eq!(
+        mapped["items"][0],
+        json!({"id":"f-2","name":"b.mkv","type":"directory","size":9,"parent_id":"p-2"})
+    );
+}
+
+#[tokio::test]
+async fn d69_search_files_errors_are_sanitized_and_do_not_leak() {
+    let (_, result) = capture_client_route_result(
+        r#"{"code":1,"msg":"search denied","debug":"SECRET"}"#,
+        |client| Box::pin(async move { client.search_files("x", None, 0, 20, None).await }),
+    )
+    .await;
+    let error = result.expect_err("business error must fail");
+    let text = format!("{error:?} {error}");
+    assert!(!text.contains("SECRET"), "{text}");
+    assert!(text.contains("search denied"), "{text}");
+
+    let (_, result) = capture_client_route_result(
+        r#"{"code":1,"msg":"redirect https://evil.example/x?access_token=SECRET"}"#,
+        |client| Box::pin(async move { client.search_files("x", None, 0, 20, None).await }),
+    )
+    .await;
+    let error = result.expect_err("url-shaped business error must fail");
+    let text = format!("{error:?} {error}");
+    assert!(!text.contains("SECRET"), "{text}");
+    assert!(!text.contains("evil.example"), "{text}");
+}
+
+async fn capture_account_rights(responses: Vec<RouteResponse>) -> (Vec<String>, Value) {
+    let (addr, handle) = spawn_route_capture_server(responses);
+    let ca = Certificate::from_pem(TEST_CA_PEM).expect("test root");
+    let http = http_builder()
+        .tls_certs_only([ca])
+        .resolve("api.guangyapan.com", addr)
+        .build()
+        .expect("client");
+    let client = CloudClient::from_http(
+        http,
+        &json!({"access_token":"synthetic-access","refresh_token":"","device_id":"0123456789abcdef0123456789abcdef"}),
+    )
+    .expect("session");
+    let result = client.get_account_rights().await;
+    let observed = handle.join().expect("server thread");
+    (observed, result)
+}
+
+#[tokio::test]
+async fn d69_get_assets_uses_skill_rights_and_traffic_flags() {
+    let (observed, result) =
+        capture_client_route_result(r#"{"code":0,"data":{"capacity":1000}}"#, |client| {
+            Box::pin(async move { client.get_user_assets().await })
+        })
+        .await;
+    result.expect("assets envelope");
+    assert!(observed.starts_with("POST /assets/v1/get_assets HTTP/1.1"));
+    assert_eq!(
+        request_body(&observed),
+        json!({"needRights":true,"needTrafficData":true})
+    );
+}
+
+#[tokio::test]
+async fn d69_account_rights_merges_both_endpoints_without_precision_loss() {
+    let (observed, rights) = capture_account_rights(vec![
+        RouteResponse {
+            status: 200,
+            fragment: "/assets/v1/get_assets",
+            body: r#"{"code":0,"data":{"totalSpaceSize":"12345678901234567890","usedSpaceSize":"10","vipStatus":2,"vipExpireTime":1760000000,"uploadTraffic":{"total":"88888888888888888888","used":"1","remaining":"88888888888888888887","reported":true}}}"#,
+        },
+        RouteResponse {
+            status: 200,
+            fragment: "/nd.bizassets.s/v1/get_user_rights",
+            body: r#"{"data":{"space":{"total":"20000000000000000000","used":"15","remaining":"19999999999999999985","reported":true},"upload_traffic":{"total":"100","used":"1","remaining":"99","reported":true},"high_speed_download_traffic":{"reported":false,"total":null,"remaining":null},"membership":{"level":1,"expireTime":1760000000},"capabilities":{"upload":true,"share":false}}}"#,
+        },
+    ])
+    .await;
+    assert_eq!(observed.len(), 2, "{observed:?}");
+    let rights_body = observed
+        .iter()
+        .find(|text| text.starts_with("POST /nd.bizassets.s/v1/get_user_rights"))
+        .expect("rights request");
+    assert_eq!(request_body(rights_body), json!({}));
+    assert_eq!(rights["status"], json!("ok"));
+    assert_eq!(rights["reported"], json!(true));
+    assert_eq!(rights["assets_status"], json!("ok"));
+    assert_eq!(rights["user_rights_status"], json!("ok"));
+    assert_eq!(rights["space"]["total"], json!("20000000000000000000"));
+    assert_eq!(rights["space"]["used"], json!("15"));
+    assert_eq!(rights["upload_traffic"]["total"], json!("100"));
+    assert_eq!(rights["upload_traffic"]["remaining"], json!("99"));
+    assert_eq!(
+        rights["assets"]["uploadTraffic"]["total"],
+        json!("88888888888888888888")
+    );
+    assert_eq!(rights["high_speed_download_traffic"], Value::Null);
+    assert_eq!(rights["membership"]["level"], json!(1));
+    assert_eq!(rights["membership"]["active"], json!(true));
+    assert_eq!(rights["membership"]["vipStatus"], json!(2));
+    assert_eq!(rights["capabilities"], json!({"upload":true,"share":false}));
+    assert_eq!(
+        rights["assets"]["totalSpaceSize"],
+        json!("12345678901234567890")
+    );
+    assert!(!rights.to_string().contains("synthetic-access"));
+}
+
+#[tokio::test]
+async fn d69_account_rights_keeps_unreported_values_null_not_zero() {
+    let (_, rights) = capture_account_rights(vec![
+        RouteResponse {
+            status: 200,
+            fragment: "/assets/v1/get_assets",
+            body: r#"{"code":0,"data":{}}"#,
+        },
+        RouteResponse {
+            status: 200,
+            fragment: "/nd.bizassets.s/v1/get_user_rights",
+            body: r#"{"code":null,"data":{"space":null,"upload_traffic":{"reported":false,"total":3},"high_speed_download_traffic":null,"membership":null,"capabilities":{"reported":null,"total":4}}}"#,
+        },
+    ])
+    .await;
+    assert_eq!(rights["status"], json!("ok"));
+    assert_eq!(rights["reported"], json!(false));
+    for key in [
+        "space",
+        "upload_traffic",
+        "high_speed_download_traffic",
+        "membership",
+        "capabilities",
+    ] {
+        assert_eq!(rights[key], Value::Null, "{key} must stay unknown");
+    }
+    let text = rights.to_string();
+    assert!(!text.contains("total\":0"), "{text}");
+}
+
+#[tokio::test]
+async fn d69_account_rights_partial_failure_does_not_fabricate_entitlements() {
+    let (_, rights) = capture_account_rights(vec![
+        RouteResponse {
+            status: 200,
+            fragment: "/assets/v1/get_assets",
+            body: r#"{"code":0,"data":{"totalSpaceSize":"1000","usedSpaceSize":"250"}}"#,
+        },
+        RouteResponse {
+            status: 200,
+            fragment: "/nd.bizassets.s/v1/get_user_rights",
+            body: r#"{"code":1,"msg":"rights-down"}"#,
+        },
+    ])
+    .await;
+    assert_eq!(rights["status"], json!("partial"));
+    assert_eq!(rights["assets_status"], json!("ok"));
+    assert_eq!(rights["user_rights_status"], json!("failed"));
+    assert_eq!(rights["space"]["total"], json!("1000"));
+    assert_eq!(rights["space"]["used"], json!("250"));
+    assert_eq!(rights["space"]["remaining"], json!("750"));
+    assert_eq!(rights["upload_traffic"], Value::Null);
+    assert_eq!(rights["high_speed_download_traffic"], Value::Null);
+    assert_eq!(rights["membership"], Value::Null);
+    assert_eq!(rights["capabilities"], Value::Null);
+    assert_eq!(rights["reported"], json!(true));
+    assert!(rights["error"].is_string(), "{rights}");
+    assert!(!rights.to_string().contains("rights-down"));
+}
+
+#[tokio::test]
+async fn d69_account_rights_unauthorized_returns_clear_status_without_values() {
+    let (_, rights) = capture_account_rights(vec![
+        RouteResponse {
+            status: 401,
+            fragment: "/assets/v1/get_assets",
+            body: "{}",
+        },
+        RouteResponse {
+            status: 401,
+            fragment: "/nd.bizassets.s/v1/get_user_rights",
+            body: "{}",
+        },
+    ])
+    .await;
+    assert_eq!(rights["status"], json!("unauthorized"));
+    assert_eq!(rights["reported"], json!(false));
+    assert_eq!(rights["space"], Value::Null);
+    assert_eq!(rights["capabilities"], Value::Null);
+    assert!(
+        rights["error"]
+            .as_str()
+            .is_some_and(|value| value.contains("重新登录")),
+        "{rights}"
+    );
+}

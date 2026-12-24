@@ -159,7 +159,7 @@ jobs:
         run: |
           # D47: packaging/build_fpk.sh reads packaging/rust/manifest and
           # exports GYP_RUNTIME_VERSION so the packaged binary reports the
-          # manifest version (1.3.2) in CLI/log/settings/version health.
+          # manifest version (1.3.3) in CLI/log/settings/version health.
           ./packaging/build_fpk.sh build-rust --target "${{ matrix.target }}"
           ls -l "target/${{ matrix.target }}/release/guangyapan-rs"
       - name: Build FPK with packaging builder

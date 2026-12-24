@@ -134,10 +134,14 @@ mod tests {
         // D66 in-app auto update: settings gains "立即更新", progress panel,
         // unsigned-package fingerprint confirmation modal and start/confirm/
         // status poll JS; manual release link stays.
-        assert_eq!(INDEX_HTML.len(), 505926);
+        // D69 server search + account rights: debounced `/api/files/search`
+        // full-disk search with type filter/load-more/race guard and the
+        // settings account-rights panel (`/api/account/rights`, unknown values
+        // shown as 未提供).
+        assert_eq!(INDEX_HTML.len(), 528795);
         assert_eq!(
             sha(INDEX_HTML),
-            "3ab14ce6325fd47225f760c4340c4af0283b47391860fa6477d9770dcf892b0c"
+            "3c95346e21aed82a44e91bf039f85d555aceb3547be74dd000f8aa629c3b1aee"
         );
         assert_eq!(QRCODE_JS.len(), 19_927);
         assert_eq!(
@@ -947,5 +951,40 @@ mod tests {
         let resume = js_function(html, "resumeTransfer");
         assert!(resume.contains("/api/transfers/resume"), "{resume}");
         assert!(resume.contains("taskId"), "{resume}");
+    }
+    #[test]
+    fn d69_ui_exposes_server_search_and_account_rights_without_fabricating_values() {
+        let html = std::str::from_utf8(INDEX_HTML).unwrap();
+        for needle in [
+            "id=\"fileSearchInput\"",
+            "oninput=\"handleSearch(this.value)\"",
+            "id=\"fileSearchTypeSelect\"",
+            "id=\"fileSearchLoadMoreBar\"",
+            "id=\"fileSearchLoadMoreBtn\"",
+            "function runFileSearch(",
+            "function loadMoreFileSearch(",
+            "/api/files/search?",
+            "AbortController",
+            "id=\"settingAccountRightsStatus\"",
+            "id=\"accountRightsSpace\"",
+            "id=\"accountRightsUploadTraffic\"",
+            "id=\"accountRightsHighSpeedTraffic\"",
+            "id=\"accountRightsMembership\"",
+            "id=\"accountRightsCapabilities\"",
+            "function renderAccountRights(",
+            "function refreshAccountRights(",
+            "/api/account/rights",
+            "未提供",
+        ] {
+            assert!(html.contains(needle), "missing {needle}");
+        }
+        let search = js_function(html, "runFileSearch");
+        assert!(!search.contains("parentId"), "{search}");
+        assert!(!search.contains("params.set(\"parentId\""), "{search}");
+        assert!(search.contains("AbortController"), "{search}");
+        assert!(search.contains("fileSearchSeq"), "{search}");
+        let render = js_function(html, "renderAccountRights");
+        assert!(render.contains("未提供"), "{render}");
+        assert!(!render.contains("|| 0"), "{render}");
     }
 }

@@ -1695,6 +1695,90 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn d69_search_and_rights_routes_require_web_auth_and_validate_params() {
+        let (dir, store) = temp_config(
+            "d69-routes",
+            Some(json!({
+                "web_password_hash": auth::hash_password("d69-pass-123"),
+                "web_session_secret": "s".repeat(64)
+            })),
+        );
+        let state = test_state(store);
+        let addr = spawn_routes(state).await;
+
+        for path in ["/api/files/search?keyword=a", "/api/account/rights"] {
+            let response = request(addr, "GET", path, &[], None).await;
+            assert_eq!(response.status, 401, "{path}");
+            assert_eq!(
+                response.json(),
+                json!({"error": "需要验证 Web 访问密码", "web_auth_required": true}),
+                "{path}"
+            );
+        }
+
+        let login = request(
+            addr,
+            "POST",
+            "/api/web-auth/login",
+            &[],
+            Some(r#"{"password":"d69-pass-123"}"#),
+        )
+        .await;
+        assert_eq!(login.status, 200);
+        let token = login.json()["session_token"].as_str().unwrap().to_string();
+        let auth = format!("X-Web-Session: {token}");
+        let headers = [("X-Web-Session", token.as_str())];
+
+        let long_keyword = "a".repeat(201);
+        let invalid_queries = [
+            ("/api/files/search", "搜索关键词不能为空"),
+            ("/api/files/search?keyword=%20%20", "搜索关键词不能为空"),
+            (
+                &format!("/api/files/search?keyword={long_keyword}"),
+                "搜索关键词过长",
+            ),
+            ("/api/files/search?keyword=a&page=abc", "page"),
+            ("/api/files/search?keyword=a&page=-1", "page"),
+            ("/api/files/search?keyword=a&pageSize=0", "pageSize"),
+            ("/api/files/search?keyword=a&pageSize=101", "pageSize"),
+            ("/api/files/search?keyword=a&fileTypes=0", "fileTypes"),
+            ("/api/files/search?keyword=a&fileTypes=12", "fileTypes"),
+            ("/api/files/search?keyword=a&fileTypes=x", "fileTypes"),
+        ];
+        for (path, needle) in invalid_queries {
+            let response = request(addr, "GET", path, &headers, None).await;
+            assert_eq!(response.status, 400, "{path}");
+            let body = response.json();
+            let error = body["error"].as_str().unwrap_or("");
+            assert!(error.contains(needle), "{path}: {error}");
+        }
+
+        let rights = request(addr, "GET", "/api/account/rights", &headers, None).await;
+        assert_eq!(rights.status, 200);
+        let body = rights.json();
+        assert_eq!(body["status"], json!("not_logged_in"));
+        assert_eq!(body["reported"], json!(false));
+        for key in [
+            "space",
+            "upload_traffic",
+            "high_speed_download_traffic",
+            "membership",
+            "capabilities",
+        ] {
+            assert_eq!(body[key], Value::Null, "{key}");
+        }
+        assert!(body.get("assets").is_none());
+        assert!(
+            body["error"]
+                .as_str()
+                .is_some_and(|value| value.contains("未登录")),
+            "{body}"
+        );
+        let _ = auth;
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn d50_settings_route_exposes_and_persists_download_buffer_kb() {
         let (dir, store) = temp_config(
             "d50-route",

@@ -781,6 +781,7 @@ Skill 的错误码映射（`apiErrorCode` / `requestWasRejected`）：
 
 - 已对齐（`src/cloud/README.md` D26/D33/D38/D39/D40、`docs/cloud-web-routes.md`）：生产直连 HTTPS（无需代理/测试 CA）；Device/Token 登录路由（`POST /api/auth/device-code`、`/api/auth/poll-login`、`/api/auth/send-sms`、`/api/auth/sms-login`、`/api/auth/token-login`、`/api/auth/logout`）；缺省/null 业务码按成功；嵌套 `data.fileInfo`；`did`/`smid` 与 UUIDv5 `did`/`x-device-id`；`capacity:30`；STS provider 官方域名放行；下载直链校验（含 `myqcloud.com`/`myhuaweicloud.com`/`volces.com`）；`.part`/`.part.segmeta`、Range/Content-Range 校验、大小/MD5、硬链接/排他复制发布。
 - 已知缺口/待验（历史文档记录，改动前先读最新 `docs/`）：`/api/transfers/summary` 等局部路由与契约差异（`docs/rust-function-gap-audit.md`）；真实生产网络/TLS/OSS、真实公网 OAuth/OTP、真实 NAS/FPK 重启恢复未验；上传任务运行态为进程内内存（重启不恢复）。
+- D69 新增对齐：`search_files`（C.6 `search`，服务端全盘搜索 `GET /api/files/search`）与 `get_assets` + `get_user_rights` 合并权益（C.5 `account_rights`、D.2 权益行，`GET /api/account/rights` 与 `/api/user.rights`）；未调用字段仍按 F 章待实测，详见 `docs/cloud-web-routes.md` D69 节。
 
 ---
 
