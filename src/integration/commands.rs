@@ -56,6 +56,41 @@ fn conflict() -> Failure {
 fn upstream(msg: String) -> Failure {
     Failure(502, "upstream", msg)
 }
+
+/// D75: resolve the paired-job cloud transport at call time without holding
+/// the job store lock during any network request. Prefer the signed-in account
+/// client shared with Web cloud-add/downloads; fall back to the explicit
+/// isolation fixture pair only when configured; otherwise return a clear login
+/// requirement.
+struct JobCloud<'a> {
+    shared: &'a Shared,
+}
+
+impl JobCloud<'_> {
+    fn transport(&self) -> std::result::Result<cloud::Transport, String> {
+        let account = {
+            let guard = self
+                .shared
+                .lock()
+                .map_err(|_| "联动作业存储不可用".to_owned())?;
+            guard
+                .as_ref()
+                .and_then(|store| store.transfers.as_ref())
+                .and_then(|scheduler| scheduler.integration_cloud.clone())
+        };
+        cloud::select(account, cloud::isolation_proxy_configured())
+    }
+}
+
+impl Cloud for JobCloud<'_> {
+    fn preflight(&self) -> std::result::Result<(), String> {
+        self.transport().map(|_| ())
+    }
+
+    fn post(&self, endpoint: &str, body: Value) -> std::result::Result<Value, String> {
+        self.transport()?.post(endpoint, body)
+    }
+}
 fn now() -> Value {
     json!(
         SystemTime::now()
@@ -301,6 +336,7 @@ fn create(shared: &Shared, body: &Value, cloud: &impl Cloud, client: &AuthClient
     if let Some(reply) = locked(shared, |s| Ok(s.duplicate(&job["idempotency_key"])))? {
         return Ok(reply);
     }
+    cloud.preflight().map_err(upstream)?;
     cloud::resolve(cloud, &mut job).map_err(upstream)?;
     // Resolve is read-only. Atomically check again and durably reserve before submitting.
     let existing = locked(shared, |s| {
@@ -428,7 +464,8 @@ fn refresh_inner(
             })
     };
     if let Some((task, attempts)) = pending {
-        poll_pending(shared, id, &task, &attempts, &cloud::ProxyCloud)
+        let cloud = JobCloud { shared };
+        poll_pending(shared, id, &task, &attempts, &cloud)
             .map_err(|_| io::Error::other("poll commit failed"))?;
     }
     locked(shared, |s| {
@@ -441,6 +478,9 @@ fn refresh_inner(
 }
 
 fn retry(shared: &Shared, id: &str, cloud: &impl Cloud, client_id: &str) -> Result<Reply> {
+    // A missing login or transport is a local configuration error and must not
+    // consume a job attempt; real upstream failures below still do.
+    cloud.preflight().map_err(upstream)?;
     let job = locked(shared, |s| {
         let mut job = s.find_for(id, client_id)?;
         let attempts = job["attempts"].as_u64().ok_or_else(conflict)?;
@@ -558,10 +598,11 @@ pub fn execute(
     query: std::collections::HashMap<String, String>,
     client: &AuthClient,
 ) -> (u16, Value) {
+    let cloud = JobCloud { shared };
     let result = match action {
-        Action::Create => create(shared, &body, &cloud::ProxyCloud, client),
+        Action::Create => create(shared, &body, &cloud, client),
         Action::Cancel(id) => locked(shared, |s| cancel(s, &id, &client.client_id)),
-        Action::Retry(id) => retry(shared, &id, &cloud::ProxyCloud, &client.client_id),
+        Action::Retry(id) => retry(shared, &id, &cloud, &client.client_id),
         Action::List => locked(shared, |s| {
             let status = query.get("status").map(|s| s.trim()).unwrap_or_default();
             let limit = query

@@ -18,4 +18,4 @@ python -m unittest -v tests.parity.test_integration_http tests.parity.test_trans
 - 额外回环检查：对账间隔 1s，创建 cloud_pending 后才设置云任务完成，仅观察持久化 jobs 文件，不 GET job，定时器独立推进至 local_done，URL 一次。
 - B11 `ed41489` 使用同 `src/transfer_exec/B11-host.md` 隔离 TLS 桥。QC01–07、09、LG02/06 通过；QC04 三轮各一次 GET、QC07 共一次 GET。QC08 重启队列为空和 QC10 无 CLI 分派仍失败。未增加启动自动重放，仅本进程新建或显式重试的联动作业可调度。
 
-未验真实云/NAS、Linux CI、嵌套目录递归及跨进程恢复。文件夹仅处理直接子文件，清单缺失或不明确时不发布。Web 普通队列仍要求账号；启用联动的受管任务可沿用隔离代理认可的无账号会话，云端拒绝时不会伪造成功。
+未验真实云/NAS、Linux CI、嵌套目录递归及跨进程恢复。文件夹仅处理直接子文件，清单缺失或不明确时不发布。Web 普通队列仍要求账号；D75 起生产联动作业使用已登录光鸭账号云通道（与云添加共用同一 CloudClient/cloudcollection 端点），仅在无账号凭据且显式配置隔离校验变量时才使用隔离代理夹具，云端拒绝时不会伪造成功。

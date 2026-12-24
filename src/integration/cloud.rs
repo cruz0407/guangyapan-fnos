@@ -1,27 +1,59 @@
-//! Restricted transport for an explicitly configured loopback HTTPS CONNECT proxy.
-//! No direct routing, redirects, shell, user curlrc, token forwarding or TLS bypass.
+//! Integration cloud transports. Production paired jobs use the signed-in
+//! Guangyapan account client (same official `cloudcollection` endpoints, token
+//! rotation/persistence and TLS/device headers as normal Web cloud-add). The
+//! loopback HTTPS CONNECT proxy remains only for explicit isolation fixtures;
+//! it is never selected just because the account is logged out.
+use guangyapan_hash::cloud::{CloudClient, CloudError};
 use serde_json::{Value, json};
 use std::io::Write;
 use std::net::SocketAddr;
 use std::process::{Command, Stdio};
 
+pub(super) const NOT_LOGGED_IN: &str = "光鸭账号未登录，请先在光鸭登录账号后再提交联动作业";
+
 pub(super) trait Cloud {
     fn post(&self, endpoint: &str, body: Value) -> Result<Value, String>;
+    /// Local transport availability check, run before mutating job attempts.
+    fn preflight(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 pub(super) struct ProxyCloud;
 
+fn loopback_proxy(raw: &str) -> Option<SocketAddr> {
+    raw.strip_prefix("http://")
+        .and_then(|s| s.parse::<SocketAddr>().ok())
+        .filter(|a| a.ip().is_loopback() && a.port() != 0)
+}
+
+fn isolation_proxy_value(proxy: Option<String>, ca: Option<std::ffi::OsString>) -> bool {
+    proxy
+        .as_deref()
+        .map(str::trim)
+        .and_then(loopback_proxy)
+        .is_some()
+        && ca.is_some_and(|s| !s.is_empty())
+}
+
+/// Explicit isolation fixture transport: requires both a loopback
+/// `HTTPS_PROXY` and a non-empty `SSL_CERT_FILE`. Generic host proxy/CA
+/// variables never select the account path, and the account path never needs
+/// them.
+pub(super) fn isolation_proxy_configured() -> bool {
+    isolation_proxy_value(
+        std::env::var("HTTPS_PROXY").ok(),
+        std::env::var_os("SSL_CERT_FILE"),
+    )
+}
+
 impl Cloud for ProxyCloud {
     fn post(&self, endpoint: &str, body: Value) -> Result<Value, String> {
         let proxy = std::env::var("HTTPS_PROXY").unwrap_or_default();
-        let addr = proxy
-            .strip_prefix("http://")
-            .and_then(|s| s.parse::<SocketAddr>().ok())
-            .filter(|a| a.ip().is_loopback() && a.port() != 0)
-            .ok_or("未配置隔离代理")?;
+        let addr = loopback_proxy(&proxy).ok_or("隔离云通道不可用")?;
         let ca = std::env::var_os("SSL_CERT_FILE")
             .filter(|s| !s.is_empty())
-            .ok_or("缺少代理证书")?;
+            .ok_or("隔离云通道不可用")?;
         // Windows may select the system Schannel client ahead of PATH. Let
         // operators pin a CA-capable curl binary without changing system trust.
         let curl = std::env::var_os("GUANGYAPAN_CURL")
@@ -74,6 +106,86 @@ impl Cloud for ProxyCloud {
         }
         Ok(res["data"].clone())
     }
+}
+
+/// Production paired-job transport over the currently logged-in account
+/// client. Clones share the same session, token rotation lock and config
+/// persistence as normal cloud-add and download resolution.
+pub(super) struct AccountCloud {
+    client: CloudClient,
+}
+
+impl AccountCloud {
+    pub(super) fn new(client: CloudClient) -> Self {
+        Self { client }
+    }
+}
+
+fn safe_cloud_error(error: CloudError) -> String {
+    match error {
+        CloudError::Isolation => "云端请求失败".to_owned(),
+        CloudError::Api(message) => {
+            let message = message.trim();
+            let lower = message.to_ascii_lowercase();
+            if message.is_empty()
+                || message == "[redacted]"
+                || [
+                    "magnet:",
+                    "http://",
+                    "https://",
+                    "bearer ",
+                    "access_token",
+                    "refresh_token",
+                ]
+                .iter()
+                .any(|marker| lower.contains(marker))
+            {
+                "云端请求失败".to_owned()
+            } else {
+                message.chars().take(256).collect()
+            }
+        }
+        other => other.to_string(),
+    }
+}
+
+impl Cloud for AccountCloud {
+    fn post(&self, endpoint: &str, body: Value) -> Result<Value, String> {
+        let runtime = tokio::runtime::Handle::try_current()
+            .map_err(|_| "联动云通道不可用：当前环境没有异步运行时".to_owned())?;
+        runtime
+            .block_on(self.client.integration_cloud_post(endpoint, body))
+            .map_err(safe_cloud_error)
+    }
+}
+
+pub(super) enum Transport {
+    Account(AccountCloud),
+    Proxy(ProxyCloud),
+}
+
+impl Cloud for Transport {
+    fn post(&self, endpoint: &str, body: Value) -> Result<Value, String> {
+        match self {
+            Self::Account(cloud) => cloud.post(endpoint, body),
+            Self::Proxy(cloud) => cloud.post(endpoint, body),
+        }
+    }
+}
+
+/// Prefer the signed-in account client over the isolation fixture. Missing
+/// both is a clear login requirement, never an isolation-proxy diagnostic.
+pub(super) fn select(
+    account: Option<CloudClient>,
+    proxy_configured: bool,
+) -> Result<Transport, String> {
+    if let Some(client) = account.filter(CloudClient::has_credentials) {
+        return Ok(Transport::Account(AccountCloud::new(client)));
+    }
+    if proxy_configured {
+        return Ok(Transport::Proxy(ProxyCloud));
+    }
+    Err(NOT_LOGGED_IN.to_owned())
 }
 
 pub(super) fn resolve(cloud: &impl Cloud, job: &mut Value) -> Result<(), String> {
@@ -216,4 +328,94 @@ pub(super) fn apply_task(job: &mut Value, task: &Value) {
     job["delivered_files"] = json!([{"file_id":file_id,"file_name":name,"size":size,"res_type":1}]);
     job["status"] = json!("cloud_done");
     job["cloud_done"] = json!(true);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn client(config: Value) -> CloudClient {
+        CloudClient::from_env(&config).expect("client construction performs no network access")
+    }
+
+    #[test]
+    fn d75_account_transport_is_preferred_over_isolation_proxy() {
+        let account = client(json!({"access_token":"access-only"}));
+        assert!(account.has_credentials());
+        assert!(matches!(
+            select(Some(account), true).expect("account transport"),
+            Transport::Account(_)
+        ));
+        let anonymous = client(json!({"access_token":"","refresh_token":""}));
+        assert!(!anonymous.has_credentials());
+        assert!(matches!(
+            select(Some(anonymous), true).expect("isolation fallback"),
+            Transport::Proxy(_)
+        ));
+        assert!(matches!(
+            select(None, true).expect("isolation fallback"),
+            Transport::Proxy(_)
+        ));
+        assert_eq!(select(None, false).err().unwrap(), NOT_LOGGED_IN);
+    }
+
+    #[test]
+    fn d75_isolation_detection_requires_loopback_proxy_and_certificate() {
+        assert!(isolation_proxy_value(
+            Some("http://127.0.0.1:43210".into()),
+            Some("ca.pem".into())
+        ));
+        for (proxy, ca) in [
+            (None, Some("ca.pem".into())),
+            (Some("http://127.0.0.1:43210".into()), None),
+            (Some("http://10.0.0.2:43210".into()), Some("ca.pem".into())),
+            (Some("http://127.0.0.1:0".into()), Some("ca.pem".into())),
+            (
+                Some("https://127.0.0.1:43210".into()),
+                Some("ca.pem".into()),
+            ),
+            (Some("http://127.0.0.1:43210".into()), Some("".into())),
+        ] {
+            assert!(!isolation_proxy_value(proxy, ca));
+        }
+    }
+
+    #[test]
+    fn d75_account_cloud_without_runtime_returns_error_instead_of_panicking() {
+        let cloud = AccountCloud::new(client(json!({
+            "access_token":"secret-access-token",
+            "refresh_token":"secret-refresh-token",
+        })));
+        let error = cloud
+            .post("v1/list_task", json!({"page":0,"pageSize":100,"type":0}))
+            .unwrap_err();
+        assert!(error.contains("异步运行时"), "{error}");
+        assert!(!error.contains("secret-access-token"));
+        assert!(!error.contains("secret-refresh-token"));
+    }
+
+    #[test]
+    fn d75_account_error_mapping_never_leaks_sensitive_response_text() {
+        assert_eq!(safe_cloud_error(CloudError::Isolation), "云端请求失败");
+        for message in [
+            "magnet:?xt=urn:btih:synthetic",
+            "https://api.guangyapan.com/?access_token=synthetic",
+            "Bearer synthetic",
+            "access_token=synthetic",
+            "refresh_token=synthetic",
+            "[redacted]",
+            "",
+        ] {
+            let safe = safe_cloud_error(CloudError::Api(message.to_owned()));
+            assert_eq!(safe, "云端请求失败", "{message}");
+        }
+        assert_eq!(
+            safe_cloud_error(CloudError::Api("quota exceeded".into())),
+            "quota exceeded"
+        );
+        assert_eq!(
+            safe_cloud_error(CloudError::Unauthorized),
+            "HTTP 401 Error calling cloud API"
+        );
+    }
 }

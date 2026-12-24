@@ -1,8 +1,27 @@
 ## 发布规则（每次发布必读）
 
-- 每次修改交付对外发布前，必须先在 `packaging/rust/manifest` 递增版本号（例如 `1.3.8` → `1.3.9`），同步更新 `packaging/rust/ui/config`、本文件对应版本小节与产物名（`guangyapan-<version>-x86_64.fpk`、`guangyapan-<version>-arm.fpk`），并创建新的 tag 与 GitHub Release。
+- 每次修改交付对外发布前，必须先在 `packaging/rust/manifest` 递增版本号（例如 `1.3.9` → `1.3.10`），同步更新 `packaging/rust/ui/config`、本文件对应版本小节与产物名（`guangyapan-<version>-x86_64.fpk`、`guangyapan-<version>-arm.fpk`），并创建新的 tag 与 GitHub Release。
 - 禁止复用或移动已发布 tag，禁止覆盖/刷新已有 Release 的资产或正文；`.github/workflows/release.yml` 在合并到 `main` 后自动触发发布：manifest 版本已递增且目标 tag/Release 不存在时自动创建新 tag/Release（Latest，含 x86_64 + arm FPK 与 `SHA256SUMS.txt`）；若该版本 Release 已存在或 manifest 版本未高于现有最新发布，则自动跳过并成功结束（普通未递增推送不失败）；若 tag 已存在但缺少对应 Release，则明确失败并提示人工处理。手动 `workflow_dispatch` 仍严格校验新版本，已有 tag/Release 或未递增时直接失败并提示递增版本号。
 - 应用内「检查更新」基于 GitHub `/releases/latest` 与当前版本号比较，只有递增版本号并发布新 Release 才能让已安装旧版发现更新。
+
+## 光鸭网盘 fnOS 原生适配版 v1.3.10（Rust 正式版）
+
+`v1.3.10` 是光鸭网盘 fnOS 原生适配版的当前正式版本，延续 Rust 正式版全部能力：以单一 Rust 二进制 `guangyapan-rs` 交付，套件标识 `guangyapan-rust`，默认端口 `8999`，面向 Debian 12（GLIBC <= 2.36）构建，支持 x86_64 与 ARM/ARM64（RK3588 / RK3568 / 斐讯 N1 等）双架构。
+
+### 🆕 v1.3.10 更新内容
+
+- **修复联动接口报未配置隔离代理**：修复联动接口创建/重试/查询作业在真实环境报未配置隔离代理，改用已登录光鸭账号云通道：联动作业（创建、重试、查询对账与目录展开）复用当前登录账号的官方云端客户端，与设置页登录、云添加和云下载共用同一账号会话、token 刷新与持久化、官方 HTTPS/TLS 校验、设备头与响应脱敏；提交的云端任务直接出现在光鸭「云添加」任务列表（`/api/cloud-add/tasks`）并正常进入光鸭任务/队列，不另造隐藏云任务。
+- **明确未登录提示**：未登录光鸭账号且未配置隔离校验通道时，创建/重试联动作业返回 `502` 与「光鸭账号未登录，请先在光鸭登录账号后再提交联动作业」，不再返回隔离代理相关提示；查询与后台对账在缺少登录态或云端暂不可用时保持作业原状态并可稍后重试，服务不崩溃。生产默认路径不再依赖 `HTTPS_PROXY`/`SSL_CERT_FILE`，隔离代理通道仅保留给显式隔离校验环境。
+- **受控云端调用边界**：账号云通道只允许固定的 `cloudcollection` 端点（`v1/resolve_res`、`v1/create_task`、`v2/retry_task`、`v1/list_task`），不接受任意 URL 或路径；业务码非 0 或 HTTP 错误均返回脱敏错误，不外泄 token 或原始敏感响应。
+- **版本递增与身份同步**：`packaging/rust/manifest` 版本递增为 `1.3.10`（`appname="guangyapan-rust"`、`service_port="8999"` 保持不变），同步 README、RELEASE_NOTES、CI 说明与产物名 `guangyapan-1.3.10-x86_64.fpk` / `guangyapan-1.3.10-arm.fpk`；二进制通过 `GYP_RUNTIME_VERSION=1.3.10` 注入，`--version`、启动日志、`/api/settings.version`、版本检查与联动健康检查统一显示 `1.3.10`。
+- **既有能力延续**：完整保留联动配对授权与自助吊销、联动接口启停开关、云离线、本地下载、校验、失败重试与取消、多连接 Range 分片与断点续传、STRM 302 网关、回收站/云添加闭环、Web 访问密码与日志中心、应用内更新与自动发布防覆盖规则等既有能力。
+- **发布规则**：本版本仅创建新的 `v1.3.10` tag 与 Release，不复用或移动已发布 tag，不覆盖 `v1.3.9`、`v1.3.8` 及更早 Release 的资产或正文；发布前需保持 manifest 版本严格递增并通过 `check_release_version.py` 校验。
+
+### 📦 安装包
+
+- **Intel / AMD x86_64**: `guangyapan-1.3.10-x86_64.fpk`
+- **ARM / ARM64 (斐讯 N1 / RK3588 / RK3568 等)**: `guangyapan-1.3.10-arm.fpk`
+- **校验文件**: `SHA256SUMS.txt`
 
 ## 光鸭网盘 fnOS 原生适配版 v1.3.9（Rust 正式版）
 

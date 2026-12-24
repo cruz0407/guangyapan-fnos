@@ -403,3 +403,86 @@ fn symlink_target_dir_is_rejected_even_when_it_points_to_approved_dir() {
     assert_eq!(err.0, 403);
     assert_eq!(err.2, "target_dir 不允许包含符号链接");
 }
+
+#[test]
+fn d75_create_without_account_or_isolation_returns_login_prompt() {
+    let f = Fixture::new();
+    let (status, payload) = execute(
+        &f.shared,
+        Action::Create,
+        f.body.clone(),
+        std::collections::HashMap::new(),
+        &f.client,
+    );
+    assert_eq!(status, 502);
+    assert_eq!(payload["code"], json!("upstream"));
+    assert_eq!(payload["error"], json!(cloud::NOT_LOGGED_IN));
+    assert!(!payload.to_string().contains("未配置隔离代理"));
+    assert_eq!(Fixture::open(&f.dir).unwrap().jobs().len(), 0);
+}
+
+#[test]
+fn d75_retry_without_account_does_not_consume_attempts() {
+    let f = Fixture::new();
+    let mut cloud = Fake::new(&f.shared);
+    cloud.fail = true;
+    assert_eq!(
+        create(&f.shared, &f.body, &cloud, &f.client).unwrap_err().0,
+        502
+    );
+    let id = locked(&f.shared, |s| {
+        Ok(s.jobs()[0]["job_id"].as_str().unwrap().to_owned())
+    })
+    .unwrap();
+    let (status, payload) = execute(
+        &f.shared,
+        Action::Retry(id.clone()),
+        json!({}),
+        std::collections::HashMap::new(),
+        &f.client,
+    );
+    assert_eq!(status, 502);
+    assert_eq!(payload["error"], json!(cloud::NOT_LOGGED_IN));
+    let job = locked(&f.shared, |s| s.find(&id)).unwrap();
+    assert_eq!(job["attempts"], 0);
+    assert_eq!(job["status"], "failed");
+    assert_eq!(job["can_retry"], true);
+}
+
+#[test]
+fn d75_refresh_without_account_stays_cloud_pending_without_crashing() {
+    let f = Fixture::new();
+    let mut job = prepare(&f.body, &f.client).unwrap();
+    job["status"] = json!("cloud_pending");
+    job["cloud_task_id"] = json!("cloud-task-pending");
+    let id = text(&job, "job_id").unwrap().to_owned();
+    locked(&f.shared, |s| s.save(job)).unwrap();
+    assert!(refresh(&f.shared, &id).is_ok());
+    let job = locked(&f.shared, |s| s.find(&id)).unwrap();
+    assert_eq!(job["status"], "cloud_pending");
+    assert_eq!(job["cloud_task_id"], "cloud-task-pending");
+}
+
+#[test]
+fn d75_command_transport_prefers_account_client_for_create_retry_refresh() {
+    let f = Fixture::new();
+    let configured = guangyapan_hash::cloud::CloudClient::from_env(&json!({
+        "access_token": "synthetic-access",
+        "refresh_token": "",
+    }))
+    .expect("client construction performs no network access");
+    let mut store = Fixture::open(&f.dir).unwrap();
+    let mut scheduler = crate::transfers::exec::Scheduler::unavailable(
+        std::sync::Arc::new(crate::transfers::TransferQueue::new()),
+        1,
+    );
+    scheduler.integration_cloud = Some(configured);
+    store.transfers = Some(scheduler);
+    *f.shared.lock().unwrap() = Some(store);
+    let selection = JobCloud { shared: &f.shared };
+    assert!(matches!(
+        selection.transport().expect("account transport"),
+        cloud::Transport::Account(_)
+    ));
+    assert!(selection.preflight().is_ok());
+}

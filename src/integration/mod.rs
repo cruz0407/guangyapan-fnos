@@ -8,8 +8,11 @@
 //! `{"job": ...}`, maps None to not_found and propagates I/O errors without paths.
 //! No separate worker may write the same jobs file. The host owns timer shutdown.
 //!
-//! Cloud transport is isolated to explicit loopback TLS proxies. No real-account
-//! transport. Only new or explicitly retried jobs own local queue attempts.
+//! Production paired jobs use the signed-in Guangyapan account cloud client
+//! (same official `cloudcollection` endpoints, token rotation/persistence and
+//! TLS checks as normal Web cloud-add); explicit loopback TLS proxies remain
+//! only for isolation fixtures. Only new or explicitly retried jobs own local
+//! queue attempts.
 
 use serde_json::{Value, json};
 use std::collections::HashSet;

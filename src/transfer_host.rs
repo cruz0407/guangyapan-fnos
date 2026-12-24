@@ -107,8 +107,9 @@ fn build(
             .update(updates.clone())
             .map_err(|_| CloudError::Persistence)
     });
-    // Integration may use the same anonymous proxy session as cloud submission.
-    // This never grants unauthenticated Web queue entries a resolver.
+    // Integration shares this account client (same session/token rotation and
+    // config persistence as cloud-add/downloads). Keep it installed even when
+    // integration is currently disabled so a live enable switch can use it.
     let mut scheduler = if has_account {
         let web_client = client.clone();
         let list_client = client.clone();
@@ -128,9 +129,7 @@ fn build(
     } else {
         with_logs(Scheduler::unavailable(queue, slots))
     };
-    if integration_enabled {
-        scheduler.integration_cloud = Some(client);
-    }
+    scheduler.integration_cloud = Some(client);
     with_download_limit(scheduler)
 }
 

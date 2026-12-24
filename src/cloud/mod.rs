@@ -25,7 +25,11 @@ use reqwest::{
     redirect::Policy,
 };
 use serde_json::{Value, json};
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    net::SocketAddr,
+    sync::{Arc, atomic::Ordering},
+    time::Duration,
+};
 use thiserror::Error;
 
 const API: &str = "https://api.guangyapan.com";
@@ -76,6 +80,10 @@ pub struct CloudClient {
     persist: Arc<Persistence>,
     device_id: String,
     device_id_saved: Arc<std::sync::atomic::AtomicBool>,
+    /// Mirrors whether the shared session holds an access or refresh token so
+    /// synchronous callers (paired integration transport selection) can choose
+    /// the logged-in official cloud channel without touching the async lock.
+    credentials: Arc<std::sync::atomic::AtomicBool>,
     /// Web resource-center device fingerprint id sent as the `smid` header.
     /// Never logged or returned; the optional config value wins over the
     /// stable per-device fallback derived from `device_id`.
@@ -236,6 +244,7 @@ impl CloudClient {
             .unwrap_or_default()
             .trim()
             .to_owned();
+        let has_credentials = !access.is_empty() || !refresh.is_empty();
         let session = Session::new(
             access,
             refresh,
@@ -262,8 +271,15 @@ impl CloudClient {
             persist: Arc::new(|_| Ok(())),
             device_id,
             device_id_saved: Arc::new(std::sync::atomic::AtomicBool::new(device_id_saved)),
+            credentials: Arc::new(std::sync::atomic::AtomicBool::new(has_credentials)),
             smid,
         })
+    }
+
+    /// D75: true when either an access or refresh token is present. Shared by
+    /// clones; updated by login, token rotation and logout.
+    pub fn has_credentials(&self) -> bool {
+        self.credentials.load(Ordering::Acquire)
     }
 
     async fn send(&self, path: &'static str, content_type: &str, body: Vec<u8>) -> Result<Value> {
@@ -474,6 +490,20 @@ impl CloudClient {
         self.post("/cloudcollection/v1/create_task", body).await
     }
 
+    /// D75: controlled production transport for paired integration jobs. Only
+    /// the four fixed `/cloudcollection/*` endpoints are reachable; callers
+    /// cannot pass a URL or arbitrary path. Authentication, token rotation and
+    /// persistence, official HTTPS/TLS validation, device headers, response
+    /// cleaning and business-code checks are the same as the normal Web
+    /// cloud-add flow, so created tasks appear in `/api/cloud-add/tasks`.
+    pub async fn integration_cloud_post(&self, endpoint: &str, body: Value) -> Result<Value> {
+        if !body.is_object() {
+            return Err(CloudError::InvalidResponse);
+        }
+        let path = integration_cloud_path(endpoint)?;
+        checked(self.post(path, body).await?)
+    }
+
     /// Return the non-secret preflight fields only. STS use is a separate port.
     pub async fn upload_token(
         &self,
@@ -540,6 +570,19 @@ fn extract_btih(url: &str) -> String {
         taken.to_ascii_uppercase()
     } else {
         String::new()
+    }
+}
+
+/// Fixed paired-integration endpoint whitelist. Inputs are short logical
+/// names, never URLs or caller-provided paths; anything else fails closed
+/// before any request is built or sent.
+fn integration_cloud_path(endpoint: &str) -> Result<&'static str> {
+    match endpoint {
+        "v1/resolve_res" => Ok("/cloudcollection/v1/resolve_res"),
+        "v1/create_task" => Ok("/cloudcollection/v1/create_task"),
+        "v2/retry_task" => Ok("/cloudcollection/v2/retry_task"),
+        "v1/list_task" => Ok("/cloudcollection/v1/list_task"),
+        _ => Err(CloudError::Transport),
     }
 }
 

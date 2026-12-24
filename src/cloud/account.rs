@@ -134,7 +134,9 @@ impl CloudClient {
             patch["sub"] = json!(sub);
         }
         (self.persist)(&patch)?;
+        let has_credentials = !next.access.is_empty() || !next.refresh.is_empty();
         *slot = Arc::new(next);
+        self.credentials.store(has_credentials, Ordering::Release);
         Ok(())
     }
     async fn rotated(&self, old: &Session) -> Result<Session> {

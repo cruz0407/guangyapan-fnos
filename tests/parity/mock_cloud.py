@@ -248,6 +248,7 @@ class FakeCloud:
                         "connect": connect_target,
                         "method": method,
                         "path": path,
+                        "headers": headers,
                         "body": parsed,
                     }
                 )

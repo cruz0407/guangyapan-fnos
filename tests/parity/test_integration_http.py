@@ -775,6 +775,130 @@ class IntegrationHttpParityTest(unittest.TestCase):
             self.assertIsNone(item.get("path"),
                               "INT-10: failed local transfer must not expose a delivered path")
 
+    def _account_config(self, **overrides):
+        config = self.config(**overrides)
+        config["access_token"] = "d75-access-token"
+        config["refresh_token"] = "d75-refresh-token"
+        config["expires_at"] = 4102444800
+        return config
+
+    def _cloud_d75(self, prefix):
+        return [r for r in self.cloud.snapshot() if r["path"].startswith(prefix)]
+
+    def test_D75_01_account_create_uses_shared_cloudcollection_and_lists_in_cloud_add(self):
+        """D75: logged-in account submits via official cloudcollection, visible in cloud-add tasks."""
+        self.cloud.tasks = [dict(TASK_DONE)]
+        server = self.start(
+            config=self._account_config(),
+            env_extra={"GUANGYAPAN_CURL": os.path.join(self.tmp, "no-such-curl")},
+        )
+        created = server.request("POST", "/api/integration/jobs",
+                                 body=self._body(auto_download=False),
+                                 headers=self._headers())
+        self.assertEqual(created.status, 201, created.text)
+        job = (created.json or {}).get("job") or {}
+        self.assertEqual(job.get("status"), "cloud_done",
+                         "D75: account-backed integration job must reach cloud_done")
+        calls = self._cloud_d75("/cloudcollection/")
+        self.assertEqual([r["path"] for r in calls], [
+            "/cloudcollection/v1/resolve_res",
+            "/cloudcollection/v1/create_task",
+            "/cloudcollection/v1/list_task",
+        ], "D75: account path must use the normal cloudcollection endpoints")
+        for call in calls:
+            headers = call.get("headers") or {}
+            self.assertEqual(headers.get("authorization"), "Bearer d75-access-token",
+                             "D75: integration cloud calls must use the logged-in account client")
+            self.assertEqual(call.get("connect"), "api.guangyapan.com:443",
+                             "D75: integration cloud calls must target the official API host")
+            self.assertTrue(headers.get("did"), "D75: official device headers must be sent")
+            self.assertTrue(headers.get("smid"), "D75: official device fingerprint must be sent")
+        self.assertEqual(calls[1].get("body", {}).get("url"), MAGNET,
+                         "D75: create_task body must keep the magnet url")
+        self.assertEqual(calls[1].get("body", {}).get("newName"), "ABC-123",
+                         "D75: create_task body must keep newName")
+
+        before = len(self.cloud.snapshot())
+        tasks = server.request("GET", "/api/cloud-add/tasks")
+        self.assertEqual(tasks.status, 200, tasks.text)
+        listed = tasks.json or {}
+        self.assertEqual(listed.get("total"), 1, "D75: cloud-add tasks must list cloud total")
+        self.assertEqual([t.get("taskId") for t in listed.get("list") or []], ["ct-1"],
+                         "D75: integration-created cloud task must appear in cloud-add list")
+        cloud_add_calls = self.cloud.snapshot()[before:]
+        list_calls = [r for r in cloud_add_calls if r["path"].endswith("/cloudcollection/v1/list_task")]
+        self.assertEqual(len(list_calls), 1, "D75: cloud-add list must use list_task")
+        self.assertEqual(list_calls[0].get("body"), {"page": 0, "pageSize": 100, "type": 0},
+                         "D75: cloud-add list_task body must match cloud list contract")
+        self.assertEqual((list_calls[0].get("headers") or {}).get("authorization"),
+                         "Bearer d75-access-token",
+                         "D75: cloud-add and integration must share the same account client identity")
+
+    def test_D75_02_account_retry_and_refresh_use_same_account_channel(self):
+        """D75: retry and job refresh poll cloud on the logged-in account client."""
+        self.cloud.create_error = "quota exceeded"
+        server = self.start(
+            config=self._account_config(),
+            env_extra={"GUANGYAPAN_CURL": os.path.join(self.tmp, "no-such-curl")},
+        )
+        failed = server.request("POST", "/api/integration/jobs",
+                                body=self._body(), headers=self._headers())
+        self.assertEqual(failed.status, 502, failed.text)
+        listing = server.request("GET", "/api/integration/jobs", headers=self._headers())
+        job_id = (listing.json.get("jobs") or [{}])[0].get("job_id")
+        self.assertTrue(job_id, "D75: failed account job must be persisted")
+
+        self.cloud.create_error = None
+        self.cloud.tasks = [dict(TASK_DONE)]
+        self.cloud.list_error = "network unreachable"
+        retried = server.request("POST", f"/api/integration/jobs/{job_id}/retry",
+                                 body={}, headers=self._headers())
+        self.assertEqual(retried.status, 200, retried.text)
+        pending = (retried.json or {}).get("job") or {}
+        self.assertEqual(pending.get("status"), "cloud_pending",
+                         "D75: retry with list disconnect stays cloud_pending retryable")
+        self.cloud.list_error = None
+        recovered = self._get_job(server, job_id)
+        self.assertEqual(recovered.get("status"), "cloud_done",
+                         "D75: refresh poll must recover via the account channel")
+        calls = self._cloud_d75("/cloudcollection/")
+        retry_calls = [r for r in calls if r["path"].endswith("/cloudcollection/v1/create_task")]
+        self.assertEqual(len(retry_calls), 2, "D75: initial failure and retry call create_task")
+        list_calls = [r for r in calls if r["path"].endswith("/cloudcollection/v1/list_task")]
+        self.assertGreaterEqual(len(list_calls), 2,
+                                "D75: retry and refresh poll list_task on the account channel")
+        for call in calls:
+            self.assertEqual((call.get("headers") or {}).get("authorization"),
+                             "Bearer d75-access-token",
+                             "D75: retry/refresh must never bypass the logged-in account client")
+
+    def test_D75_03_logged_out_without_isolation_returns_clear_login_prompt(self):
+        """D75: no account and no explicit isolation proxy returns login prompt, zero cloud calls."""
+        server = self.start(
+            config=self.config(),
+            env_extra={
+                "HTTPS_PROXY": "",
+                "https_proxy": "",
+                "SSL_CERT_FILE": "",
+            },
+        )
+        resp = server.request("POST", "/api/integration/jobs",
+                              body=self._body(), headers=self._headers())
+        self.assertEqual(resp.status, 502, resp.text)
+        payload = resp.json or {}
+        self.assertEqual(payload.get("code"), "upstream",
+                         "D75: missing login must map to upstream 502")
+        self.assertEqual(payload.get("error"),
+                         "光鸭账号未登录，请先在光鸭登录账号后再提交联动作业",
+                         "D75: missing login must return the clear login prompt")
+        self.assertNotIn("未配置隔离代理", resp.text,
+                         "D75: real deployment must no longer report isolation proxy wording")
+        self.assertEqual(self.cloud.snapshot(), [],
+                         "D75: logged-out create must not contact any cloud or proxy endpoint")
+        listing = server.request("GET", "/api/integration/jobs", headers=self._headers())
+        self.assertEqual(listing.json.get("jobs"), [],
+                         "D75: rejected logged-out create must not persist a job")
+
     def test_INT_11_legacy_manual_token_rejected_and_client_self_revoke(self):
         """INT-11: legacy manual tokens stay invalid; paired client can self-revoke."""
         server = self.start(config=self.config())

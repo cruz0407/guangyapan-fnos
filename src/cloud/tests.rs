@@ -1081,3 +1081,171 @@ async fn d69_account_rights_unauthorized_returns_clear_status_without_values() {
         "{rights}"
     );
 }
+
+// ---------------- D75: paired integration production cloud transport ----------------
+
+#[tokio::test]
+async fn d75_integration_cloud_post_uses_fixed_cloudcollection_endpoints_and_auth() {
+    let magnet = "magnet:?xt=urn:btih:EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE";
+    for (endpoint, request, expected_path, response, expected_data) in [
+        (
+            "v1/resolve_res",
+            json!({"url": magnet}),
+            "/cloudcollection/v1/resolve_res",
+            r#"{"code":0,"msg":"ok","data":{"btResInfo":{"fileName":"movie.mp4","subfilesNum":1,"subfiles":[{"fileIndex":0,"fileName":"movie.mp4","fileSize":4}]}}}"#,
+            json!({"btResInfo":{"fileName":"movie.mp4","subfilesNum":1,"subfiles":[{"fileIndex":0,"fileName":"movie.mp4","fileSize":4}]}}),
+        ),
+        (
+            "v1/create_task",
+            json!({"url": magnet, "parentId": "p-1", "fileIndexes": [1, 2], "newName": "Movie"}),
+            "/cloudcollection/v1/create_task",
+            r#"{"code":0,"msg":"ok","data":{"taskId":"ct-1"}}"#,
+            json!({"taskId":"ct-1"}),
+        ),
+        (
+            "v2/retry_task",
+            json!({"taskIds": ["ct-1"]}),
+            "/cloudcollection/v2/retry_task",
+            r#"{"code":0,"msg":"ok","data":{}}"#,
+            json!({}),
+        ),
+        (
+            "v1/list_task",
+            json!({"page":0,"pageSize":100,"type":0}),
+            "/cloudcollection/v1/list_task",
+            r#"{"code":0,"msg":"ok","data":{"list":[{"taskId":"ct-1","status":1}],"total":1}}"#,
+            json!({"list":[{"taskId":"ct-1","status":1}],"total":1}),
+        ),
+    ] {
+        let expected_request = request.clone();
+        let (observed, data) = capture_client_call(response, |client| async move {
+            client.integration_cloud_post(endpoint, request).await
+        })
+        .await;
+        let lower = observed.to_ascii_lowercase();
+        assert!(
+            observed.starts_with(&format!("POST {expected_path} HTTP/1.1")),
+            "{observed}"
+        );
+        assert!(
+            lower.contains("authorization: bearer synthetic-access"),
+            "{observed}"
+        );
+        assert!(lower.contains("did:"), "{observed}");
+        assert!(lower.contains("smid:"), "{observed}");
+        assert!(lower.contains("av: 1.1.0"), "{observed}");
+        assert!(lower.contains("vc: 1008"), "{observed}");
+        assert!(lower.contains("dt: 5"), "{observed}");
+        assert!(lower.contains("traceparent:"), "{observed}");
+        assert_eq!(request_body(&observed), expected_request);
+        assert_eq!(data, expected_data);
+        assert!(data.get("code").is_none(), "data object must be returned");
+    }
+}
+
+#[tokio::test]
+async fn d75_integration_cloud_post_rejects_unlisted_or_arbitrary_paths_before_network() {
+    let client = CloudClient::from_http(
+        production_http_client().expect("production client"),
+        &json!({"access_token":"synthetic","refresh_token":""}),
+    )
+    .expect("session");
+    for denied in [
+        "",
+        "v1/list_task?x=1",
+        "v1/../v1/list_task",
+        "v2/delete_task",
+        "/cloudcollection/v1/list_task",
+        "https://api.guangyapan.com/cloudcollection/v1/list_task",
+        "/userres/v1/file/get_file_list",
+        "https://evil.example/cloudcollection/v1/list_task",
+    ] {
+        let error = client
+            .integration_cloud_post(denied, json!({"page":0,"pageSize":100,"type":0}))
+            .await
+            .expect_err("unlisted endpoint must fail closed");
+        assert_eq!(error.to_string(), "云端请求失败", "{denied}");
+    }
+    let error = client
+        .integration_cloud_post("v1/create_task", json!("not-an-object"))
+        .await
+        .expect_err("non-object body must fail closed");
+    assert_eq!(error.to_string(), "云端返回格式无效");
+}
+
+#[tokio::test]
+async fn d75_integration_cloud_post_maps_business_errors_and_redacts_response() {
+    let (_, result) = capture_client_call(
+        r#"{"code":0,"data":{"taskId":"ct-secret","access_token":"SECRET","signedURL":"https://evil.example/SECRET","nested":{"token":"SECRET"},"list":[{"taskId":"ct-1","fileName":"movie.mp4"}]}}"#,
+        |client| async move {
+            client
+                .integration_cloud_post("v1/list_task", json!({"page":0,"pageSize":100,"type":0}))
+                .await
+        },
+    )
+    .await;
+    assert_eq!(result["taskId"], "ct-secret");
+    assert_eq!(result["list"][0]["taskId"], "ct-1");
+    assert!(!result.to_string().contains("SECRET"), "{result}");
+    assert!(!result.to_string().contains("evil.example"), "{result}");
+
+    let (_, result) = capture_client_route_result(
+        r#"{"code":1,"msg":"quota exceeded","debug":"SECRET"}"#,
+        |client| {
+            Box::pin(async move {
+                client
+                    .integration_cloud_post(
+                        "v1/create_task",
+                        json!({"url":"magnet:?xt=urn:btih:EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE"}),
+                    )
+                    .await
+            })
+        },
+    )
+    .await;
+    let error = result.expect_err("business error must fail");
+    assert!(error.to_string().contains("quota exceeded"), "{error}");
+    assert!(!format!("{error:?} {error}").contains("SECRET"));
+
+    let (_, result) = capture_client_route_result(
+        r#"{"code":1,"msg":"magnet:?xt=urn:btih:SECRET","debug":"SECRET"}"#,
+        |client| {
+            Box::pin(async move {
+                client
+                    .integration_cloud_post(
+                        "v1/create_task",
+                        json!({"url":"magnet:?xt=urn:btih:EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE"}),
+                    )
+                    .await
+            })
+        },
+    )
+    .await;
+    let error = result.expect_err("magic error must be sanitized");
+    assert_eq!(error.to_string(), "云端请求失败: [redacted]");
+    assert!(!format!("{error:?} {error}").contains("SECRET"));
+}
+
+#[tokio::test]
+async fn d75_has_credentials_tracks_login_rotation_and_logout() {
+    let signed_in = CloudClient::from_http(
+        production_http_client().expect("production client"),
+        &json!({"access_token":"access-only","refresh_token":""}),
+    )
+    .expect("session");
+    assert!(signed_in.has_credentials());
+    let refresh_only = CloudClient::from_http(
+        production_http_client().expect("production client"),
+        &json!({"access_token":"","refresh_token":"refresh-only"}),
+    )
+    .expect("session");
+    assert!(refresh_only.has_credentials());
+    let anonymous = CloudClient::from_http(
+        production_http_client().expect("production client"),
+        &json!({"access_token":"","refresh_token":""}),
+    )
+    .expect("session");
+    assert!(!anonymous.has_credentials());
+    signed_in.logout().await.expect("logout commit");
+    assert!(!signed_in.has_credentials());
+}
