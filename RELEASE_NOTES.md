@@ -1,8 +1,27 @@
 ## 发布规则（每次发布必读）
 
-- 每次修改交付对外发布前，必须先在 `packaging/rust/manifest` 递增版本号（例如 `1.3.9` → `1.3.10`），同步更新 `packaging/rust/ui/config`、本文件对应版本小节与产物名（`guangyapan-<version>-x86_64.fpk`、`guangyapan-<version>-arm.fpk`），并创建新的 tag 与 GitHub Release。
+- 每次修改交付对外发布前，必须先在 `packaging/rust/manifest` 递增版本号（例如 `1.3.10` → `1.3.11`），同步更新 `packaging/rust/ui/config`、本文件对应版本小节与产物名（`guangyapan-<version>-x86_64.fpk`、`guangyapan-<version>-arm.fpk`），并创建新的 tag 与 GitHub Release。
 - 禁止复用或移动已发布 tag，禁止覆盖/刷新已有 Release 的资产或正文；`.github/workflows/release.yml` 在合并到 `main` 后自动触发发布：manifest 版本已递增且目标 tag/Release 不存在时自动创建新 tag/Release（Latest，含 x86_64 + arm FPK 与 `SHA256SUMS.txt`）；若该版本 Release 已存在或 manifest 版本未高于现有最新发布，则自动跳过并成功结束（普通未递增推送不失败）；若 tag 已存在但缺少对应 Release，则明确失败并提示人工处理。手动 `workflow_dispatch` 仍严格校验新版本，已有 tag/Release 或未递增时直接失败并提示递增版本号。
 - 应用内「检查更新」基于 GitHub `/releases/latest` 与当前版本号比较，只有递增版本号并发布新 Release 才能让已安装旧版发现更新。
+
+## 光鸭网盘 fnOS 原生适配版 v1.3.11（Rust 正式版）
+
+`v1.3.11` 是光鸭网盘 fnOS 原生适配版的当前正式版本，延续 Rust 正式版全部能力：以单一 Rust 二进制 `guangyapan-rs` 交付，套件标识 `guangyapan-rust`，默认端口 `8999`，面向 Debian 12（GLIBC <= 2.36）构建，支持 x86_64 与 ARM/ARM64（RK3588 / RK3568 / 斐讯 N1 等）双架构。
+
+### 🆕 v1.3.11 更新内容
+
+- **修复高限速下载达不到上限、动态提速后速度波动**：下载限速器由「队头计费 + 每批按剩余时间精确休眠」改为绝对虚拟时间预约（GCRA）调度：每个请求按 `bytes / 速率` 预约时间片并按 FIFO 顺序获得绝对截止时间，到点即取；唤醒延迟与定时器粒度不再吞掉额度，也不再逐个等待者串行唤醒，取消/暂停立即把取消的时间片让给后续请求；修改限速（如 5 MB/s → 50 MB/s）后按新速率和新突发额度立即重排等待队列，在下一个 0.8 秒速度采样窗口贴近新上限。默认 512 KiB 缓冲、单连接与自动/4 连接、较高缓冲（如 4096 KiB）在 50 MB/s 下均可稳定贴近设定值，0.8 秒速度显示不再大幅跳动。
+- **突发与合计上限保持**：仍保留有界突发（速率的 1/4，限制在 16 KiB–1 MiB，高限速下不超过 1 MiB/约 20 ms），多任务共享同一限速器时合计速率不超过设定值；低限速（如 5 MB/s）、取消及时、暂停/继续、多连接分片与断点续传、动态并发槽行为保持。
+- **设置与预期行为**：设置页限速仍以 KB/s 保存（`download_limit_kbps`，0 为不限速，按 1024 换算为字节/秒）并作用于所有下载任务合计，修改后无需重启，正在运行的下载在一个 250 ms 刷新周期内按新限速生效；`download_buffer_kb` 默认 512 KiB（64 KiB–8 MiB），`download_connections` 0=自动（4 连接）/1=单连接/2–16 手动。相同环境下 5 MB/s → 50 MB/s 动态提速应在数秒内贴近 50 MB/s（稳定阶段均值达到设定值的 95% 以上且不超过 1.05 倍），单流与多连接均可接近上限。
+- **版本递增与身份同步**：`packaging/rust/manifest` 版本递增为 `1.3.11`（`appname="guangyapan-rust"`、`service_port="8999"` 保持不变），同步 README、RELEASE_NOTES、CI 说明与产物名 `guangyapan-1.3.11-x86_64.fpk` / `guangyapan-1.3.11-arm.fpk`；二进制通过 `GYP_RUNTIME_VERSION=1.3.11` 注入，`--version`、启动日志、`/api/settings.version`、版本检查与联动健康检查统一显示 `1.3.11`。
+- **既有能力延续**：完整保留联动配对授权与自助吊销、联动授权启停开关、联动作业云通道、云离线、本地下载、校验、失败重试与取消、多连接 Range 分片与断点续传、STRM 302 网关、回收站/云添加闭环、Web 访问密码与日志中心、应用内更新与自动发布防覆盖规则等既有能力。
+- **发布规则**：本版本仅创建新的 `v1.3.11` tag 与 Release，不复用或移动已发布 tag，不覆盖 `v1.3.10`、`v1.3.9` 及更早 Release 的资产或正文；发布前需保持 manifest 版本严格递增并通过 `check_release_version.py` 校验。
+
+### 📦 安装包
+
+- **Intel / AMD x86_64**: `guangyapan-1.3.11-x86_64.fpk`
+- **ARM / ARM64 (斐讯 N1 / RK3588 / RK3568 等)**: `guangyapan-1.3.11-arm.fpk`
+- **校验文件**: `SHA256SUMS.txt`
 
 ## 光鸭网盘 fnOS 原生适配版 v1.3.10（Rust 正式版）
 

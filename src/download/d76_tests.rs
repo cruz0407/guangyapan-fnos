@@ -1,0 +1,476 @@
+//! D76: loopback measurement + regression tests for high-rate and dynamic
+//! download limits (5 MB/s -> 50 MB/s, single stream and multi-connection).
+use super::*;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicU64, Ordering},
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+};
+
+const MIB: f64 = 1024.0 * 1024.0;
+
+struct FastRangeSource {
+    url: String,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for FastRangeSource {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// Loopback HTTP source supporting GET (200) and Range (206), streaming a
+/// constant 256 KiB block at full loopback speed (no artificial delay).
+async fn fast_source(total: u64) -> FastRangeSource {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/fast", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        let block: Arc<Vec<u8>> = Arc::new(vec![7u8; 256 * 1024]);
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let block = block.clone();
+            tokio::spawn(async move {
+                let mut head = Vec::new();
+                let mut buf = [0u8; 2048];
+                while !head.ends_with(b"\r\n\r\n") && head.len() < 16384 {
+                    match socket.read(&mut buf).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => head.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let text = String::from_utf8_lossy(&head).to_ascii_lowercase();
+                if text.starts_with("head ") {
+                    let _ = socket
+                        .write_all(
+                            b"HTTP/1.1 405 Nope\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                    return;
+                }
+                let range = text.lines().find_map(|line| {
+                    let value = line.strip_prefix("range: bytes=")?;
+                    let (start, end) = value.trim().split_once('-')?;
+                    Some((start.parse::<u64>().ok()?, end.parse::<u64>().ok()?))
+                });
+                let (start, end) = match range {
+                    Some((start, end)) if start <= end && end < total => (start, end),
+                    _ => (0, total - 1),
+                };
+                let header = if start == 0 && end == total - 1 {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n"
+                    )
+                } else {
+                    format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{total}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        end - start + 1
+                    )
+                };
+                if socket.write_all(header.as_bytes()).await.is_err() {
+                    return;
+                }
+                let mut sent = start;
+                while sent <= end {
+                    let n = ((end - sent + 1) as usize).min(block.len());
+                    if socket.write_all(&block[..n]).await.is_err() {
+                        return;
+                    }
+                    sent += n as u64;
+                }
+            });
+        }
+    });
+    FastRangeSource { url, task }
+}
+
+/// One measured run: progress samples taken on a 0.5 s grid.
+struct RunResult {
+    elapsed: f64,
+    samples: Vec<(f64, u64)>,
+    /// Seconds since start at which the live limit was raised, if any.
+    raised_at: Option<f64>,
+}
+
+struct Window {
+    start: f64,
+    end: f64,
+    rate: f64,
+}
+
+impl RunResult {
+    /// Consecutive-sample windows; callers decide which are steady-state.
+    fn windows(&self) -> Vec<Window> {
+        let mut out = Vec::new();
+        let mut prev = (0.0f64, 0u64);
+        for &(t, bytes) in &self.samples {
+            let dt = t - prev.0;
+            if dt > 0.0 && bytes >= prev.1 {
+                out.push(Window {
+                    start: prev.0,
+                    end: t,
+                    rate: (bytes - prev.1) as f64 / dt,
+                });
+            }
+            prev = (t, bytes);
+        }
+        out
+    }
+}
+
+/// Steady-state windows: complete 0.5 s grid windows inside `[after, until)`.
+fn steady_windows(result: &RunResult, after: f64, until: f64) -> Vec<Window> {
+    result
+        .windows()
+        .into_iter()
+        .filter(|window| window.start >= after && window.end <= until)
+        .filter(|window| (0.45..=0.75).contains(&(window.end - window.start)))
+        .collect()
+}
+
+struct WindowStats {
+    mean: f64,
+    stddev: f64,
+    min: f64,
+    max: f64,
+    count: usize,
+}
+
+fn stats(windows: &[Window]) -> WindowStats {
+    let rates: Vec<f64> = windows.iter().map(|window| window.rate).collect();
+    let count = rates.len();
+    let mean = rates.iter().sum::<f64>() / count.max(1) as f64;
+    let variance =
+        rates.iter().map(|rate| (rate - mean).powi(2)).sum::<f64>() / count.max(1) as f64;
+    WindowStats {
+        mean,
+        stddev: variance.sqrt(),
+        min: rates.iter().copied().fold(f64::INFINITY, f64::min),
+        max: rates.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        count,
+    }
+}
+
+struct RunSpec {
+    total: u64,
+    connections: u64,
+    buffer_kb: u64,
+    start_kbps: u64,
+    raise_to_kbps: Option<u64>,
+    raise_after: Duration,
+}
+
+async fn measure(spec: RunSpec) -> RunResult {
+    let src = fast_source(spec.total).await;
+    let kbps = Arc::new(AtomicU64::new(spec.start_kbps));
+    let read = kbps.clone();
+    let provider: LimitProvider = Arc::new(move || {
+        let value = read.load(Ordering::Relaxed);
+        (value > 0).then_some(value * 1024)
+    });
+    let cap = Arc::new(AtomicU64::new(spec.buffer_kb));
+    let cap_read = cap.clone();
+    let cap_provider: LimitProvider =
+        Arc::new(move || Some(cap_read.load(Ordering::Relaxed) * 1024));
+    let limiter = Arc::new(RateLimiter::new(Some(spec.start_kbps * 1024)));
+    let tmp = tempfile::tempdir().unwrap();
+    let part = tmp.path().join("probe.part");
+    let start = std::time::Instant::now();
+    let samples = Arc::new(Mutex::new(Vec::<(f64, u64)>::new()));
+    let sink = samples.clone();
+    let url = src.url.clone();
+    let job = tokio::spawn(async move {
+        fetch_to_part(
+            &url,
+            &part,
+            0,
+            PartOptions {
+                expected: Some(spec.total),
+                limiter: Some(limiter),
+                limit_provider: Some(provider),
+                buffer_cap_provider: Some(cap_provider),
+                connections: Some(spec.connections),
+                ..Default::default()
+            },
+            CancellationToken::new(),
+            Duration::from_secs(120),
+            |p| {
+                let now = start.elapsed().as_secs_f64();
+                let mut sink = sink.lock().unwrap();
+                let next = (sink.len() + 1) as f64 * 0.5;
+                if now >= next {
+                    sink.push((now, p.downloaded));
+                }
+            },
+        )
+        .await
+    });
+    let mut raised_at = None;
+    if let Some(raise) = spec.raise_to_kbps {
+        tokio::time::sleep(spec.raise_after).await;
+        kbps.store(raise, Ordering::Relaxed);
+        raised_at = Some(start.elapsed().as_secs_f64());
+    }
+    let result = tokio::time::timeout(Duration::from_secs(120), job)
+        .await
+        .expect("probe timed out")
+        .unwrap();
+    let elapsed = start.elapsed().as_secs_f64();
+    assert_eq!(
+        result.expect("probe transfer failed"),
+        spec.total,
+        "probe did not deliver the full body"
+    );
+    let samples = samples.lock().unwrap().clone();
+    RunResult {
+        elapsed,
+        samples,
+        raised_at,
+    }
+}
+
+/// Checks the steady-state measurement contract: the mean over complete 0.5 s
+/// windows reaches at least 0.93x and never exceeds 1.05x of the configured
+/// limit, every single window stays inside `[0.80x, 1.08x]` (bounded burst
+/// plus CI scheduling jitter), and the window-to-window spread is bounded
+/// (`max_std_ratio`). The D76 regressions measured 0.64x..0.87x means with
+/// 10-25% swings here; fixed builds measure 0.99x..1.00x with <1% swings.
+fn assert_windows(
+    label: &str,
+    windows: &[Window],
+    limit_bps: f64,
+    max_std_ratio: f64,
+) -> WindowStats {
+    let stats = stats(windows);
+    assert!(
+        stats.count >= 1,
+        "{label}: no complete 0.5 s window collected"
+    );
+    let shown: Vec<f64> = windows
+        .iter()
+        .map(|w| (w.rate / MIB * 100.0).round() / 100.0)
+        .collect();
+    assert!(
+        (0.93..=1.05).contains(&(stats.mean / limit_bps)),
+        "{label}: mean {:.2} MB/s is {:.3}x of limit {:.2} MB/s (windows: {shown:?})",
+        stats.mean / MIB,
+        stats.mean / limit_bps,
+        limit_bps / MIB
+    );
+    for window in windows {
+        let ratio = window.rate / limit_bps;
+        assert!(
+            (0.80..=1.08).contains(&ratio),
+            "{label}: {:.2}s window at {:.2} MB/s is {:.3}x of limit {:.2} MB/s (all: {shown:?})",
+            window.start,
+            window.rate / MIB,
+            ratio,
+            limit_bps / MIB
+        );
+    }
+    assert!(
+        stats.stddev <= limit_bps * max_std_ratio,
+        "{label}: 0.5 s speed swing std {:.2} MB/s (range {:.2}..{:.2}) exceeds {:.2} MB/s",
+        stats.stddev / MIB,
+        stats.min / MIB,
+        stats.max / MIB,
+        limit_bps * max_std_ratio / MIB
+    );
+    stats
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn d76_steady_50mbps_single_multi_and_large_buffer_reach_limit() {
+    const TOTAL: u64 = 128 * 1024 * 1024;
+    const LIMIT_KBPS: u64 = 50 * 1024;
+    let limit = LIMIT_KBPS as f64 * 1024.0;
+    for (label, connections, buffer_kb) in [
+        ("steady50 single-stream", 1u64, 512u64),
+        ("steady50 auto/4-connection", 0, 512),
+        ("steady50 4-connection buffer 4096 KiB", 0, 4096),
+    ] {
+        let result = measure(RunSpec {
+            total: TOTAL,
+            connections,
+            buffer_kb,
+            start_kbps: LIMIT_KBPS,
+            raise_to_kbps: None,
+            raise_after: Duration::ZERO,
+        })
+        .await;
+        let windows = steady_windows(&result, 0.0, result.elapsed);
+        let stats = assert_windows(label, &windows, limit, 0.08);
+        eprintln!(
+            "[{label}] elapsed={:.2}s mean={:.2}MB/s std={:.2}MB/s min={:.2} max={:.2}",
+            result.elapsed,
+            stats.mean / MIB,
+            stats.stddev / MIB,
+            stats.min / MIB,
+            stats.max / MIB
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn d76_dynamic_raise_5_to_50_single_and_multi_converges_and_stays_stable() {
+    const TOTAL: u64 = 144 * 1024 * 1024;
+    const RAISE_AFTER: f64 = 1.5;
+    let low = 5.0 * 1024.0 * 1024.0;
+    let high = 50.0 * 1024.0 * 1024.0;
+    for (label, connections) in [
+        ("raise5->50 single-stream", 1u64),
+        ("raise5->50 auto/4-connection", 0),
+    ] {
+        let result = measure(RunSpec {
+            total: TOTAL,
+            connections,
+            buffer_kb: 512,
+            start_kbps: 5 * 1024,
+            raise_to_kbps: Some(50 * 1024),
+            raise_after: Duration::from_secs_f64(RAISE_AFTER),
+        })
+        .await;
+        let raised_at = result.raised_at.expect("raise timestamp missing");
+        // Low-rate phase: skip the first 0.5 s window (it contains the bounded
+        // 1 MiB start burst) and hold 5 MB/s until the raise.
+        let before = steady_windows(&result, 0.5, raised_at);
+        let before_stats = assert_windows(&format!("{label} 5MB/s"), &before, low, 0.08);
+        // High-rate phase: skip the 0.5 s window that contains the switch.
+        let after = steady_windows(&result, raised_at + 0.5, result.elapsed);
+        let after_stats = assert_windows(&format!("{label} 50MB/s"), &after, high, 0.08);
+        // The new rate must take effect promptly: 75 MiB remain after 1 s at
+        // 5 MB/s, which at 50 MB/s needs 1.5 s; allow generous slack for CI.
+        assert!(
+            result.elapsed <= raised_at + 4.0,
+            "{label}: did not converge promptly to the raised limit: {:?}",
+            result.elapsed
+        );
+        eprintln!(
+            "[{label}] elapsed={:.2}s low mean={:.2}MB/s high mean={:.2}MB/s high std={:.2}MB/s high min={:.2} max={:.2}",
+            result.elapsed,
+            before_stats.mean / MIB,
+            after_stats.mean / MIB,
+            after_stats.stddev / MIB,
+            after_stats.min / MIB,
+            after_stats.max / MIB
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn d76_two_tasks_share_one_aggregate_limit_at_high_rate() {
+    const PER_TASK: u64 = 8 * 1024 * 1024;
+    const LIMIT_KBPS: u64 = 16 * 1024;
+    let limit = LIMIT_KBPS as f64 * 1024.0;
+    let first = fast_source(PER_TASK).await;
+    let second = fast_source(PER_TASK).await;
+    let limiter = Arc::new(RateLimiter::new(Some(LIMIT_KBPS * 1024)));
+    let provider: LimitProvider = Arc::new(|| Some(LIMIT_KBPS * 1024));
+    let tmp = tempfile::tempdir().unwrap();
+    let started = std::time::Instant::now();
+    let mut jobs = Vec::new();
+    for (name, source, connections) in [
+        ("a.part", first.url.clone(), 1u64),
+        ("b.part", second.url.clone(), 0u64),
+    ] {
+        let part = tmp.path().join(name);
+        let limiter = limiter.clone();
+        let provider = provider.clone();
+        jobs.push(tokio::spawn(async move {
+            let result = fetch_to_part(
+                &source,
+                &part,
+                0,
+                PartOptions {
+                    expected: Some(PER_TASK),
+                    limiter: Some(limiter),
+                    limit_provider: Some(provider),
+                    connections: Some(connections),
+                    ..Default::default()
+                },
+                CancellationToken::new(),
+                Duration::from_secs(60),
+                |_| {},
+            )
+            .await;
+            (result, started.elapsed().as_secs_f64())
+        }));
+    }
+    let mut finishes = Vec::new();
+    for job in jobs {
+        let (result, at) = job.await.unwrap();
+        assert_eq!(result.unwrap(), PER_TASK);
+        finishes.push(at);
+    }
+    let slowest = finishes.iter().copied().fold(0.0f64, f64::max);
+    let fastest = finishes.iter().copied().fold(f64::INFINITY, f64::min);
+    let aggregate = (2.0 * PER_TASK as f64) / slowest.max(0.001);
+    assert!(
+        aggregate <= limit * 1.05,
+        "shared aggregate {:.2} MB/s exceeded 1.05x limit {:.2} MB/s",
+        aggregate / MIB,
+        limit / MIB
+    );
+    assert!(
+        aggregate >= limit * 0.90,
+        "shared aggregate {:.2} MB/s fell below 0.90x limit {:.2} MB/s",
+        aggregate / MIB,
+        limit / MIB
+    );
+    assert!(
+        slowest <= fastest * 1.30,
+        "tasks did not share the aggregate fairly: finishes {finishes:?}"
+    );
+}
+
+/// Manual benchmark harness (`cargo test -- --ignored --nocapture`), kept for
+/// reproducible before/after numbers. Not part of the normal test run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore]
+async fn d76_probe_benchmarks() {
+    const TOTAL: u64 = 96 * 1024 * 1024;
+    let cases = [
+        ("unlimited-4conn", 0u64, 512u64, 0u64, None),
+        ("steady50-1conn", 1, 512, 50 * 1024, None),
+        ("steady50-4conn", 0, 512, 50 * 1024, None),
+        ("steady50-4conn-buf4096", 0, 4096, 50 * 1024, None),
+        ("raise5to50-1conn", 1, 512, 5 * 1024, Some(50 * 1024)),
+        ("raise5to50-4conn", 0, 512, 5 * 1024, Some(50 * 1024)),
+        (
+            "raise5to50-4conn-buf4096",
+            0,
+            4096,
+            5 * 1024,
+            Some(50 * 1024),
+        ),
+    ];
+    for (name, connections, buffer_kb, start_kbps, raise_to_kbps) in cases {
+        let result = measure(RunSpec {
+            total: TOTAL,
+            connections,
+            buffer_kb,
+            start_kbps,
+            raise_to_kbps,
+            raise_after: Duration::from_secs(3),
+        })
+        .await;
+        let windows: Vec<f64> = result
+            .windows()
+            .iter()
+            .map(|window| window.rate / MIB)
+            .collect();
+        eprintln!(
+            "[{name}] elapsed={:.2}s 0.5s-window MB/s: {:?}",
+            result.elapsed,
+            windows
+                .iter()
+                .map(|rate| (rate * 100.0).round() / 100.0)
+                .collect::<Vec<_>>()
+        );
+    }
+}

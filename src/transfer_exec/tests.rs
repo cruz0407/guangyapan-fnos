@@ -1309,6 +1309,120 @@ async fn d49_task_speed_follows_raised_limit_instead_of_cumulative_average() {
 }
 
 #[tokio::test]
+async fn d76_task_speed_follows_raised_limit_and_stays_stable() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    // D76: a running task limited to 5 MB/s that is raised while running must
+    // report the new rate within one 0.8 s window, never inflate above the
+    // limit and keep the displayed samples tight instead of swinging. 16 MB/s
+    // is high enough for the short-window speed display and stays far below
+    // loopback capacity, so the assertion measures the speed feedback rather
+    // than CI CPU contention (the exact 5 -> 50 MB/s throughput contract is
+    // covered by `download::d76_tests`).
+    const TOTAL: i64 = 64 * 1024 * 1024;
+    const LOW_KBPS: u64 = 5 * 1024;
+    const HIGH_KBPS: u64 = 16 * 1024;
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let url = fast_source(TOTAL as usize).await;
+    let kbps = Arc::new(AtomicU64::new(LOW_KBPS));
+    let read = kbps.clone();
+    let exec = Scheduler::new(q.clone(), 1, move |_| {
+        let url = url.clone();
+        async move { Some(url) }
+    })
+    .with_download_limit_provider(move || {
+        let value = read.load(Ordering::Relaxed);
+        (value > 0).then_some(value * 1024)
+    });
+    let id = exec.enqueue("f", "movie", dir.path().to_str().unwrap(), TOTAL);
+    wait(&q, &id, "downloading").await;
+    // Old rate steady: at least one 0.8 s sample after the initial burst window.
+    sleep(Duration::from_millis(1900)).await;
+    let before = q.snapshot()[&id]["speedBytes"].as_f64().unwrap_or(0.0);
+    let low = LOW_KBPS as f64 * 1024.0;
+    assert!(
+        before >= low * 0.85 && before <= low * 1.10,
+        "5 MB/s sample did not hold the low limit: {before} B/s"
+    );
+    let raised_at = std::time::Instant::now();
+    kbps.store(HIGH_KBPS, Ordering::Relaxed);
+    let high = HIGH_KBPS as f64 * 1024.0;
+    let mut samples: Vec<(f64, f64)> = Vec::new();
+    let mut steady_since: Option<f64> = None;
+    loop {
+        let snap = q.snapshot()[&id].clone();
+        let at = raised_at.elapsed().as_secs_f64();
+        let speed = snap["speedBytes"].as_f64().unwrap_or(0.0);
+        let status = snap["status"].as_str().unwrap_or_default().to_owned();
+        if status == "downloading" && speed > 0.0 {
+            assert!(
+                speed <= high * 1.10,
+                "displayed speed {speed} B/s exceeded the configured limit"
+            );
+            assert_eq!(
+                snap["speed"].as_str().unwrap_or_default(),
+                crate::transfers::format_speed(speed),
+                "speed text and speedBytes diverged: {snap}"
+            );
+            samples.push((at, speed));
+        }
+        if status == "completed" {
+            // The first post-raise sample straddles the switch; steady samples
+            // start one full 0.8 s window later.
+            steady_since.get_or_insert(at);
+            break;
+        }
+        if at > 12.0 {
+            panic!("task did not finish after raising the limit");
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+    let done = wait(&q, &id, "completed").await;
+    assert_eq!(done["speed"], json!("完成"));
+    assert_eq!(done["speedBytes"], json!(0.0));
+    assert_eq!(
+        fs::read(dir.path().join("movie")).unwrap().len(),
+        TOTAL as usize
+    );
+    // Ignore the transition sample that contains the limit switch.
+    let mut window_values: Vec<(f64, f64)> = Vec::new();
+    let mut prev = 0.0;
+    for &(at, speed) in &samples {
+        if at - prev >= 0.75 {
+            window_values.push((at, speed));
+            prev = at;
+        }
+    }
+    let steady: Vec<f64> = window_values
+        .iter()
+        .skip(1)
+        .map(|&(_, speed)| speed)
+        .filter(|speed| *speed > 0.0)
+        .collect();
+    assert!(
+        !steady.is_empty(),
+        "no steady post-raise speed sample collected: {window_values:?}"
+    );
+    let mean = steady.iter().sum::<f64>() / steady.len() as f64;
+    assert!(
+        (0.93..=1.05).contains(&(mean / high)),
+        "post-raise speed mean {mean} B/s is {:.3}x of {high} B/s: {steady:?}",
+        mean / high
+    );
+    let min = steady.iter().copied().fold(f64::INFINITY, f64::min);
+    let max = steady.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    assert!(
+        min >= high * 0.88 && max <= high * 1.08,
+        "post-raise speed samples left the limit band: {steady:?}"
+    );
+    assert!(
+        max - min <= high * 0.15,
+        "post-raise speed samples swung by {} B/s: {steady:?}",
+        max - min
+    );
+}
+
+#[tokio::test]
 async fn d50_buffer_cap_provider_is_wired_live_and_keeps_limit_and_content() {
     use std::sync::atomic::{AtomicU64, Ordering};
     let q = Arc::new(TransferQueue::new());

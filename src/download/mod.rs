@@ -8,6 +8,8 @@ pub use limiter::RateLimiter;
 use std::{path::Path, sync::Arc, time::Duration};
 use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
+#[cfg(test)]
+mod d76_tests;
 pub mod segments;
 #[cfg(test)]
 mod tests;
