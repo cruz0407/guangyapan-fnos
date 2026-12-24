@@ -15,6 +15,11 @@ use std::sync::{Mutex, OnceLock};
 
 pub(crate) const RELEASE_API: &str =
     "https://api.github.com/repos/cruz0407/guangyapan-fnos/releases/latest";
+pub(crate) const RELEASES_LATEST_URL: &str =
+    "https://github.com/cruz0407/guangyapan-fnos/releases/latest";
+const RELEASE_TAG_PATH_PREFIX: &str = "/cruz0407/guangyapan-fnos/releases/tag/";
+const RELEASE_DOWNLOAD_URL_BASE: &str =
+    "https://github.com/cruz0407/guangyapan-fnos/releases/download";
 const SUCCESS_TTL_SECS: f64 = 300.0;
 const FAILURE_TTL_SECS: f64 = 15.0;
 const ERROR_HINT: &str =
@@ -209,7 +214,7 @@ fn parse_version(value: &str) -> ParsedVersion {
     ParsedVersion { core, prerelease }
 }
 
-pub(crate) async fn fetch_latest_release(client: &reqwest::Client) -> Result<Value, String> {
+async fn fetch_latest_release_api(client: &reqwest::Client) -> Result<Value, String> {
     let response = client
         .get(RELEASE_API)
         .header("Accept", "application/vnd.github.v3+json")
@@ -232,6 +237,108 @@ pub(crate) async fn fetch_latest_release(client: &reqwest::Client) -> Result<Val
         return Err("GitHub API 返回格式无效".to_string());
     }
     Ok(data)
+}
+
+fn safe_fallback_version(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && !value.contains("..")
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_' | '+'))
+        && value.chars().any(|ch| ch.is_ascii_digit())
+}
+
+/// D73: `GET /releases/latest` on github.com must redirect only to the fixed
+/// repository's tag page over HTTPS on github.com with a safe `v<version>`
+/// segment. Redirects are disabled on the client and parsed manually here.
+fn parse_releases_latest_location(location: &str) -> Result<String, String> {
+    let url = reqwest::Url::parse(location.trim())
+        .map_err(|_| "GitHub Releases 页面重定向地址无效".to_string())?;
+    if url.scheme() != "https" {
+        return Err("GitHub Releases 页面重定向必须使用 HTTPS".to_string());
+    }
+    if url.host_str() != Some("github.com") {
+        return Err("GitHub Releases 页面重定向主机无效".to_string());
+    }
+    if url.port().is_some_and(|port| port != 443) {
+        return Err("GitHub Releases 页面重定向端口无效".to_string());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("GitHub Releases 页面重定向包含凭据".to_string());
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err("GitHub Releases 页面重定向参数无效".to_string());
+    }
+    let path = url.path();
+    let Some(rest) = path.strip_prefix(RELEASE_TAG_PATH_PREFIX) else {
+        return Err("GitHub Releases 页面重定向路径不属于固定仓库".to_string());
+    };
+    let Some(version) = rest.strip_prefix('v') else {
+        return Err("GitHub Releases 页面重定向标签格式无效".to_string());
+    };
+    if version.contains('/') || !safe_fallback_version(version) {
+        return Err("GitHub Releases 页面重定向标签无效".to_string());
+    }
+    Ok(version.to_string())
+}
+
+/// Build a GitHub API-compatible release payload from the fixed Releases page
+/// tag redirect. Assets intentionally carry no `digest`; the updater still
+/// requires `SHA256SUMS.txt` plus a local SHA-256 match.
+pub(crate) fn fallback_release_for_tag(version: &str) -> Value {
+    let tag = format!("v{version}");
+    let download_base = format!("{RELEASE_DOWNLOAD_URL_BASE}/{tag}");
+    let asset = |name: String| {
+        json!({
+            "name": name,
+            "browser_download_url": format!("{download_base}/{name}")
+        })
+    };
+    json!({
+        "tag_name": tag,
+        "html_url": format!("{GITHUB_REPO_URL}/releases/tag/{tag}"),
+        "name": format!("v{version}"),
+        "body": "",
+        "published_at": "",
+        "assets": [
+            asset(format!("guangyapan-{version}-x86_64.fpk")),
+            asset(format!("guangyapan-{version}-arm.fpk")),
+            asset("SHA256SUMS.txt".to_string())
+        ]
+    })
+}
+
+async fn fetch_latest_release_fallback(client: &reqwest::Client) -> Result<Value, String> {
+    let response = client
+        .get(RELEASES_LATEST_URL)
+        .send()
+        .await
+        .map_err(|_| "无法连接 GitHub Releases 页面".to_string())?;
+    let status = response.status().as_u16();
+    if !matches!(status, 301 | 302 | 303 | 307 | 308) {
+        return Err(format!("GitHub Releases 页面未返回重定向（HTTP {status}）"));
+    }
+    let location = response
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|value| value.to_str().ok())
+        .ok_or_else(|| "GitHub Releases 页面重定向缺少 Location".to_string())?;
+    let version = parse_releases_latest_location(location)?;
+    Ok(fallback_release_for_tag(&version))
+}
+
+/// D73: prefer the GitHub API, then fall back to the fixed Releases page
+/// redirect when the API is rate-limited/unreachable. If both fail the
+/// original API error is kept so the existing error/hint contract remains.
+pub(crate) async fn fetch_latest_release(client: &reqwest::Client) -> Result<Value, String> {
+    match fetch_latest_release_api(client).await {
+        Ok(data) => Ok(data),
+        Err(api_error) => match fetch_latest_release_fallback(client).await {
+            Ok(data) => Ok(data),
+            Err(_) => Err(api_error),
+        },
+    }
 }
 
 pub(crate) fn base_payload_for(version: &str) -> Value {
@@ -470,5 +577,254 @@ mod tests {
         assert!(is_loopback_proxy("http://127.0.0.1:8080"));
         assert!(!is_loopback_proxy("http://192.0.2.1:8080"));
         assert!(!is_loopback_proxy("https://127.0.0.1:8080"));
+    }
+    #[test]
+    fn d73_fallback_location_parser_accepts_only_official_github_tag_redirect() {
+        assert_eq!(
+            parse_releases_latest_location(
+                "https://github.com/cruz0407/guangyapan-fnos/releases/tag/v1.3.6"
+            )
+            .unwrap(),
+            "1.3.6"
+        );
+        assert_eq!(
+            parse_releases_latest_location(
+                "https://github.com/cruz0407/guangyapan-fnos/releases/tag/v1.3.6-rc.1"
+            )
+            .unwrap(),
+            "1.3.6-rc.1"
+        );
+        for bad in [
+            "http://github.com/cruz0407/guangyapan-fnos/releases/tag/v1.3.6",
+            "https://evil.example/cruz0407/guangyapan-fnos/releases/tag/v1.3.6",
+            "https://github.com.evil.example/cruz0407/guangyapan-fnos/releases/tag/v1.3.6",
+            "https://github.com:8443/cruz0407/guangyapan-fnos/releases/tag/v1.3.6",
+            "https://user:pass@github.com/cruz0407/guangyapan-fnos/releases/tag/v1.3.6",
+            "https://github.com/cruz0407/other/releases/tag/v1.3.6",
+            "https://github.com/cruz0407/guangyapan-fnos/releases/latest",
+            "https://github.com/cruz0407/guangyapan-fnos/releases/tag/1.3.6",
+            "https://github.com/cruz0407/guangyapan-fnos/releases/tag/v1.3.6/extra",
+            "https://github.com/cruz0407/guangyapan-fnos/releases/tag/v1.3.6?x=1",
+            "https://github.com/cruz0407/guangyapan-fnos/releases/tag/v1.3.6#frag",
+            "https://github.com/cruz0407/guangyapan-fnos/releases/tag/v",
+            "https://github.com/cruz0407/guangyapan-fnos/releases/tag/v1..3",
+            "https://github.com/cruz0407/guangyapan-fnos/releases/tag/v1.3.6%2f..",
+            "not a url",
+        ] {
+            assert!(
+                parse_releases_latest_location(bad).is_err(),
+                "{bad} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn d73_fallback_release_assets_and_update_compare() {
+        let data = fallback_release_for_tag("1.3.6");
+        assert_eq!(data["tag_name"], json!("v1.3.6"));
+        assert_eq!(
+            data["html_url"],
+            json!("https://github.com/cruz0407/guangyapan-fnos/releases/tag/v1.3.6")
+        );
+        assert_eq!(data["name"], json!("v1.3.6"));
+        let assets = data["assets"].as_array().expect("assets");
+        assert_eq!(assets.len(), 3);
+        for (index, (name, suffix)) in [
+            ("guangyapan-1.3.6-x86_64.fpk", "guangyapan-1.3.6-x86_64.fpk"),
+            ("guangyapan-1.3.6-arm.fpk", "guangyapan-1.3.6-arm.fpk"),
+            ("SHA256SUMS.txt", "SHA256SUMS.txt"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(assets[index]["name"], json!(name));
+            assert_eq!(
+                assets[index]["browser_download_url"],
+                json!(format!(
+                    "https://github.com/cruz0407/guangyapan-fnos/releases/download/v1.3.6/{suffix}"
+                ))
+            );
+            assert!(
+                assets[index].get("digest").is_none(),
+                "fallback assets carry no GitHub digest"
+            );
+        }
+
+        let mapped = apply_release_for(base_payload_for("1.3.5"), &data, "1.3.5");
+        assert_eq!(mapped["latest_version"], json!("1.3.6"));
+        assert_eq!(mapped["has_update"], json!(true));
+        assert_eq!(mapped["error"], Value::Null);
+        assert_eq!(mapped["release_title"], json!("v1.3.6"));
+        assert_eq!(mapped["release_notes"], json!(""));
+        assert_eq!(
+            mapped["release_url"],
+            json!("https://github.com/cruz0407/guangyapan-fnos/releases/tag/v1.3.6")
+        );
+        assert_eq!(
+            apply_release_for(base_payload_for("1.3.6"), &data, "1.3.6")["has_update"],
+            json!(false)
+        );
+        assert_eq!(
+            apply_release_for(base_payload_for("1.3.7"), &data, "1.3.7")["has_update"],
+            json!(false)
+        );
+    }
+
+    type MockResponse = (u16, Vec<(&'static str, String)>, String);
+
+    fn spawn_github_mock_server(
+        responses: Vec<MockResponse>,
+    ) -> (SocketAddr, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind test listener");
+        let addr = listener.local_addr().expect("listener addr");
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
+        let cert = rustls::pki_types::CertificateDer::from(
+            include_bytes!("../tests/fixtures/cloud_tls/server.der").to_vec(),
+        );
+        let key =
+            rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(
+                include_bytes!("../tests/fixtures/cloud_tls/server-key.der").to_vec(),
+            ));
+        let config = std::sync::Arc::new(
+            rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(provider))
+                .with_safe_default_protocol_versions()
+                .expect("protocol versions")
+                .with_no_client_auth()
+                .with_single_cert(vec![cert], key)
+                .expect("test cert"),
+        );
+        let handle = std::thread::spawn(move || {
+            let mut observed = Vec::new();
+            for (status, headers, body) in responses {
+                let Ok((stream, _)) = listener.accept() else {
+                    break;
+                };
+                let connection = rustls::ServerConnection::new(config.clone()).expect("tls");
+                let mut tls = rustls::StreamOwned::new(connection, stream);
+                let mut request = Vec::new();
+                let mut chunk = [0u8; 2048];
+                loop {
+                    match tls.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(read) => {
+                            request.extend_from_slice(&chunk[..read]);
+                            if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                                break;
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                if request.is_empty() {
+                    continue;
+                }
+                observed.push(String::from_utf8_lossy(&request).into_owned());
+                let mut raw = format!("HTTP/1.1 {status} Mock\r\n");
+                for (name, value) in headers {
+                    raw.push_str(&format!("{name}: {value}\r\n"));
+                }
+                raw.push_str(&format!(
+                    "Content-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                ));
+                let _ = tls.write_all(raw.as_bytes());
+                let _ = tls.flush();
+            }
+            observed
+        });
+        (addr, handle)
+    }
+
+    #[tokio::test]
+    async fn d73_api_failure_falls_back_to_fixed_releases_page_redirect() {
+        let (addr, handle) = spawn_github_mock_server(vec![
+            (
+                403,
+                vec![("Content-Type", "application/json".to_string())],
+                r#"{"message":"API rate limit exceeded"}"#.to_string(),
+            ),
+            (
+                302,
+                vec![(
+                    "Location",
+                    "https://github.com/cruz0407/guangyapan-fnos/releases/tag/v1.3.6".to_string(),
+                )],
+                String::new(),
+            ),
+        ]);
+        let ca =
+            reqwest::Certificate::from_pem(include_bytes!("../tests/fixtures/cloud_tls/ca.pem"))
+                .expect("test root");
+        let client = reqwest::Client::builder()
+            .redirect(Policy::none())
+            .https_only(true)
+            .tls_certs_only([ca])
+            .tls_danger_accept_invalid_hostnames(true)
+            .resolve("api.github.com", addr)
+            .resolve("github.com", addr)
+            .build()
+            .expect("test client");
+        let data = fetch_latest_release(&client)
+            .await
+            .expect("fallback release");
+        assert_eq!(data["tag_name"], json!("v1.3.6"));
+        let assets = data["assets"].as_array().expect("assets");
+        assert_eq!(assets.len(), 3);
+        assert_eq!(assets[0]["name"], json!("guangyapan-1.3.6-x86_64.fpk"));
+        assert!(assets[0].get("digest").is_none());
+        let observed = handle.join().expect("server thread");
+        assert_eq!(observed.len(), 2);
+        assert!(
+            observed[0].starts_with("GET /repos/cruz0407/guangyapan-fnos/releases/latest "),
+            "{}",
+            observed[0]
+        );
+        assert!(
+            observed[1].starts_with("GET /cruz0407/guangyapan-fnos/releases/latest "),
+            "{}",
+            observed[1]
+        );
+    }
+
+    #[tokio::test]
+    async fn d73_both_api_and_fallback_failure_keeps_api_error_and_hint() {
+        let (addr, handle) = spawn_github_mock_server(vec![
+            (
+                403,
+                vec![("Content-Type", "application/json".to_string())],
+                r#"{"message":"forbidden"}"#.to_string(),
+            ),
+            (
+                302,
+                vec![(
+                    "Location",
+                    "https://evil.example/cruz0407/guangyapan-fnos/releases/tag/v1.3.6".to_string(),
+                )],
+                String::new(),
+            ),
+        ]);
+        let ca =
+            reqwest::Certificate::from_pem(include_bytes!("../tests/fixtures/cloud_tls/ca.pem"))
+                .expect("test root");
+        let client = reqwest::Client::builder()
+            .redirect(Policy::none())
+            .https_only(true)
+            .tls_certs_only([ca])
+            .tls_danger_accept_invalid_hostnames(true)
+            .resolve("api.github.com", addr)
+            .resolve("github.com", addr)
+            .build()
+            .expect("test client");
+        let err = fetch_latest_release(&client)
+            .await
+            .expect_err("invalid fallback host must fail");
+        assert_eq!(err, "HTTP Error 403: Forbidden");
+        let payload = failure_payload(err);
+        assert_eq!(payload["error_hint"], json!(ERROR_HINT));
+        assert_eq!(payload["has_update"], json!(false));
+        let observed = handle.join().expect("server thread");
+        assert_eq!(observed.len(), 2);
     }
 }

@@ -12,8 +12,9 @@
 //! * Only HTTPS requests to the fixed GitHub repository
 //!   `cruz0407/guangyapan-fnos` are allowed; redirects are validated hop by hop
 //!   and may only lead to HTTPS GitHub asset CDN hosts.
-//! * The downloaded FPK is verified against the GitHub release asset digest
-//!   AND the release `SHA256SUMS.txt` AND its locally computed SHA-256.
+//! * The downloaded FPK is verified against the release `SHA256SUMS.txt` AND
+//!   its locally computed SHA-256, plus the GitHub release asset digest when
+//!   the API provides one (the Releases-page fallback has no asset digest).
 //! * The FPK manifest must declare appname `guangyapan-rust`, port `8999` and
 //!   a version strictly greater than the running version.
 //! * App Center RPC calls go over the fixed local Unix socket
@@ -496,12 +497,11 @@ pub fn select_release_asset(
                 .and_then(Value::as_str)
                 .ok_or_else(|| "更新资产缺少下载地址".to_string())?;
             validate_release_download_url(url, name)?;
-            let digest = item
-                .get("digest")
-                .and_then(Value::as_str)
-                .map(parse_digest)
-                .transpose()?
-                .ok_or_else(|| "GitHub 资产缺少 SHA256 digest，拒绝自动更新".to_string())?;
+            let digest = match item.get("digest") {
+                None | Some(Value::Null) => String::new(),
+                Some(Value::String(raw)) => parse_digest(raw)?,
+                Some(_) => return Err("GitHub 资产 digest 无效".to_string()),
+            };
             asset = Some(ReleaseAsset {
                 name: name.to_string(),
                 download_url: url.to_string(),
@@ -590,6 +590,22 @@ async fn fetch_small_checked(
     Ok(out)
 }
 
+fn verify_download_digest(local_sha256: &str, expected_digest: &str) -> Result<(), String> {
+    if !expected_digest.is_empty() && local_sha256 != expected_digest {
+        return Err("更新包 SHA256 与 GitHub 资产 digest 不一致".to_string());
+    }
+    Ok(())
+}
+
+fn verify_download_sums(local_sha256: &str, sums_text: &str, filename: &str) -> Result<(), String> {
+    let expected = parse_sha256sums(sums_text, filename)
+        .ok_or_else(|| format!("SHA256SUMS.txt 缺少 {filename} 的校验值"))?;
+    if expected != local_sha256 {
+        return Err("更新包 SHA256 与 SHA256SUMS.txt 不一致".to_string());
+    }
+    Ok(())
+}
+
 async fn download_and_verify(
     client: &reqwest::Client,
     release: &ReleaseInfo,
@@ -635,9 +651,9 @@ async fn download_and_verify(
         return Err(err);
     }
     let sha256 = hex_encode(&hasher.finalize());
-    if sha256 != release.asset.digest {
+    if let Err(message) = verify_download_digest(&sha256, &release.asset.digest) {
         let _ = fs::remove_file(&part_path);
-        return Err("更新包 SHA256 与 GitHub 资产 digest 不一致".to_string());
+        return Err(message);
     }
     let sums_bytes = match fetch_small_checked(
         client,
@@ -654,13 +670,9 @@ async fn download_and_verify(
         }
     };
     let sums_text = String::from_utf8_lossy(&sums_bytes);
-    let expected = parse_sha256sums(&sums_text, &release.asset.name).ok_or_else(|| {
+    if let Err(message) = verify_download_sums(&sha256, &sums_text, &release.asset.name) {
         let _ = fs::remove_file(&part_path);
-        format!("SHA256SUMS.txt 缺少 {} 的校验值", release.asset.name)
-    })?;
-    if expected != sha256 {
-        let _ = fs::remove_file(&part_path);
-        return Err("更新包 SHA256 与 SHA256SUMS.txt 不一致".to_string());
+        return Err(message);
     }
     if let Err(err) = fs::rename(&part_path, &final_path) {
         let _ = fs::remove_file(&part_path);
@@ -2123,11 +2135,48 @@ fn active_stage(stage: &str) -> bool {
     )
 }
 
-pub fn start_block_reason(dir: &Path) -> Option<String> {
+fn state_is_obsolete_for(state: &UpdateState, current_version: &str) -> bool {
+    let target = state.target_version.trim();
+    !target.is_empty() && !version_is_newer(target, current_version)
+}
+
+fn clear_obsolete_state_for(
+    dir: &Path,
+    mut state: UpdateState,
+    current_version: &str,
+) -> UpdateState {
+    cleanup_package(&state);
+    state.stage = "idle".to_string();
+    state.progress = 0;
+    state.message.clear();
+    state.error.clear();
+    state.needs_confirmation = false;
+    state.fingerprint.clear();
+    state.package_sha256.clear();
+    state.staged_path.clear();
+    state.package_type.clear();
+    state.download_task_id.clear();
+    state.installed_volume_id.clear();
+    state.task_id.clear();
+    state.target_version.clear();
+    state.current_version = current_version.to_string();
+    let _ = write_state(dir, &state);
+    state
+}
+
+fn effective_state_for(dir: &Path, current_version: &str) -> Option<UpdateState> {
+    let state = read_state(dir)?;
+    if state_is_obsolete_for(&state, current_version) {
+        return Some(clear_obsolete_state_for(dir, state, current_version));
+    }
+    Some(state)
+}
+
+fn start_block_reason_for(dir: &Path, current_version: &str) -> Option<String> {
     if lock_is_active(dir) {
         return Some("更新任务正在进行中".to_string());
     }
-    let state = read_state(dir)?;
+    let state = effective_state_for(dir, current_version)?;
     if state.stage == "unknown" {
         return Some("上一次更新结果需前往应用中心确认，请勿重复提交".to_string());
     }
@@ -2138,6 +2187,10 @@ pub fn start_block_reason(dir: &Path) -> Option<String> {
         }
     }
     None
+}
+
+pub fn start_block_reason(dir: &Path) -> Option<String> {
+    start_block_reason_for(dir, runtime_profile_version())
 }
 
 pub fn begin_prepare(
@@ -2160,7 +2213,8 @@ pub fn mark_start_failed(dir: &Path, message: &str) -> Result<(), String> {
 }
 
 pub fn can_confirm(dir: &Path, fingerprint: &str) -> Result<String, String> {
-    let state = read_state(dir).ok_or_else(|| "没有待确认的更新任务".to_string())?;
+    let state = effective_state_for(dir, runtime_profile_version())
+        .ok_or_else(|| "没有待确认的更新任务".to_string())?;
     if state.stage != "awaiting_confirmation" || !state.needs_confirmation {
         return Err("当前更新状态不需要确认".to_string());
     }
@@ -2177,12 +2231,12 @@ pub fn can_confirm(dir: &Path, fingerprint: &str) -> Result<String, String> {
     Ok(state.target_version)
 }
 
-pub fn public_status(dir: &Path) -> Value {
+fn public_status_for(dir: &Path, current_version: &str) -> Value {
     let support = platform_support();
-    let state = read_state(dir).unwrap_or_else(|| UpdateState {
+    let state = effective_state_for(dir, current_version).unwrap_or_else(|| UpdateState {
         stage: "idle".to_string(),
         message: "尚未开始更新".to_string(),
-        current_version: runtime_profile_version().to_string(),
+        current_version: current_version.to_string(),
         ..UpdateState::default()
     });
     let lock_active = lock_is_active(dir);
@@ -2208,7 +2262,7 @@ pub fn public_status(dir: &Path) -> Value {
         "fingerprint": if needs_confirmation { state.fingerprint.clone() } else { String::new() },
         "target_version": state.target_version,
         "current_version": if state.current_version.is_empty() {
-            runtime_profile_version().to_string()
+            current_version.to_string()
         } else {
             state.current_version
         },
@@ -2217,10 +2271,14 @@ pub fn public_status(dir: &Path) -> Value {
         "active": active,
         "can_retry": matches!(stage.as_str(), "idle" | "failed" | "success" | "unsupported"),
     });
-    if let Some(reason) = start_block_reason(dir) {
+    if let Some(reason) = start_block_reason_for(dir, current_version) {
         payload["blocked_reason"] = json!(reason);
     }
     payload
+}
+
+pub fn public_status(dir: &Path) -> Value {
+    public_status_for(dir, runtime_profile_version())
 }
 
 /// Spawn the hidden worker through systemd-run (never blocks the Web host and
@@ -2296,7 +2354,7 @@ pub fn resume_after_restart() {
     if lock_is_active(&dir) {
         return;
     }
-    let Some(state) = read_state(&dir) else {
+    let Some(state) = effective_state_for(&dir, runtime_profile_version()) else {
         return;
     };
     if state.stage == "installing" && !state.task_id.is_empty() {
@@ -3364,5 +3422,200 @@ mod tests {
         }))]);
         let err = recheck_confirmation(&mut rpc, &state, "fp-valid").unwrap_err();
         assert!(matches!(err, UpdateError::Failed(ref m) if m.contains("指纹")));
+    }
+    #[test]
+    fn d73_obsolete_failed_state_is_cleared_and_does_not_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let staged = dir.path().join("old-1.3.4.fpk");
+        fs::write(&staged, b"old staged package").unwrap();
+        let legacy_error = "更新包版本 1.3.4 不高于当前版本 1.3.4，拒绝降级/重复安装";
+        let state = UpdateState {
+            stage: "failed".to_string(),
+            progress: 50,
+            message: legacy_error.to_string(),
+            error: legacy_error.to_string(),
+            target_version: "1.3.4".to_string(),
+            current_version: "1.3.4".to_string(),
+            needs_confirmation: false,
+            fingerprint: "fp-old".to_string(),
+            package_sha256: "a".repeat(64),
+            staged_path: staged.display().to_string(),
+            package_type: "thirdparty".to_string(),
+            download_task_id: "dl-old".to_string(),
+            installed_volume_id: "vol1".to_string(),
+            task_id: "task-old".to_string(),
+            updated_at: now_unix(),
+        };
+        write_state(dir.path(), &state).unwrap();
+        assert!(state_is_obsolete_for(&state, "1.3.5"));
+        assert!(state_is_obsolete_for(&state, "1.3.4"));
+        assert!(!state_is_obsolete_for(
+            &UpdateState {
+                target_version: "1.3.5".to_string(),
+                ..UpdateState::default()
+            },
+            "1.3.4"
+        ));
+        assert!(!state_is_obsolete_for(&UpdateState::default(), "1.3.5"));
+
+        // Running 1.3.5 leaves the stale 1.3.4 failure: status is idle/clean.
+        assert!(start_block_reason_for(dir.path(), "1.3.5").is_none());
+        let payload = public_status_for(dir.path(), "1.3.5");
+        assert_eq!(payload["stage"], json!("idle"));
+        assert_eq!(payload["progress"], json!(0));
+        assert_eq!(payload["message"], json!(""));
+        assert_eq!(payload["error"], json!(""));
+        assert_eq!(payload["needs_confirmation"], json!(false));
+        assert_eq!(payload["fingerprint"], json!(""));
+        assert_eq!(payload["target_version"], json!(""));
+        assert_eq!(payload["current_version"], json!("1.3.5"));
+        assert_eq!(payload["active"], json!(false));
+        assert_eq!(payload["can_retry"], json!(true));
+        assert!(payload.get("blocked_reason").is_none(), "{payload}");
+        assert!(!staged.exists(), "obsolete staged package must be cleaned");
+
+        let persisted = read_state(dir.path()).expect("cleaned state persisted");
+        assert_eq!(persisted.stage, "idle");
+        assert_eq!(persisted.progress, 0);
+        assert!(persisted.error.is_empty());
+        assert!(persisted.message.is_empty());
+        assert!(persisted.target_version.is_empty());
+        assert!(persisted.task_id.is_empty());
+        assert!(persisted.staged_path.is_empty());
+        assert!(!persisted.needs_confirmation);
+
+        // Repeated status stays clean and never resurrects the old error.
+        let again = public_status_for(dir.path(), "1.3.5");
+        assert_eq!(again["stage"], json!("idle"));
+        assert_eq!(again["error"], json!(""));
+    }
+
+    #[test]
+    fn d73_newer_target_failed_and_confirmation_or_active_states_are_preserved() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = UpdateState {
+            stage: "failed".to_string(),
+            progress: 50,
+            message: "real 1.3.5 failure".to_string(),
+            error: "real 1.3.5 failure".to_string(),
+            target_version: "1.3.5".to_string(),
+            current_version: "1.3.4".to_string(),
+            updated_at: now_unix(),
+            ..UpdateState::default()
+        };
+        write_state(dir.path(), &state).unwrap();
+        let payload = public_status_for(dir.path(), "1.3.4");
+        assert_eq!(payload["stage"], json!("failed"));
+        assert_eq!(payload["progress"], json!(50));
+        assert_eq!(payload["error"], json!("real 1.3.5 failure"));
+        assert_eq!(payload["target_version"], json!("1.3.5"));
+        assert!(start_block_reason_for(dir.path(), "1.3.4").is_none());
+
+        // Awaiting confirmation for a still newer version is untouched and blocks.
+        let confirmation = UpdateState {
+            stage: "awaiting_confirmation".to_string(),
+            progress: 70,
+            message: "需要确认".to_string(),
+            target_version: "1.3.5".to_string(),
+            current_version: "1.3.4".to_string(),
+            needs_confirmation: true,
+            fingerprint: "fp-ok".to_string(),
+            staged_path: dir.path().join("staged.fpk").display().to_string(),
+            updated_at: now_unix(),
+            ..UpdateState::default()
+        };
+        fs::write(&confirmation.staged_path, b"staged").unwrap();
+        write_state(dir.path(), &confirmation).unwrap();
+        let payload = public_status_for(dir.path(), "1.3.4");
+        assert_eq!(payload["stage"], json!("awaiting_confirmation"));
+        assert_eq!(payload["needs_confirmation"], json!(true));
+        assert_eq!(payload["fingerprint"], json!("fp-ok"));
+        assert_eq!(payload["target_version"], json!("1.3.5"));
+        assert_eq!(payload["active"], json!(true));
+        assert!(payload["blocked_reason"].is_string());
+        assert!(start_block_reason_for(dir.path(), "1.3.4").is_some());
+        assert!(Path::new(&confirmation.staged_path).exists());
+
+        // Fresh active install for a still newer version is untouched and blocks.
+        let active = UpdateState {
+            stage: "installing".to_string(),
+            progress: 80,
+            message: "正在安装".to_string(),
+            target_version: "1.3.5".to_string(),
+            current_version: "1.3.4".to_string(),
+            task_id: "task-1.3.5".to_string(),
+            updated_at: now_unix(),
+            ..UpdateState::default()
+        };
+        write_state(dir.path(), &active).unwrap();
+        let payload = public_status_for(dir.path(), "1.3.4");
+        assert_eq!(payload["stage"], json!("installing"));
+        assert_eq!(payload["active"], json!(true));
+        assert!(start_block_reason_for(dir.path(), "1.3.4").is_some());
+    }
+
+    #[test]
+    fn d73_fallback_release_without_digest_still_requires_sha256sums_and_local_hash() {
+        let data = crate::web::version_routes::fallback_release_for_tag("1.3.6");
+        let selected = select_release_asset(&data, "x86_64", "1.3.5").unwrap();
+        assert_eq!(selected.version, "1.3.6");
+        assert_eq!(selected.asset.name, "guangyapan-1.3.6-x86_64.fpk");
+        assert_eq!(
+            selected.asset.download_url,
+            "https://github.com/cruz0407/guangyapan-fnos/releases/download/v1.3.6/guangyapan-1.3.6-x86_64.fpk"
+        );
+        assert!(
+            selected.asset.digest.is_empty(),
+            "fallback has no API digest"
+        );
+        assert_eq!(selected.sums_name, "SHA256SUMS.txt");
+        assert_eq!(
+            selected.sums_url,
+            "https://github.com/cruz0407/guangyapan-fnos/releases/download/v1.3.6/SHA256SUMS.txt"
+        );
+        let arm = select_release_asset(&data, "aarch64", "1.3.5").unwrap();
+        assert_eq!(arm.asset.name, "guangyapan-1.3.6-arm.fpk");
+        assert!(arm.asset.digest.is_empty());
+        assert!(select_release_asset(&data, "x86_64", "1.3.6").is_err());
+        // Fixed official URL is allowed; arbitrary hosts are still rejected.
+        assert!(
+            validate_release_download_url(&selected.asset.download_url, &selected.asset.name)
+                .is_ok()
+        );
+        for bad in [
+            "https://evil.example/cruz0407/guangyapan-fnos/releases/download/v1.3.6/guangyapan-1.3.6-x86_64.fpk",
+            "http://github.com/cruz0407/guangyapan-fnos/releases/download/v1.3.6/guangyapan-1.3.6-x86_64.fpk",
+            "https://github.com/cruz0407/other/releases/download/v1.3.6/guangyapan-1.3.6-x86_64.fpk",
+        ] {
+            assert!(
+                validate_release_download_url(bad, "guangyapan-1.3.6-x86_64.fpk").is_err(),
+                "{bad}"
+            );
+        }
+
+        // Digests provided by the API are still parsed/validated; invalid ones reject.
+        let mut bad_digest = data.clone();
+        bad_digest["assets"][0]["digest"] = json!("md5:abc");
+        assert!(select_release_asset(&bad_digest, "x86_64", "1.3.5").is_err());
+        let hash = "b".repeat(64);
+        let mut with_digest = data.clone();
+        with_digest["assets"][0]["digest"] = json!(format!("sha256:{hash}"));
+        let selected_digest = select_release_asset(&with_digest, "x86_64", "1.3.5").unwrap();
+        assert_eq!(selected_digest.asset.digest, hash);
+
+        // Fallback release still passes through SHA256SUMS and local SHA-256 checks.
+        let local_sha = "c".repeat(64);
+        assert!(verify_download_digest(&local_sha, "").is_ok());
+        assert!(verify_download_digest(&local_sha, &"d".repeat(64)).is_err());
+        let sums = format!(
+            "{local_sha}  guangyapan-1.3.6-x86_64.fpk\n{}  guangyapan-1.3.6-arm.fpk\n",
+            "e".repeat(64)
+        );
+        assert!(verify_download_sums(&local_sha, &sums, "guangyapan-1.3.6-x86_64.fpk").is_ok());
+        assert!(
+            verify_download_sums(&"f".repeat(64), &sums, "guangyapan-1.3.6-x86_64.fpk").is_err()
+        );
+        assert!(verify_download_sums(&local_sha, &sums, "guangyapan-1.3.6-arm.fpk").is_err());
+        assert!(verify_download_sums(&local_sha, &sums, "missing.fpk").is_err());
     }
 }
