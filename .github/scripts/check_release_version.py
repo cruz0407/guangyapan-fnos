@@ -5,10 +5,23 @@ Every formal release must bump ``packaging/rust/manifest`` to a strictly newer
 version and publish a brand-new tag/Release. This script never creates, edits
 or deletes a Release or tag; it only reads existing Releases/tags (via ``gh
 api`` by default, or explicit ``--existing-releases``/``--existing-tags`` for
-offline dry checks) and fails when the target tag/Release already exists or
-when the manifest version is not newer than every existing release. The in-app
-"check for updates" feature compares version numbers from ``/releases/latest``,
-so a version bump is what makes update prompts appear.
+offline dry checks). The in-app "check for updates" feature compares version
+numbers from ``/releases/latest``, so a version bump is what makes update
+prompts appear.
+
+Two modes share the same read-only guard:
+
+* manual (``workflow_dispatch``, default): strictly fail when the target
+  tag/Release already exists or the manifest version is not newer than every
+  existing release.
+* auto (``--auto``, used for pushes to ``main``): skip with exit code 0 when
+  the target Release already exists or the manifest version is not newer than
+  the latest published release (ordinary non-bumping pushes stay green); still
+  fail when the target tag exists without a matching Release (a tag must never
+  be reused or moved, so a human must resolve it).
+
+Both modes report ``should_release``/``target_tag``/``version`` through
+``$GITHUB_OUTPUT`` when that environment variable is set.
 """
 
 from __future__ import annotations
@@ -120,6 +133,22 @@ def fetch_existing(args):
     return releases, tags
 
 
+def write_github_output(should_release: bool, tag: str, version: str) -> None:
+    """Append job outputs for GitHub Actions when $GITHUB_OUTPUT is present."""
+    output_path = os.environ.get("GITHUB_OUTPUT", "").strip()
+    if not output_path:
+        return
+    try:
+        with open(output_path, "a", encoding="utf-8") as handle:
+            handle.write(
+                f"should_release={'true' if should_release else 'false'}\n"
+            )
+            handle.write(f"target_tag={tag}\n")
+            handle.write(f"version={version}\n")
+    except OSError as exc:
+        raise RuntimeError(f"无法写入 GITHUB_OUTPUT {output_path}: {exc}") from exc
+
+
 def check_release(args) -> int:
     version = read_manifest_version(args.manifest)
     expected_tag = f"v{version}"
@@ -140,6 +169,13 @@ def check_release(args) -> int:
     target_name = normalize_tag(tag)
 
     if target_name in normalized_releases:
+        if args.auto:
+            print(
+                f"SKIP: Release {tag} 已存在，main 自动发布跳过"
+                "（不重建、不覆盖已有 Release 资产或正文）。"
+            )
+            write_github_output(False, tag, version)
+            return 0
         print(
             f"ERROR: Release {tag} 已存在，禁止覆盖/刷新已有版本 Release 资产或正文；"
             f"{BUMP_HINT}。",
@@ -148,6 +184,14 @@ def check_release(args) -> int:
         return 1
 
     if target_name in normalized_tags:
+        if args.auto:
+            print(
+                f"ERROR: Tag {tag} 已存在但缺少对应的 GitHub Release；"
+                "禁止复用或移动已发布 tag，main 自动发布已停止，"
+                f"请人工处理该 tag/Release 后再发布（{BUMP_HINT}）。",
+                file=sys.stderr,
+            )
+            return 1
         print(
             f"ERROR: Tag {tag} 已存在，禁止复用或移动已发布 tag；{BUMP_HINT}。",
             file=sys.stderr,
@@ -165,6 +209,13 @@ def check_release(args) -> int:
         latest_parts = max(candidates)
         if version_parts <= latest_parts:
             latest = format_version(latest_parts)
+            if args.auto:
+                print(
+                    f"SKIP: manifest 版本 v{version} 不高于现有最新发布版本 v{latest}，"
+                    "main 自动发布跳过（普通未递增推送不失败）。"
+                )
+                write_github_output(False, tag, version)
+                return 0
             print(
                 f"ERROR: 新版本 v{version} 必须高于现有最新发布版本 v{latest}；"
                 "应用内「检查更新」基于版本号比较，只有递增版本号才能触发更新提示；"
@@ -176,10 +227,18 @@ def check_release(args) -> int:
     else:
         latest_display = "无"
 
-    print(
-        f"OK: {tag} 是高于现有最新版本（{latest_display}）的新版本，"
-        "目标 tag 与 Release 均不存在，可以创建新版本发布（不会覆盖任何已有 Release）。"
-    )
+    if args.auto:
+        print(
+            f"OK: {tag} 是高于现有最新版本（{latest_display}）的新版本，"
+            "目标 tag 与 Release 均不存在，main 推送将自动构建并创建新版本发布"
+            "（不会覆盖任何已有 Release）。"
+        )
+    else:
+        print(
+            f"OK: {tag} 是高于现有最新版本（{latest_display}）的新版本，"
+            "目标 tag 与 Release 均不存在，可以创建新版本发布（不会覆盖任何已有 Release）。"
+        )
+    write_github_output(True, tag, version)
     return 0
 
 
@@ -211,6 +270,12 @@ def parse_args(argv=None):
         "--existing-tags",
         default=None,
         help="离线 dry-check：逗号分隔的现有 git tag；提供后不调用 gh",
+    )
+    parser.add_argument(
+        "--auto",
+        action="store_true",
+        help="main push 自动模式：已有 Release 或版本未递增时跳过并成功退出；"
+        "已有 tag 但缺少 Release 仍失败并提示人工处理",
     )
     return parser.parse_args(argv)
 

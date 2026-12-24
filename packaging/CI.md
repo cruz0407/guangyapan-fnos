@@ -214,9 +214,17 @@ Not runnable locally (left for GitHub Actions):
   in CI; additional arm64 hardware validation happens on target devices.
 - `packaging-ci.yml` keeps `contents: read` and only uploads short-lived Actions
   artifacts; formal publishing is performed separately by `release.yml`
-  (`workflow_dispatch`, `contents: write`). `release.yml` requires a bumped
-  manifest version and a new tag/Release and fails instead of overwriting an
-  existing tag or Release.
+  (`push` to `main` plus `workflow_dispatch`, `contents: write`). On pushes to
+  `main`, a read-only `check` job runs `.github/scripts/check_release_version.py`
+  first: when `packaging/rust/manifest` is strictly newer than every existing
+  release and the target tag/Release do not exist, the build job creates the
+  new tag/Release (Latest, x86_64 + arm FPK + `SHA256SUMS.txt`); when that
+  Release already exists or the version is not bumped, the release is skipped
+  successfully (ordinary non-bumping pushes stay green); when the tag exists
+  without a matching Release the workflow fails and asks for manual handling
+  (a published tag is never reused or moved). Manual `workflow_dispatch` stays
+  strict and fails on any existing tag/Release or unbumped version. No step
+  ever overwrites assets or notes of an existing Release.
 - gzip compression optimisation (stored-block gzip is larger than the legacy
   zlib output) and the legacy node frontend syntax gate, both unchanged from
   the P1 packager scope.

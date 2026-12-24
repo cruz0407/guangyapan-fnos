@@ -308,6 +308,17 @@ class ProductionReleaseTests(unittest.TestCase):
         for needle in (
             "workflow_dispatch:",
             "tag_name:",
+            "push:",
+            "branches: [main]",
+            "concurrency:",
+            "group: rust-fpk-release-main",
+            "cancel-in-progress: false",
+            "needs: check",
+            "if: needs.check.outputs.should_release == 'true'",
+            "should_release",
+            "target_tag",
+            "--auto",
+            "persist-credentials: false",
             "packaging/rust/manifest",
             ".github/scripts/check_release_version.py",
             "递增版本号",
@@ -336,7 +347,6 @@ class ProductionReleaseTests(unittest.TestCase):
             "build_fpk.py",
             "v1.2.19",
             "v1.2.18",
-            "push:",
             "gh release edit",
             "gh release upload",
             "--clobber",
@@ -344,6 +354,36 @@ class ProductionReleaseTests(unittest.TestCase):
         ):
             with self.subTest(forbidden=forbidden):
                 self.assertNotIn(forbidden, workflow)
+        # D70: both checkout steps must avoid persisting the write token.
+        self.assertGreaterEqual(workflow.count("persist-credentials: false"), 2)
+
+    def test_release_workflow_auto_publishes_on_main_push(self) -> None:
+        workflow = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("push:\n    branches: [main]", workflow)
+        self.assertIn(
+            "RELEASE_MODE: ${{ github.event_name == 'push' && 'auto' || 'manual' }}",
+            workflow,
+        )
+        # The push gate runs in its own check job before any build job exists.
+        self.assertLess(workflow.index("  check:"), workflow.index("  build-and-release:"))
+        self.assertIn("outputs:", workflow)
+        self.assertIn("should_release: ${{ steps.guard.outputs.should_release }}", workflow)
+        self.assertIn("target_tag: ${{ steps.guard.outputs.target_tag }}", workflow)
+        self.assertIn("needs: check", workflow)
+        self.assertIn("if: needs.check.outputs.should_release == 'true'", workflow)
+        check_block = workflow[
+            workflow.index("  check:") : workflow.index("  build-and-release:")
+        ]
+        for forbidden in ("apt-get", "cargo", "build_fpk.sh", "gh release"):
+            with self.subTest(auto_check_forbidden=forbidden):
+                self.assertNotIn(forbidden, check_block)
+        self.assertIn("timeout-minutes: 10", check_block)
+        build_block = workflow[workflow.index("  build-and-release:") :]
+        self.assertIn("gh release create", build_block)
+        self.assertNotIn("gh release edit", build_block)
+        self.assertNotIn("gh release upload", build_block)
 
     def test_release_guard_script_is_read_only(self) -> None:
         script = (
@@ -394,8 +434,18 @@ class ProductionReleaseTests(unittest.TestCase):
             parsed = yaml.safe_load(handle)
         self.assertIn("jobs", parsed)
         self.assertIn("build-and-release", parsed["jobs"])
+        self.assertIn("check", parsed["jobs"])
+        self.assertEqual(parsed["permissions"], {"contents": "write"})
+        self.assertEqual(parsed["concurrency"]["group"], "rust-fpk-release-main")
+        self.assertFalse(parsed["concurrency"]["cancel-in-progress"])
         triggers = parsed.get("on", parsed.get(True))
         self.assertIn("workflow_dispatch", triggers)
+        self.assertEqual(triggers["push"]["branches"], ["main"])
+        self.assertEqual(parsed["jobs"]["build-and-release"]["needs"], "check")
+        self.assertIn(
+            "needs.check.outputs.should_release",
+            str(parsed["jobs"]["build-and-release"]["if"]),
+        )
 
 
 class ReleaseVersionGuardTests(unittest.TestCase):
@@ -480,6 +530,118 @@ class ReleaseVersionGuardTests(unittest.TestCase):
     def test_does_not_reject_when_repo_has_no_previous_releases(self) -> None:
         result = self.run_guard("1.3.0", releases="", tags="")
         self.assertEqual(result.returncode, 0, result.stderr)
+
+
+class AutoReleaseGuardTests(unittest.TestCase):
+    """D70: main-push auto mode skips published/stale versions, fails on orphan tags."""
+
+    SCRIPT = REPO_ROOT / ".github" / "scripts" / "check_release_version.py"
+
+    def run_guard(self, version: str, releases: str = "", tags: str = "", extra=("--auto",)):
+        with tempfile.TemporaryDirectory(prefix="gyp_release_auto_") as temp_dir:
+            manifest = Path(temp_dir) / "manifest"
+            manifest.write_text(
+                f'appname="guangyapan-rust"\nversion="{version}"\n',
+                encoding="utf-8",
+            )
+            output_file = Path(temp_dir) / "github_output.txt"
+            env = dict(os.environ)
+            env["PYTHONUTF8"] = "1"
+            env["PYTHONIOENCODING"] = "utf-8"
+            env["GITHUB_OUTPUT"] = str(output_file)
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(self.SCRIPT),
+                    "--manifest",
+                    str(manifest),
+                    "--existing-releases",
+                    releases,
+                    "--existing-tags",
+                    tags,
+                    *extra,
+                ],
+                cwd=str(REPO_ROOT),
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            outputs = {}
+            if output_file.exists():
+                for line in output_file.read_text(encoding="utf-8").splitlines():
+                    if "=" in line:
+                        key, value = line.split("=", 1)
+                        outputs[key.strip()] = value.strip()
+            return result, outputs
+
+    def test_auto_publishes_bumped_version_with_new_tag(self) -> None:
+        result, outputs = self.run_guard(
+            "1.3.3",
+            releases="v1.3.2,v1.3.1,v1.3.0,v1.2.19,v1.2.18",
+            tags="v1.3.2,v1.3.1,v1.3.0,v1.2.19,v1.2.18",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("OK:", result.stdout)
+        self.assertIn("自动", result.stdout)
+        self.assertEqual(outputs.get("should_release"), "true")
+        self.assertEqual(outputs.get("target_tag"), "v1.3.3")
+        self.assertEqual(outputs.get("version"), "1.3.3")
+
+    def test_auto_skips_when_target_release_already_exists(self) -> None:
+        result, outputs = self.run_guard(
+            "1.3.3",
+            releases="v1.3.3,v1.3.2",
+            tags="v1.3.3,v1.3.2",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("SKIP:", result.stdout)
+        self.assertIn("Release v1.3.3 已存在", result.stdout)
+        self.assertEqual(outputs.get("should_release"), "false")
+        self.assertEqual(outputs.get("target_tag"), "v1.3.3")
+
+    def test_auto_skips_when_manifest_not_higher_than_latest(self) -> None:
+        result, outputs = self.run_guard(
+            "1.3.3",
+            releases="v1.3.4",
+            tags="v1.3.4",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("SKIP:", result.stdout)
+        self.assertIn("不高于现有最新发布版本 v1.3.4", result.stdout)
+        self.assertEqual(outputs.get("should_release"), "false")
+
+    def test_auto_fails_when_tag_exists_without_release(self) -> None:
+        result, outputs = self.run_guard(
+            "1.3.3",
+            releases="v1.3.2",
+            tags="v1.3.3,v1.3.2",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        output = result.stdout + result.stderr
+        self.assertIn("Tag v1.3.3 已存在但缺少对应", output)
+        self.assertIn("人工处理", output)
+        self.assertIn("禁止复用或移动", output)
+        self.assertNotIn("should_release", outputs)
+
+    def test_auto_still_rejects_tag_override_mismatch(self) -> None:
+        result, outputs = self.run_guard(
+            "1.3.3",
+            releases="v1.3.2",
+            tags="v1.3.2",
+            extra=("--auto", "--tag", "v1.3.2"),
+        )
+        self.assertNotEqual(result.returncode, 0)
+        output = result.stdout + result.stderr
+        self.assertIn("不一致", output)
+        self.assertNotIn("should_release", outputs)
+
+    def test_auto_publishes_first_ever_release(self) -> None:
+        result, outputs = self.run_guard("1.3.0", releases="", tags="")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(outputs.get("should_release"), "true")
+        self.assertEqual(outputs.get("target_tag"), "v1.3.0")
 
 
 class RustLifecycleContractTests(unittest.TestCase):

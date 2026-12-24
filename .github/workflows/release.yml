@@ -1,10 +1,12 @@
 name: Rust FPK Release
 
-# 正式发布：手动触发，构建 Rust 版 x86_64 + arm FPK 并发布到 GitHub Releases。
+# 正式发布：push 到 main 自动判定（manifest 版本已递增且 tag/Release 不存在时自动构建发布；
+# 已发布或未递增则跳过并成功结束），也保留 workflow_dispatch 手动触发（严格校验新版本）。
 # 发布规则：每次对外发布必须先递增 packaging/rust/manifest 版本号并创建新 tag/Release。
-# 发布前会检查目标 tag/Release 是否已存在、版本号是否高于现有最新发布；已存在或未递增
-# 则直接失败，绝不覆盖/刷新已有版本 Release 的资产或正文，也不复用/移动已发布 tag。
-# 默认标签为 v<manifest version>（当前 v1.3.3）。
+# 发布前会检查目标 tag/Release 是否已存在、版本号是否高于现有最新发布；手动触发时已存在
+# 或未递增直接失败；push main 自动模式遇到已发布 tag/Release 或未递增版本会跳过发布，
+# 但 tag 已存在却没有对应 Release 时明确失败并提示人工处理。绝不覆盖/刷新已有版本 Release
+# 的资产或正文，也不复用/移动已发布 tag。默认标签为 v<manifest version>（当前 v1.3.3）。
 on:
   workflow_dispatch:
     inputs:
@@ -12,6 +14,8 @@ on:
         description: '可选：指定发布标签；留空则使用 packaging/rust/manifest 的版本（v1.3.3）'
         required: false
         default: ''
+  push:
+    branches: [main]
 
 permissions:
   contents: write
@@ -21,10 +25,14 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build-and-release:
-    name: Build Rust FPK and publish release
+  check:
+    name: Check target tag/release (auto on main push, strict manual)
     runs-on: ubuntu-22.04
-    timeout-minutes: 60
+    timeout-minutes: 10
+    outputs:
+      should_release: ${{ steps.guard.outputs.should_release }}
+      target_tag: ${{ steps.guard.outputs.target_tag }}
+      version: ${{ steps.guard.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -32,14 +40,34 @@ jobs:
           persist-credentials: false
 
       - name: Check target tag/release is new (version bump required)
+        id: guard
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_TAG: ${{ github.event.inputs.tag_name }}
+          RELEASE_MODE: ${{ github.event_name == 'push' && 'auto' || 'manual' }}
         run: |
-          python3 .github/scripts/check_release_version.py \
-            --manifest packaging/rust/manifest \
-            --repo "${{ github.repository }}" \
+          set -euo pipefail
+          ARGS=(
+            --manifest packaging/rust/manifest
+            --repo "${{ github.repository }}"
             --tag "$INPUT_TAG"
+          )
+          if [ "$RELEASE_MODE" = "auto" ]; then
+            ARGS+=(--auto)
+          fi
+          python3 .github/scripts/check_release_version.py "${ARGS[@]}"
+
+  build-and-release:
+    name: Build Rust FPK and publish release
+    needs: check
+    if: needs.check.outputs.should_release == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
 
       - name: Install build and verification tools (binutils, arm64 cross)
         timeout-minutes: 10
@@ -139,11 +167,15 @@ jobs:
         id: version
         env:
           INPUT_TAG: ${{ github.event.inputs.tag_name }}
+          EXPECTED_TAG: ${{ needs.check.outputs.target_tag }}
+          EXPECTED_VERSION: ${{ needs.check.outputs.version }}
         run: |
           VERSION=$(grep -m1 '^version=' packaging/rust/manifest | \
             sed -E 's/^version="([^"]+)".*/\1/')
           test -n "$VERSION"
           TAG="${INPUT_TAG:-v${VERSION}}"
+          test "$TAG" = "$EXPECTED_TAG"
+          test "$VERSION" = "$EXPECTED_VERSION"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "Resolved Rust FPK version=${VERSION} tag=${TAG}"
