@@ -1,8 +1,27 @@
 ## 发布规则（每次发布必读）
 
-- 每次修改交付对外发布前，必须先在 `packaging/rust/manifest` 递增版本号（例如 `1.3.5` → `1.3.6`），同步更新 `packaging/rust/ui/config`、本文件对应版本小节与产物名（`guangyapan-<version>-x86_64.fpk`、`guangyapan-<version>-arm.fpk`），并创建新的 tag 与 GitHub Release。
+- 每次修改交付对外发布前，必须先在 `packaging/rust/manifest` 递增版本号（例如 `1.3.6` → `1.3.7`），同步更新 `packaging/rust/ui/config`、本文件对应版本小节与产物名（`guangyapan-<version>-x86_64.fpk`、`guangyapan-<version>-arm.fpk`），并创建新的 tag 与 GitHub Release。
 - 禁止复用或移动已发布 tag，禁止覆盖/刷新已有 Release 的资产或正文；`.github/workflows/release.yml` 在合并到 `main` 后自动触发发布：manifest 版本已递增且目标 tag/Release 不存在时自动创建新 tag/Release（Latest，含 x86_64 + arm FPK 与 `SHA256SUMS.txt`）；若该版本 Release 已存在或 manifest 版本未高于现有最新发布，则自动跳过并成功结束（普通未递增推送不失败）；若 tag 已存在但缺少对应 Release，则明确失败并提示人工处理。手动 `workflow_dispatch` 仍严格校验新版本，已有 tag/Release 或未递增时直接失败并提示递增版本号。
 - 应用内「检查更新」基于 GitHub `/releases/latest` 与当前版本号比较，只有递增版本号并发布新 Release 才能让已安装旧版发现更新。
+
+## 光鸭网盘 fnOS 原生适配版 v1.3.7（Rust 正式版）
+
+`v1.3.7` 是光鸭网盘 fnOS 原生适配版的当前正式版本，延续 Rust 正式版全部能力：以单一 Rust 二进制 `guangyapan-rs` 交付，套件标识 `guangyapan-rust`，默认端口 `8999`，面向 Debian 12（GLIBC <= 2.36）构建，支持 x86_64 与 ARM/ARM64（RK3588 / RK3568 / 斐讯 N1 等）双架构。
+
+### 🆕 v1.3.7 更新内容
+
+- **联动下载接口改为配对授权连接**：外部客户端（如 JavSP）调用 `POST /api/integration/pair/requests` 发起配对（待确认请求仅存内存、5 分钟过期、按来源 IP 限流并限制数量）；光鸭管理员在设置页「联动授权」区块查看来源 IP、客户端名/版本、申请时间、建议目录与剩余有效期，点击同意或拒绝；同意后外部客户端首次轮询一次性领取 `client_id`、配对凭据与批准目录（重复轮询返回已消费，不重复发放凭据，错误凭据返回拒绝）。管理员可查看已连接客户端列表并断开/吊销任意客户端；客户端也可使用自己的配对凭据（`X-Integration-Token`）通过 `POST /api/integration/clients/self/revoke` 或 `DELETE /api/integration/clients/self` 自助吊销自身凭据，且不能吊销其他客户端。
+- **移除手工令牌与旧目录配置**：不再支持 `token_hash`、`allowed_roots`、`GUANGYAPAN_INTEGRATION_TOKEN` 手工令牌及“生成令牌哈希”入口，作业请求统一使用配对凭据。每个已授权客户端在批准时绑定唯一一个联动目录（校验目录存在、可写、非符号链接、不含 `..` 且位于允许的宿主范围），作业强制落地到 `<批准目录>/<job_id>/`，越权或非批准目录请求返回 `403`；已连接客户端持久化在 `integration_clients.json`（0600，原子写，不保存明文凭据）。
+- **旧配置自动迁移清理**：启动迁移时清除旧配置中的 `integration.token_hash`、`allowed_roots` 与手工令牌字段（主配置与 `.bak` 均写回清理），旧手工令牌立即失效，需重新完成配对授权；历史作业继续按原批准目录对账/下载，但不再暴露给新客户端。
+- **版本递增与身份同步**：`packaging/rust/manifest` 版本递增为 `1.3.7`（`appname="guangyapan-rust"`、`service_port="8999"` 保持不变），同步 README、RELEASE_NOTES、CI 说明与产物名 `guangyapan-1.3.7-x86_64.fpk` / `guangyapan-1.3.7-arm.fpk`；二进制通过 `GYP_RUNTIME_VERSION=1.3.7` 注入，`--version`、启动日志、`/api/settings.version`、版本检查与联动健康检查统一显示 `1.3.7`。
+- **既有能力延续**：完整保留云离线、本地下载、校验、失败重试与取消、多连接 Range 分片与断点续传、STRM 302 网关、回收站/云添加闭环、Web 访问密码与日志中心、应用内更新与自动发布防覆盖规则等既有能力。
+- **发布规则**：本版本仅创建新的 `v1.3.7` tag 与 Release，不复用或移动已发布 tag，不覆盖 `v1.3.6` 及更早 Release 的资产或正文；发布前需保持 manifest 版本严格递增并通过 `check_release_version.py` 校验。
+
+### 📦 安装包
+
+- **Intel / AMD x86_64**: `guangyapan-1.3.7-x86_64.fpk`
+- **ARM / ARM64 (斐讯 N1 / RK3588 / RK3568 等)**: `guangyapan-1.3.7-arm.fpk`
+- **校验文件**: `SHA256SUMS.txt`
 
 ## 光鸭网盘 fnOS 原生适配版 v1.3.6（Rust 正式版）
 
