@@ -17,6 +17,10 @@ pub(super) trait Cloud {
     fn preflight(&self) -> Result<(), String> {
         Ok(())
     }
+    /// Reuse or create a same-name cloud folder through the account client.
+    fn ensure_folder(&self, _name: &str, _parent: &str) -> Result<String, String> {
+        Err("当前联动云通道不支持创建同名文件夹".to_owned())
+    }
 }
 
 pub(super) struct ProxyCloud;
@@ -121,41 +125,52 @@ impl AccountCloud {
     }
 }
 
+fn safe_text(message: &str) -> String {
+    let message = message.trim();
+    let lower = message.to_ascii_lowercase();
+    if message.is_empty()
+        || message == "[redacted]"
+        || [
+            "magnet:", "http://", "https://", "bearer ", "token", "secret",
+        ]
+        .iter()
+        .any(|marker| lower.contains(marker))
+    {
+        "云端请求失败".to_owned()
+    } else {
+        message.chars().take(256).collect()
+    }
+}
+
 fn safe_cloud_error(error: CloudError) -> String {
     match error {
         CloudError::Isolation => "云端请求失败".to_owned(),
-        CloudError::Api(message) => {
-            let message = message.trim();
-            let lower = message.to_ascii_lowercase();
-            if message.is_empty()
-                || message == "[redacted]"
-                || [
-                    "magnet:",
-                    "http://",
-                    "https://",
-                    "bearer ",
-                    "access_token",
-                    "refresh_token",
-                ]
-                .iter()
-                .any(|marker| lower.contains(marker))
-            {
-                "云端请求失败".to_owned()
-            } else {
-                message.chars().take(256).collect()
-            }
-        }
+        CloudError::Api(message) => safe_text(&message),
         other => other.to_string(),
     }
 }
 
+fn run_cloud_future<T>(
+    future: impl std::future::Future<Output = Result<T, CloudError>>,
+) -> Result<T, String> {
+    let runtime = tokio::runtime::Handle::try_current()
+        .map_err(|_| "联动云通道不可用：当前环境没有异步运行时".to_owned())?;
+    runtime.block_on(future).map_err(safe_cloud_error)
+}
+
 impl Cloud for AccountCloud {
     fn post(&self, endpoint: &str, body: Value) -> Result<Value, String> {
-        let runtime = tokio::runtime::Handle::try_current()
-            .map_err(|_| "联动云通道不可用：当前环境没有异步运行时".to_owned())?;
-        runtime
-            .block_on(self.client.integration_cloud_post(endpoint, body))
-            .map_err(safe_cloud_error)
+        run_cloud_future(self.client.integration_cloud_post(endpoint, body))
+    }
+
+    fn ensure_folder(&self, name: &str, parent: &str) -> Result<String, String> {
+        let id = run_cloud_future(self.client.get_or_create_folder(name, parent))?;
+        let id = id.trim();
+        if id.is_empty() {
+            Err("创建同名文件夹失败：未返回文件夹ID".to_owned())
+        } else {
+            Ok(id.to_owned())
+        }
     }
 }
 
@@ -169,6 +184,13 @@ impl Cloud for Transport {
         match self {
             Self::Account(cloud) => cloud.post(endpoint, body),
             Self::Proxy(cloud) => cloud.post(endpoint, body),
+        }
+    }
+
+    fn ensure_folder(&self, name: &str, parent: &str) -> Result<String, String> {
+        match self {
+            Self::Account(cloud) => cloud.ensure_folder(name, parent),
+            Self::Proxy(cloud) => cloud.ensure_folder(name, parent),
         }
     }
 }
@@ -188,10 +210,27 @@ pub(super) fn select(
     Err(NOT_LOGGED_IN.to_owned())
 }
 
-pub(super) fn resolve(cloud: &impl Cloud, job: &mut Value) -> Result<(), String> {
-    let res = cloud.post("v1/resolve_res", json!({"url":job["magnet"]}))?;
-    let bt = &res["btResInfo"];
+pub(super) enum ResolveError {
+    BadRequest(String),
+    Upstream(String),
+}
+
+/// D77: shared resolve payload for the paired integration resolve endpoint.
+pub(super) fn resolve_payload(cloud: &impl Cloud, url: &str) -> Result<Value, String> {
+    let resolved = cloud
+        .post("v1/resolve_res", json!({"url": url}))
+        .map_err(|err| safe_text(&err))?;
+    Ok(crate::web::cloud_routes::json_url_payload(&resolved, url))
+}
+
+pub(super) fn resolve(cloud: &impl Cloud, job: &mut Value) -> Result<(), ResolveError> {
+    let url = job["magnet"].as_str().unwrap_or_default().to_owned();
+    let res = cloud
+        .post("v1/resolve_res", json!({"url": url}))
+        .map_err(|err| ResolveError::Upstream(safe_text(&err)))?;
+    let payload = crate::web::cloud_routes::json_url_payload(&res, &url);
     if job["name"] == "" {
+        let bt = &res["btResInfo"];
         job["name"] = json!(
             bt["fileName"]
                 .as_str()
@@ -202,42 +241,92 @@ pub(super) fn resolve(cloud: &impl Cloud, job: &mut Value) -> Result<(), String>
                 .collect::<String>()
         );
     }
+    let files = payload["files"].as_array().cloned().unwrap_or_default();
+    let has_subfiles = payload["hasSubfiles"].as_bool().unwrap_or(false);
     let names = job["selection"]["file_names"]
         .as_array()
-        .ok_or("无效文件选择")?;
+        .cloned()
+        .unwrap_or_default();
     let indexes = job["selection"]["file_indexes"]
         .as_array()
-        .ok_or("无效文件选择")?;
-    let mut expected = vec![];
-    for file in bt["subfiles"].as_array().into_iter().flatten() {
-        let name = file["fileName"]
-            .as_str()
-            .or_else(|| file["path"].as_str())
-            .unwrap_or_default()
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or_default();
-        let index = file["fileIndex"].as_u64();
-        if (!names.is_empty() && !names.iter().any(|v| v == name))
-            || (names.is_empty() && !indexes.is_empty() && !indexes.contains(&json!(index)))
-        {
+        .cloned()
+        .unwrap_or_default();
+    let mut expected = Vec::new();
+    for file in &files {
+        let index = file["fileIndex"].as_u64().or_else(|| {
+            file["fileIndex"]
+                .as_i64()
+                .and_then(|v| u64::try_from(v).ok())
+        });
+        let raw_name = file["fileName"].as_str().unwrap_or_default();
+        let name = raw_name.rsplit(['/', '\\']).next().unwrap_or_default();
+        let selected = if !names.is_empty() {
+            names.iter().any(|v| v == name)
+        } else if !indexes.is_empty() {
+            indexes
+                .iter()
+                .any(|v| index.is_some_and(|idx| v == &json!(idx)))
+        } else {
+            file["selected"].as_bool().unwrap_or(true)
+        };
+        if !selected {
             continue;
         }
         expected.push(json!({
-            "file_index": index, "file_name": name,
-            "size": file["fileSize"].as_u64().or_else(||file["size"].as_u64()).unwrap_or_default(),
+            "file_index": index,
+            "file_name": name,
+            "size": file["fileSize"].as_u64().or_else(|| file["fileSize"].as_i64().and_then(|v| u64::try_from(v).ok())).unwrap_or_default(),
         }));
+    }
+    if job["wrap_folder_name"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty())
+        && has_subfiles
+        && expected.len() != 1
+    {
+        return Err(ResolveError::BadRequest(
+            "同名文件夹仅支持无子文件或仅选择 1 个文件".to_owned(),
+        ));
     }
     job["expected_files"] = Value::Array(expected);
     Ok(())
 }
 
-pub(super) fn submit(cloud: &impl Cloud, job: &Value) -> Result<String, String> {
+pub(super) fn submit(cloud: &impl Cloud, job: &mut Value) -> Result<String, String> {
     if let Some(id) = job["cloud_task_id"].as_str().filter(|s| !s.is_empty()) {
-        cloud.post("v2/retry_task", json!({"taskIds":[id]}))?;
+        cloud
+            .post("v2/retry_task", json!({"taskIds":[id]}))
+            .map_err(|err| safe_text(&err))?;
         return Ok(id.to_owned());
     }
-    let mut request = json!({"url":job["magnet"],"parentId":job["cloud_parent_id"]});
+    let mut parent = job["cloud_parent_id"].as_str().unwrap_or("").to_owned();
+    let wrap_name = job["wrap_folder_name"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    if !wrap_name.is_empty() {
+        let existing = job["cloud_wrap_folder_id"]
+            .as_str()
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+        let folder_id = if existing.is_empty() {
+            let id = cloud
+                .ensure_folder(&wrap_name, &parent)
+                .map_err(|err| format!("创建同名文件夹失败: {}", safe_text(&err)))?;
+            let id = id.trim().to_owned();
+            if id.is_empty() {
+                return Err("创建同名文件夹失败：未返回文件夹ID".into());
+            }
+            job["cloud_wrap_folder_id"] = json!(id);
+            id
+        } else {
+            existing
+        };
+        parent = folder_id;
+    }
+    let mut request = json!({"url":job["magnet"],"parentId":parent});
     if job["name"].as_str().is_some_and(|s| !s.is_empty()) {
         request["newName"] = job["name"].clone();
     }
@@ -245,25 +334,26 @@ pub(super) fn submit(cloud: &impl Cloud, job: &Value) -> Result<String, String> 
         .as_array()
         .cloned()
         .unwrap_or_default();
-    if indexes.is_empty()
-        && job["selection"]["file_names"]
-            .as_array()
-            .is_some_and(|names| !names.is_empty())
-    {
+    let names_provided = job["selection"]["file_names"]
+        .as_array()
+        .is_some_and(|names| !names.is_empty());
+    if indexes.is_empty() {
         indexes = job["expected_files"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(|f| f["file_index"].as_u64().map(Value::from))
             .collect();
-        if indexes.is_empty() {
+        if names_provided && indexes.is_empty() {
             return Err("所选文件不存在".into());
         }
     }
     if !indexes.is_empty() {
         request["fileIndexes"] = Value::Array(indexes);
     }
-    let data = cloud.post("v1/create_task", request)?;
+    let data = cloud
+        .post("v1/create_task", request)
+        .map_err(|err| safe_text(&err))?;
     data["taskId"]
         .as_str()
         .map(str::trim)

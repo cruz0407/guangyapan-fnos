@@ -22,6 +22,7 @@ pub enum Endpoint {
     AdminClientRevoke(String),
     ClientSelfRevoke,
     Health,
+    Resolve,
     JobsList,
     JobsCreate,
     JobGet(String),
@@ -46,6 +47,7 @@ impl Endpoint {
         matches!(
             self,
             Self::Health
+                | Self::Resolve
                 | Self::JobsList
                 | Self::JobsCreate
                 | Self::JobGet(_)
@@ -98,6 +100,7 @@ pub fn classify(method: &str, path: &str) -> Endpoint {
         ("POST", "/clients/self/revoke") => Endpoint::ClientSelfRevoke,
         ("DELETE", "/clients/self") => Endpoint::ClientSelfRevoke,
         ("GET", "/health") => Endpoint::Health,
+        ("POST", "/resolve") => Endpoint::Resolve,
         ("GET", "/jobs") => Endpoint::JobsList,
         ("POST", "/jobs") => Endpoint::JobsCreate,
         _ => {
@@ -204,6 +207,14 @@ mod tests {
             Endpoint::AdminClientRevoke("client-one".into())
         );
         assert_eq!(classify("GET", "/api/integration/health"), Endpoint::Health);
+        assert_eq!(
+            classify("POST", "/api/integration/resolve"),
+            Endpoint::Resolve
+        );
+        assert_eq!(
+            classify("GET", "/api/integration/resolve"),
+            Endpoint::NotFound
+        );
         assert_eq!(
             classify("POST", "/api/integration/jobs"),
             Endpoint::JobsCreate

@@ -518,8 +518,8 @@ class IntegrationHttpParityTest(unittest.TestCase):
         create_calls = [r for r in self.cloud.snapshot()
                         if r["path"].endswith("/cloudcollection/v1/create_task")]
         self.assertEqual(len(create_calls), 1, "INT-06: one create_task call for first job")
-        self.assertNotIn("fileIndexes", create_calls[0]["body"],
-                         "INT-06: no selection must not send fileIndexes")
+        self.assertEqual(create_calls[0]["body"].get("fileIndexes"), [0, 1],
+                         "INT-06/D77: omitted selection must default to resolve selected indexes")
         paths = self.cloud.paths()
         idx = {name: [i for i, p in enumerate(paths) if p.endswith(name)]
                for name in ("/cloudcollection/v1/resolve_res",
@@ -898,6 +898,302 @@ class IntegrationHttpParityTest(unittest.TestCase):
         listing = server.request("GET", "/api/integration/jobs", headers=self._headers())
         self.assertEqual(listing.json.get("jobs"), [],
                          "D75: rejected logged-out create must not persist a job")
+
+    def _read_saved_jobs(self):
+        with open(self._jobs_file(), encoding="utf-8") as handle:
+            return json.load(handle).get("jobs") or []
+
+    def test_D77_01_resolve_matches_cloud_add_payload_and_selected_flags(self):
+        """D77: paired resolve returns the exact cloud-add resolve payload (bt selected + URL)."""
+        self.cloud.resolve_data = {
+            "btResInfo": {
+                "fileName": "Pack",
+                "subfilesNum": 3,
+                "excludeIndices": [1],
+                "subfiles": [
+                    {"fileIndex": 0, "fileName": "A-001.mp4", "fileSize": 10},
+                    {"fileIndex": 1, "fileName": "B-002.mp4", "fileSize": 20},
+                    {"fileIndex": 2, "fileName": "C-003.mp4", "fileSize": 30},
+                ],
+            }
+        }
+        server = self.start(
+            config=self._account_config(),
+            env_extra={"GUANGYAPAN_CURL": os.path.join(self.tmp, "no-such-curl")},
+        )
+        unauth = server.request("POST", "/api/integration/resolve", body={"url": MAGNET})
+        self.assertEqual(unauth.status, 401, "D77: resolve must require X-Integration-Token")
+        wrong = server.request("POST", "/api/integration/resolve", body={"url": MAGNET},
+                               headers={"X-Integration-Token": "wrong"})
+        self.assertEqual(wrong.status, 401, "D77: wrong credential must return 401")
+
+        integ = server.request("POST", "/api/integration/resolve",
+                               body={"url": MAGNET}, headers=self._headers())
+        web = server.request("POST", "/api/cloud-add/resolve", body={"url": MAGNET})
+        self.assertEqual(integ.status, 200, integ.text)
+        self.assertEqual(web.status, 200, web.text)
+        payload = integ.json or {}
+        self.assertEqual(payload, web.json,
+                         "D77: paired resolve payload must match /api/cloud-add/resolve exactly")
+        self.assertTrue(payload.get("success"))
+        self.assertEqual(payload.get("type"), "bt")
+        self.assertEqual(payload.get("title"), "Pack")
+        self.assertEqual(payload.get("totalSize"), 60)
+        self.assertEqual(payload.get("formattedTotalSize"), "60 B")
+        self.assertEqual(payload.get("url"), MAGNET)
+        self.assertTrue(payload.get("hasSubfiles"))
+        files = payload.get("files") or []
+        self.assertEqual([f.get("fileIndex") for f in files], [0, 1, 2])
+        self.assertEqual([f.get("selected") for f in files], [True, False, True],
+                         "D77: selected must come from excludeIndices")
+        self.assertEqual([f.get("formattedSize") for f in files], ["10 B", "20 B", "30 B"])
+        calls = [r for r in self.cloud.snapshot()
+                 if r["path"].endswith("/cloudcollection/v1/resolve_res")]
+        self.assertTrue(calls, "D77: resolve must use the account cloudchannel")
+        self.assertEqual((calls[-1].get("headers") or {}).get("authorization"),
+                         "Bearer d75-access-token",
+                         "D77: logged-in account client must be used")
+
+        self.cloud.resolve_data = {"urlResInfo": {"fileName": "direct.bin", "fileSize": 2048}}
+        url = "http://example.invalid/direct.bin"
+        integ_url = server.request("POST", "/api/integration/resolve",
+                                   body={"url": url}, headers=self._headers())
+        web_url = server.request("POST", "/api/cloud-add/resolve", body={"url": url})
+        self.assertEqual(integ_url.status, 200, integ_url.text)
+        self.assertEqual(integ_url.json, web_url.json,
+                         "D77: URL resource resolve payload must match cloud-add exactly")
+        url_payload = integ_url.json or {}
+        self.assertEqual(url_payload.get("type"), "url")
+        self.assertFalse(url_payload.get("hasSubfiles"))
+        self.assertEqual(url_payload.get("formattedTotalSize"), "2.0 KB")
+        self.assertEqual(url_payload.get("files", [{}])[0].get("selected"), True)
+        self.assertEqual(url_payload.get("url"), url)
+
+    def test_D77_02_resolve_errors_are_safe_and_validated(self):
+        """D77: resolve validates input and maps upstream failures to safe 502."""
+        self.cloud.resolve_error = "magnet:?xt=urn:btih:SECRET token=SECRET"
+        server = self.start(
+            config=self._account_config(),
+            env_extra={"GUANGYAPAN_CURL": os.path.join(self.tmp, "no-such-curl")},
+        )
+        sensitive = server.request("POST", "/api/integration/resolve",
+                                   body={"url": MAGNET}, headers=self._headers())
+        self.assertEqual(sensitive.status, 502, sensitive.text)
+        self.assertEqual((sensitive.json or {}).get("code"), "upstream")
+        self.assertNotIn("SECRET", sensitive.text, "D77: upstream error must be sanitized")
+        self.assertEqual((sensitive.json or {}).get("error"), "云端请求失败")
+
+        self.cloud.resolve_error = "quota exceeded"
+        upstream = server.request("POST", "/api/integration/resolve",
+                                  body={"url": MAGNET}, headers=self._headers())
+        self.assertEqual(upstream.status, 502, upstream.text)
+        self.assertIn("quota exceeded", str((upstream.json or {}).get("error")))
+
+        empty = server.request("POST", "/api/integration/resolve",
+                               body={"url": "  "}, headers=self._headers())
+        self.assertEqual(empty.status, 400, empty.text)
+        self.assertEqual((empty.json or {}).get("code"), "bad_request")
+        self.assertEqual((empty.json or {}).get("error"), "URL 不能为空")
+
+    def test_D77_03_resolve_disabled_gate_returns_404(self):
+        """D77: resolve is gated by integration enabled before auth."""
+        config = self.config()
+        config["integration"]["enabled"] = False
+        server = self.start(config=config, pair=False)
+        disabled = server.request("POST", "/api/integration/resolve", body={"url": MAGNET})
+        self.assertEqual(disabled.status, 404, disabled.text)
+        self.assertEqual((disabled.json or {}).get("code"), "disabled")
+        self.assertEqual(self.cloud.snapshot(), [])
+
+    def test_D77_04_job_selection_defaults_explicit_and_wrap_folder(self):
+        """D77: job create applies resolve selected defaults, explicit selection and wrap folder."""
+        self.cloud.resolve_data = {
+            "btResInfo": {
+                "fileName": "Pack",
+                "subfilesNum": 3,
+                "excludeIndices": [1],
+                "subfiles": [
+                    {"fileIndex": 0, "fileName": "A-001.mp4", "fileSize": 5},
+                    {"fileIndex": 1, "fileName": "B-002.mp4", "fileSize": 7},
+                    {"fileIndex": 2, "fileName": "C-003.mp4", "fileSize": 9},
+                ],
+            }
+        }
+        server = self.start(
+            config=self._account_config(),
+            env_extra={"GUANGYAPAN_CURL": os.path.join(self.tmp, "no-such-curl")},
+        )
+        default_job = server.request("POST", "/api/integration/jobs",
+                                     body=self._body(auto_download=False),
+                                     headers=self._headers())
+        self.assertEqual(default_job.status, 201, default_job.text)
+        create_calls = [r for r in self.cloud.snapshot()
+                        if r["path"].endswith("/cloudcollection/v1/create_task")]
+        self.assertEqual(create_calls[-1]["body"].get("fileIndexes"), [0, 2],
+                         "D77: omitted selection must send resolved selected indexes")
+        saved = self._read_saved_jobs()
+        default_saved = saved[-1]
+        self.assertEqual([f["file_name"] for f in default_saved["expected_files"]],
+                         ["A-001.mp4", "C-003.mp4"],
+                         "D77: expected_files must only contain selected files")
+        self.assertEqual(default_saved.get("wrap_folder_name"), "")
+
+        explicit = server.request(
+            "POST", "/api/integration/jobs",
+            body=self._body(
+                auto_download=False,
+                magnet="magnet:?xt=urn:btih:FEDCBA9876543210FEDCBA9876543210FEDCBA98",
+                selection={"file_names": ["B-002.mp4"]},
+            ),
+            headers=self._headers(),
+        )
+        self.assertEqual(explicit.status, 201, explicit.text)
+        create_calls = [r for r in self.cloud.snapshot()
+                        if r["path"].endswith("/cloudcollection/v1/create_task")]
+        self.assertEqual(create_calls[-1]["body"].get("fileIndexes"), [1],
+                         "D77: explicit selection must override resolved defaults")
+        explicit_saved = self._read_saved_jobs()[-1]
+        self.assertEqual([f["file_name"] for f in explicit_saved["expected_files"]],
+                         ["B-002.mp4"])
+
+        single_wrap = server.request(
+            "POST", "/api/integration/jobs",
+            body=self._body(
+                auto_download=False,
+                name="Wrapped",
+                magnet="magnet:?xt=urn:btih:1111111111111111111111111111111111111111",
+                selection={"file_indexes": [0]},
+                cloud_parent_id="parent-root",
+                wrap_folder_name=' a/b:c*?"<>|\r\n ',
+            ),
+            headers=self._headers(),
+        )
+        self.assertEqual(single_wrap.status, 201, single_wrap.text)
+        dir_calls = [r for r in self.cloud.snapshot()
+                     if r["path"].endswith("/userres/v1/file/create_dir")]
+        self.assertEqual(len(dir_calls), 1, "D77: wrap folder must create a folder once")
+        self.assertEqual(dir_calls[0]["body"].get("parentId"), "parent-root")
+        self.assertEqual(dir_calls[0]["body"].get("name"), "a_b_c_",
+                         "D77: wrap folder name must use the shared sanitizer")
+        create_calls = [r for r in self.cloud.snapshot()
+                        if r["path"].endswith("/cloudcollection/v1/create_task")]
+        wrapped_body = create_calls[-1]["body"]
+        self.assertTrue(wrapped_body.get("parentId", "").startswith("dir-"),
+                        "D77: create_task parent must point at the wrap folder")
+        self.assertEqual(wrapped_body.get("fileIndexes"), [0])
+        wrapped_saved = self._read_saved_jobs()[-1]
+        self.assertEqual(wrapped_saved.get("wrap_folder_name"), "a_b_c_")
+        self.assertTrue(str(wrapped_saved.get("cloud_wrap_folder_id", "")).startswith("dir-"))
+
+        # Reusing the same wrap folder must reuse the existing folder id.
+        reuse = server.request(
+            "POST", "/api/integration/jobs",
+            body=self._body(
+                auto_download=False,
+                name="Wrapped2",
+                magnet="magnet:?xt=urn:btih:2222222222222222222222222222222222222222",
+                selection={"file_indexes": [2]},
+                cloud_parent_id="parent-root",
+                wrap_folder_name="a_b_c_",
+            ),
+            headers=self._headers(),
+        )
+        self.assertEqual(reuse.status, 201, reuse.text)
+        dir_calls = [r for r in self.cloud.snapshot()
+                     if r["path"].endswith("/userres/v1/file/create_dir")]
+        self.assertEqual(len(dir_calls), 1, "D77: existing wrap folder must be reused")
+        create_calls = [r for r in self.cloud.snapshot()
+                        if r["path"].endswith("/cloudcollection/v1/create_task")]
+        self.assertEqual(create_calls[-1]["body"].get("parentId"),
+                         wrapped_saved.get("cloud_wrap_folder_id"))
+
+        # Multi-select with wrap folder is a clear 400 before any cloud create.
+        before = len([r for r in self.cloud.snapshot()
+                      if r["path"].endswith("/cloudcollection/v1/create_task")])
+        multi = server.request(
+            "POST", "/api/integration/jobs",
+            body=self._body(
+                auto_download=False,
+                name="Multi",
+                magnet="magnet:?xt=urn:btih:3333333333333333333333333333333333333333",
+                wrap_folder_name="MultiWrap",
+            ),
+            headers=self._headers(),
+        )
+        self.assertEqual(multi.status, 400, multi.text)
+        self.assertEqual((multi.json or {}).get("code"), "bad_request")
+        self.assertIn("同名文件夹", str((multi.json or {}).get("error")))
+        after = len([r for r in self.cloud.snapshot()
+                     if r["path"].endswith("/cloudcollection/v1/create_task")])
+        self.assertEqual(after, before, "D77: rejected multi-select wrap must not submit cloud task")
+
+        # No-subfile resource with wrap folder is allowed and sends no fileIndexes.
+        self.cloud.resolve_data = {"btResInfo": {"fileName": "Single", "subfiles": []}}
+        no_sub = server.request(
+            "POST", "/api/integration/jobs",
+            body=self._body(
+                auto_download=False,
+                name="NoSub",
+                magnet="magnet:?xt=urn:btih:4444444444444444444444444444444444444444",
+                cloud_parent_id="parent-root",
+                wrap_folder_name="SingleWrap",
+            ),
+            headers=self._headers(),
+        )
+        self.assertEqual(no_sub.status, 201, no_sub.text)
+        create_calls = [r for r in self.cloud.snapshot()
+                        if r["path"].endswith("/cloudcollection/v1/create_task")]
+        self.assertNotIn("fileIndexes", create_calls[-1]["body"],
+                         "D77: no-subfile wrap job must omit fileIndexes")
+        self.assertTrue(create_calls[-1]["body"].get("parentId", "").startswith("dir-"))
+        self.assertEqual(self._read_saved_jobs()[-1].get("wrap_folder_name"), "SingleWrap")
+
+        # Folder creation failure is a safe 502 and leaves the job retryable.
+        self.cloud.resolve_data = {
+            "btResInfo": {
+                "fileName": "Pack",
+                "subfilesNum": 2,
+                "subfiles": [
+                    {"fileIndex": 0, "fileName": "A-001.mp4", "fileSize": 5},
+                    {"fileIndex": 1, "fileName": "B-002.mp4", "fileSize": 7},
+                ],
+            }
+        }
+        self.cloud.create_dir_error = "token SECRET"
+        failed_wrap = server.request(
+            "POST", "/api/integration/jobs",
+            body=self._body(
+                auto_download=False,
+                name="FailWrap",
+                magnet="magnet:?xt=urn:btih:5555555555555555555555555555555555555555",
+                selection={"file_indexes": [0]},
+                cloud_parent_id="parent-root",
+                wrap_folder_name="FailWrap",
+            ),
+            headers=self._headers(),
+        )
+        self.assertEqual(failed_wrap.status, 502, failed_wrap.text)
+        self.assertEqual((failed_wrap.json or {}).get("code"), "upstream")
+        self.assertIn("创建同名文件夹失败", str((failed_wrap.json or {}).get("error")))
+        self.assertNotIn("SECRET", failed_wrap.text)
+        failed_saved = self._read_saved_jobs()[-1]
+        self.assertEqual(failed_saved.get("status"), "failed")
+        self.assertTrue(failed_saved.get("can_retry"))
+        self.assertEqual(failed_saved.get("cloud_wrap_folder_id"), "")
+
+        self.cloud.create_dir_error = None
+        task_id = str(failed_saved.get("job_id") or "")
+        retried = server.request(
+            "POST", f"/api/integration/jobs/{task_id}/retry",
+            body={}, headers=self._headers(),
+        )
+        self.assertEqual(retried.status, 200, retried.text)
+        retried_saved = self._read_saved_jobs()[-1]
+        self.assertTrue(str(retried_saved.get("cloud_wrap_folder_id", "")).startswith("dir-"))
+        create_calls = [r for r in self.cloud.snapshot()
+                        if r["path"].endswith("/cloudcollection/v1/create_task")]
+        self.assertEqual(create_calls[-1]["body"].get("parentId"),
+                         retried_saved.get("cloud_wrap_folder_id"))
 
     def test_INT_11_legacy_manual_token_rejected_and_client_self_revoke(self):
         """INT-11: legacy manual tokens stay invalid; paired client can self-revoke."""

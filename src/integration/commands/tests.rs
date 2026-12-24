@@ -486,3 +486,293 @@ fn d75_command_transport_prefers_account_client_for_create_retry_refresh() {
     ));
     assert!(selection.preflight().is_ok());
 }
+
+// ---------------- D77: resolve defaults, selection and wrap-folder ----------------
+
+struct D77Cloud {
+    resolve: Value,
+    folder_calls: std::sync::Mutex<Vec<(String, String)>>,
+    calls: std::sync::Mutex<Vec<(String, Value)>>,
+    folder_fail: std::sync::atomic::AtomicBool,
+    create_fail: std::sync::atomic::AtomicBool,
+}
+
+impl D77Cloud {
+    fn new(resolve: Value) -> Self {
+        Self {
+            resolve,
+            folder_calls: std::sync::Mutex::new(Vec::new()),
+            calls: std::sync::Mutex::new(Vec::new()),
+            folder_fail: std::sync::atomic::AtomicBool::new(false),
+            create_fail: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    fn bodies(&self, endpoint: &str) -> Vec<Value> {
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(name, _)| name == endpoint)
+            .map(|(_, body)| body.clone())
+            .collect()
+    }
+}
+
+impl Cloud for D77Cloud {
+    fn post(&self, endpoint: &str, body: Value) -> std::result::Result<Value, String> {
+        self.calls.lock().unwrap().push((endpoint.to_owned(), body));
+        match endpoint {
+            "v1/resolve_res" => Ok(self.resolve.clone()),
+            "v1/create_task" => {
+                if self.create_fail.load(Ordering::SeqCst) {
+                    Err("create failed".into())
+                } else {
+                    Ok(json!({"taskId":"cloud-d77"}))
+                }
+            }
+            "v1/list_task" => Ok(json!({"list":[]})),
+            "v2/retry_task" => Ok(json!({})),
+            _ => Err("unexpected endpoint".into()),
+        }
+    }
+
+    fn ensure_folder(&self, name: &str, parent: &str) -> std::result::Result<String, String> {
+        self.folder_calls
+            .lock()
+            .unwrap()
+            .push((name.to_owned(), parent.to_owned()));
+        if self.folder_fail.load(Ordering::SeqCst) {
+            return Err("云端请求失败: token SECRET".into());
+        }
+        Ok("dir-wrap".into())
+    }
+}
+
+fn d77_resolve_three() -> Value {
+    json!({"btResInfo":{"fileName":"Pack","subfiles":[
+        {"fileIndex":0,"fileName":"A.mp4","fileSize":10},
+        {"fileIndex":1,"fileName":"B.mp4","fileSize":20},
+        {"fileIndex":2,"fileName":"C.mp4","fileSize":30},
+    ],"excludeIndices":[1]}})
+}
+
+#[test]
+fn d77_create_defaults_to_resolved_selected_indexes_and_excludes_unselected() {
+    let f = Fixture::new();
+    let cloud = D77Cloud::new(d77_resolve_three());
+    let body = json!({
+        "magnet": format!("magnet:?xt=urn:btih:{}", "A".repeat(40)),
+        "target_dir": f.dir,
+        "auto_download": false,
+    });
+    let (status, payload) = create(&f.shared, &body, &cloud, &f.client).unwrap();
+    assert_eq!(status, 201);
+    assert_eq!(cloud.bodies("v1/resolve_res").len(), 1);
+    assert_eq!(cloud.bodies("v1/create_task").len(), 1);
+    assert_eq!(
+        cloud.bodies("v1/create_task")[0]["fileIndexes"],
+        json!([0, 2]),
+        "default selection must follow resolve selected flags from excludeIndices"
+    );
+    let id = payload["job"]["job_id"].as_str().unwrap();
+    let job = locked(&f.shared, |s| s.find(id)).unwrap();
+    assert_eq!(
+        job["expected_files"],
+        json!([
+            {"file_index":0,"file_name":"A.mp4","size":10},
+            {"file_index":2,"file_name":"C.mp4","size":30}
+        ]),
+        "expected_files must contain only resolved selected files"
+    );
+    assert_eq!(job["wrap_folder_name"], "");
+    assert_eq!(job["cloud_wrap_folder_id"], "");
+}
+
+#[test]
+fn d77_explicit_selection_overrides_resolved_defaults() {
+    let f = Fixture::new();
+    let cloud = D77Cloud::new(d77_resolve_three());
+    let mut by_index = f.body.clone();
+    by_index["selection"] = json!({"file_indexes":[1]});
+    let (status, payload) = create(&f.shared, &by_index, &cloud, &f.client).unwrap();
+    assert_eq!(status, 201);
+    assert_eq!(cloud.bodies("v1/create_task")[0]["fileIndexes"], json!([1]));
+    let id = payload["job"]["job_id"].as_str().unwrap();
+    let job = locked(&f.shared, |s| s.find(id)).unwrap();
+    assert_eq!(
+        job["expected_files"],
+        json!([{"file_index":1,"file_name":"B.mp4","size":20}])
+    );
+
+    let mut by_name = f.body.clone();
+    by_name["magnet"] = json!(format!("magnet:?xt=urn:btih:{}", "B".repeat(40)));
+    by_name["selection"] = json!({"file_names":["C.mp4"]});
+    let (status, payload) = create(&f.shared, &by_name, &cloud, &f.client).unwrap();
+    assert_eq!(status, 201);
+    assert_eq!(cloud.bodies("v1/create_task")[1]["fileIndexes"], json!([2]));
+    let id = payload["job"]["job_id"].as_str().unwrap();
+    let job = locked(&f.shared, |s| s.find(id)).unwrap();
+    assert_eq!(
+        job["expected_files"],
+        json!([{"file_index":2,"file_name":"C.mp4","size":30}])
+    );
+}
+
+#[test]
+fn d77_wrap_folder_single_file_sanitizes_and_targets_folder() {
+    let f = Fixture::new();
+    let cloud = D77Cloud::new(d77_resolve_three());
+    let mut body = f.body.clone();
+    body["selection"] = json!({"file_indexes":[0]});
+    body["cloud_parent_id"] = json!("parent-root");
+    body["wrap_folder_name"] = json!(" a/b:c*?\"<>|\r\n ");
+    let (status, payload) = create(&f.shared, &body, &cloud, &f.client).unwrap();
+    assert_eq!(status, 201);
+    assert_eq!(
+        *cloud.folder_calls.lock().unwrap(),
+        vec![("a_b_c_".to_owned(), "parent-root".to_owned())]
+    );
+    let create_body = &cloud.bodies("v1/create_task")[0];
+    assert_eq!(create_body["parentId"], "dir-wrap");
+    assert_eq!(create_body["fileIndexes"], json!([0]));
+    let id = payload["job"]["job_id"].as_str().unwrap();
+    let job = locked(&f.shared, |s| s.find(id)).unwrap();
+    assert_eq!(job["wrap_folder_name"], "a_b_c_");
+    assert_eq!(job["cloud_wrap_folder_id"], "dir-wrap");
+}
+
+#[test]
+fn d77_wrap_folder_without_subfiles_is_allowed_and_multi_selection_is_rejected() {
+    let f = Fixture::new();
+    let cloud = D77Cloud::new(json!({"btResInfo":{"fileName":"Single","subfiles":[]}}));
+    let mut body = f.body.clone();
+    body["wrap_folder_name"] = json!("SingleWrap");
+    let (status, payload) = create(&f.shared, &body, &cloud, &f.client).unwrap();
+    assert_eq!(status, 201);
+    assert_eq!(
+        *cloud.folder_calls.lock().unwrap(),
+        vec![("SingleWrap".to_owned(), String::new())]
+    );
+    let create_body = &cloud.bodies("v1/create_task")[0];
+    assert_eq!(create_body["parentId"], "dir-wrap");
+    assert!(create_body.get("fileIndexes").is_none());
+    let id = payload["job"]["job_id"].as_str().unwrap();
+    let job = locked(&f.shared, |s| s.find(id)).unwrap();
+    assert_eq!(job["expected_files"], json!([]));
+
+    let f2 = Fixture::new();
+    let cloud2 = D77Cloud::new(d77_resolve_three());
+    let mut multi = f2.body.clone();
+    multi["wrap_folder_name"] = json!("MultiWrap");
+    let error = create(&f2.shared, &multi, &cloud2, &f2.client).unwrap_err();
+    assert_eq!(error.0, 400);
+    assert_eq!(error.1, "bad_request");
+    assert!(error.2.contains("同名文件夹"), "{}", error.2);
+    assert_eq!(cloud2.bodies("v1/create_task").len(), 0);
+    assert!(cloud2.folder_calls.lock().unwrap().is_empty());
+    assert_eq!(Fixture::open(&f2.dir).unwrap().jobs().len(), 0);
+}
+
+#[test]
+fn d77_wrap_folder_failure_is_safe_and_retry_reuses_folder_id() {
+    let f = Fixture::new();
+    let cloud = D77Cloud::new(d77_resolve_three());
+    cloud.folder_fail.store(true, Ordering::SeqCst);
+    let mut body = f.body.clone();
+    body["selection"] = json!({"file_indexes":[0]});
+    body["cloud_parent_id"] = json!("root-parent");
+    body["wrap_folder_name"] = json!("WrapX");
+    let error = create(&f.shared, &body, &cloud, &f.client).unwrap_err();
+    assert_eq!(error.0, 502);
+    assert_eq!(error.1, "upstream");
+    assert!(error.2.contains("创建同名文件夹失败"), "{}", error.2);
+    assert!(!error.2.contains("SECRET"), "{}", error.2);
+    assert_eq!(cloud.bodies("v1/create_task").len(), 0);
+    let job = locked(&f.shared, |s| Ok(s.jobs()[0].clone())).unwrap();
+    let id = job["job_id"].as_str().unwrap().to_owned();
+    assert_eq!(job["status"], "failed");
+    assert_eq!(job["can_retry"], true);
+    assert_eq!(job["cloud_wrap_folder_id"], "");
+
+    cloud.folder_fail.store(false, Ordering::SeqCst);
+    let (status, payload) = retry(&f.shared, &id, &cloud, "client-test").unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(
+        cloud.folder_calls.lock().unwrap().as_slice(),
+        [
+            ("WrapX".to_owned(), "root-parent".to_owned()),
+            ("WrapX".to_owned(), "root-parent".to_owned())
+        ]
+    );
+    assert_eq!(cloud.bodies("v1/create_task")[0]["parentId"], "dir-wrap");
+    let job = locked(&f.shared, |s| s.find(&id)).unwrap();
+    assert_eq!(job["cloud_wrap_folder_id"], "dir-wrap");
+    assert_eq!(payload["job"]["cloud_task_id"], "cloud-d77");
+}
+
+#[test]
+fn d77_retry_reuses_created_folder_without_recreating() {
+    let f = Fixture::new();
+    let cloud = D77Cloud::new(d77_resolve_three());
+    cloud.create_fail.store(true, Ordering::SeqCst);
+    let mut body = f.body.clone();
+    body["selection"] = json!({"file_indexes":[0]});
+    body["cloud_parent_id"] = json!("root-parent");
+    body["wrap_folder_name"] = json!("ReuseWrap");
+    let error = create(&f.shared, &body, &cloud, &f.client).unwrap_err();
+    assert_eq!(error.0, 502);
+    let job = locked(&f.shared, |s| Ok(s.jobs()[0].clone())).unwrap();
+    let id = job["job_id"].as_str().unwrap().to_owned();
+    assert_eq!(job["status"], "failed");
+    assert_eq!(job["cloud_wrap_folder_id"], "dir-wrap");
+    assert_eq!(cloud.folder_calls.lock().unwrap().len(), 1);
+
+    cloud.create_fail.store(false, Ordering::SeqCst);
+    let (status, payload) = retry(&f.shared, &id, &cloud, "client-test").unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(payload["job"]["cloud_task_id"], "cloud-d77");
+    assert_eq!(
+        cloud.folder_calls.lock().unwrap().len(),
+        1,
+        "retry must reuse folder id"
+    );
+    assert_eq!(cloud.bodies("v1/create_task")[1]["parentId"], "dir-wrap");
+    assert_eq!(cloud.bodies("v1/create_task")[1]["fileIndexes"], json!([0]));
+}
+
+#[test]
+fn d77_resolve_action_requires_login_and_valid_url() {
+    let f = Fixture::new();
+    let (status, payload) = execute(
+        &f.shared,
+        Action::Resolve,
+        json!({"url":"magnet:?xt=urn:btih:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}),
+        std::collections::HashMap::new(),
+        &f.client,
+    );
+    assert_eq!(status, 502);
+    assert_eq!(payload["code"], json!("upstream"));
+    assert_eq!(payload["error"], json!(cloud::NOT_LOGGED_IN));
+
+    let (status, payload) = execute(
+        &f.shared,
+        Action::Resolve,
+        json!({"url":"  "}),
+        std::collections::HashMap::new(),
+        &f.client,
+    );
+    assert_eq!(status, 400);
+    assert_eq!(payload["code"], json!("bad_request"));
+    assert_eq!(payload["error"], json!("URL 不能为空"));
+}
+
+#[test]
+fn d77_wrap_folder_name_must_be_string() {
+    let f = Fixture::new();
+    let mut body = f.body.clone();
+    body["wrap_folder_name"] = json!(123);
+    let error = prepare(&body, &f.client).unwrap_err();
+    assert_eq!(error.0, 400);
+    assert_eq!(error.2, "wrap_folder_name 必须是字符串");
+}

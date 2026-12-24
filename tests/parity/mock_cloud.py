@@ -45,6 +45,7 @@ class FakeCloud:
         }
         self.resolve_error: str | None = None
         self.create_error: str | None = None
+        self.create_dir_error: str | None = None
         self.list_error: str | None = None
         self.deleted = []
         self.retried = []
@@ -300,6 +301,21 @@ class FakeCloud:
         if path.endswith("/cloudcollection/v2/delete_task"):
             self.deleted.append(body)
             return {"code": 0, "data": {}}
+        if path.endswith("/userres/v1/file/create_dir"):
+            if self.create_dir_error:
+                return {"code": 1, "msg": self.create_dir_error}
+            parent_id = str((body or {}).get("parentId") or "")
+            name = str((body or {}).get("name") or (body or {}).get("dirName") or "")
+            children = self.folders.setdefault(parent_id, [])
+            for item in children:
+                if (item.get("fileName") == name or item.get("name") == name) and (
+                    item.get("resType") == 2 or item.get("isDir")
+                ):
+                    return {"code": 0, "data": {"fileId": str(item.get("fileId") or "")}}
+            self._task_seq += 1
+            folder_id = f"dir-{self._task_seq}"
+            children.append({"fileId": folder_id, "fileName": name, "name": name, "resType": 2, "fileSize": 0})
+            return {"code": 0, "data": {"fileId": folder_id}}
         if path.endswith("/userres/v1/get_res_download_url"):
             file_id = str((body or {}).get("fileId") or "")
             url = f"{self.download_base}/download/{urllib.parse.quote(file_id)}"

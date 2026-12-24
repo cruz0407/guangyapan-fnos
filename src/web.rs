@@ -24,7 +24,7 @@ use guangyapan_hash::local_admin::LogStore;
 #[path = "cloud/auth_routes.rs"]
 mod auth_routes;
 #[path = "cloud/routes.rs"]
-mod cloud_routes;
+pub(crate) mod cloud_routes;
 #[path = "strm_routes.rs"]
 mod strm_routes;
 #[path = "transfer_routes.rs"]
@@ -966,6 +966,20 @@ async fn integration_client_api(
                 integration_http::health_payload(runtime_profile_version(), count),
                 None,
             )
+        }
+        integration_http::Endpoint::Resolve => {
+            let parsed = match parse_integration_json(&body) {
+                Ok(value) => value,
+                Err(response) => return response,
+            };
+            run_job_action(
+                state,
+                crate::integration::Action::Resolve,
+                parsed,
+                query,
+                client,
+            )
+            .await
         }
         integration_http::Endpoint::JobsList => {
             run_job_action(

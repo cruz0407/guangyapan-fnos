@@ -15,6 +15,7 @@ use axum::routing::{get, post};
 use guangyapan_hash::cloud::{CloudClient, DeleteFileError, logging};
 use guangyapan_hash::hash::CancelToken;
 use guangyapan_hash::local_admin::LogStore;
+use guangyapan_hash::strm::sanitize_cloud_folder_name;
 use guangyapan_hash::upload::{self, Progress};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
@@ -812,32 +813,6 @@ fn parse_multipart(body: &[u8], boundary: &str) -> Vec<MultipartPart> {
     parts
 }
 
-fn sanitize_cloud_folder_name(raw: &str) -> String {
-    let mut cleaned = String::new();
-    let mut bad = false;
-    for ch in raw.chars() {
-        if matches!(
-            ch,
-            '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\r' | '\n' | '\t'
-        ) {
-            if !bad {
-                cleaned.push('_');
-                bad = true;
-            }
-        } else {
-            cleaned.push(ch);
-            bad = false;
-        }
-    }
-    let trimmed = cleaned.trim_matches([' ', '.']);
-    let limited: String = trimmed.chars().take(120).collect();
-    if limited.is_empty() {
-        "云添加任务".to_owned()
-    } else {
-        limited
-    }
-}
-
 fn format_size(value: f64) -> String {
     if !value.is_finite() || value <= 0.0 {
         return "--".to_owned();
@@ -871,7 +846,7 @@ fn nonempty_text(value: Option<&Value>) -> Option<&str> {
         .filter(|text| !text.is_empty())
 }
 
-fn bt_payload(bt: &Value, url: &str, fallback_title: &str) -> Value {
+pub(crate) fn bt_payload(bt: &Value, url: &str, fallback_title: &str) -> Value {
     let subfiles = bt["subfiles"].as_array().cloned().unwrap_or_default();
     let exclude: HashSet<i64> = bt["excludeIndices"]
         .as_array()
@@ -920,7 +895,7 @@ fn bt_payload(bt: &Value, url: &str, fallback_title: &str) -> Value {
     })
 }
 
-fn json_url_payload(resolved: &Value, url: &str) -> Value {
+pub(crate) fn json_url_payload(resolved: &Value, url: &str) -> Value {
     let bt_info = resolved
         .get("btResInfo")
         .filter(|value| value.as_object().is_some_and(|map| !map.is_empty()));

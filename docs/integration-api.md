@@ -118,11 +118,42 @@ X-Pair-Token: <poll_token>
 - **隔离校验环境**：`HTTPS_PROXY`（回环代理）与 `SSL_CERT_FILE` 组合的隔离代理通道仅保留给自动化隔离校验环境；只有没有已登录账号凭据且显式配置了这两个变量时才会使用，不属于生产配置路径。
 - **受控端点**：账号云通道只允许固定的 `cloudcollection` 端点（`v1/resolve_res`、`v1/create_task`、`v2/retry_task`、`v1/list_task`），不接受任意 URL 或路径；业务码非 0 或 HTTP 错误统一返回脱敏错误，不外泄 token 或原始敏感响应。
 
+## 资源解析接口
+
+`POST /api/integration/resolve` 供已配对客户端在提交作业前解析磁链或 HTTP 资源，需带 `X-Integration-Token: <pairing credential>` 并受联动接口启用开关门控（未启用返回 `404 disabled`，缺少/错误凭据返回 `401`）。请求体：
+
+```json
+{"url": "magnet:?xt=urn:btih:..."}
+```
+
+使用已登录光鸭账号云通道调用官方 `v1/resolve_res`，并复用云添加 `/api/cloud-add/resolve` 的 `bt_payload`/`json_url_payload` 计算逻辑，返回与云添加完全一致的 success 负载：
+
+```json
+{
+  "success": true,
+  "type": "bt",
+  "title": "Pack",
+  "totalSize": 60,
+  "formattedTotalSize": "60 B",
+  "url": "magnet:?xt=urn:btih:...",
+  "hasSubfiles": true,
+  "files": [
+    {"fileIndex": 0, "fileName": "A-001.mp4", "fileSize": 10, "formattedSize": "10 B", "selected": true},
+    {"fileIndex": 1, "fileName": "B-002.mp4", "fileSize": 20, "formattedSize": "20 B", "selected": false}
+  ]
+}
+```
+
+- 支持 `magnet:` 与 `http://`/`https://` 资源；URL 类型返回 `type: "url"` 且 `hasSubfiles: false`。
+- `files[].selected` 来自云端解析结果的 `excludeIndices`，与光鸭云添加默认选择一致。
+- `url` 为空返回 `400 {"code":"bad_request","error":"URL 不能为空"}`；上游解析失败返回安全脱敏的 `502 {"code":"upstream","error":"..."}`；未登录且无可用云通道返回明确登录提示。
+
 ## 作业接口
 
 所有作业请求需带 `X-Integration-Token: <pairing credential>` 头（独立于 Web 密码/Cookie 会话；不再有手工令牌）。作业的 `target_dir` 由服务器按该客户端批准的唯一目录强制生成/校验：可省略（默认使用批准目录），传入其他目录（越权、路径穿越、符号链接或非批准目录）直接 `403` 拒绝。返回的 `files.path` 仍是宿主机绝对路径。
 
 - `GET /api/integration/health`（返回 `enabled`/`version`/`api`/`clients_count`）
+- `POST /api/integration/resolve`（解析磁链/HTTP 资源，返回与 `/api/cloud-add/resolve` 相同的 success 负载）
 - `POST /api/integration/jobs`
 - `GET /api/integration/jobs`
 - `GET /api/integration/jobs/{job_id}`
@@ -130,6 +161,13 @@ X-Pair-Token: <poll_token>
 - `POST /api/integration/jobs/{job_id}/cancel`
 
 作业只会出现在所属客户端请求的列表/查询中；其他客户端的 `job_id` 返回 `404`。撤销后旧凭据调用任何作业接口返回 `401`。请求/响应字段与状态机详见 `src/integration/commands.rs` 与 `src/integration_http.rs` 中的契约实现。
+
+### 创建作业的选择与同名文件夹
+
+- `selection` 可带 `file_indexes` / `file_names`；**省略或为空时默认采用解析结果中 `selected=true` 的文件索引**（与光鸭云添加默认选择一致，不再默认全选），显式 `file_indexes`/`file_names` 优先。`expected_files` 与提交云端 `create_task` 的 `fileIndexes` 只包含所选文件。
+- `wrap_folder_name`（非空字符串）表示在 `cloud_parent_id` 下创建/复用同名文件夹，并将云端 `create_task` 的 `parentId` 指向该文件夹；**仅当解析结果无子文件或恰好选中 1 个文件时允许**，多选返回 `400 {"code":"bad_request","error":"同名文件夹仅支持无子文件或仅选择 1 个文件"}`。
+- 同名文件夹名称沿用光鸭清理规则（非法字符 `\ / : * ? " < > | CR LF TAB` 连续段折叠为 `_`、去除首尾空格和点、最多 120 字符、空值回退「云添加任务」），复用已登录账号客户端的 `get_or_create_folder` 创建/复用；作业持久化 `wrap_folder_name` 与 `cloud_wrap_folder_id`，重试复用已创建文件夹（或重新创建/复用），不破坏同名文件夹语义。
+- 联动作业提交的云端任务仍走已登录账号云通道，可在光鸭「云添加」任务列表（`/api/cloud-add/tasks`）中查看并正常进入任务/下载队列。
 
 ## 迁移与回滚
 

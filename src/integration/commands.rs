@@ -6,6 +6,7 @@ use super::{
     public_job, verify,
 };
 use crate::crypto::{Sha256, hex_encode};
+use guangyapan_hash::strm::sanitize_cloud_folder_name;
 use serde_json::{Value, json};
 use std::{
     fs, io,
@@ -21,6 +22,7 @@ mod tests;
 pub enum Action {
     List,
     Create,
+    Resolve,
     Cancel(String),
     Retry(String),
 }
@@ -42,6 +44,9 @@ fn invalid() -> Failure {
 /// `integration.py:110-280` (`_validate_target_dir`, `_parse_magnet`,
 /// `_normalize_selection`, `create_job`).
 fn bad(message: &'static str) -> Failure {
+    Failure(400, "bad_request", message.into())
+}
+fn bad_message(message: impl Into<String>) -> Failure {
     Failure(400, "bad_request", message.into())
 }
 fn forbidden() -> Failure {
@@ -67,18 +72,21 @@ struct JobCloud<'a> {
 }
 
 impl JobCloud<'_> {
+    fn account_client(
+        &self,
+    ) -> std::result::Result<Option<guangyapan_hash::cloud::CloudClient>, String> {
+        let guard = self
+            .shared
+            .lock()
+            .map_err(|_| "联动作业存储不可用".to_owned())?;
+        Ok(guard
+            .as_ref()
+            .and_then(|store| store.transfers.as_ref())
+            .and_then(|scheduler| scheduler.integration_cloud.clone()))
+    }
+
     fn transport(&self) -> std::result::Result<cloud::Transport, String> {
-        let account = {
-            let guard = self
-                .shared
-                .lock()
-                .map_err(|_| "联动作业存储不可用".to_owned())?;
-            guard
-                .as_ref()
-                .and_then(|store| store.transfers.as_ref())
-                .and_then(|scheduler| scheduler.integration_cloud.clone())
-        };
-        cloud::select(account, cloud::isolation_proxy_configured())
+        cloud::select(self.account_client()?, cloud::isolation_proxy_configured())
     }
 }
 
@@ -89,6 +97,13 @@ impl Cloud for JobCloud<'_> {
 
     fn post(&self, endpoint: &str, body: Value) -> std::result::Result<Value, String> {
         self.transport()?.post(endpoint, body)
+    }
+
+    fn ensure_folder(&self, name: &str, parent: &str) -> std::result::Result<String, String> {
+        let Some(client) = self.account_client()? else {
+            return Err("联动云通道不可用：无法创建同名文件夹".to_owned());
+        };
+        cloud::AccountCloud::new(client).ensure_folder(name, parent)
     }
 }
 fn now() -> Value {
@@ -322,10 +337,24 @@ fn prepare(body: &Value, client: &AuthClient) -> Result<Value> {
         .chars()
         .take(200)
         .collect::<String>();
+    let wrap_raw = match body
+        .get("wrap_folder_name")
+        .or_else(|| body.get("wrapFolderName"))
+    {
+        None | Some(Value::Null) => "",
+        Some(Value::String(text)) => text.trim(),
+        Some(_) => return Err(bad_message("wrap_folder_name 必须是字符串")),
+    };
+    let wrap_folder_name = if wrap_raw.is_empty() {
+        String::new()
+    } else {
+        sanitize_cloud_folder_name(wrap_raw)
+    };
     Ok(json!({
         "job_id":id,"idempotency_key":key,"name":name,"client_id":client.client_id,"btih":hash,"magnet":magnet,"magnet_hash":digest(magnet),
         "selection":selection,"target_dir":target,"base_dir":base,"landing_dir":slash(&Path::new(&target).join(&id)),
         "cloud_parent_id":body["cloud_parent_id"].as_str().unwrap_or_default().trim(),"cloud_task_id":"","cloud_status":null,
+        "wrap_folder_name":wrap_folder_name,"cloud_wrap_folder_id":"",
         "cloud_done":false,"delivered_files":[],"expected_files":[],"auto_download":body["auto_download"].as_bool().unwrap_or(true),
         "status":"cloud_pending","files":[],"attempts":0,"last_error":"","can_retry":false,"quarantine_dir":"","created_at":now()
     }))
@@ -337,7 +366,11 @@ fn create(shared: &Shared, body: &Value, cloud: &impl Cloud, client: &AuthClient
         return Ok(reply);
     }
     cloud.preflight().map_err(upstream)?;
-    cloud::resolve(cloud, &mut job).map_err(upstream)?;
+    match cloud::resolve(cloud, &mut job) {
+        Ok(()) => (),
+        Err(cloud::ResolveError::BadRequest(message)) => return Err(bad_message(message)),
+        Err(cloud::ResolveError::Upstream(message)) => return Err(upstream(message)),
+    }
     // Resolve is read-only. Atomically check again and durably reserve before submitting.
     let existing = locked(shared, |s| {
         if let Some(reply) = s.duplicate(&job["idempotency_key"]) {
@@ -361,12 +394,15 @@ fn create(shared: &Shared, body: &Value, cloud: &impl Cloud, client: &AuthClient
 
 fn submit(shared: &Shared, job: &Value, cloud: &impl Cloud) -> Result<Value> {
     let id = job["job_id"].as_str().ok_or_else(invalid)?;
-    let result = cloud::submit(cloud, job);
+    let mut attempt = job.clone();
+    let result = cloud::submit(cloud, &mut attempt);
+    let wrap_folder_id = attempt["cloud_wrap_folder_id"].clone();
     let task_id = locked(shared, |s| {
         let mut current = s.find(id)?;
         if current["status"] != "cloud_pending" || current["attempts"] != job["attempts"] {
             return Err(conflict());
         }
+        current["cloud_wrap_folder_id"] = wrap_folder_id;
         match result {
             Ok(task_id) => {
                 current["cloud_task_id"] = json!(task_id);
@@ -591,6 +627,21 @@ fn finish(store: &mut JobStore, mut job: Value, failed: bool) -> Result<Reply> {
     }
 }
 
+fn resolve_url(shared: &Shared, body: &Value) -> Result<Reply> {
+    let url = body["url"]
+        .as_str()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| bad_message("URL 不能为空"))?;
+    if url.chars().count() > 8192 {
+        return Err(bad_message("URL 过长"));
+    }
+    let cloud = JobCloud { shared };
+    cloud.preflight().map_err(upstream)?;
+    let payload = cloud::resolve_payload(&cloud, url).map_err(upstream)?;
+    Ok((200, payload))
+}
+
 pub fn execute(
     shared: &Mutex<Option<JobStore>>,
     action: Action,
@@ -601,6 +652,7 @@ pub fn execute(
     let cloud = JobCloud { shared };
     let result = match action {
         Action::Create => create(shared, &body, &cloud, client),
+        Action::Resolve => resolve_url(shared, &body),
         Action::Cancel(id) => locked(shared, |s| cancel(s, &id, &client.client_id)),
         Action::Retry(id) => retry(shared, &id, &cloud, &client.client_id),
         Action::List => locked(shared, |s| {
