@@ -2441,7 +2441,7 @@ mod tests {
         assert!(validate_manifest_for_update(&manifest, "1.3.1").is_ok());
         // Downgrade / same version rejected.
         assert!(validate_manifest_for_update(&manifest, "1.3.2").is_err());
-        assert!(validate_manifest_for_update(&manifest, "1.3.3").is_err());
+        assert!(validate_manifest_for_update(&manifest, "1.3.4").is_err());
         // Wrong appname / port rejected.
         let wrong_app =
             manifest_strings(&manifest_text("1.3.2").replace(RUST_APPNAME, "guangyapan"));
