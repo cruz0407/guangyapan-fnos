@@ -1,22 +1,20 @@
 ## 发布规则（每次发布必读）
 
-- 每次修改交付对外发布前，必须先在 `packaging/rust/manifest` 递增版本号（例如 `1.3.3` → `1.3.4`），同步更新 `packaging/rust/ui/config`、本文件对应版本小节与产物名（`guangyapan-<version>-x86_64.fpk`、`guangyapan-<version>-arm.fpk`），并创建新的 tag 与 GitHub Release。
+- 每次修改交付对外发布前，必须先在 `packaging/rust/manifest` 递增版本号（例如 `1.3.4` → `1.3.5`），同步更新 `packaging/rust/ui/config`、本文件对应版本小节与产物名（`guangyapan-<version>-x86_64.fpk`、`guangyapan-<version>-arm.fpk`），并创建新的 tag 与 GitHub Release。
 - 禁止复用或移动已发布 tag，禁止覆盖/刷新已有 Release 的资产或正文；`.github/workflows/release.yml` 在合并到 `main` 后自动触发发布：manifest 版本已递增且目标 tag/Release 不存在时自动创建新 tag/Release（Latest，含 x86_64 + arm FPK 与 `SHA256SUMS.txt`）；若该版本 Release 已存在或 manifest 版本未高于现有最新发布，则自动跳过并成功结束（普通未递增推送不失败）；若 tag 已存在但缺少对应 Release，则明确失败并提示人工处理。手动 `workflow_dispatch` 仍严格校验新版本，已有 tag/Release 或未递增时直接失败并提示递增版本号。
 - 应用内「检查更新」基于 GitHub `/releases/latest` 与当前版本号比较，只有递增版本号并发布新 Release 才能让已安装旧版发现更新。
 
-## 光鸭网盘 fnOS 原生适配版 v1.3.4（Rust 正式版）
+## 光鸭网盘 fnOS 原生适配版 v1.3.5（Rust 正式版）
 
-`v1.3.4` 是光鸭网盘 fnOS 原生适配版的当前正式版本，延续 Rust 正式版全部能力：以单一 Rust 二进制 `guangyapan-rs` 交付，套件标识 `guangyapan-rust`，默认端口 `8999`，面向 Debian 12（GLIBC <= 2.36）构建，支持 x86_64 与 ARM/ARM64（RK3588 / RK3568 / 斐讯 N1 等）双架构。
+`v1.3.5` 是光鸭网盘 fnOS 原生适配版的当前正式版本，延续 Rust 正式版全部能力：以单一 Rust 二进制 `guangyapan-rs` 交付，套件标识 `guangyapan-rust`，默认端口 `8999`，面向 Debian 12（GLIBC <= 2.36）构建，支持 x86_64 与 ARM/ARM64（RK3588 / RK3568 / 斐讯 N1 等）双架构。
 
-### 🆕 v1.3.4 更新内容
+### 🆕 v1.3.5 更新内容
 
-- **合并到 main 自动触发 Release**：`.github/workflows/release.yml` 在 push 到 `main` 时先运行独立只读 `check` job（`.github/scripts/check_release_version.py`）：当 `packaging/rust/manifest` 版本严格高于现有最新发布且目标 tag/Release 不存在时，自动继续构建 x86_64 + arm 两份 FPK、生成 `SHA256SUMS.txt` 并创建新的 tag/Release（Latest）；当该版本 Release 已存在或 manifest 版本未递增时自动跳过发布并成功结束（普通未递增推送不会失败）；当 tag 已存在但缺少对应 Release 时明确失败并提示人工处理；手动 `workflow_dispatch` 仍严格校验新版本。版本必须递增、禁止复用/移动已发布 tag、禁止覆盖已有 Release 资产/正文的规则保持不变。
-- **版本递增与身份同步**：`packaging/rust/manifest` 版本递增为 `1.3.4`（`appname="guangyapan-rust"`、`service_port="8999"` 保持不变），同步 README、RELEASE_NOTES、CI 说明与产物名 `guangyapan-1.3.4-x86_64.fpk` / `guangyapan-1.3.4-arm.fpk`；二进制通过 `GYP_RUNTIME_VERSION=1.3.4` 注入，`--version`、启动日志、`/api/settings.version` 与版本检查统一显示 `1.3.4`。
-- **服务端全盘搜索（延续 v1.3.3，对齐官方 Skill `search`）**：`CloudClient` 新增 `search_files`，调用 `POST /userres/v1/file/search_files`（`api.guangyapan.com`，沿用现有认证、设备头、错误映射与响应脱敏），请求体发送 `name`、可选 `parentId`（仅非空字符串时发送）、`page`（0 起）、`pageSize`（1–100）与可选 `fileTypes`（整数数组，最多 20 项，省略/空表示全部，`0` 不被当作全部），响应按 Skill 映射 `items`（`id`/`name`/`type=file|directory`/`size`/`parent_id`）与分页 `page`/`page_size`/`total`/`has_more`，兼容缺省/null/假值 `code` 与嵌套 `data` 形状；错误不泄露原始敏感内容。
-- **搜索路由与文件页体验（延续 v1.3.3）**：新增 `GET /api/files/search`（沿用 Web 访问鉴权；`keyword` 必填且去空白非空、长度上限 200，`parentId` 可选/空表示全盘，`page`、`pageSize` 非法值返回 400，`fileTypes` 仅接受 1–11），返回兼容 UI 的 `fileId/fileName/resType/fileSize/parentId` 字段并保留分页信息，不改变现有 `/api/files` 契约。前端文件页搜索框改为 300ms 防抖调用服务端全盘搜索（默认不再只过滤当前目录已加载列表），支持文件类型下拉筛选与「加载更多搜索结果」，结果可正常打开文件夹/下载/移动/删除；请求使用序号 + `AbortController` 防止旧响应覆盖新结果；清空搜索后恢复当前目录视图与分类栏；空结果、加载中、错误与登录失效均有明确提示；STRM、回收站、云添加、日志等本地搜索保持原行为。
-- **账号权益完整展示（延续 v1.3.3，对齐官方 Skill `account_rights`）**：`get_assets` 请求体更新为 `{needRights:true, needTrafficData:true}`，新增 `get_user_rights` 调用 `POST /nd.bizassets.s/v1/get_user_rights`（`{}`）；后端并发调用两接口并合并返回 `space`、`upload_traffic`、`high_speed_download_traffic`、`membership`、`capabilities`，`reported=false` 或 `null` 保持未知、不补成 0，字节额度保持十进制字符串（不转 float 丢精度）；单接口失败或未登录时返回清晰状态且不伪造权益；`/api/user` 保留兼容原有 `assets` 字段并附带 `rights`。
-- **权益路由与设置页展示（延续 v1.3.3）**：新增 `GET /api/account/rights`（沿用 Web 访问鉴权），返回合并权益或明确的未登录/部分可用/不可用/登录失效状态；设置页账号卡片新增存储空间、上传流量、高速下载流量、会员与能力状态展示及「刷新权益」按钮，未知项统一显示「未提供」，不破坏现有布局与 D50 增量无感更新，不向页面或日志输出凭据/原始响应。
-- **既有能力延续**：完整保留应用内自动更新（GitHub asset digest + `SHA256SUMS.txt` + 本地 SHA-256 校验与 FPK manifest 版本校验）、D58 暂停/继续与公平限速、多连接 Range 分片与断点续传、STRM 302 网关、回收站/云添加闭环、Web 访问密码与日志中心等既有能力。
+- **修复应用内更新版本比较错误**：`download_and_verify` 此前把目标版本 `release.version` 误当作当前版本传入 `validate_manifest_for_update`，导致设备已是目标版本时点击「立即更新」会在下载校验阶段报「更新包版本 1.3.4 不高于当前版本 1.3.4，拒绝降级/重复安装」；现由 `run_prepare` 传入实际运行版本 `runtime_profile_version()` 参与比较，并同时校验更新包 manifest 版本与目标版本一致，新增当前 `1.3.2` 接收 `1.3.4` 更新包、当前 `1.3.4` 拒绝的回归断言。
+- **对齐 fnOS 应用中心暂存与校验 RPC**：`download/status` 成功数据要求 `appName=guangyapan-rust`、`version=目标版本`、`packageType` 非空且 `installed==true`（缺失或 false 时中止并提示「应用中心没有将更新目标识别为已安装应用，已中止升级」）；安装向导检测同时检查 `wizardInfo.hasWizard` 与 `wizard.hasWizard`；`packageVerification` 同时识别 `status=="verified"` 与 `verified==true`，`requiresConfirmation` 缺失按需要确认处理：校验通过且不需要确认时自动提交，否则在校验指纹有效时进入确认流程。
+- **对齐 fnOS 应用中心更新任务载荷与状态处理**：`update/task` 请求体对齐参考结构：`appName`、`updateVersion`、`packageType`、`language`、`systemParameters`（`agreedToProtocol`、`installVolumeID`、`dataVolumeId`、`immediateStart`、`signatureConfirmation`）与 `customParameters: []`，移除参考载荷中不存在的 `downloadTaskId`；`common/status` 将 `status=1` 作为运行中，`status=2` 作为成功并校验已安装 manifest 版本等于目标版本，`status=5` 在已安装版本等于目标版本时按成功处理否则返回未知结果并提示前往应用中心确认，其他数字状态按失败处理并读取 `message` 或 `outputText`；确认前复核同步采用相同的向导与校验判定。
+- **版本递增与身份同步**：`packaging/rust/manifest` 版本递增为 `1.3.5`（`appname="guangyapan-rust"`、`service_port="8999"` 保持不变），同步 README、RELEASE_NOTES、CI 说明与产物名 `guangyapan-1.3.5-x86_64.fpk` / `guangyapan-1.3.5-arm.fpk`；二进制通过 `GYP_RUNTIME_VERSION=1.3.5` 注入，`--version`、启动日志、`/api/settings.version`、版本检查与联动健康检查统一显示 `1.3.5`。
+- **既有能力延续**：完整保留合并到 `main` 自动触发 Release 与防覆盖规则、服务端全盘搜索（`POST /userres/v1/file/search_files`，防抖/类型筛选/加载更多/竞态取消）、账号权益完整展示（`get_assets` + `get_user_rights` 合并）、D58 暂停/继续与公平限速、多连接 Range 分片与断点续传、STRM 302 网关、回收站/云添加闭环、Web 访问密码与日志中心等既有能力。
 
 ### ⚡ Rust 版相比旧版 Python 的核心优势
 
@@ -69,8 +67,8 @@
 
 ### 📦 安装包
 
-- **Intel / AMD x86_64**: `guangyapan-1.3.4-x86_64.fpk`
-- **ARM / ARM64 (斐讯 N1 / RK3588 / RK3568 等)**: `guangyapan-1.3.4-arm.fpk`
+- **Intel / AMD x86_64**: `guangyapan-1.3.5-x86_64.fpk`
+- **ARM / ARM64 (斐讯 N1 / RK3588 / RK3568 等)**: `guangyapan-1.3.5-arm.fpk`
 - **校验文件**: `SHA256SUMS.txt`
 
 安装后可在飞牛桌面图标打开微应用窗口，或在浏览器访问 `http://<NAS_IP>:8999`。数据与配置保存在 `/vol1/@appdata/guangyapan-rust/config.json`（升级自动保留）。

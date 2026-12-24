@@ -594,6 +594,7 @@ async fn download_and_verify(
     client: &reqwest::Client,
     release: &ReleaseInfo,
     dir: &Path,
+    current_version: &str,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<(PathBuf, String, String), String> {
     fs::create_dir_all(dir).map_err(|err| format!("无法创建更新下载目录: {err}"))?;
@@ -671,7 +672,9 @@ async fn download_and_verify(
         let _ = fs::set_permissions(&final_path, fs::Permissions::from_mode(0o600));
     }
     let manifest_version = read_fpk_manifest(&final_path)?;
-    if let Err(message) = validate_manifest_for_update(&manifest_version, &release.version) {
+    if let Err(message) =
+        validate_downloaded_manifest(&manifest_version, &release.version, current_version)
+    {
         let _ = fs::remove_file(&final_path);
         return Err(message);
     }
@@ -825,6 +828,24 @@ pub fn validate_manifest_for_update(
     if !version_is_newer(version, current_version) {
         return Err(format!(
             "更新包版本 {version} 不高于当前版本 {current_version}，拒绝降级/重复安装"
+        ));
+    }
+    Ok(())
+}
+
+/// D72: the downloaded package must target the requested release and be newer
+/// than the actually running version (`current_version`), never compared
+/// against the release target itself.
+fn validate_downloaded_manifest(
+    manifest: &HashMap<String, String>,
+    release_version: &str,
+    current_version: &str,
+) -> Result<(), String> {
+    validate_manifest_for_update(manifest, current_version)?;
+    let manifest_version = manifest.get("version").map(String::as_str).unwrap_or("");
+    if !release_version.is_empty() && manifest_version != release_version {
+        return Err(format!(
+            "更新包 manifest 版本 {manifest_version} 与目标版本 {release_version} 不一致"
         ));
     }
     Ok(())
@@ -1149,6 +1170,54 @@ fn map_rpc_error(err: RpcError, context: &str) -> UpdateError {
     }
 }
 
+fn bool_flag_or(value: Option<&Value>, default: bool) -> bool {
+    match value {
+        Some(Value::Bool(flag)) => *flag,
+        Some(Value::Number(number)) => number.as_f64().is_some_and(|value| value != 0.0),
+        Some(Value::String(text)) => {
+            matches!(text.trim().to_ascii_lowercase().as_str(), "true" | "1")
+        }
+        _ => default,
+    }
+}
+
+/// D72: fnOS App Center exposes the wizard flag under both `wizardInfo` and
+/// `wizard`; either one requires the manual wizard flow.
+fn wizard_required(info: &Value) -> bool {
+    bool_flag_or(
+        info.get("wizardInfo")
+            .and_then(|wizard_info| wizard_info.get("hasWizard")),
+        false,
+    ) || bool_flag_or(
+        info.get("wizard")
+            .and_then(|wizard| wizard.get("hasWizard")),
+        false,
+    )
+}
+
+/// D72: fnOS App Center reports package verification either as
+/// `status=="verified"` or `verified==true`; a missing `requiresConfirmation`
+/// is treated as requiring explicit user confirmation.
+fn package_verification(info: &Value) -> (bool, bool) {
+    let verification = info.get("packageVerification");
+    let verified = verification.is_some_and(|value| {
+        bool_flag_or(value.get("verified"), false)
+            || value
+                .get("status")
+                .and_then(Value::as_str)
+                .is_some_and(|status| status.trim().eq_ignore_ascii_case("verified"))
+    });
+    let requires_confirmation = verification
+        .and_then(|value| {
+            value
+                .get("requiresConfirmation")
+                .or_else(|| value.get("requireConfirmation"))
+        })
+        .map(|value| bool_flag_or(Some(value), true))
+        .unwrap_or(true);
+    (verified, requires_confirmation)
+}
+
 fn stage_package(
     rpc: &mut dyn RpcCall,
     package_path: &str,
@@ -1226,9 +1295,9 @@ fn stage_package(
             "暂存包版本 {version:?} 与目标版本 {target_version} 不一致"
         )));
     }
-    if status_data.get("installed").and_then(Value::as_bool) != Some(false) {
+    if status_data.get("installed").and_then(Value::as_bool) != Some(true) {
         return Err(UpdateError::Failed(
-            "暂存结果 installed 状态异常，拒绝继续".to_string(),
+            "应用中心没有将更新目标识别为已安装应用，已中止升级".to_string(),
         ));
     }
     let package_type = token_string(status_data.get("packageType"));
@@ -1248,12 +1317,7 @@ fn stage_package(
     if let Some(task_id) = task_id_from_update_info(&info) {
         return Ok(StageDecision::ExistingTask(task_id));
     }
-    if info
-        .get("wizard")
-        .and_then(|wizard| wizard.get("hasWizard"))
-        .and_then(Value::as_bool)
-        == Some(true)
-    {
+    if wizard_required(&info) {
         return Err(UpdateError::Failed(
             "应用中心要求使用安装向导，已拒绝应用内手动更新，请前往应用中心手动安装".to_string(),
         ));
@@ -1271,19 +1335,7 @@ fn stage_package(
             "应用中心未返回安装卷信息，无法安全提交更新".to_string(),
         ));
     }
-    let verification = info.get("packageVerification");
-    let verified = verification
-        .and_then(|value| value.get("verified"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let requires_confirmation = verification
-        .and_then(|value| {
-            value
-                .get("requiresConfirmation")
-                .or_else(|| value.get("requireConfirmation"))
-        })
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
+    let (verified, requires_confirmation) = package_verification(&info);
     let fingerprint = extract_fingerprint(&info).unwrap_or_default();
     if verified && !requires_confirmation {
         return Ok(StageDecision::AutoSubmit(StageContext {
@@ -1336,22 +1388,13 @@ fn recheck_confirmation(
     if let Some(task_id) = task_id_from_update_info(&info) {
         return Ok(StageDecision::ExistingTask(task_id));
     }
-    if info
-        .get("wizard")
-        .and_then(|wizard| wizard.get("hasWizard"))
-        .and_then(Value::as_bool)
-        == Some(true)
-    {
+    if wizard_required(&info) {
         return Err(UpdateError::Failed(
             "应用中心要求使用安装向导，已拒绝应用内手动更新".to_string(),
         ));
     }
+    let (verified, requires_confirmation) = package_verification(&info);
     let current_fp = extract_fingerprint(&info).unwrap_or_default();
-    if current_fp.is_empty() || current_fp != fingerprint {
-        return Err(UpdateError::Failed(
-            "应用中心包校验指纹已变化，请重新检查更新".to_string(),
-        ));
-    }
     let installed_volume_id = token_string(
         info.get("wizardInfo")
             .and_then(|wizard_info| wizard_info.get("installedVolumeID"))
@@ -1362,6 +1405,19 @@ fn recheck_confirmation(
     );
     if installed_volume_id.is_empty() {
         return Err(UpdateError::Failed("应用中心未返回安装卷信息".to_string()));
+    }
+    if verified && !requires_confirmation {
+        return Ok(StageDecision::AutoSubmit(StageContext {
+            download_task_id: state.download_task_id.clone(),
+            package_type: state.package_type.clone(),
+            installed_volume_id,
+            fingerprint: current_fp,
+        }));
+    }
+    if current_fp.is_empty() || current_fp != fingerprint {
+        return Err(UpdateError::Failed(
+            "应用中心包校验指纹已变化，请重新检查更新".to_string(),
+        ));
     }
     Ok(StageDecision::NeedsConfirmation(StageContext {
         download_task_id: state.download_task_id.clone(),
@@ -1386,11 +1442,22 @@ fn status_is_success(data: &Value) -> bool {
     )
 }
 
+fn failure_message(data: &Value) -> String {
+    token_string(
+        data.get("message")
+            .or_else(|| data.get("outputText"))
+            .or_else(|| data.get("msg")),
+    )
+}
+
 fn status_is_failure(data: &Value) -> Option<String> {
-    if response_code(data) == Some(3) {
-        let message = token_string(data.get("message").or_else(|| data.get("msg")));
+    if let Some(code) = response_code(data) {
+        if matches!(code, 1 | 2 | 5) {
+            return None;
+        }
+        let message = failure_message(data);
         return Some(if message.is_empty() {
-            "status=3".to_string()
+            format!("status={code}")
         } else {
             message
         });
@@ -1404,14 +1471,14 @@ fn status_is_failure(data: &Value) -> Option<String> {
         text.as_str(),
         "failed" | "fail" | "error" | "cancelled" | "canceled"
     ) {
-        let message = token_string(data.get("message").or_else(|| data.get("msg")));
+        let message = failure_message(data);
         return Some(if message.is_empty() { text } else { message });
     }
     None
 }
 
 fn status_is_running(data: &Value) -> bool {
-    if matches!(response_code(data), Some(0) | Some(1)) {
+    if response_code(data) == Some(1) {
         return true;
     }
     let text = data
@@ -1494,6 +1561,16 @@ fn poll_update_task(
                 )));
             }
         };
+        if response_code(&data) == Some(5) {
+            if verify_installed_manifest(target_version, installed_manifest).is_ok() {
+                progress("restarting", 98);
+                return Ok(());
+            }
+            return Err(UpdateError::Unknown(
+                "应用中心返回状态 5，但已安装 manifest 版本与目标不一致，需前往应用中心确认，请勿重复提交"
+                    .to_string(),
+            ));
+        }
         if status_is_success(&data) {
             progress("restarting", 98);
             return verify_installed_manifest(target_version, installed_manifest).map_err(
@@ -1539,22 +1616,20 @@ fn submit_and_poll(
     installed_manifest: Option<&Path>,
     progress: &mut dyn FnMut(&str, u64),
 ) -> Result<String, UpdateError> {
-    let mut system_parameters = json!({
+    let system_parameters = json!({
         "agreedToProtocol": true,
         "installVolumeID": context.installed_volume_id,
         "dataVolumeId": context.installed_volume_id,
         "immediateStart": true,
+        "signatureConfirmation": confirmation.unwrap_or(""),
     });
-    if let Some(fingerprint) = confirmation {
-        system_parameters["signatureConfirmation"] = json!(fingerprint);
-    }
     let payload = json!({
         "appName": RUST_APPNAME,
         "updateVersion": target_version,
         "packageType": context.package_type,
-        "downloadTaskId": context.download_task_id,
         "language": "zh-CN",
         "systemParameters": system_parameters,
+        "customParameters": [],
     });
     progress("installing", 75);
     let task_data = match rpc.call("/rpc/v1/update/task", &payload) {
@@ -1774,7 +1849,8 @@ async fn run_prepare(dir: &Path, requested_version: &str) -> Result<(), String> 
         state.updated_at = now_unix();
         let _ = write_state(&dir_owned, &state);
     };
-    let downloaded = download_and_verify(&client, &release, dir, &mut download_progress).await;
+    let downloaded =
+        download_and_verify(&client, &release, dir, &current, &mut download_progress).await;
     let _ = download_progress;
     let (package_path, sha256, manifest_version) = match downloaded {
         Ok(value) => value,
@@ -1958,8 +2034,17 @@ async fn run_confirm(dir: &Path, fingerprint: &str) -> Result<(), String> {
                     &mut progress,
                 )
             }
-            Ok(StageDecision::AutoSubmit(_)) => {
-                Err(UpdateError::Failed("应用中心更新校验状态异常".to_string()))
+            Ok(StageDecision::AutoSubmit(context)) => {
+                let mut progress = make_progress_updater(dir.to_path_buf(), state.clone());
+                submit_and_poll(
+                    &mut rpc,
+                    &context,
+                    &state.target_version,
+                    None,
+                    policy,
+                    installed_manifest.as_deref(),
+                    &mut progress,
+                )
             }
             Err(err) => Err(err),
         }
@@ -2530,8 +2615,8 @@ mod tests {
         });
         let mut rpc = ScriptedRpc::new(vec![
             ok(json!({"downloadTaskId": "dl-1"})),
-            ok(json!({"status": 2, "appName": "guangyapan-rust", "version": "1.3.2", "installed": false, "packageType": "thirdparty"})),
-            ok(json!({"status": 2, "appName": "guangyapan-rust", "version": "1.3.2", "installed": false, "packageType": "thirdparty"})),
+            ok(json!({"status": 2, "appName": "guangyapan-rust", "version": "1.3.2", "installed": true, "packageType": "thirdparty"})),
+            ok(json!({"status": 2, "appName": "guangyapan-rust", "version": "1.3.2", "installed": true, "packageType": "thirdparty"})),
             ok(verified_info),
         ])
         .0;
@@ -2552,8 +2637,8 @@ mod tests {
         });
         let mut rpc = ScriptedRpc::new(vec![
             ok(json!({"downloadTaskId": "dl-2"})),
-            ok(json!({"status": 2, "appName": "guangyapan-rust", "version": "1.3.2", "installed": false, "packageType": "thirdparty"})),
-            ok(json!({"status": 2, "appName": "guangyapan-rust", "version": "1.3.2", "installed": false, "packageType": "thirdparty"})),
+            ok(json!({"status": 2, "appName": "guangyapan-rust", "version": "1.3.2", "installed": true, "packageType": "thirdparty"})),
+            ok(json!({"status": 2, "appName": "guangyapan-rust", "version": "1.3.2", "installed": true, "packageType": "thirdparty"})),
             ok(unsigned_info),
         ])
         .0;
@@ -2574,10 +2659,10 @@ mod tests {
         let base = vec![
             ok(json!({"downloadTaskId": "dl"})),
             ok(
-                json!({"status": 2, "appName": "guangyapan-rust", "version": "1.3.2", "installed": false, "packageType": "thirdparty"}),
+                json!({"status": 2, "appName": "guangyapan-rust", "version": "1.3.2", "installed": true, "packageType": "thirdparty"}),
             ),
             ok(
-                json!({"status": 2, "appName": "guangyapan-rust", "version": "1.3.2", "installed": false, "packageType": "thirdparty"}),
+                json!({"status": 2, "appName": "guangyapan-rust", "version": "1.3.2", "installed": true, "packageType": "thirdparty"}),
             ),
         ];
         let mut rpc = ScriptedRpc::new([base.clone(), vec![ok(wizard_info)]].concat()).0;
@@ -2596,10 +2681,10 @@ mod tests {
         let wrong_app = vec![
             ok(json!({"downloadTaskId": "dl"})),
             ok(
-                json!({"status": 2, "appName": "other", "version": "1.3.2", "installed": false, "packageType": "thirdparty"}),
+                json!({"status": 2, "appName": "other", "version": "1.3.2", "installed": true, "packageType": "thirdparty"}),
             ),
             ok(
-                json!({"status": 2, "appName": "other", "version": "1.3.2", "installed": false, "packageType": "thirdparty"}),
+                json!({"status": 2, "appName": "other", "version": "1.3.2", "installed": true, "packageType": "thirdparty"}),
             ),
         ];
         let mut rpc = ScriptedRpc::new(wrong_app).0;
@@ -2741,10 +2826,10 @@ mod tests {
         let (mut rpc, _) = ScriptedRpc::new(vec![
             ok(json!({"downloadTaskId": "dl-9"})),
             ok(
-                json!({"status": 2, "appName": "guangyapan-rust", "version": "1.3.2", "installed": false, "packageType": "thirdparty"}),
+                json!({"status": 2, "appName": "guangyapan-rust", "version": "1.3.2", "installed": true, "packageType": "thirdparty"}),
             ),
             ok(
-                json!({"status": 2, "appName": "guangyapan-rust", "version": "1.3.2", "installed": false, "packageType": "thirdparty"}),
+                json!({"status": 2, "appName": "guangyapan-rust", "version": "1.3.2", "installed": true, "packageType": "thirdparty"}),
             ),
             ok(info),
         ]);
@@ -2873,5 +2958,411 @@ mod tests {
         ));
         assert!(!platform_support().supported);
         assert!(spawn_worker("prepare", Some("1.3.2"), None).is_err());
+    }
+    #[test]
+    fn d72_manifest_validation_compares_against_real_current_version_not_target() {
+        let manifest = manifest_strings(&manifest_text("1.3.4"));
+        // Real upgrade path: running 1.3.2, target/manifest 1.3.4 => accepted.
+        assert!(validate_downloaded_manifest(&manifest, "1.3.4", "1.3.2").is_ok());
+        // Same version as running => rejected (the old bug passed target as current).
+        assert!(validate_downloaded_manifest(&manifest, "1.3.4", "1.3.4").is_err());
+        assert!(validate_manifest_for_update(&manifest, "1.3.4").is_err());
+        assert!(validate_manifest_for_update(&manifest, "1.3.2").is_ok());
+        // A package whose manifest does not match the requested release target.
+        assert!(validate_downloaded_manifest(&manifest, "1.3.5", "1.3.2").is_err());
+        // Older running version still accepted for a newer target.
+        assert!(validate_downloaded_manifest(&manifest, "1.3.4", "1.3.3").is_ok());
+    }
+
+    fn stage_status(installed: Value, extra: Value) -> Vec<Result<Value, RpcError>> {
+        let mut status = json!({
+            "status": 2,
+            "appName": RUST_APPNAME,
+            "version": "1.3.4",
+            "packageType": "thirdparty",
+        });
+        if let Value::Object(map) = extra {
+            for (key, value) in map {
+                status[key] = value;
+            }
+        }
+        if !installed.is_null() {
+            status["installed"] = installed;
+        }
+        vec![
+            ok(json!({"downloadTaskId": "dl-d72"})),
+            ok(status.clone()),
+            ok(status),
+        ]
+    }
+
+    #[test]
+    fn d72_stage_requires_installed_true_and_matches_reference_verification() {
+        let info = |verification: Value| {
+            json!({
+                "wizard": {"hasWizard": false},
+                "wizardInfo": {"installedVolumeID": "vol1"},
+                "packageVerification": verification
+            })
+        };
+
+        // Missing / false installed must abort with the reference message.
+        for installed in [Value::Null, json!(false)] {
+            let mut rpc = ScriptedRpc::new(stage_status(installed, json!({}))).0;
+            let err = stage_package(&mut rpc, "/tmp/x.fpk", "1.3.4", test_policy()).unwrap_err();
+            assert!(
+                matches!(err, UpdateError::Failed(ref m) if m == "应用中心没有将更新目标识别为已安装应用，已中止升级"),
+                "{err:?}"
+            );
+        }
+
+        // packageType must be non-empty.
+        let mut rpc = ScriptedRpc::new(stage_status(json!(true), json!({"packageType": ""}))).0;
+        let err = stage_package(&mut rpc, "/tmp/x.fpk", "1.3.4", test_policy()).unwrap_err();
+        assert!(matches!(err, UpdateError::Failed(ref m) if m.contains("packageType")));
+
+        // wizardInfo.hasWizard=true must also be rejected (not only wizard.hasWizard).
+        let wizard_in_wizard_info = json!({
+            "wizard": {"hasWizard": false},
+            "wizardInfo": {"hasWizard": true, "installedVolumeID": "vol1"},
+            "packageVerification": {"verified": true, "requiresConfirmation": false}
+        });
+        let mut rpc = ScriptedRpc::new(
+            [
+                stage_status(json!(true), json!({})),
+                vec![ok(wizard_in_wizard_info)],
+            ]
+            .concat(),
+        )
+        .0;
+        let err = stage_package(&mut rpc, "/tmp/x.fpk", "1.3.4", test_policy()).unwrap_err();
+        assert!(matches!(err, UpdateError::Failed(ref m) if m.contains("向导")));
+
+        // status=="verified" + requiresConfirmation=false => auto submit.
+        let mut rpc = ScriptedRpc::new(
+            [
+                stage_status(json!(true), json!({})),
+                vec![ok(info(
+                    json!({"status": "verified", "requiresConfirmation": false}),
+                ))],
+            ]
+            .concat(),
+        )
+        .0;
+        match stage_package(&mut rpc, "/tmp/x.fpk", "1.3.4", test_policy()).unwrap() {
+            StageDecision::AutoSubmit(ctx) => {
+                assert_eq!(ctx.installed_volume_id, "vol1");
+                assert_eq!(ctx.package_type, "thirdparty");
+            }
+            other => panic!("expected auto submit, got {other:?}"),
+        }
+
+        // Missing requiresConfirmation defaults to requiring confirmation.
+        let mut rpc = ScriptedRpc::new(
+            [
+                stage_status(json!(true), json!({})),
+                vec![ok(info(
+                    json!({"status": "verified", "fingerprint": "fp-default-confirm"}),
+                ))],
+            ]
+            .concat(),
+        )
+        .0;
+        match stage_package(&mut rpc, "/tmp/x.fpk", "1.3.4", test_policy()).unwrap() {
+            StageDecision::NeedsConfirmation(ctx) => {
+                assert_eq!(ctx.fingerprint, "fp-default-confirm");
+            }
+            other => panic!("expected needs confirmation, got {other:?}"),
+        }
+
+        // Not verified + requiresConfirmation=false still cannot auto submit.
+        let mut rpc = ScriptedRpc::new(
+            [
+                stage_status(json!(true), json!({})),
+                vec![ok(info(json!({
+                    "verified": false,
+                    "requiresConfirmation": false,
+                    "fingerprint": "fp-not-verified"
+                })))],
+            ]
+            .concat(),
+        )
+        .0;
+        match stage_package(&mut rpc, "/tmp/x.fpk", "1.3.4", test_policy()).unwrap() {
+            StageDecision::NeedsConfirmation(ctx) => {
+                assert_eq!(ctx.fingerprint, "fp-not-verified");
+            }
+            other => panic!("expected needs confirmation, got {other:?}"),
+        }
+
+        // verified:true wins even when status text is not "verified".
+        let mut rpc = ScriptedRpc::new(
+            [
+                stage_status(json!(true), json!({})),
+                vec![ok(info(json!({
+                    "status": "unverified",
+                    "verified": true,
+                    "requiresConfirmation": false
+                })))],
+            ]
+            .concat(),
+        )
+        .0;
+        assert!(matches!(
+            stage_package(&mut rpc, "/tmp/x.fpk", "1.3.4", test_policy()).unwrap(),
+            StageDecision::AutoSubmit(_)
+        ));
+    }
+
+    #[test]
+    fn d72_update_task_payload_matches_app_center_reference() {
+        let ctx = StageContext {
+            download_task_id: "dl-1".to_string(),
+            package_type: "thirdparty".to_string(),
+            installed_volume_id: "vol1".to_string(),
+            fingerprint: "fp-1".to_string(),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let manifest_path = dir.path().join("manifest");
+        fs::write(&manifest_path, manifest_text("1.3.4")).unwrap();
+        let mut progress = |_: &str, _: u64| {};
+
+        let (mut rpc, calls) = ScriptedRpc::new(vec![
+            ok(json!({"taskId": "task-d72"})),
+            ok(json!({"status": 1, "progress": 50})),
+            ok(json!({"status": 2})),
+        ]);
+        let task = submit_and_poll(
+            &mut rpc,
+            &ctx,
+            "1.3.4",
+            Some("fp-1"),
+            test_policy(),
+            Some(&manifest_path),
+            &mut progress,
+        )
+        .unwrap();
+        assert_eq!(task, "task-d72");
+        let recorded = calls.lock().unwrap();
+        let payload = &recorded[0].1;
+        assert_eq!(
+            payload,
+            &json!({
+                "appName": RUST_APPNAME,
+                "updateVersion": "1.3.4",
+                "packageType": "thirdparty",
+                "language": "zh-CN",
+                "systemParameters": {
+                    "agreedToProtocol": true,
+                    "installVolumeID": "vol1",
+                    "dataVolumeId": "vol1",
+                    "immediateStart": true,
+                    "signatureConfirmation": "fp-1"
+                },
+                "customParameters": []
+            })
+        );
+        assert!(payload.get("downloadTaskId").is_none(), "{payload}");
+
+        let (mut rpc, calls) = ScriptedRpc::new(vec![
+            ok(json!({"taskId": "task-auto"})),
+            ok(json!({"status": 2})),
+        ]);
+        submit_and_poll(
+            &mut rpc,
+            &ctx,
+            "1.3.4",
+            None,
+            test_policy(),
+            Some(&manifest_path),
+            &mut progress,
+        )
+        .unwrap();
+        let recorded = calls.lock().unwrap();
+        assert_eq!(
+            recorded[0].1["systemParameters"]["signatureConfirmation"],
+            json!("")
+        );
+        assert_eq!(recorded[0].1["customParameters"], json!([]));
+        assert!(recorded[0].1.get("downloadTaskId").is_none());
+    }
+
+    #[test]
+    fn d72_common_status_handles_running_success_five_and_other_failures() {
+        let ctx = StageContext {
+            download_task_id: "dl-1".to_string(),
+            package_type: "thirdparty".to_string(),
+            installed_volume_id: "vol1".to_string(),
+            fingerprint: "fp-1".to_string(),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let manifest_path = dir.path().join("manifest");
+        fs::write(&manifest_path, manifest_text("1.3.4")).unwrap();
+        let mut progress = |_: &str, _: u64| {};
+
+        // status=1 running then status=2 success with installed manifest == target.
+        let (mut rpc, _) = ScriptedRpc::new(vec![
+            ok(json!({"taskId": "task-1"})),
+            ok(json!({"status": 1, "progress": 40})),
+            ok(json!({"status": 2})),
+        ]);
+        assert_eq!(
+            submit_and_poll(
+                &mut rpc,
+                &ctx,
+                "1.3.4",
+                None,
+                test_policy(),
+                Some(&manifest_path),
+                &mut progress,
+            )
+            .unwrap(),
+            "task-1"
+        );
+
+        // status=5 with installed manifest == target is a success.
+        let (mut rpc, _) = ScriptedRpc::new(vec![
+            ok(json!({"taskId": "task-5-ok"})),
+            ok(json!({"status": 5})),
+        ]);
+        assert_eq!(
+            submit_and_poll(
+                &mut rpc,
+                &ctx,
+                "1.3.4",
+                None,
+                test_policy(),
+                Some(&manifest_path),
+                &mut progress,
+            )
+            .unwrap(),
+            "task-5-ok"
+        );
+
+        // status=5 with a different installed manifest is unknown, not success.
+        fs::write(&manifest_path, manifest_text("1.3.3")).unwrap();
+        let (mut rpc, _) = ScriptedRpc::new(vec![
+            ok(json!({"taskId": "task-5-unknown"})),
+            ok(json!({"status": 5})),
+        ]);
+        let err = submit_and_poll(
+            &mut rpc,
+            &ctx,
+            "1.3.4",
+            None,
+            test_policy(),
+            Some(&manifest_path),
+            &mut progress,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, UpdateError::Unknown(ref m) if m.contains("不一致") && m.contains("请勿重复提交"))
+        );
+
+        // Other numeric statuses are failures using message/outputText.
+        let (mut rpc, _) = ScriptedRpc::new(vec![
+            ok(json!({"taskId": "task-output"})),
+            ok(json!({"status": 6, "outputText": "install policy rejected"})),
+        ]);
+        let err = submit_and_poll(
+            &mut rpc,
+            &ctx,
+            "1.3.4",
+            None,
+            test_policy(),
+            Some(&manifest_path),
+            &mut progress,
+        )
+        .unwrap_err();
+        assert!(matches!(err, UpdateError::Failed(ref m) if m.contains("install policy rejected")));
+
+        let (mut rpc, _) = ScriptedRpc::new(vec![
+            ok(json!({"taskId": "task-status4"})),
+            ok(json!({"status": 4})),
+        ]);
+        let err = submit_and_poll(
+            &mut rpc,
+            &ctx,
+            "1.3.4",
+            None,
+            test_policy(),
+            Some(&manifest_path),
+            &mut progress,
+        )
+        .unwrap_err();
+        assert!(matches!(err, UpdateError::Failed(ref m) if m.contains("status=4")));
+
+        // status=0 is no longer treated as running; it is a failure with message.
+        let (mut rpc, _) = ScriptedRpc::new(vec![
+            ok(json!({"taskId": "task-status0"})),
+            ok(json!({"status": 0, "message": "task not accepted"})),
+        ]);
+        let err = submit_and_poll(
+            &mut rpc,
+            &ctx,
+            "1.3.4",
+            None,
+            test_policy(),
+            Some(&manifest_path),
+            &mut progress,
+        )
+        .unwrap_err();
+        assert!(matches!(err, UpdateError::Failed(ref m) if m.contains("task not accepted")));
+    }
+
+    #[test]
+    fn d72_recheck_confirmation_checks_both_wizard_fields_and_verification() {
+        let state = UpdateState {
+            stage: "awaiting_confirmation".to_string(),
+            target_version: "1.3.4".to_string(),
+            current_version: "1.3.2".to_string(),
+            needs_confirmation: true,
+            fingerprint: "fp-valid".to_string(),
+            package_type: "thirdparty".to_string(),
+            download_task_id: "dl-1".to_string(),
+            ..UpdateState::default()
+        };
+        // wizardInfo.hasWizard=true is rejected on recheck.
+        let (mut rpc, _) = ScriptedRpc::new(vec![ok(json!({
+            "wizard": {"hasWizard": false},
+            "wizardInfo": {"hasWizard": true, "installedVolumeID": "vol1"},
+            "packageVerification": {"verified": false, "requiresConfirmation": true, "fingerprint": "fp-valid"}
+        }))]);
+        let err = recheck_confirmation(&mut rpc, &state, "fp-valid").unwrap_err();
+        assert!(matches!(err, UpdateError::Failed(ref m) if m.contains("向导")));
+
+        // status=="verified" + requiresConfirmation=false allows auto submit after recheck.
+        let (mut rpc, _) = ScriptedRpc::new(vec![ok(json!({
+            "wizard": {"hasWizard": false},
+            "wizardInfo": {"installedVolumeID": "vol1"},
+            "packageVerification": {"status": "verified", "requiresConfirmation": false}
+        }))]);
+        match recheck_confirmation(&mut rpc, &state, "fp-valid").unwrap() {
+            StageDecision::AutoSubmit(ctx) => {
+                assert_eq!(ctx.installed_volume_id, "vol1");
+                assert_eq!(ctx.download_task_id, "dl-1");
+            }
+            other => panic!("expected auto submit, got {other:?}"),
+        }
+
+        // Missing requiresConfirmation still requires the matching fingerprint.
+        let (mut rpc, _) = ScriptedRpc::new(vec![ok(json!({
+            "wizard": {"hasWizard": false},
+            "wizardInfo": {"installedVolumeID": "vol1"},
+            "packageVerification": {"status": "verified", "fingerprint": "fp-valid"}
+        }))]);
+        assert!(matches!(
+            recheck_confirmation(&mut rpc, &state, "fp-valid").unwrap(),
+            StageDecision::NeedsConfirmation(_)
+        ));
+
+        // Missing requiresConfirmation and changed fingerprint is rejected.
+        let (mut rpc, _) = ScriptedRpc::new(vec![ok(json!({
+            "wizard": {"hasWizard": false},
+            "wizardInfo": {"installedVolumeID": "vol1"},
+            "packageVerification": {"status": "verified", "fingerprint": "fp-changed"}
+        }))]);
+        let err = recheck_confirmation(&mut rpc, &state, "fp-valid").unwrap_err();
+        assert!(matches!(err, UpdateError::Failed(ref m) if m.contains("指纹")));
     }
 }
