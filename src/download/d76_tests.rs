@@ -124,11 +124,16 @@ impl RunResult {
 }
 
 /// Steady-state windows: complete 0.5 s grid windows inside `[after, until)`.
+/// The window that ends at the finish progress event is dropped: it contains
+/// the final `sync_data`/publish tail rather than transfer throughput (on a
+/// busy CI filesystem that fsync can take hundreds of milliseconds).
 fn steady_windows(result: &RunResult, after: f64, until: f64) -> Vec<Window> {
+    let finish = result.elapsed - 0.02;
     result
         .windows()
         .into_iter()
         .filter(|window| window.start >= after && window.end <= until)
+        .filter(|window| window.end < finish)
         .filter(|window| (0.45..=0.75).contains(&(window.end - window.start)))
         .collect()
 }
