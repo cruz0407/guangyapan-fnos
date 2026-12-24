@@ -86,7 +86,24 @@ X-Pair-Token: <poll_token>
 - `POST /api/integration/pair/requests/{request_id}/approve`：同意（请求体可选 `{"approved_dir":"..."}`，默认使用申请中的建议目录）；
 - `POST /api/integration/pair/requests/{request_id}/reject`：拒绝；
 - `GET /api/integration/clients`：列出已连接客户端（名称、版本、来源 IP、批准目录、连接/最后活动时间，不含凭据/哈希）；
-- `DELETE /api/integration/clients/{client_id}` 或 `POST /api/integration/clients/{client_id}/revoke`：断开并吊销凭据，立即失效。
+- `DELETE /api/integration/clients/{client_id}` 或 `POST /api/integration/clients/{client_id}/revoke`：管理员断开并吊销任意客户端凭据，立即失效。
+
+### 客户端自助吊销（断开连接）
+
+外部客户端（如 JavSP 的“断开连接”）没有光鸭管理员会话，可使用自己的配对凭据自助吊销自己：
+
+- `POST /api/integration/clients/self/revoke`
+- `DELETE /api/integration/clients/self`
+
+请求头：`X-Integration-Token: <pairing credential>`。不需要也不接受光鸭 Web 管理员会话（仅带 `X-Web-Session` 或缺少/错误凭据均为 `401`）。该接口只吊销调用者自己的 `client_id`，请求体中的任何 `client_id` 都会被忽略，不能吊销其他客户端。
+
+成功返回 `200`：
+
+```json
+{"success": true, "client_id": "client-...", "revoked": true}
+```
+
+成功吊销后，该客户端的旧凭据调用作业接口、`GET /api/integration/health` 以及自助吊销接口均返回 `401`；客户端从管理员 `GET /api/integration/clients` 列表中消失（撤销状态持久化到 `integration_clients.json` 的 `revoked_at`）。其他已连接客户端的凭据不受影响。
 
 ## 作业接口
 

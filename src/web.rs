@@ -957,6 +957,19 @@ async fn integration_client_api(
             )
             .await
         }
+        integration_http::Endpoint::ClientSelfRevoke => {
+            let Some(pairing) = state.integration.pairing() else {
+                return integration_storage_error();
+            };
+            let client_id = client.client_id;
+            match run_pairing(move || pairing.revoke(&client_id)).await {
+                Ok(payload) => {
+                    state.integration.refresh_roots();
+                    json_response(StatusCode::OK, payload, None)
+                }
+                Err(response) => response,
+            }
+        }
         integration_http::Endpoint::JobGet(job_id) => {
             let task_state = state.clone();
             let client_id = client.client_id;
@@ -3700,6 +3713,219 @@ mod tests {
         let jobs_file = fs::read_to_string(dir.join("integration_clients.json")).unwrap();
         assert!(!jobs_file.contains(&credential));
         assert!(!jobs_file.contains(&poll_token));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+    #[tokio::test]
+    async fn pairing_client_self_revoke_auth_isolation_and_restart() {
+        let (dir, mut store) = temp_config(
+            "self-revoke",
+            Some(json!({
+                "integration": {
+                    "enabled": true,
+                    "stability_seconds": 0,
+                    "reconcile_interval_seconds": 60
+                }
+            })),
+        );
+        let media = dir.join("media");
+        let dir_a = media.join("11");
+        let dir_b = media.join("12");
+        fs::create_dir_all(&dir_a).unwrap();
+        fs::create_dir_all(&dir_b).unwrap();
+        let mut updates = Map::new();
+        updates.insert(
+            "download_dir".into(),
+            json!(media.to_string_lossy().replace('\\', "/")),
+        );
+        store.update(updates).unwrap();
+        let state = test_state(store);
+        initialize_integration(state.clone()).await;
+        let addr = spawn_routes(state).await;
+
+        async fn pair_client(addr: SocketAddr, proposed_dir: &str) -> (String, String) {
+            let created = request(
+                addr,
+                "POST",
+                "/api/integration/pair/requests",
+                &[],
+                Some(
+                    &json!({
+                        "client_name": "JavSP",
+                        "client_version": "2.0.0",
+                        "proposed_dir": proposed_dir,
+                    })
+                    .to_string(),
+                ),
+            )
+            .await;
+            assert_eq!(created.status, 200);
+            let request_id = created.json()["request_id"].as_str().unwrap().to_string();
+            let poll_token = created.json()["poll_token"].as_str().unwrap().to_string();
+            let approved = request(
+                addr,
+                "POST",
+                &format!("/api/integration/pair/requests/{request_id}/approve"),
+                &[],
+                Some("{}"),
+            )
+            .await;
+            assert_eq!(approved.status, 200);
+            let polled = request(
+                addr,
+                "GET",
+                &format!("/api/integration/pair/requests/{request_id}"),
+                &[("X-Pair-Token", poll_token.as_str())],
+                None,
+            )
+            .await;
+            assert_eq!(polled.status, 200);
+            (
+                polled.json()["client_id"].as_str().unwrap().to_string(),
+                polled.json()["credential"].as_str().unwrap().to_string(),
+            )
+        }
+
+        let dir_a_text = dir_a.to_string_lossy().replace('\\', "/");
+        let dir_b_text = dir_b.to_string_lossy().replace('\\', "/");
+        let (client_a, credential_a) = pair_client(addr, &dir_a_text).await;
+        let (client_b, credential_b) = pair_client(addr, &dir_b_text).await;
+        assert_ne!(client_a, client_b);
+
+        // No credential: an admin session header alone is NOT accepted and
+        // missing/wrong integration tokens are rejected with 401.
+        let session_only = request(
+            addr,
+            "DELETE",
+            "/api/integration/clients/self",
+            &[("X-Web-Session", "not-a-real-session")],
+            None,
+        )
+        .await;
+        assert_eq!(session_only.status, 401);
+        let no_token = request(
+            addr,
+            "POST",
+            "/api/integration/clients/self/revoke",
+            &[("X-Web-Session", "not-a-real-session")],
+            None,
+        )
+        .await;
+        assert_eq!(no_token.status, 401);
+        let wrong_token = request(
+            addr,
+            "POST",
+            "/api/integration/clients/self/revoke",
+            &[("X-Integration-Token", "wrong-credential")],
+            None,
+        )
+        .await;
+        assert_eq!(wrong_token.status, 401);
+
+        // A's self-revoke cannot revoke B even when a foreign client_id is
+        // supplied in the body; it only revokes the authenticated caller.
+        let self_revoked = request(
+            addr,
+            "POST",
+            "/api/integration/clients/self/revoke",
+            &[("X-Integration-Token", credential_a.as_str())],
+            Some(&json!({"client_id": client_b}).to_string()),
+        )
+        .await;
+        assert_eq!(self_revoked.status, 200);
+        let revoked_json = self_revoked.json();
+        assert_eq!(revoked_json["success"], json!(true));
+        assert_eq!(revoked_json["client_id"], json!(client_a));
+        assert!(!self_revoked.text().contains(&credential_a));
+        assert!(!self_revoked.text().contains(&credential_b));
+
+        for (method, path) in [
+            ("GET", "/api/integration/health"),
+            ("GET", "/api/integration/jobs"),
+            ("POST", "/api/integration/clients/self/revoke"),
+        ] {
+            let denied = request(
+                addr,
+                method,
+                path,
+                &[("X-Integration-Token", credential_a.as_str())],
+                None,
+            )
+            .await;
+            assert_eq!(denied.status, 401, "{method} {path} after self revoke");
+        }
+        let still_b = request(
+            addr,
+            "GET",
+            "/api/integration/health",
+            &[("X-Integration-Token", credential_b.as_str())],
+            None,
+        )
+        .await;
+        assert_eq!(still_b.status, 200);
+        assert_eq!(still_b.json()["clients_count"], json!(1));
+        let clients = request(addr, "GET", "/api/integration/clients", &[], None).await;
+        assert_eq!(clients.status, 200);
+        let clients_json = clients.json();
+        assert_eq!(clients_json["clients"].as_array().unwrap().len(), 1);
+        assert_eq!(clients_json["clients"][0]["client_id"], json!(client_b));
+        assert!(!clients.text().contains(&credential_a));
+        assert!(!clients.text().contains(&credential_b));
+
+        // Restart from the same config/client store: revoked A stays rejected,
+        // connected B remains valid and listed.
+        let store2 = ConfigStore::initialize(dir.join("config.json")).unwrap();
+        let state2 = test_state(store2);
+        initialize_integration(state2.clone()).await;
+        let addr2 = spawn_routes(state2).await;
+        let a_after_restart = request(
+            addr2,
+            "GET",
+            "/api/integration/health",
+            &[("X-Integration-Token", credential_a.as_str())],
+            None,
+        )
+        .await;
+        assert_eq!(a_after_restart.status, 401);
+        let b_after_restart = request(
+            addr2,
+            "GET",
+            "/api/integration/health",
+            &[("X-Integration-Token", credential_b.as_str())],
+            None,
+        )
+        .await;
+        assert_eq!(b_after_restart.status, 200);
+        let clients2 = request(addr2, "GET", "/api/integration/clients", &[], None).await;
+        assert_eq!(clients2.json()["clients"].as_array().unwrap().len(), 1);
+        assert_eq!(clients2.json()["clients"][0]["client_id"], json!(client_b));
+
+        // DELETE /clients/self self-revokes B as well.
+        let b_self_revoked = request(
+            addr2,
+            "DELETE",
+            "/api/integration/clients/self",
+            &[("X-Integration-Token", credential_b.as_str())],
+            None,
+        )
+        .await;
+        assert_eq!(b_self_revoked.status, 200);
+        assert_eq!(b_self_revoked.json()["client_id"], json!(client_b));
+        let b_after = request(
+            addr2,
+            "GET",
+            "/api/integration/health",
+            &[("X-Integration-Token", credential_b.as_str())],
+            None,
+        )
+        .await;
+        assert_eq!(b_after.status, 401);
+        let clients3 = request(addr2, "GET", "/api/integration/clients", &[], None).await;
+        assert_eq!(clients3.json()["clients"].as_array().unwrap().len(), 0);
+
+        let clients_file = fs::read_to_string(dir.join("integration_clients.json")).unwrap();
+        assert!(!clients_file.contains(&credential_a));
+        assert!(!clients_file.contains(&credential_b));
+        assert!(clients_file.contains("revoked_at"));
         fs::remove_dir_all(&dir).unwrap();
     }
 }

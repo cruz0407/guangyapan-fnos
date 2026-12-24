@@ -20,6 +20,7 @@ pub enum Endpoint {
     AdminReject(String),
     AdminClientsList,
     AdminClientRevoke(String),
+    ClientSelfRevoke,
     Health,
     JobsList,
     JobsCreate,
@@ -50,6 +51,7 @@ impl Endpoint {
                 | Self::JobGet(_)
                 | Self::JobRetry(_)
                 | Self::JobCancel(_)
+                | Self::ClientSelfRevoke
         )
     }
 }
@@ -93,6 +95,8 @@ pub fn classify(method: &str, path: &str) -> Endpoint {
         ("POST", "/pair/requests") => Endpoint::PairCreate,
         ("GET", "/pair/requests") => Endpoint::AdminPairList,
         ("GET", "/clients") => Endpoint::AdminClientsList,
+        ("POST", "/clients/self/revoke") => Endpoint::ClientSelfRevoke,
+        ("DELETE", "/clients/self") => Endpoint::ClientSelfRevoke,
         ("GET", "/health") => Endpoint::Health,
         ("GET", "/jobs") => Endpoint::JobsList,
         ("POST", "/jobs") => Endpoint::JobsCreate,
@@ -188,6 +192,14 @@ mod tests {
             Endpoint::AdminClientRevoke("client-one".into())
         );
         assert_eq!(
+            classify("POST", "/api/integration/clients/self/revoke"),
+            Endpoint::ClientSelfRevoke
+        );
+        assert_eq!(
+            classify("DELETE", "/api/integration/clients/self"),
+            Endpoint::ClientSelfRevoke
+        );
+        assert_eq!(
             classify("POST", "/api/integration/clients/client-one/revoke"),
             Endpoint::AdminClientRevoke("client-one".into())
         );
@@ -249,6 +261,8 @@ mod tests {
         assert!(!Endpoint::PairPoll("x".into()).requires_credential());
         assert!(Endpoint::JobsList.requires_credential());
         assert!(!Endpoint::JobsList.requires_admin());
+        assert!(Endpoint::ClientSelfRevoke.requires_credential());
+        assert!(!Endpoint::ClientSelfRevoke.requires_admin());
         assert!(!Endpoint::NotFound.requires_admin());
         assert!(!Endpoint::NotFound.requires_credential());
     }

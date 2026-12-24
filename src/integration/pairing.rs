@@ -959,6 +959,19 @@ mod tests {
             .unwrap()
     }
 
+    fn pair_client(mgr: &PairManager, fx: &Fixture, ip: &str, now: f64) -> (String, String) {
+        let created = create(mgr, fx, ip, now);
+        let request_id = created["request_id"].as_str().unwrap().to_string();
+        let poll_token = created["poll_token"].as_str().unwrap().to_string();
+        mgr.approve_at(&request_id, None, &fx.allowed(), now + 1.0)
+            .unwrap();
+        let approved = mgr.poll_at(&request_id, &poll_token, now + 2.0).unwrap();
+        (
+            approved["client_id"].as_str().unwrap().to_string(),
+            approved["credential"].as_str().unwrap().to_string(),
+        )
+    }
+
     #[test]
     fn pairing_flow_is_once_only_and_wrong_token_rejected() {
         let fx = Fixture::new();
@@ -1298,5 +1311,66 @@ mod tests {
         assert!(!rendered.contains(&credential));
         assert!(!rendered.contains("credential_hash"));
         assert!(rendered.contains(&fx.link_text()));
+    }
+    #[test]
+    fn revoke_only_targets_one_client_and_persists_across_restart() {
+        let fx = Fixture::new();
+        let mgr = fx.manager();
+        let (id_a, cred_a) = pair_client(&mgr, &fx, "192.0.2.70", 8000.0);
+        let (id_b, cred_b) = pair_client(&mgr, &fx, "192.0.2.71", 8100.0);
+        assert_ne!(id_a, id_b);
+        assert!(mgr.authenticate_at(&cred_a, 8200.0).unwrap().is_some());
+        assert!(mgr.authenticate_at(&cred_b, 8200.0).unwrap().is_some());
+
+        mgr.revoke_at(&id_a, 8300.0).unwrap();
+        assert!(mgr.authenticate_at(&cred_a, 8301.0).unwrap().is_none());
+        assert_eq!(
+            mgr.authenticate_at(&cred_b, 8301.0)
+                .unwrap()
+                .unwrap()
+                .client_id,
+            id_b
+        );
+        let listed = mgr.list_clients_at(8302.0).unwrap();
+        let clients = listed["clients"].as_array().unwrap();
+        assert_eq!(clients.len(), 1);
+        assert_eq!(clients[0]["client_id"], json!(id_b));
+
+        // Reopen: A stays revoked, B stays connected.
+        drop(mgr);
+        let reopened = fx.manager();
+        assert!(reopened.authenticate_at(&cred_a, 8400.0).unwrap().is_none());
+        assert_eq!(
+            reopened
+                .authenticate_at(&cred_b, 8400.0)
+                .unwrap()
+                .unwrap()
+                .client_id,
+            id_b
+        );
+        let file = fs::read_to_string(reopened.path()).unwrap();
+        assert!(!file.contains(&cred_a));
+        assert!(!file.contains(&cred_b));
+        assert!(file.contains("revoked_at"));
+        assert_eq!(
+            reopened.list_clients_at(8401.0).unwrap()["clients"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // Revoking B after restart also persists.
+        reopened.revoke_at(&id_b, 8500.0).unwrap();
+        drop(reopened);
+        let after = fx.manager();
+        assert!(after.authenticate_at(&cred_b, 8600.0).unwrap().is_none());
+        assert_eq!(
+            after.list_clients_at(8601.0).unwrap()["clients"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
     }
 }
