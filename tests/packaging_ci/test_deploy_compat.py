@@ -33,7 +33,7 @@ BASH = shutil.which("bash")
 
 EXPECTED_RUST_APPID = "guangyapan-rust"
 EXPECTED_RUST_PORT = "8999"
-EXPECTED_RUST_VERSION = "1.3.7"
+EXPECTED_RUST_VERSION = "1.3.8"
 EXPECTED_LEGACY_APPID = "guangyapan"
 EXPECTED_LEGACY_PORT = "8998"
 
@@ -218,7 +218,7 @@ class PackageIdentityTests(unittest.TestCase):
         self.assertNotIn("测试", rust["display_name"])
         self.assertNotIn("测试", rust["desc"])
         self.assertTrue(rust["desc"].startswith("光鸭网盘 fnOS 原生适配版"))
-        self.assertTrue(rust["changelog"].startswith("1.3.7:"))
+        self.assertTrue(rust["changelog"].startswith("1.3.8:"))
         self.assertNotIn("测试", rust["changelog"])
         self.assertEqual(
             rust["desktop_applaunchname"], f"{rust['appname']}.Application"
@@ -291,9 +291,9 @@ class ProductionReleaseTests(unittest.TestCase):
                 with self.subTest(file=rel, term=term):
                     self.assertNotIn(term, text)
 
-    def test_manifest_and_desktop_entry_are_production_1_3_7(self) -> None:
+    def test_manifest_and_desktop_entry_are_production_1_3_8(self) -> None:
         rust = parse_fields(RUST_MANIFEST)
-        self.assertEqual(rust["version"], "1.3.7")
+        self.assertEqual(rust["version"], "1.3.8")
         self.assertEqual(rust["appname"], "guangyapan-rust")
         self.assertEqual(rust["service_port"], "8999")
         ui = json.loads(RUST_UI_CONFIG.read_text(encoding="utf-8"))
@@ -399,7 +399,7 @@ class ProductionReleaseTests(unittest.TestCase):
             with self.subTest(forbidden=forbidden):
                 self.assertNotIn(forbidden, script)
 
-    def test_release_notes_extractor_returns_1_3_7_section(self) -> None:
+    def test_release_notes_extractor_returns_1_3_8_section(self) -> None:
         env = dict(os.environ)
         env["PYTHONUTF8"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
@@ -407,7 +407,7 @@ class ProductionReleaseTests(unittest.TestCase):
             [
                 sys.executable,
                 str(REPO_ROOT / ".github" / "scripts" / "extract_release_notes.py"),
-                "1.3.7",
+                "1.3.8",
             ],
             cwd=str(REPO_ROOT),
             env=env,
@@ -418,9 +418,9 @@ class ProductionReleaseTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         notes = result.stdout
-        self.assertTrue(notes.startswith("## 光鸭网盘 fnOS 原生适配版 v1.3.7"))
-        self.assertIn("guangyapan-1.3.7-x86_64.fpk", notes)
-        self.assertIn("guangyapan-1.3.7-arm.fpk", notes)
+        self.assertTrue(notes.startswith("## 光鸭网盘 fnOS 原生适配版 v1.3.8"))
+        self.assertIn("guangyapan-1.3.8-x86_64.fpk", notes)
+        self.assertIn("guangyapan-1.3.8-arm.fpk", notes)
         self.assertNotIn("自动构建发布", notes)
         for term in self.BANNED_TERMS:
             self.assertNotIn(term, notes)
@@ -483,15 +483,15 @@ class ReleaseVersionGuardTests(unittest.TestCase):
 
     def test_accepts_new_version_higher_than_existing_releases(self) -> None:
         result = self.run_guard(
-            "1.3.7",
-            releases="v1.3.6,v1.3.5,v1.3.4,v1.3.3,v1.3.2,v1.3.1,v1.3.0,v1.2.19,v1.2.18",
-            tags="v1.3.6,v1.3.5,v1.3.4,v1.3.3,v1.3.2,v1.3.1,v1.3.0,v1.2.19,v1.2.18",
+            "1.3.8",
+            releases="v1.3.7,v1.3.6,v1.3.5,v1.3.4,v1.3.3,v1.3.2,v1.3.1,v1.3.0,v1.2.19,v1.2.18",
+            tags="v1.3.7,v1.3.6,v1.3.5,v1.3.4,v1.3.3,v1.3.2,v1.3.1,v1.3.0,v1.2.19,v1.2.18",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         output = result.stdout + result.stderr
         self.assertIn("OK:", output)
+        self.assertIn("v1.3.8", output)
         self.assertIn("v1.3.7", output)
-        self.assertIn("v1.3.6", output)
 
     def test_rejects_existing_release_instead_of_clobbering(self) -> None:
         result = self.run_guard("1.3.0", releases="v1.3.0", tags="v1.3.0")
@@ -509,18 +509,18 @@ class ReleaseVersionGuardTests(unittest.TestCase):
         self.assertIn("递增版本号", output)
 
     def test_rejects_version_not_higher_than_latest_release(self) -> None:
-        result = self.run_guard("1.3.7", releases="v1.3.8", tags="v1.3.8")
+        result = self.run_guard("1.3.8", releases="v1.3.9", tags="v1.3.9")
         self.assertNotEqual(result.returncode, 0)
         output = result.stdout + result.stderr
-        self.assertIn("必须高于现有最新发布版本 v1.3.8", output)
+        self.assertIn("必须高于现有最新发布版本 v1.3.9", output)
         self.assertIn("递增版本号", output)
 
     def test_rejects_tag_override_that_is_not_the_bumped_manifest_tag(self) -> None:
         result = self.run_guard(
-            "1.3.7",
-            releases="v1.3.6",
-            tags="v1.3.6",
-            extra=("--tag", "v1.3.6"),
+            "1.3.8",
+            releases="v1.3.7",
+            tags="v1.3.7",
+            extra=("--tag", "v1.3.7"),
         )
         self.assertNotEqual(result.returncode, 0)
         output = result.stdout + result.stderr
@@ -578,59 +578,59 @@ class AutoReleaseGuardTests(unittest.TestCase):
 
     def test_auto_publishes_bumped_version_with_new_tag(self) -> None:
         result, outputs = self.run_guard(
-            "1.3.7",
-            releases="v1.3.6,v1.3.5,v1.3.4,v1.3.3,v1.3.2,v1.3.1,v1.3.0,v1.2.19,v1.2.18",
-            tags="v1.3.6,v1.3.5,v1.3.4,v1.3.3,v1.3.2,v1.3.1,v1.3.0,v1.2.19,v1.2.18",
+            "1.3.8",
+            releases="v1.3.7,v1.3.6,v1.3.5,v1.3.4,v1.3.3,v1.3.2,v1.3.1,v1.3.0,v1.2.19,v1.2.18",
+            tags="v1.3.7,v1.3.6,v1.3.5,v1.3.4,v1.3.3,v1.3.2,v1.3.1,v1.3.0,v1.2.19,v1.2.18",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("OK:", result.stdout)
         self.assertIn("自动", result.stdout)
         self.assertEqual(outputs.get("should_release"), "true")
-        self.assertEqual(outputs.get("target_tag"), "v1.3.7")
-        self.assertEqual(outputs.get("version"), "1.3.7")
+        self.assertEqual(outputs.get("target_tag"), "v1.3.8")
+        self.assertEqual(outputs.get("version"), "1.3.8")
 
     def test_auto_skips_when_target_release_already_exists(self) -> None:
         result, outputs = self.run_guard(
-            "1.3.7",
-            releases="v1.3.7,v1.3.6,v1.3.5,v1.3.4,v1.3.3",
-            tags="v1.3.7,v1.3.6,v1.3.5,v1.3.4,v1.3.3",
+            "1.3.8",
+            releases="v1.3.8,v1.3.7,v1.3.6,v1.3.5,v1.3.4,v1.3.3",
+            tags="v1.3.8,v1.3.7,v1.3.6,v1.3.5,v1.3.4,v1.3.3",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("SKIP:", result.stdout)
-        self.assertIn("Release v1.3.7 已存在", result.stdout)
+        self.assertIn("Release v1.3.8 已存在", result.stdout)
         self.assertEqual(outputs.get("should_release"), "false")
-        self.assertEqual(outputs.get("target_tag"), "v1.3.7")
+        self.assertEqual(outputs.get("target_tag"), "v1.3.8")
 
     def test_auto_skips_when_manifest_not_higher_than_latest(self) -> None:
         result, outputs = self.run_guard(
-            "1.3.7",
-            releases="v1.3.8",
-            tags="v1.3.8",
+            "1.3.8",
+            releases="v1.3.9",
+            tags="v1.3.9",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("SKIP:", result.stdout)
-        self.assertIn("不高于现有最新发布版本 v1.3.8", result.stdout)
+        self.assertIn("不高于现有最新发布版本 v1.3.9", result.stdout)
         self.assertEqual(outputs.get("should_release"), "false")
 
     def test_auto_fails_when_tag_exists_without_release(self) -> None:
         result, outputs = self.run_guard(
-            "1.3.7",
-            releases="v1.3.6",
-            tags="v1.3.7,v1.3.6",
+            "1.3.8",
+            releases="v1.3.7",
+            tags="v1.3.8,v1.3.7",
         )
         self.assertNotEqual(result.returncode, 0)
         output = result.stdout + result.stderr
-        self.assertIn("Tag v1.3.7 已存在但缺少对应", output)
+        self.assertIn("Tag v1.3.8 已存在但缺少对应", output)
         self.assertIn("人工处理", output)
         self.assertIn("禁止复用或移动", output)
         self.assertNotIn("should_release", outputs)
 
     def test_auto_still_rejects_tag_override_mismatch(self) -> None:
         result, outputs = self.run_guard(
-            "1.3.7",
-            releases="v1.3.6",
-            tags="v1.3.6",
-            extra=("--auto", "--tag", "v1.3.6"),
+            "1.3.8",
+            releases="v1.3.7",
+            tags="v1.3.7",
+            extra=("--auto", "--tag", "v1.3.7"),
         )
         self.assertNotEqual(result.returncode, 0)
         output = result.stdout + result.stderr
