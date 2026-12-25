@@ -245,8 +245,12 @@ impl Scheduler {
                 break;
             };
             processed += 1;
-            let Ok(children) = self.list_folder(&folder_id).await else {
-                continue;
+            let children = match self.list_folder(&folder_id).await {
+                Ok(children) => children,
+                Err(message) if message == "云端客户端不可用" => {
+                    return Err("云端客户端不可用");
+                }
+                Err(_) => continue,
             };
             let (child_files, child_folders) =
                 collect_children(&children, &local_dir, &mut visited);

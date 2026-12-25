@@ -51,6 +51,8 @@ const MAX_SUMS_BYTES: usize = 1024 * 1024;
 const MAX_HTTP_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const STALE_LOCK_SECS: f64 = 900.0;
 const ACTIVE_STALE_SECS: u64 = 900;
+/// Confirmation state is valid for one hour (mirrors `can_confirm`).
+const CONFIRM_TTL_SECS: u64 = 3600;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -1633,6 +1635,7 @@ fn poll_update_task(
     ))
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn submit_and_poll(
     rpc: &mut dyn RpcCall,
     context: &StageContext,
@@ -1641,6 +1644,32 @@ fn submit_and_poll(
     policy: PollPolicy,
     installed_manifest: Option<&Path>,
     progress: &mut dyn FnMut(&str, u64),
+) -> Result<String, UpdateError> {
+    submit_and_poll_with_hook(
+        rpc,
+        context,
+        target_version,
+        confirmation,
+        policy,
+        installed_manifest,
+        progress,
+        &mut |_| {},
+    )
+}
+
+/// D80 H2: persist the App Center task id as soon as `/rpc/v1/update/task`
+/// returns it, before polling starts, so a worker/process interruption can be
+/// resumed by `resume_after_restart` instead of leaving an unrecoverable state.
+#[allow(clippy::too_many_arguments)]
+fn submit_and_poll_with_hook(
+    rpc: &mut dyn RpcCall,
+    context: &StageContext,
+    target_version: &str,
+    confirmation: Option<&str>,
+    policy: PollPolicy,
+    installed_manifest: Option<&Path>,
+    progress: &mut dyn FnMut(&str, u64),
+    on_task_id: &mut dyn FnMut(&str),
 ) -> Result<String, UpdateError> {
     let system_parameters = json!({
         "agreedToProtocol": true,
@@ -1682,6 +1711,7 @@ fn submit_and_poll(
             "应用中心未返回更新任务编号，需前往应用中心确认，请勿重复提交".to_string(),
         ));
     }
+    on_task_id(&task_id);
     poll_update_task(
         rpc,
         &task_id,
@@ -1957,7 +1987,11 @@ async fn run_prepare(dir: &Path, requested_version: &str) -> Result<(), String> 
             let mut progress = make_progress_updater(dir.to_path_buf(), state.clone());
             let result = {
                 let mut rpc = UnixRpc::new(socket_path());
-                submit_and_poll(
+                let mut record_task_id = |task_id: &str| {
+                    state.task_id = task_id.to_owned();
+                    let _ = write_state(dir, &state);
+                };
+                submit_and_poll_with_hook(
                     &mut rpc,
                     &context,
                     &release.version,
@@ -1965,6 +1999,7 @@ async fn run_prepare(dir: &Path, requested_version: &str) -> Result<(), String> 
                     policy,
                     installed_manifest.as_deref(),
                     &mut progress,
+                    &mut record_task_id,
                 )
             };
             finish_outcome(dir, state, result, installed_manifest.as_deref())
@@ -2052,6 +2087,7 @@ async fn run_confirm(dir: &Path, fingerprint: &str) -> Result<(), String> {
 
     let installed_manifest = installed_manifest_override();
     let policy = PollPolicy::default();
+    let target_version = state.target_version.clone();
     let result = {
         let mut rpc = UnixRpc::new(socket_path());
         match recheck_confirmation(&mut rpc, &state, &stored) {
@@ -2062,7 +2098,7 @@ async fn run_confirm(dir: &Path, fingerprint: &str) -> Result<(), String> {
                 poll_update_task(
                     &mut rpc,
                     &task_id,
-                    &state.target_version,
+                    &target_version,
                     policy,
                     installed_manifest.as_deref(),
                     &mut progress,
@@ -2071,26 +2107,36 @@ async fn run_confirm(dir: &Path, fingerprint: &str) -> Result<(), String> {
             }
             Ok(StageDecision::NeedsConfirmation(context)) => {
                 let mut progress = make_progress_updater(dir.to_path_buf(), state.clone());
-                submit_and_poll(
+                let mut record_task_id = |task_id: &str| {
+                    state.task_id = task_id.to_owned();
+                    let _ = write_state(dir, &state);
+                };
+                submit_and_poll_with_hook(
                     &mut rpc,
                     &context,
-                    &state.target_version,
+                    &target_version,
                     Some(&stored),
                     policy,
                     installed_manifest.as_deref(),
                     &mut progress,
+                    &mut record_task_id,
                 )
             }
             Ok(StageDecision::AutoSubmit(context)) => {
                 let mut progress = make_progress_updater(dir.to_path_buf(), state.clone());
-                submit_and_poll(
+                let mut record_task_id = |task_id: &str| {
+                    state.task_id = task_id.to_owned();
+                    let _ = write_state(dir, &state);
+                };
+                submit_and_poll_with_hook(
                     &mut rpc,
                     &context,
-                    &state.target_version,
+                    &target_version,
                     None,
                     policy,
                     installed_manifest.as_deref(),
                     &mut progress,
+                    &mut record_task_id,
                 )
             }
             Err(err) => Err(err),
@@ -2216,8 +2262,12 @@ fn start_block_reason_for(dir: &Path, current_version: &str) -> Option<String> {
         return Some("上一次更新结果需前往应用中心确认，请勿重复提交".to_string());
     }
     if active_stage(&state.stage) {
-        let fresh = now_unix().saturating_sub(state.updated_at) < ACTIVE_STALE_SECS;
-        if fresh || state.stage == "awaiting_confirmation" {
+        let age = now_unix().saturating_sub(state.updated_at);
+        if state.stage == "awaiting_confirmation" {
+            if age <= CONFIRM_TTL_SECS {
+                return Some("更新任务正在进行中".to_string());
+            }
+        } else if age < ACTIVE_STALE_SECS {
             return Some("更新任务正在进行中".to_string());
         }
     }
@@ -2283,7 +2333,18 @@ fn public_status_for(dir: &Path, current_version: &str) -> Value {
     } else {
         state.stage.clone()
     };
-    let active = lock_active || active_stage(&stage);
+    // D80 H2: a crashed/interrupted active stage must not stay "active" forever.
+    // Awaiting confirmation keeps its own TTL/confirm flow; other active stages
+    // become retryable once the worker lock is gone and the heartbeat is stale.
+    let age = now_unix().saturating_sub(state.updated_at);
+    let stale_active = !lock_active
+        && active_stage(&stage)
+        && if stage == "awaiting_confirmation" {
+            age > CONFIRM_TTL_SECS
+        } else {
+            age >= ACTIVE_STALE_SECS
+        };
+    let active = lock_active || (active_stage(&stage) && !stale_active);
     let mut payload = json!({
         "ok": true,
         "supported": support.supported,
@@ -2304,7 +2365,9 @@ fn public_status_for(dir: &Path, current_version: &str) -> Value {
         "package_sha256": state.package_sha256,
         "error": state.error,
         "active": active,
-        "can_retry": matches!(stage.as_str(), "idle" | "failed" | "success" | "unsupported"),
+        "stale": stale_active,
+        "can_retry": matches!(stage.as_str(), "idle" | "failed" | "success" | "unsupported")
+            || stale_active,
     });
     if let Some(reason) = start_block_reason_for(dir, current_version) {
         payload["blocked_reason"] = json!(reason);
@@ -2384,15 +2447,42 @@ pub fn spawn_worker(
 /// Called once when the Web server starts: if the previous process went down
 /// while an App Center update task was installing, re-launch the worker to
 /// resume polling that task (never re-submits).
+/// D80 H2 startup recovery helper. Returns true when an installing task has a
+/// persisted App Center task id and the caller should spawn the resume worker.
+fn recover_interrupted_update(dir: &Path, current_version: &str) -> bool {
+    let Some(mut state) = effective_state_for(dir, current_version) else {
+        return false;
+    };
+    if state.stage == "installing" && !state.task_id.is_empty() {
+        return true;
+    }
+    // No worker holds the lock and no resumable task exists. Recover
+    // interrupted active states (allow a short grace period for a just-spawned
+    // worker to take its lock) instead of leaving a permanent active status.
+    let age = now_unix().saturating_sub(state.updated_at);
+    let interrupted = active_stage(&state.stage)
+        && if state.stage == "awaiting_confirmation" {
+            age > CONFIRM_TTL_SECS
+        } else {
+            age >= 5
+        };
+    if interrupted {
+        state.stage = "failed".to_string();
+        state.message = "上次更新已中断，请重新开始更新".to_string();
+        state.error = state.message.clone();
+        state.needs_confirmation = false;
+        cleanup_package(&state);
+        let _ = write_state(dir, &state);
+    }
+    false
+}
+
 pub fn resume_after_restart() {
     let dir = state_dir();
     if lock_is_active(&dir) {
         return;
     }
-    let Some(state) = effective_state_for(&dir, runtime_profile_version()) else {
-        return;
-    };
-    if state.stage == "installing" && !state.task_id.is_empty() {
+    if recover_interrupted_update(&dir, runtime_profile_version()) {
         let _ = spawn_worker("resume", None, None);
     }
 }
@@ -3652,5 +3742,153 @@ mod tests {
         );
         assert!(verify_download_sums(&local_sha, &sums, "guangyapan-1.3.6-arm.fpk").is_err());
         assert!(verify_download_sums(&local_sha, &sums, "missing.fpk").is_err());
+    }
+    #[test]
+    fn d80_submit_hook_records_task_id_before_polling() {
+        let ctx = StageContext {
+            download_task_id: "dl-1".to_string(),
+            package_type: "thirdparty".to_string(),
+            installed_volume_id: "vol1".to_string(),
+            fingerprint: "fp-1".to_string(),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let manifest_path = dir.path().join("manifest");
+        fs::write(&manifest_path, manifest_text("1.3.14")).unwrap();
+        let mut progress = |_: &str, _: u64| {};
+        let (mut rpc, calls) = ScriptedRpc::new(vec![
+            ok(json!({"taskId": "task-hook"})),
+            ok(json!({"status": 2})),
+        ]);
+        let mut hooked = None;
+        let mut hook = |task_id: &str| {
+            hooked = Some(task_id.to_owned());
+            assert_eq!(
+                calls.lock().unwrap().len(),
+                1,
+                "task id must be persisted immediately after update/task, before polling"
+            );
+        };
+        let task = submit_and_poll_with_hook(
+            &mut rpc,
+            &ctx,
+            "1.3.14",
+            None,
+            test_policy(),
+            Some(&manifest_path),
+            &mut progress,
+            &mut hook,
+        )
+        .unwrap();
+        assert_eq!(task, "task-hook");
+        assert_eq!(hooked.as_deref(), Some("task-hook"));
+        assert_eq!(calls.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn d80_stale_active_status_is_retryable_and_startup_recovers_interrupted() {
+        let dir = tempfile::tempdir().unwrap();
+        let stale = UpdateState {
+            stage: "downloading".to_string(),
+            progress: 30,
+            message: "正在下载更新包...".to_string(),
+            target_version: "1.3.99".to_string(),
+            current_version: "1.3.14".to_string(),
+            updated_at: now_unix().saturating_sub(ACTIVE_STALE_SECS + 10),
+            ..UpdateState::default()
+        };
+        fs::write(state_path(dir.path()), serde_json::to_vec(&stale).unwrap()).unwrap();
+        let payload = public_status_for(dir.path(), "1.3.14");
+        assert_eq!(payload["stage"], json!("downloading"));
+        assert_eq!(payload["active"], json!(false));
+        assert_eq!(payload["stale"], json!(true));
+        assert_eq!(payload["can_retry"], json!(true));
+        assert!(payload.get("blocked_reason").is_none(), "{payload}");
+        assert!(start_block_reason_for(dir.path(), "1.3.14").is_none());
+
+        // A fresh active state still blocks/non-retryable.
+        write_state(
+            dir.path(),
+            &UpdateState {
+                updated_at: now_unix(),
+                ..stale.clone()
+            },
+        )
+        .unwrap();
+        let fresh = public_status_for(dir.path(), "1.3.14");
+        assert_eq!(fresh["active"], json!(true));
+        assert_eq!(fresh["stale"], json!(false));
+        assert_eq!(fresh["can_retry"], json!(false));
+        assert!(start_block_reason_for(dir.path(), "1.3.14").is_some());
+
+        // Restart recovery turns an interrupted non-resumable stage into failed/retryable.
+        let interrupted = UpdateState {
+            stage: "installing".to_string(),
+            progress: 75,
+            message: "正在安装".to_string(),
+            target_version: "1.3.99".to_string(),
+            current_version: "1.3.14".to_string(),
+            task_id: String::new(),
+            updated_at: now_unix().saturating_sub(30),
+            ..UpdateState::default()
+        };
+        fs::write(
+            state_path(dir.path()),
+            serde_json::to_vec(&interrupted).unwrap(),
+        )
+        .unwrap();
+        assert!(!recover_interrupted_update(dir.path(), "1.3.14"));
+        let recovered = public_status_for(dir.path(), "1.3.14");
+        assert_eq!(recovered["stage"], json!("failed"));
+        assert_eq!(recovered["active"], json!(false));
+        assert_eq!(recovered["can_retry"], json!(true));
+        assert!(
+            recovered["message"]
+                .as_str()
+                .unwrap()
+                .contains("上次更新已中断")
+        );
+
+        // Expired awaiting_confirmation is no longer permanently blocked.
+        let expired_confirmation = UpdateState {
+            stage: "awaiting_confirmation".to_string(),
+            target_version: "1.3.99".to_string(),
+            current_version: "1.3.14".to_string(),
+            needs_confirmation: true,
+            fingerprint: "fp-old".to_string(),
+            updated_at: now_unix().saturating_sub(CONFIRM_TTL_SECS + 30),
+            ..UpdateState::default()
+        };
+        fs::write(
+            state_path(dir.path()),
+            serde_json::to_vec(&expired_confirmation).unwrap(),
+        )
+        .unwrap();
+        let expired = public_status_for(dir.path(), "1.3.14");
+        assert_eq!(expired["active"], json!(false));
+        assert_eq!(expired["stale"], json!(true));
+        assert_eq!(expired["can_retry"], json!(true));
+        assert!(start_block_reason_for(dir.path(), "1.3.14").is_none());
+        assert!(!recover_interrupted_update(dir.path(), "1.3.14"));
+        assert_eq!(
+            public_status_for(dir.path(), "1.3.14")["stage"],
+            json!("failed")
+        );
+
+        // Installing with a persisted task id is resumable after restart.
+        let resumable = UpdateState {
+            stage: "installing".to_string(),
+            target_version: "1.3.99".to_string(),
+            current_version: "1.3.14".to_string(),
+            task_id: "task-99".to_string(),
+            updated_at: now_unix().saturating_sub(30),
+            ..UpdateState::default()
+        };
+        fs::write(
+            state_path(dir.path()),
+            serde_json::to_vec(&resumable).unwrap(),
+        )
+        .unwrap();
+        assert!(recover_interrupted_update(dir.path(), "1.3.14"));
+        assert_eq!(read_state(dir.path()).unwrap().task_id, "task-99");
     }
 }

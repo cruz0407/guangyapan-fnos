@@ -13,9 +13,29 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+/// Construct the one process-wide cloud client. Clones share the same
+/// session/token-rotation lock and persistence callback, so Web login/logout
+/// and token rotation immediately affect downloads and paired integration.
+pub fn create_shared_cloud_client(config: &Arc<Mutex<ConfigStore>>) -> Option<CloudClient> {
+    let snapshot = {
+        let store = config.lock().unwrap_or_else(|e| e.into_inner());
+        Value::Object(store.data().clone())
+    };
+    let client = CloudClient::from_env(&snapshot).ok()?;
+    let config = config.clone();
+    Some(client.with_persistence(move |patch| {
+        let updates = patch.as_object().ok_or(CloudError::Persistence)?;
+        config
+            .lock()
+            .map_err(|_| CloudError::Persistence)?
+            .update(updates.clone())
+            .map_err(|_| CloudError::Persistence)
+    }))
+}
+
 /// In-memory scheduler for short-lived processes (CLI download, unit hosts).
 pub fn scheduler(config: Arc<Mutex<ConfigStore>>) -> Scheduler {
-    build(config, None, None)
+    build(config, None, None, None)
 }
 
 /// Durable scheduler for the Web host: the queue snapshot (task ids, seq,
@@ -27,20 +47,31 @@ pub fn persistent_scheduler(config: Arc<Mutex<ConfigStore>>) -> Scheduler {
         let store = config.lock().unwrap_or_else(|e| e.into_inner());
         queue_store_path(store.data(), store.path())
     };
-    build(config, Some(path), None)
+    build(config, Some(path), None, None)
 }
 
 /// D44 P2: durable scheduler sharing the Web host's `LogStore` so download
 /// events land in `/api/logs` and `/api/logs/export`.
+#[allow(dead_code)]
 pub fn persistent_scheduler_with_logs(
     config: Arc<Mutex<ConfigStore>>,
     logs: LogStore,
+) -> Scheduler {
+    persistent_scheduler_with_logs_and_cloud(config, logs, None)
+}
+
+/// D80 H1: Web host passes the process-wide shared cloud client here so login,
+/// logout and token rotation update the scheduler/integration session live.
+pub fn persistent_scheduler_with_logs_and_cloud(
+    config: Arc<Mutex<ConfigStore>>,
+    logs: LogStore,
+    cloud: Option<CloudClient>,
 ) -> Scheduler {
     let path = {
         let store = config.lock().unwrap_or_else(|e| e.into_inner());
         queue_store_path(store.data(), store.path())
     };
-    build(config, Some(path), Some(logs))
+    build(config, Some(path), Some(logs), cloud)
 }
 
 fn queue_store_path(data: &serde_json::Map<String, Value>, config_path: &Path) -> PathBuf {
@@ -58,24 +89,18 @@ fn build(
     config: Arc<Mutex<ConfigStore>>,
     queue_file: Option<PathBuf>,
     logs: Option<LogStore>,
+    cloud: Option<CloudClient>,
 ) -> Scheduler {
-    let (snapshot, slots) = {
+    let slots = {
         let store = config.lock().unwrap_or_else(|e| e.into_inner());
-        let slots = web::settings_payload(&store)["max_concurrent_downloads"]
+        web::settings_payload(&store)["max_concurrent_downloads"]
             .as_u64()
-            .unwrap_or(3) as usize;
-        (Value::Object(store.data().clone()), slots)
+            .unwrap_or(3) as usize
     };
     let queue = Arc::new(match queue_file {
         Some(path) => TransferQueue::open(path),
         None => TransferQueue::new(),
     });
-    let has_account = ["access_token", "refresh_token"].iter().any(|&key| {
-        snapshot[key]
-            .as_str()
-            .is_some_and(|value| !value.trim().is_empty())
-    });
-    let integration_enabled = snapshot["integration"]["enabled"] == true;
     let limit_config = config.clone();
     let with_download_limit = |scheduler: Scheduler| {
         let config = limit_config.clone();
@@ -92,43 +117,32 @@ fn build(
         Some(logs) => scheduler.with_logs(logs.clone()),
         None => scheduler,
     };
-    if !has_account && !integration_enabled {
-        return with_download_limit(with_logs(Scheduler::unavailable(queue, slots)));
-    }
-    let Ok(client) = CloudClient::from_env(&snapshot) else {
+    let client = cloud.or_else(|| create_shared_cloud_client(&config));
+    let Some(client) = client else {
         return with_download_limit(with_logs(Scheduler::unavailable(queue, slots)));
     };
-    // Merge only the rotation patch into current settings, never the startup snapshot.
-    let client = client.with_persistence(move |patch| {
-        let updates = patch.as_object().ok_or(CloudError::Persistence)?;
-        config
-            .lock()
-            .map_err(|_| CloudError::Persistence)?
-            .update(updates.clone())
-            .map_err(|_| CloudError::Persistence)
-    });
-    // Integration shares this account client (same session/token rotation and
-    // config persistence as cloud-add/downloads). Keep it installed even when
-    // integration is currently disabled so a live enable switch can use it.
-    let mut scheduler = if has_account {
-        let web_client = client.clone();
-        let list_client = client.clone();
-        Scheduler::new_with_source(queue, slots, move |id, request_id| {
-            let client = web_client.clone();
-            async move { resolve_download(&client, &id, request_id.as_deref()).await }
-        })
-        .with_folder_lister(move |folder_id| {
-            let client = list_client.clone();
-            async move {
-                client
-                    .list_all_files(&folder_id)
-                    .await
-                    .map_err(|error| error.to_string())
+    // D80 H1: always install the resolver/listing closures around the shared
+    // client, even when the process starts logged out. Web login updates the
+    // shared session/credentials in place, so downloads work without restart.
+    let web_client = client.clone();
+    let list_client = client.clone();
+    let mut scheduler = Scheduler::new_with_source(queue, slots, move |id, request_id| {
+        let client = web_client.clone();
+        async move { resolve_download(&client, &id, request_id.as_deref()).await }
+    })
+    .with_folder_lister(move |folder_id| {
+        let client = list_client.clone();
+        async move {
+            if !client.has_credentials() {
+                return Err("云端客户端不可用".to_owned());
             }
-        })
-    } else {
-        with_logs(Scheduler::unavailable(queue, slots))
-    };
+            client
+                .list_all_files(&folder_id)
+                .await
+                .map_err(|error| error.to_string())
+        }
+    });
+    scheduler = with_logs(scheduler);
     scheduler.integration_cloud = Some(client);
     with_download_limit(scheduler)
 }
@@ -167,6 +181,10 @@ pub(crate) async fn resolve_download(
     id: &str,
     request_id: Option<&str>,
 ) -> Option<DownloadSource> {
+    // D80 H1: no network/auth attempt when the shared session is logged out.
+    if !client.has_credentials() {
+        return None;
+    }
     let data = client
         .get_download_url_with_request(id, request_id)
         .await

@@ -24,7 +24,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod cloud;
 mod commands;
 mod pairing;
-pub use commands::{Action, execute, refresh, refresh_for_client};
+pub use commands::{Action, execute, refresh, refresh_for_client, revoke_client_jobs};
 pub use pairing::{AuthClient, PairFailure, PairManager};
 #[cfg(test)]
 mod tests;
@@ -51,6 +51,9 @@ pub struct JobStore {
     max_attempts: u64,
     pub(crate) transfers: Option<crate::transfers::exec::Scheduler>,
     live: HashSet<String>,
+    /// D80 M2 / D81 F2: revoked paired-client ids. Jobs owned by these clients
+    /// are refused by reconcile/refresh/drive even before the next restart.
+    revoked_clients: HashSet<String>,
 }
 
 impl JobStore {
@@ -133,6 +136,7 @@ impl JobStore {
             snapshot,
             transfers: None,
             live: HashSet::new(),
+            revoked_clients: HashSet::new(),
             roots,
             legacy_roots,
             stability_seconds,
@@ -174,6 +178,55 @@ impl JobStore {
         self.roots = roots;
     }
 
+    pub fn set_revoked_clients(&mut self, ids: HashSet<String>) {
+        self.revoked_clients = ids;
+    }
+
+    pub(crate) fn client_revoked(&self, job: &Value) -> bool {
+        job["client_id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .is_some_and(|id| self.revoked_clients.contains(id))
+    }
+
+    pub fn enforce_revoked_clients(&mut self) -> io::Result<()> {
+        let mut next = self.data.clone();
+        let now = json!(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(io::Error::other)?
+                .as_secs()
+        );
+        let mut changed = false;
+        let mut cancelled_ids = Vec::new();
+        for job in next["jobs"]
+            .as_array_mut()
+            .ok_or_else(|| invalid("invalid jobs list"))?
+        {
+            if !self.client_revoked(job) {
+                continue;
+            }
+            let id = text(job, "job_id")?.to_owned();
+            cancelled_ids.push(id);
+            if matches!(job["status"].as_str(), Some("local_done" | "cancelled")) {
+                continue;
+            }
+            job["status"] = json!("cancelled");
+            job["last_error"] = json!("客户端授权已吊销");
+            job["can_retry"] = json!(false);
+            job["updated_at"] = now.clone();
+            changed = true;
+        }
+        for id in cancelled_ids {
+            self.live.remove(&id);
+        }
+        if changed {
+            next["updated_at"] = now;
+            self.commit(next)?;
+        }
+        Ok(())
+    }
+
     pub fn get_job(&mut self, id: &str) -> io::Result<Option<Value>> {
         self.reconcile(Some(id))?;
         Ok(self.data["jobs"]
@@ -210,6 +263,7 @@ impl JobStore {
             if (self.transfers.is_some() && self.live.contains(text(job, "job_id")?))
                 || (id.is_none() && job["status"] == "local_done")
                 || id.is_some_and(|id| job["job_id"] != id)
+                || self.client_revoked(job)
             {
                 continue;
             }

@@ -1,8 +1,30 @@
 ## 发布规则（每次发布必读）
 
-- 每次修改交付对外发布前，必须先在 `packaging/rust/manifest` 递增版本号（例如 `1.3.13` → `1.3.14`），同步更新 `packaging/rust/ui/config`、本文件对应版本小节与产物名（`guangyapan-<version>-x86_64.fpk`、`guangyapan-<version>-arm.fpk`），并创建新的 tag 与 GitHub Release。
+- 每次修改交付对外发布前，必须先在 `packaging/rust/manifest` 递增版本号（例如 `1.3.14` → `1.3.15`），同步更新 `packaging/rust/ui/config`、本文件对应版本小节与产物名（`guangyapan-<version>-x86_64.fpk`、`guangyapan-<version>-arm.fpk`），并创建新的 tag 与 GitHub Release。
 - 禁止复用或移动已发布 tag，禁止覆盖/刷新已有 Release 的资产或正文；`.github/workflows/release.yml` 在合并到 `main` 后自动触发发布：manifest 版本已递增且目标 tag/Release 不存在时自动创建新 tag/Release（Latest，含 x86_64 + arm FPK 与 `SHA256SUMS.txt`）；若该版本 Release 已存在或 manifest 版本未高于现有最新发布，则自动跳过并成功结束（普通未递增推送不失败）；若 tag 已存在但缺少对应 Release，则明确失败并提示人工处理。手动 `workflow_dispatch` 仍严格校验新版本，已有 tag/Release 或未递增时直接失败并提示递增版本号。
 - 应用内「检查更新」基于 GitHub `/releases/latest` 与当前版本号比较，只有递增版本号并发布新 Release 才能让已安装旧版发现更新。
+
+## 光鸭网盘 fnOS 原生适配版 v1.3.15（Rust 正式版）
+
+`v1.3.15` 是光鸭网盘 fnOS 原生适配版的当前正式版本，延续 Rust 正式版全部能力：以单一 Rust 二进制 `guangyapan-rs` 交付，套件标识 `guangyapan-rust`，默认端口 `8999`，面向 Debian 12（GLIBC <= 2.36）构建，支持 x86_64 与 ARM/ARM64（RK3588 / RK3568 / 斐讯 N1 等）双架构。
+
+### 🆕 v1.3.15 更新内容
+
+- **云端账号会话进程内共享（D80 H-1）**：Web 登录/登出、Token 导入、云添加、下载、上传、STRM 与配对联动共用同一个进程级 `CloudClient`/会话与 token 轮换锁；启动时未登录，随后在 Web 登录后即可直接下载与创建联动作业，无需重启服务；登出立即清除共享凭据（联动作业返回明确未登录提示），并发请求只触发一次刷新轮换并持久化新 token，消除 Web 显示已登录而后台仍旧或 502 的分脑。
+- **应用内更新状态恢复（D80 H-2）**：提交 App Center 更新任务后立即原子持久化 `task_id`，再开始轮询，`resume_after_restart` 可真正恢复轮询/终态；超过陈旧阈值的 active 状态不再永久显示“更新中”，前端按服务端 `active/stale/can_retry` 恢复重试入口；启动时对无锁且无法恢复的中断状态转为 `failed` 可重试。
+- **Web 会话撤销持久化（D80 M-1 / D81 F1）**：只对 HMAC 签名校验通过且未过期的 token 记录撤销，未认证的伪造 logout 请求不会增长或清空集合；撤销记录按 token 过期时间清理并持久化到 `web_session_revocations.json`，重启后旧 token 仍失效，取消原 2048 条整体清空的漏洞。
+- **配对授权撤销闭环（D80 M-3 / D81 F2）**：吊销客户端时同步停止其排队/进行中作业、取消 managed 下载、清理 `live` 并隔离落地目录；后台 reconcile/refresh/drive 拒绝已撤销 owner；`all_client_dirs`/作业可信根过滤撤销目录（保留共享活跃目录与 legacy 作业兼容）。
+- **上传全局限速与并发队列（D80 M-2）**：所有上传任务共享一个按实时配置更新的全局限速令牌桶，合计不超过 `upload_limit_kbps`，运行中修改限速约 50 ms 内生效；真正执行 `max_concurrent_uploads`（1–8，默认 2）的队列/槽位调度，动态提高并发会唤醒等待任务。
+- **Low 缺陷一次修复**：联动作业幂等键与查重按 `client_id` 隔离（跨客户端不泄露不占键，默认幂等键纳入 client_id）；更新 start/confirm 增加 Web 侧串行锁避免并发覆盖状态或误标运行中任务失败；下载队列跳过同路径冲突的队头 pending，不再阻塞其他无关任务；D76 实时时钟限速回归改用中位数/分位与离群容忍阈值避免共享 runner 误报（确定性 GCRA 单测保留）；STRM 网关拒绝含控制字符的 fileId 并清洗日志字段；设置页限速文案与多连接/实时生效/上传合计实际行为对齐；联动 `list_task` 轮询支持翻页查找 100 条之后的云任务。
+- **版本递增与身份同步**：`packaging/rust/manifest` 版本递增为 `1.3.15`（`appname="guangyapan-rust"`、`service_port="8999"` 保持不变），同步 README、RELEASE_NOTES、CI 说明与产物名 `guangyapan-1.3.15-x86_64.fpk` / `guangyapan-1.3.15-arm.fpk`；二进制通过 `GYP_RUNTIME_VERSION=1.3.15` 注入，`--version`、启动日志、`/api/settings.version`、版本检查与联动健康检查统一显示 `1.3.15`。
+- **既有能力延续**：完整保留联动配对授权与自助吊销、联动授权启停开关、联动资源解析与同名文件夹、联动作业账号云通道、云离线、本地下载、校验、失败重试与取消、多连接 Range 分片与断点续传、STRM 302 网关、回收站/云添加闭环、Web 访问密码与日志中心、应用内更新与自动发布防覆盖规则等既有能力。
+- **发布规则**：本版本仅创建新的 `v1.3.15` tag 与 Release，不复用或移动已发布 tag，不覆盖 `v1.3.14`、`v1.3.13` 及更早 Release 的资产或正文；发布前需保持 manifest 版本严格递增并通过 `check_release_version.py` 校验。
+
+### 📦 安装包
+
+- **Intel / AMD x86_64**: `guangyapan-1.3.15-x86_64.fpk`
+- **ARM / ARM64 (斐讯 N1 / RK3588 / RK3568 等)**: `guangyapan-1.3.15-arm.fpk`
+- **校验文件**: `SHA256SUMS.txt`
 
 ## 光鸭网盘 fnOS 原生适配版 v1.3.14（Rust 正式版）
 

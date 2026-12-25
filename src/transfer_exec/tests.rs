@@ -2676,3 +2676,39 @@ async fn d58_two_multi_connection_tasks_share_limit_smoothly_and_balanced() {
     );
     assert!(d58_part_in(dir.path()).is_none());
 }
+
+#[tokio::test]
+async fn d80_same_path_pending_task_does_not_block_unrelated_queue_head() {
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_str().unwrap().to_owned();
+    let exec = Scheduler::new(q.clone(), 2, move |id| async move {
+        if id == "fa" {
+            std::future::pending::<Option<String>>().await
+        } else {
+            None
+        }
+    });
+    let a = exec.enqueue("fa", "same.bin", &path, 1);
+    let b = exec.enqueue("fb", "same.bin", &path, 1);
+    let c = exec.enqueue("fc", "other.bin", &path, 1);
+    // A occupies slot 1 (getting_url) and reserves same.bin; B is head pending
+    // on the same path but must not block C with a different path in slot 2.
+    let started = timeout(Duration::from_secs(2), async {
+        loop {
+            let snap = q.snapshot();
+            if snap[&a]["status"] != "pending" && snap[&c]["status"] != "pending" {
+                return snap;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("unrelated pending task was blocked by same-path collision");
+    assert_eq!(
+        started[&b]["status"], "pending",
+        "conflicting path must wait"
+    );
+    assert_ne!(started[&c]["status"], "pending", "other path must start");
+    exec.cancel_all();
+}

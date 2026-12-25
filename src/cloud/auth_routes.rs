@@ -47,6 +47,9 @@ fn unauthorized(
 }
 
 fn cloud_client(state: &Arc<AppState>) -> Result<CloudClient, guangyapan_hash::cloud::CloudError> {
+    if let Some(client) = &state.cloud {
+        return Ok(client.clone());
+    }
     let snapshot = {
         let store = lock_config(state);
         Value::Object(store.data().clone())

@@ -574,22 +574,29 @@ impl Scheduler {
                 if s.active.len() >= limit {
                     return;
                 }
+                // Keep the old slot reserved until a cancelled attempt has dropped its
+                // staging file. D80 L-3: skip a colliding head so unrelated pending
+                // tasks can still use free slots (no head-of-line blocking).
+                let active_paths: std::collections::HashSet<&str> = s
+                    .active
+                    .keys()
+                    .filter_map(|k| s.tasks.get(k))
+                    .filter_map(|t| t["path"].as_str())
+                    .collect();
                 let Some(id) = s
                     .tasks
                     .iter()
                     .filter(|(_, t)| t["status"] == "pending")
+                    .filter(|(_, t)| {
+                        !t["path"]
+                            .as_str()
+                            .is_some_and(|path| active_paths.contains(path))
+                    })
                     .min_by_key(|(_, t)| t["seq"].as_u64())
                     .map(|(id, _)| id.clone())
                 else {
                     return;
                 };
-                // Keep the old slot reserved until a cancelled attempt has dropped its staging file.
-                if s.active
-                    .keys()
-                    .any(|k| s.tasks[k]["path"] == s.tasks[&id]["path"])
-                {
-                    return;
-                }
                 let token = CancellationToken::new();
                 s.active.insert(id.clone(), token.clone());
                 let task = {

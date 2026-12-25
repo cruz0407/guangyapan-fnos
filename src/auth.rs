@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::crypto::{
@@ -78,7 +78,7 @@ pub fn verify_session_token(
     token: &str,
     secret: &str,
     password_hash: &str,
-    revoked: &HashSet<String>,
+    revoked: &HashMap<String, i64>,
     now_secs: i64,
 ) -> bool {
     if password_hash.is_empty() {
@@ -100,7 +100,7 @@ pub fn verify_session_token(
     if now_secs >= exp {
         return false;
     }
-    if revoked.contains(nonce) {
+    if revoked.get(nonce).is_some_and(|exp| *exp > now_secs) {
         return false;
     }
     let payload = format!("{exp}.{nonce}.{}", password_tag(password_hash));
@@ -108,6 +108,40 @@ pub fn verify_session_token(
     constant_time_eq(sig.as_bytes(), expected.as_bytes())
 }
 
+/// Verify signature/expiry and return `(nonce, exp)` for a live token. Used by
+/// logout so unauthenticated forged tokens can never grow the revocation set.
+pub fn verify_token_for_revocation(
+    token: &str,
+    secret: &str,
+    password_hash: &str,
+    now_secs: i64,
+) -> Option<(String, i64)> {
+    if password_hash.is_empty() {
+        return None;
+    }
+    let token = token.trim();
+    if token.is_empty() {
+        return None;
+    }
+    let mut parts = token.split('.');
+    let (Some(exp_str), Some(nonce), Some(sig), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return None;
+    };
+    if nonce.is_empty() || sig.is_empty() {
+        return None;
+    }
+    let exp = exp_str.parse::<i64>().ok()?;
+    if now_secs >= exp {
+        return None;
+    }
+    let payload = format!("{exp}.{nonce}.{}", password_tag(password_hash));
+    let expected = sign_payload(secret, &payload);
+    constant_time_eq(sig.as_bytes(), expected.as_bytes()).then(|| (nonce.to_string(), exp))
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn token_nonce(token: &str) -> Option<String> {
     let mut parts = token.trim().split('.');
     let (_exp, nonce, sig, rest) = (parts.next()?, parts.next()?, parts.next()?, parts.next());
@@ -163,34 +197,34 @@ mod tests {
             &token,
             &secret,
             VECTOR_HASH,
-            &HashSet::new(),
+            &HashMap::new(),
             now + 1
         ));
         assert!(!verify_session_token(
             &token,
             &"x".repeat(64),
             VECTOR_HASH,
-            &HashSet::new(),
+            &HashMap::new(),
             now + 1
         ));
         assert!(!verify_session_token(
             &token,
             &secret,
             "pbkdf2_sha256$aa$differentfingerprint",
-            &HashSet::new(),
+            &HashMap::new(),
             now + 1
         ));
         assert!(!verify_session_token(
             &token,
             &secret,
             VECTOR_HASH,
-            &HashSet::new(),
+            &HashMap::new(),
             now + 30 * 86400
         ));
 
         let nonce = token_nonce(&token).unwrap();
-        let mut revoked = HashSet::new();
-        revoked.insert(nonce);
+        let mut revoked = HashMap::new();
+        revoked.insert(nonce, now + 30 * 86400);
         assert!(!verify_session_token(
             &token,
             &secret,
@@ -198,18 +232,23 @@ mod tests {
             &revoked,
             now + 1
         ));
+        assert!(token_nonce(&token).is_some());
+        assert!(verify_token_for_revocation(&token, &secret, VECTOR_HASH, now + 1).is_some());
+        assert!(
+            verify_token_for_revocation("1.forged.00", &secret, VECTOR_HASH, now + 1).is_none()
+        );
         assert!(!verify_session_token(
             "garbage",
             &secret,
             VECTOR_HASH,
-            &HashSet::new(),
+            &HashMap::new(),
             now + 1
         ));
         assert!(!verify_session_token(
             "",
             &secret,
             VECTOR_HASH,
-            &HashSet::new(),
+            &HashMap::new(),
             now + 1
         ));
     }
@@ -218,6 +257,6 @@ mod tests {
     fn disabled_password_allows_verification() {
         let secret = "s".repeat(64);
         assert!(verify_password("", ""));
-        assert!(verify_session_token("", &secret, "", &HashSet::new(), 0));
+        assert!(verify_session_token("", &secret, "", &HashMap::new(), 0));
     }
 }

@@ -877,7 +877,18 @@ impl PairManager {
         inner
             .clients
             .iter()
+            .filter(|client| client.revoked_at.is_none())
             .map(|client| PathBuf::from(&client.approved_dir))
+            .collect()
+    }
+
+    pub fn revoked_client_ids(&self) -> std::collections::HashSet<String> {
+        let inner = lock(&self.inner);
+        inner
+            .clients
+            .iter()
+            .filter(|client| client.revoked_at.is_some())
+            .map(|client| client.client_id.clone())
             .collect()
     }
 
@@ -1340,6 +1351,10 @@ mod tests {
         let clients = listed["clients"].as_array().unwrap();
         assert_eq!(clients.len(), 1);
         assert_eq!(clients[0]["client_id"], json!(id_b));
+        assert_eq!(mgr.revoked_client_ids().len(), 1);
+        assert!(mgr.revoked_client_ids().contains(&id_a));
+        // Revoked client dirs are excluded while B's shared dir stays allowed.
+        assert_eq!(mgr.all_client_dirs().len(), 1);
 
         // Reopen: A stays revoked, B stays connected.
         drop(mgr);
@@ -1367,8 +1382,10 @@ mod tests {
 
         // Revoking B after restart also persists.
         reopened.revoke_at(&id_b, 8500.0).unwrap();
+        assert!(reopened.all_client_dirs().is_empty());
         drop(reopened);
         let after = fx.manager();
+        assert!(after.all_client_dirs().is_empty());
         assert!(after.authenticate_at(&cred_b, 8600.0).unwrap().is_none());
         assert_eq!(
             after.list_clients_at(8601.0).unwrap()["clients"]

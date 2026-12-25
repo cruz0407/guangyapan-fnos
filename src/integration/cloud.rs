@@ -363,14 +363,26 @@ pub(super) fn submit(cloud: &impl Cloud, job: &mut Value) -> Result<String, Stri
 }
 
 pub(super) fn poll(cloud: &impl Cloud, id: &str) -> Option<Value> {
-    let data = cloud
-        .post("v1/list_task", json!({"page":0,"pageSize":100,"type":0}))
-        .ok()?;
-    data["list"]
-        .as_array()?
-        .iter()
-        .find(|t| t["taskId"] == id)
-        .cloned()
+    // D80 lead: a user with more than 100 cloud tasks can have the new task on
+    // a later page. Walk bounded pages (max 1000 tasks) instead of only page 0.
+    let mut page = 0u64;
+    loop {
+        let data = cloud
+            .post(
+                "v1/list_task",
+                json!({"page": page, "pageSize": 100, "type": 0}),
+            )
+            .ok()?;
+        let list = data["list"].as_array()?;
+        if let Some(task) = list.iter().find(|t| t["taskId"] == id) {
+            return Some(task.clone());
+        }
+        let total = data["total"].as_u64().unwrap_or(0);
+        if list.len() < 100 || page >= 9 || (total > 0 && (page + 1).saturating_mul(100) >= total) {
+            return None;
+        }
+        page += 1;
+    }
 }
 
 pub(super) fn apply_task(job: &mut Value, task: &Value) {

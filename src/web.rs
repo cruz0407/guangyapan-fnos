@@ -1,6 +1,7 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::io;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -92,16 +93,52 @@ const SESSION_COOKIE: &str = "gyp_web_session";
 
 pub struct AuthRuntime {
     failures: HashMap<String, Vec<f64>>,
-    revoked: HashSet<String>,
+    /// D80 M1: nonce -> token expiry (Unix seconds). Persisted so logout
+    /// survives restarts; expired entries are pruned, never bulk-cleared.
+    revoked: HashMap<String, i64>,
+    revocations_path: Option<PathBuf>,
 }
 
 impl AuthRuntime {
     pub fn new() -> Self {
         Self {
             failures: HashMap::new(),
-            revoked: HashSet::new(),
+            revoked: HashMap::new(),
+            revocations_path: None,
         }
     }
+
+    pub fn with_store(path: Option<PathBuf>) -> Self {
+        let mut store = Self::new();
+        store.revocations_path = path;
+        if let Some(path) = &store.revocations_path
+            && let Ok(bytes) = fs::read(path)
+            && let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&bytes)
+        {
+            let now = auth::now_secs();
+            for (nonce, exp) in map {
+                if !nonce.is_empty()
+                    && let Some(exp) = exp.as_i64()
+                    && exp > now
+                {
+                    store.revoked.insert(nonce, exp);
+                }
+            }
+        }
+        store
+    }
+
+    fn persist_revocations(&self) {
+        if let Some(path) = &self.revocations_path {
+            let _ = crate::config::write_json_atomic(path, &json!(self.revoked));
+        }
+    }
+}
+
+fn prune_revoked(runtime: &mut AuthRuntime, now: i64) -> bool {
+    let before = runtime.revoked.len();
+    runtime.revoked.retain(|_, exp| *exp > now);
+    runtime.revoked.len() != before
 }
 
 pub struct OpenedIntegration {
@@ -310,6 +347,7 @@ async fn open_integration_resources(
         Err(err) => return Err(io::Error::other(err.to_string())),
     };
     let approved_roots = pairing.all_client_dirs();
+    let revoked_clients = pairing.revoked_client_ids();
     let job_config_path = config_path.to_path_buf();
     let job_integration = integration.clone();
     let mut store = match tokio::task::spawn_blocking(move || {
@@ -322,6 +360,8 @@ async fn open_integration_resources(
         Ok(Err(err)) => return Err(err),
         Err(err) => return Err(io::Error::other(err.to_string())),
     };
+    store.set_revoked_clients(revoked_clients);
+    store.enforce_revoked_clients()?;
     store.transfers = Some(state.transfers.clone());
     Ok(OpenedIntegration { pairing, store })
 }
@@ -389,6 +429,13 @@ pub struct AppState {
     pub auth: Mutex<AuthRuntime>,
     pub integration: IntegrationRuntime,
     pub transfers: Scheduler,
+    /// D80 H1: one process-wide cloud client/session shared by Web auth,
+    /// cloud routes, STRM, uploads, downloads and paired integration. Login,
+    /// logout and token rotation update this shared session in place.
+    pub cloud: Option<guangyapan_hash::cloud::CloudClient>,
+    /// D80 L-2: serializes update start/confirm check-then-spawn so concurrent
+    /// HTTP requests cannot overwrite state or mark an active worker failed.
+    pub update_gate: tokio::sync::Mutex<()>,
     /// D44 P2 / D45: one `LogStore` shared by every subsystem so `/api/logs`
     /// and `/api/logs/export` cover download/transfer/STRM/settings/web-auth
     /// and cloud events. Never records credentials or tokens.
@@ -429,7 +476,7 @@ pub fn routes(state: Arc<AppState>) -> Router {
         .merge(strm_routes::routes(strm_runtime.clone()))
         .merge(version_routes::routes())
         .merge(update_routes::routes())
-        .merge(cloud_routes::routes(strm_runtime))
+        .merge(cloud_routes::routes(strm_runtime, state.clone()))
         .merge(auth_routes::routes())
         .route("/api/transfers", get(get_transfers))
         .route("/api/download-task", post(post_download_task))
@@ -619,12 +666,30 @@ fn extract_token(headers: &HeaderMap, query: Option<&HashMap<String, String>>) -
     String::new()
 }
 
+fn verify_web_token(state: &AppState, token: &str) -> bool {
+    let (enabled, hash, secret) = auth_snapshot(state);
+    if !enabled {
+        return true;
+    }
+    if token.trim().is_empty() {
+        return false;
+    }
+    let now = auth::now_secs();
+    let mut runtime = lock_auth(state);
+    let pruned = prune_revoked(&mut runtime, now);
+    let ok = auth::verify_session_token(token, &secret, &hash, &runtime.revoked, now);
+    if pruned {
+        runtime.persist_revocations();
+    }
+    ok
+}
+
 pub(crate) fn is_authenticated(
     state: &AppState,
     headers: &HeaderMap,
     query: Option<&HashMap<String, String>>,
 ) -> bool {
-    let (enabled, hash, secret) = auth_snapshot(state);
+    let (enabled, _, _) = auth_snapshot(state);
     if !enabled {
         return true;
     }
@@ -632,18 +697,30 @@ pub(crate) fn is_authenticated(
     if token.is_empty() {
         return false;
     }
-    let runtime = lock_auth(state);
-    auth::verify_session_token(&token, &secret, &hash, &runtime.revoked, auth::now_secs())
+    verify_web_token(state, &token)
 }
 
+/// D80 M1: only signature-verified, unexpired tokens enter the persistent
+/// revocation map; forged logout requests cannot grow or clear it.
 fn revoke_token(state: &AppState, token: &str) {
-    if let Some(nonce) = auth::token_nonce(token) {
-        let mut runtime = lock_auth(state);
-        if runtime.revoked.len() > 2048 {
-            runtime.revoked.clear();
-        }
-        runtime.revoked.insert(nonce);
+    let (enabled, hash, secret) = auth_snapshot(state);
+    if !enabled {
+        return;
     }
+    let now = auth::now_secs();
+    let Some((nonce, exp)) = auth::verify_token_for_revocation(token, &secret, &hash, now) else {
+        return;
+    };
+    let mut runtime = lock_auth(state);
+    prune_revoked(&mut runtime, now);
+    runtime.revoked.insert(nonce, exp);
+    runtime.persist_revocations();
+}
+
+fn clear_revocations(state: &AppState) {
+    let mut runtime = lock_auth(state);
+    runtime.revoked.clear();
+    runtime.persist_revocations();
 }
 
 const INTEGRATION_BODY_LIMIT: usize = 10 * 1024 * 1024;
@@ -935,8 +1012,13 @@ async fn integration_admin(
             }
         }
         integration_http::Endpoint::AdminClientRevoke(client_id) => {
+            let revoked_id = client_id.clone();
             match run_pairing(move || pairing.revoke(&client_id)).await {
                 Ok(payload) => {
+                    let _ = crate::integration::revoke_client_jobs(
+                        &state.integration.store,
+                        &revoked_id,
+                    );
                     state.integration.refresh_roots();
                     json_response(StatusCode::OK, payload, None)
                 }
@@ -1038,8 +1120,13 @@ async fn integration_client_api(
                 return integration_storage_error();
             };
             let client_id = client.client_id;
+            let revoke_id = client_id.clone();
             match run_pairing(move || pairing.revoke(&client_id)).await {
                 Ok(payload) => {
+                    let _ = crate::integration::revoke_client_jobs(
+                        &state.integration.store,
+                        &revoke_id,
+                    );
                     state.integration.refresh_roots();
                     json_response(StatusCode::OK, payload, None)
                 }
@@ -1313,8 +1400,14 @@ async fn web_auth_status(
         if token.is_empty() {
             false
         } else {
-            let runtime = lock_auth(&state);
-            auth::verify_session_token(&token, &secret, &hash, &runtime.revoked, auth::now_secs())
+            let now = auth::now_secs();
+            let mut runtime = lock_auth(&state);
+            let pruned = prune_revoked(&mut runtime, now);
+            let ok = auth::verify_session_token(&token, &secret, &hash, &runtime.revoked, now);
+            if pruned {
+                runtime.persist_revocations();
+            }
+            ok
         }
     } else {
         true
@@ -1571,10 +1664,7 @@ async fn web_auth_password(
             );
         }
     }
-    {
-        let mut runtime = lock_auth(&state);
-        runtime.revoked.clear();
-    }
+    clear_revocations(&state);
     if new_hash.is_empty() {
         // D44 P2: password protection state changes are audit-logged.
         state.logs.log(
@@ -1779,6 +1869,12 @@ fn apply_settings(store: &mut ConfigStore, body: &Map<String, Value>) -> io::Res
             .map(|parsed| parsed.clamp(1, 16))
             .unwrap_or(3);
         updates.insert("max_concurrent_downloads".to_string(), Value::from(clamped));
+    }
+    if let Some(value) = body.get("max_concurrent_uploads") {
+        let clamped = parse_int_value(value)
+            .map(|parsed| parsed.clamp(1, 8))
+            .unwrap_or(2);
+        updates.insert("max_concurrent_uploads".to_string(), Value::from(clamped));
     }
     if let Some(value) = body.get("file_page_size") {
         let clamped = parse_int_value(value)
@@ -2074,6 +2170,8 @@ mod tests {
             auth: Mutex::new(AuthRuntime::new()),
             integration: IntegrationRuntime::new(),
             transfers,
+            cloud: None,
+            update_gate: tokio::sync::Mutex::new(()),
             logs,
         })
     }
@@ -2793,6 +2891,8 @@ mod tests {
             auth: Mutex::new(AuthRuntime::new()),
             integration: IntegrationRuntime::new(),
             transfers,
+            cloud: None,
+            update_gate: tokio::sync::Mutex::new(()),
             logs,
         });
         let addr = spawn_routes(state).await;
@@ -2901,6 +3001,8 @@ mod tests {
             auth: Mutex::new(AuthRuntime::new()),
             integration: IntegrationRuntime::new(),
             transfers,
+            cloud: None,
+            update_gate: tokio::sync::Mutex::new(()),
             logs: LogStore::with_log_dir(&dir),
         });
         let addr = spawn_routes(state).await;
@@ -2928,7 +3030,7 @@ mod tests {
         assert_eq!(payload["expandingFolders"], json!(false));
         assert_eq!(payload["taskIds"].as_array().unwrap().len(), 3);
         let snapshot = queue.snapshot();
-        let paths: HashSet<String> = snapshot
+        let paths: std::collections::HashSet<String> = snapshot
             .as_object()
             .unwrap()
             .values()
@@ -3291,6 +3393,8 @@ mod tests {
             auth: Mutex::new(AuthRuntime::new()),
             integration: IntegrationRuntime::new(),
             transfers,
+            cloud: None,
+            update_gate: tokio::sync::Mutex::new(()),
             logs,
         });
         let addr = spawn_routes(state.clone()).await;
@@ -3511,6 +3615,8 @@ mod tests {
             auth: Mutex::new(AuthRuntime::new()),
             integration: IntegrationRuntime::new(),
             transfers,
+            cloud: None,
+            update_gate: tokio::sync::Mutex::new(()),
             logs,
         });
         let addr = spawn_routes(state).await;
@@ -4628,5 +4734,109 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
         assert_eq!(stored["integration"]["enabled"], json!(false));
         fs::remove_dir_all(&dir).unwrap();
+    }
+    #[test]
+    fn d80_logout_revocation_persists_ignores_forged_tokens_and_prunes_expired() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let store = ConfigStore::initialize(path).unwrap();
+        let hash = auth::hash_password("d80-pass-123");
+        let secret = "s".repeat(64);
+        let mut updates = Map::new();
+        updates.insert("web_password_hash".into(), json!(hash.clone()));
+        updates.insert("web_session_secret".into(), json!(secret.clone()));
+        {
+            let mut store = store;
+            store.update(updates).unwrap();
+            let config = Arc::new(Mutex::new(store));
+            let rev_path = dir.path().join("web_session_revocations.json");
+            let queue = Arc::new(crate::transfers::TransferQueue::new());
+            let state = Arc::new(AppState {
+                config,
+                auth: Mutex::new(AuthRuntime::with_store(Some(rev_path.clone()))),
+                integration: IntegrationRuntime::new(),
+                transfers: Scheduler::unavailable(queue, 1),
+                cloud: None,
+                update_gate: tokio::sync::Mutex::new(()),
+                logs: LogStore::new(),
+            });
+            let now = auth::now_secs();
+            let token = auth::issue_session_token(&secret, &hash, now, 3600);
+            let mut headers = HeaderMap::new();
+            headers.insert("x-web-session", HeaderValue::from_str(&token).unwrap());
+            assert!(is_authenticated(&state, &headers, None));
+            revoke_token(&state, &token);
+            assert!(!is_authenticated(&state, &headers, None));
+            // 3000 forged logout tokens must neither enter nor clear revocations.
+            for i in 0..3000 {
+                revoke_token(&state, &format!("1.forged{i}.00"));
+            }
+            assert!(!is_authenticated(&state, &headers, None));
+            assert_eq!(lock_auth(&state).revoked.len(), 1);
+            // Persisted revocation survives reload.
+            let reloaded = AuthRuntime::with_store(Some(rev_path.clone()));
+            assert_eq!(reloaded.revoked.len(), 1);
+            let nonce = auth::token_nonce(&token).unwrap();
+            assert!(reloaded.revoked.contains_key(&nonce));
+            // Expired entries are pruned only after expiry; live entries survive.
+            let bytes = fs::read(&rev_path).unwrap();
+            let mut value: Value = serde_json::from_slice(&bytes).unwrap();
+            value["expired-nonce"] = json!(now - 10);
+            fs::write(&rev_path, serde_json::to_vec(&value).unwrap()).unwrap();
+            let pruned = AuthRuntime::with_store(Some(rev_path));
+            assert!(!pruned.revoked.contains_key("expired-nonce"));
+            assert!(pruned.revoked.contains_key(&nonce));
+        }
+    }
+    #[tokio::test]
+    async fn d80_update_routes_serialize_concurrent_start_and_confirm() {
+        let (dir, store) = temp_config(
+            "d80-update-gate",
+            Some(json!({"web_session_secret": "s".repeat(64)})),
+        );
+        let state = test_state(store);
+        let addr = spawn_routes(state.clone()).await;
+        let guard = state.update_gate.lock().await;
+        let start_task = tokio::spawn(async move {
+            request(addr, "POST", "/api/update/start", &[], Some("{}")).await
+        });
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert!(
+            !start_task.is_finished(),
+            "update/start must wait for the Web-side update gate"
+        );
+        drop(guard);
+        let started = start_task.await.unwrap();
+        // Platform unsupported or no pending state: deterministic non-500 error.
+        assert!(
+            started.status == 400 || started.status == 409,
+            "unexpected status {}",
+            started.status
+        );
+
+        let guard = state.update_gate.lock().await;
+        let confirm_task = tokio::spawn(async move {
+            request(
+                addr,
+                "POST",
+                "/api/update/confirm",
+                &[],
+                Some(r#"{"fingerprint":"fp-test"}"#),
+            )
+            .await
+        });
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert!(
+            !confirm_task.is_finished(),
+            "update/confirm must wait for the Web-side update gate"
+        );
+        drop(guard);
+        let confirmed = confirm_task.await.unwrap();
+        assert!(
+            confirmed.status == 409 || confirmed.status == 400,
+            "unexpected status {}",
+            confirmed.status
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

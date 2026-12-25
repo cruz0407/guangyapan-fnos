@@ -145,10 +145,13 @@ mod tests {
         // "启用联动接口" checkbox wired to GET/POST /api/integration-config;
         // the disabled notice says "联动接口已关闭..." and no longer instructs
         // users to edit config.json or restart.
-        assert_eq!(INDEX_HTML.len(), 543288);
+        // D80: rate-limit settings text now matches D53/D76/D78 multi-connection
+        // and live-refresh behaviour; update retry state trusts server
+        // active/stale flags so interrupted updates can be restarted.
+        assert_eq!(INDEX_HTML.len(), 543555);
         assert_eq!(
             sha(INDEX_HTML),
-            "950cb450d6bd93e6d937da4b150c1591420ab7bb763832f20d12b981ed9e770e"
+            "a88cacbfcc55d592d1df38c0180c264208df807d1aa7d1d2440ae3b41eb0c8af"
         );
         assert_eq!(QRCODE_JS.len(), 19_927);
         assert_eq!(

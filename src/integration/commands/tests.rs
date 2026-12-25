@@ -8,8 +8,8 @@ use std::sync::{
 fn default_key_matches_python_non_ascii_selection() {
     let chosen = json!({"file_indexes":[],"file_names":["视频.mp4"]});
     assert_eq!(
-        legacy_key(&"A".repeat(40), &chosen, "/tmp/out"),
-        "8d438bf0235398f5e49319e9d1ef7d3eed35df636c11553def1220e42a6a5e62"
+        legacy_key("client-test", &"A".repeat(40), &chosen, "/tmp/out"),
+        "656f19210b08fb8f8c88154a27dec698691ba7f799d584c35517f4e7794d660c"
     );
 }
 
@@ -775,4 +775,95 @@ fn d77_wrap_folder_name_must_be_string() {
     let error = prepare(&body, &f.client).unwrap_err();
     assert_eq!(error.0, 400);
     assert_eq!(error.2, "wrap_folder_name 必须是字符串");
+}
+
+#[test]
+fn d80_client_scoped_idempotency_never_leaks_or_hijacks_other_client_job() {
+    let f = Fixture::new();
+    let cloud = Fake::new(&f.shared);
+    let other = AuthClient {
+        client_id: "client-other".into(),
+        client_name: "Other".into(),
+        approved_dir: slash(&f.dir),
+    };
+    let mut body = f.body.clone();
+    body["idempotency_key"] = json!("shared-key");
+    let (status_a, payload_a) = create(&f.shared, &body, &cloud, &f.client).unwrap();
+    assert_eq!(status_a, 201);
+    let id_a = payload_a["job"]["job_id"].as_str().unwrap().to_owned();
+    let (status_b, payload_b) = create(&f.shared, &body, &cloud, &other).unwrap();
+    assert_eq!(status_b, 201, "cross-client explicit key must not dedup");
+    assert_ne!(payload_b["job"]["job_id"], payload_a["job"]["job_id"]);
+    assert_eq!(payload_b["job"]["status"], "cloud_done");
+    assert_eq!(payload_b["deduplicated"], false);
+    // Same client/key remains idempotent and returns only its own job.
+    let (status_a2, payload_a2) = create(&f.shared, &body, &cloud, &f.client).unwrap();
+    assert_eq!(status_a2, 200);
+    assert_eq!(payload_a2["job"]["job_id"], id_a);
+    assert_eq!(payload_a2["deduplicated"], true);
+    // Default deterministic key is also owner-scoped.
+    let mut default_body = f.body.clone();
+    default_body["target_dir"] = json!(slash(&f.dir));
+    let (_, a) = create(&f.shared, &default_body, &cloud, &f.client).unwrap();
+    let (_, b) = create(&f.shared, &default_body, &cloud, &other).unwrap();
+    assert_ne!(a["job"]["job_id"], b["job"]["job_id"]);
+    assert_ne!(a["job"]["idempotency_key"], b["job"]["idempotency_key"]);
+}
+
+#[test]
+fn d80_revoke_client_stops_live_job_and_blocks_background_refresh() {
+    let f = Fixture::new();
+    let cloud = Fake::new(&f.shared);
+    let mut body = f.body.clone();
+    body["auto_download"] = json!(true);
+    let (_, payload) = create(&f.shared, &body, &cloud, &f.client).unwrap();
+    let id = payload["job"]["job_id"].as_str().unwrap().to_owned();
+    assert!(locked(&f.shared, |s| Ok(s.live.contains(&id))).unwrap());
+    revoke_client_jobs(&f.shared, "client-test").unwrap();
+    let job = locked(&f.shared, |s| s.find(&id)).unwrap();
+    assert_eq!(job["status"], "cancelled");
+    assert_eq!(job["can_retry"], false);
+    assert!(!locked(&f.shared, |s| Ok(s.live.contains(&id))).unwrap());
+    // Revoked owner jobs are skipped by refresh/reconcile and cannot be retried.
+    refresh(&f.shared, &id).unwrap();
+    let other_cloud = Fake::new(&f.shared);
+    assert_eq!(
+        retry(&f.shared, &id, &other_cloud, "client-test")
+            .unwrap_err()
+            .0,
+        409
+    );
+    // Reopen with a revoked id: any still-active job is cancelled and un-live.
+    let mut restarted = Fixture::open(&f.dir).unwrap();
+    restarted.set_revoked_clients(std::collections::HashSet::from(["client-test".to_string()]));
+    restarted.enforce_revoked_clients().unwrap();
+    assert!(!restarted.active_jobs().contains(&id));
+}
+
+#[test]
+fn d80_poll_walks_pages_beyond_first_100_cloud_tasks() {
+    struct Paged {
+        calls: std::cell::RefCell<Vec<u64>>,
+    }
+    impl Cloud for Paged {
+        fn post(&self, endpoint: &str, body: Value) -> std::result::Result<Value, String> {
+            assert_eq!(endpoint, "v1/list_task");
+            let page = body["page"].as_u64().unwrap();
+            self.calls.borrow_mut().push(page);
+            if page == 0 {
+                let list: Vec<Value> = (0..100)
+                    .map(|i| json!({"taskId": format!("old-{i}"), "status": 2}))
+                    .collect();
+                Ok(json!({"list": list, "total": 150}))
+            } else {
+                Ok(json!({"list": [{"taskId": "target", "status": 2}], "total": 150}))
+            }
+        }
+    }
+    let cloud = Paged {
+        calls: std::cell::RefCell::new(Vec::new()),
+    };
+    let found = cloud::poll(&cloud, "target").expect("later page task");
+    assert_eq!(found["taskId"], "target");
+    assert_eq!(*cloud.calls.borrow(), vec![0, 1]);
 }

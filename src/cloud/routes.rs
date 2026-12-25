@@ -24,7 +24,7 @@ use std::net::IpAddr;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// G-11 layered body limits mirroring legacy `_read_json_body` defaults.
 const JSON_BODY_LIMIT: usize = 10 * 1024 * 1024;
@@ -35,8 +35,11 @@ const TORRENT_LIMIT: usize = 50 * 1024 * 1024;
 /// the legacy JSON cap.
 const MULTIPART_BODY_LIMIT: usize = 60 * 1024 * 1024;
 
-pub(super) fn routes(runtime: Arc<super::strm_routes::StrmRuntime>) -> Router<Arc<AppState>> {
-    let uploads = Arc::new(UploadRuntime::new());
+pub(super) fn routes(
+    runtime: Arc<super::strm_routes::StrmRuntime>,
+    state: Arc<AppState>,
+) -> Router<Arc<AppState>> {
+    let uploads = Arc::new(UploadRuntime::with_config(state.config.clone()));
     let json_routes = Router::new()
         .route("/api/user", get(get_user))
         .route("/api/account/rights", get(get_account_rights))
@@ -227,6 +230,9 @@ fn unauthorized(
 pub(super) fn cloud_client(
     state: &Arc<AppState>,
 ) -> Result<CloudClient, guangyapan_hash::cloud::CloudError> {
+    if let Some(client) = &state.cloud {
+        return Ok(client.clone());
+    }
     let snapshot = {
         let store = lock_config(state);
         Value::Object(store.data().clone())
@@ -1948,21 +1954,107 @@ async fn post_trash_clear(
     }
 }
 
+struct UploadGate {
+    max: Arc<dyn Fn() -> usize + Send + Sync>,
+    active: Mutex<usize>,
+    notify: tokio::sync::Notify,
+}
+
+struct UploadSlot {
+    gate: Arc<UploadGate>,
+}
+
+impl Drop for UploadSlot {
+    fn drop(&mut self) {
+        if let Ok(mut active) = self.gate.active.lock() {
+            *active = active.saturating_sub(1);
+        }
+        self.gate.notify.notify_waiters();
+    }
+}
+
+impl UploadGate {
+    fn new(max: Arc<dyn Fn() -> usize + Send + Sync>) -> Self {
+        Self {
+            max,
+            active: Mutex::new(0),
+            notify: tokio::sync::Notify::new(),
+        }
+    }
+
+    async fn acquire(self: &Arc<Self>, cancel: &CancelToken) -> Option<UploadSlot> {
+        loop {
+            if cancel.is_cancelled() {
+                return None;
+            }
+            let limit = (self.max)().clamp(
+                crate::transfers::exec::MIN_CONCURRENT_DOWNLOADS,
+                crate::transfers::exec::MAX_CONCURRENT_DOWNLOADS,
+            );
+            {
+                let mut active = self.active.lock().unwrap_or_else(|err| err.into_inner());
+                if *active < limit {
+                    *active += 1;
+                    return Some(UploadSlot { gate: self.clone() });
+                }
+            }
+            tokio::select! {
+                _ = self.notify.notified() => {}
+                _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+            }
+        }
+    }
+}
+
 struct UploadRuntime {
     file_tasks: Mutex<HashMap<String, Value>>,
     folder_tasks: Mutex<HashMap<String, Value>>,
     cancels: Mutex<HashMap<String, CancelToken>>,
     seq: AtomicU64,
+    gate: Arc<UploadGate>,
+    limiter: Arc<dyn upload::oss::RateLimiter>,
 }
 
 impl UploadRuntime {
+    #[cfg(test)]
     fn new() -> Self {
+        Self::with_gate_and_limiter(
+            Arc::new(UploadGate::new(Arc::new(|| 2))),
+            upload::wiring::shared_rate_limiter(Arc::new(|| 0)),
+        )
+    }
+
+    fn with_config(config: Arc<Mutex<crate::config::ConfigStore>>) -> Self {
+        let gate_config = config.clone();
+        let gate = Arc::new(UploadGate::new(Arc::new(move || {
+            let store = gate_config.lock().unwrap_or_else(|err| err.into_inner());
+            super::clamp_setting(store.data(), "max_concurrent_uploads", 1, 8, 2) as usize
+        })));
+        let rate_config = config;
+        let limiter = upload::wiring::shared_rate_limiter(Arc::new(move || {
+            let store = rate_config.lock().unwrap_or_else(|err| err.into_inner());
+            upload::wiring::upload_rate_bps_from_config(store.data()).unwrap_or(0)
+        }));
+        Self::with_gate_and_limiter(gate, limiter)
+    }
+
+    fn with_gate_and_limiter(
+        gate: Arc<UploadGate>,
+        limiter: Arc<dyn upload::oss::RateLimiter>,
+    ) -> Self {
         Self {
             file_tasks: Mutex::new(HashMap::new()),
             folder_tasks: Mutex::new(HashMap::new()),
             cancels: Mutex::new(HashMap::new()),
             seq: AtomicU64::new(0),
+            gate,
+            limiter,
         }
+    }
+
+    fn physical(&self, state: &AppState) -> upload::oss::Physical {
+        let store = lock_config(state);
+        upload::wiring::physical_from_config_with_limiter(store.data(), Some(self.limiter.clone()))
     }
 
     fn new_id(&self, prefix: &str) -> String {
@@ -2288,6 +2380,23 @@ async fn run_file_upload(
     is_temp: bool,
     cancel: CancelToken,
 ) {
+    let Some(_slot) = runtime.gate.acquire(&cancel).await else {
+        if is_temp {
+            let _ = fs::remove_file(&path);
+        }
+        runtime.update_file(&id, |task| {
+            task["status"] = json!("cancelled");
+            task["stage"] = json!("cancelled");
+            task["stageText"] = json!("上传任务已取消");
+            task["finishTime"] = json!(now_secs());
+        });
+        runtime
+            .cancels
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .remove(&id);
+        return;
+    };
     runtime.update_file(&id, |task| {
         if task["status"] != "cancelled" {
             task["status"] = json!("running");
@@ -2370,10 +2479,7 @@ async fn run_file_upload(
             }
         });
     };
-    let physical = {
-        let store = lock_config(&state);
-        upload::wiring::physical_from_config(store.data())
-    };
+    let physical = runtime.physical(&state);
     let target_label = if parent.is_empty() {
         "根目录".to_owned()
     } else {
@@ -2582,9 +2688,9 @@ fn start_folder_upload(
         "name": folder_name,
         "rootPath": root.to_string_lossy().replace('\\', "/"),
         "targetParentId": target_parent,
-        "status": "scanning",
-        "stage": "scanning",
-        "stageText": "正在扫描目录结构与统计文件...",
+        "status": "pending",
+        "stage": "queued",
+        "stageText": "排队等待上传槽位...",
         "totalFiles": 0,
         "finishedFiles": 0,
         "skippedFiles": 0,
@@ -2621,6 +2727,25 @@ async fn run_folder_upload(
     folder_name: String,
     cancel: CancelToken,
 ) {
+    let Some(_slot) = runtime.gate.acquire(&cancel).await else {
+        runtime.update_folder(&id, |task| {
+            task["status"] = json!("cancelled");
+            task["stage"] = json!("cancelled");
+            task["stageText"] = json!("文件夹上传已取消");
+            task["finishTime"] = json!(now_secs());
+        });
+        runtime
+            .cancels
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .remove(&id);
+        return;
+    };
+    runtime.update_folder(&id, |task| {
+        task["status"] = json!("scanning");
+        task["stage"] = json!("scanning");
+        task["stageText"] = json!("正在扫描目录结构与统计文件...");
+    });
     let scan_root = root.clone();
     let scan = tokio::task::spawn_blocking(move || {
         let mut dirs = HashSet::new();
@@ -2672,10 +2797,7 @@ async fn run_folder_upload(
             return;
         }
     };
-    let physical = {
-        let store = lock_config(&state);
-        upload::wiring::physical_from_config(store.data())
-    };
+    let physical = runtime.physical(&state);
     let target_parent = runtime
         .snapshot_task(&id)
         .and_then(|task| task["targetParentId"].as_str().map(str::to_owned))
@@ -3654,6 +3776,13 @@ async fn post_upload_browser_file(
             None,
         );
     }
+    let Some(_upload_slot) = runtime.gate.acquire(&cancel).await else {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({"error": "Upload task cancelled", "cancelled": true}),
+            None,
+        );
+    };
     let mut parent = fields.get("parentId").cloned().unwrap_or_default();
     if parent.is_empty() {
         let dir_key = rel_path
@@ -3710,10 +3839,7 @@ async fn post_upload_browser_file(
             return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string());
         }
     };
-    let physical = {
-        let store = lock_config(&state);
-        upload::wiring::physical_from_config(store.data())
-    };
+    let physical = runtime.physical(&state);
     let progress_runtime = runtime.clone();
     let progress_id = upload_id.clone();
     let progress_file = rel_path.clone();
@@ -4260,5 +4386,52 @@ mod d69_tests {
         ] {
             assert_eq!(payload[key], Value::Null, "{key}");
         }
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn d80_upload_gate_enforces_max_concurrency_and_dynamic_raise() {
+        let max = Arc::new(std::sync::atomic::AtomicUsize::new(2));
+        let max_read = max.clone();
+        let gate = Arc::new(UploadGate::new(Arc::new(move || {
+            max_read.load(std::sync::atomic::Ordering::SeqCst)
+        })));
+        let running = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let peak = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut handles = Vec::new();
+        for _ in 0..5 {
+            let gate = gate.clone();
+            let running = running.clone();
+            let peak = peak.clone();
+            let cancel = CancelToken::new();
+            handles.push(tokio::spawn(async move {
+                let Some(_slot) = gate.acquire(&cancel).await else {
+                    return;
+                };
+                let now = running.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                peak.fetch_max(now, std::sync::atomic::Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                running.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            }));
+        }
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(
+            peak.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "gate must start at most max uploads"
+        );
+        // Raising the live setting lets another waiter start within its poll slice.
+        max.store(3, std::sync::atomic::Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(140)).await;
+        assert!(
+            peak.load(std::sync::atomic::Ordering::SeqCst) >= 3,
+            "raising max_concurrent_uploads did not release a waiter"
+        );
+        assert!(peak.load(std::sync::atomic::Ordering::SeqCst) <= 3);
+        for handle in handles {
+            handle.await.unwrap();
+        }
+        // Cancelled waiter returns without occupying a slot.
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        assert!(gate.acquire(&cancel).await.is_none());
     }
 }

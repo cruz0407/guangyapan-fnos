@@ -37,6 +37,7 @@ async fn update_start(
     if !is_authenticated(&state, &headers, Some(&query)) {
         return unauthorized_response();
     }
+    let _update_guard = state.update_gate.lock().await;
     let dir = crate::update::state_dir();
     let support = crate::update::platform_support();
     if !support.supported {
@@ -147,6 +148,7 @@ async fn update_confirm(
             None,
         );
     }
+    let _update_guard = state.update_gate.lock().await;
     let dir = crate::update::state_dir();
     if let Some(reason) = crate::update::start_block_reason(&dir) {
         // Only an awaiting confirmation state may be blocked for confirmation.

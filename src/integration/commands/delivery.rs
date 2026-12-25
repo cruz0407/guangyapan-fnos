@@ -121,6 +121,10 @@ pub(super) fn drive(store: &mut JobStore, id: &str) -> Result<()> {
         return Ok(());
     };
     let mut job = store.find(id)?;
+    if store.client_revoked(&job) {
+        store.live.remove(id);
+        return Ok(());
+    }
     match job["status"].as_str() {
         Some("cloud_done" | "downloading") => (),
         Some("cloud_pending") => return Ok(()),

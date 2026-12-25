@@ -190,7 +190,7 @@ fn replace_file(tmp: &Path, dest: &Path) -> io::Result<()> {
     fs::rename(tmp, dest)
 }
 
-fn write_json_atomic(path: &Path, data: &Value) -> io::Result<()> {
+pub(crate) fn write_json_atomic(path: &Path, data: &Value) -> io::Result<()> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())

@@ -119,12 +119,23 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         let _ = transfers::cleanup_stale_upload_temps(&dir, now);
     }
     let config = Arc::new(Mutex::new(store));
-    let transfers = transfer_host::persistent_scheduler_with_logs(config.clone(), logs.clone());
+    // D80 H1: one shared cloud client/session for the entire process so Web
+    // login/logout and token rotation update downloads, uploads and paired
+    // integration without a service restart.
+    let revocations_path = config_display.with_file_name("web_session_revocations.json");
+    let shared_cloud = transfer_host::create_shared_cloud_client(&config);
+    let transfers = transfer_host::persistent_scheduler_with_logs_and_cloud(
+        config.clone(),
+        logs.clone(),
+        shared_cloud.clone(),
+    );
     let state = Arc::new(web::AppState {
         config,
-        auth: Mutex::new(web::AuthRuntime::new()),
+        auth: Mutex::new(web::AuthRuntime::with_store(Some(revocations_path))),
         integration: web::IntegrationRuntime::new(),
         transfers,
+        cloud: shared_cloud,
+        update_gate: tokio::sync::Mutex::new(()),
         logs,
     });
     web::initialize_integration(state.clone()).await;
@@ -187,7 +198,11 @@ mod tests {
             loop {
                 let snapshot = scheduler.snapshot();
                 if snapshot[&id]["status"] == "failed" {
-                    assert_eq!(snapshot[&id]["error"], "未配置云端下载客户端");
+                    assert_eq!(
+                        snapshot[&id]["error"],
+                        "未能获取到下载直链 (请检查网盘账号或文件是否存在)"
+                    );
+                    assert_eq!(snapshot[&id]["errorCode"], "DOWNLOAD_URL_MISSING");
                     break;
                 }
                 tokio::task::yield_now().await;

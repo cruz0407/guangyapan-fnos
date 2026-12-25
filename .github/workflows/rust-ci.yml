@@ -243,7 +243,9 @@ jobs:
         run: |
           export PARITY_TARGET_EXE="$PWD/target/release/guangyapan-rs"
           export PARITY_TARGET_ARGS=""
-          python3 -m unittest -v tests.parity.test_integration_http
+          python3 -m unittest -v \
+            tests.parity.test_integration_http \
+            tests.parity.test_session_lifecycle
 
   download-parity:
     name: download parity (actual Rust gosh-dl)

@@ -27,6 +27,97 @@ pub fn physical_from_config(config: &Map<String, Value>) -> Physical {
     Physical { provider, limiter }
 }
 
+/// D80 M3: build a Physical transfer that uses the process-wide shared upload
+/// limiter so concurrent upload tasks share one aggregate budget.
+pub fn physical_from_config_with_limiter(
+    config: &Map<String, Value>,
+    limiter: Option<Arc<dyn RateLimiter>>,
+) -> Physical {
+    Physical {
+        provider: Arc::new(ConfiguredOss::from_config(config)),
+        limiter,
+    }
+}
+
+/// Public helper for the Web host's live config provider (bytes/second).
+pub fn upload_rate_bps_from_config(config: &Map<String, Value>) -> Option<u64> {
+    upload_rate_bps(config)
+}
+
+/// D80 M3: blocking token bucket whose rate/capacity are read live from a
+/// provider on every wait cycle. All upload tasks share one instance, so the
+/// aggregate upload rate never exceeds `upload_limit_kbps`, and changing the
+/// setting takes effect within their next 50 ms poll slice.
+pub struct SharedTokenBucket {
+    rate_bps: Arc<dyn Fn() -> u64 + Send + Sync>,
+    state: Mutex<BucketState>,
+}
+
+impl SharedTokenBucket {
+    pub fn new(rate_bps: Arc<dyn Fn() -> u64 + Send + Sync>) -> Self {
+        Self {
+            rate_bps,
+            state: Mutex::new(BucketState {
+                tokens: 0.0,
+                last: Instant::now(),
+            }),
+        }
+    }
+
+    fn rate(&self) -> u64 {
+        (self.rate_bps)().min(MAX_RATE_BPS)
+    }
+}
+
+impl RateLimiter for SharedTokenBucket {
+    fn active(&self) -> bool {
+        self.rate() > 0
+    }
+
+    fn consume(&self, bytes: usize, cancel: &CancelToken) -> bool {
+        if bytes == 0 {
+            return true;
+        }
+        let needed = bytes as f64;
+        loop {
+            if cancel.is_cancelled() {
+                return false;
+            }
+            let rate_bps = self.rate();
+            if rate_bps == 0 {
+                return true;
+            }
+            let capacity = ((rate_bps as f64 * BURST_SECONDS) as u64).max(MIN_BURST_BYTES) as f64;
+            let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+            let now = Instant::now();
+            let elapsed = now.saturating_duration_since(state.last).as_secs_f64();
+            state.last = now;
+            state.tokens = (state.tokens + elapsed * rate_bps as f64).min(capacity);
+            if state.tokens >= needed {
+                state.tokens -= needed;
+                return true;
+            }
+            if needed > capacity && state.tokens >= capacity {
+                state.tokens -= needed;
+                return true;
+            }
+            let wait = if needed > capacity {
+                (capacity - state.tokens) / rate_bps as f64
+            } else {
+                (needed - state.tokens) / rate_bps as f64
+            };
+            drop(state);
+            std::thread::sleep(Duration::from_secs_f64(
+                wait.clamp(0.001, POLL_INTERVAL.as_secs_f64()),
+            ));
+        }
+    }
+}
+
+pub fn shared_rate_limiter(rate_bps: Arc<dyn Fn() -> u64 + Send + Sync>) -> Arc<dyn RateLimiter> {
+    Arc::new(SharedTokenBucket::new(rate_bps))
+}
+
 /// Lazily configured provider: config errors surface only when physical bytes
 /// are actually required, so flash/156 uploads still work without OSS settings.
 struct ConfiguredOss {
@@ -162,5 +253,66 @@ impl RateLimiter for TokenBucket {
                 wait.clamp(0.001, POLL_INTERVAL.as_secs_f64()),
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn d80_shared_token_bucket_tracks_live_rate_and_shares_aggregate() {
+        let rate = Arc::new(AtomicU64::new(0));
+        let read = rate.clone();
+        let limiter = SharedTokenBucket::new(Arc::new(move || read.load(Ordering::Relaxed)));
+        assert!(!RateLimiter::active(&limiter));
+        let cancel = CancelToken::new();
+        // Rate 0 = unlimited.
+        assert!(limiter.consume(8 * 1024 * 1024, &cancel));
+        rate.store(128 * 1024, Ordering::Relaxed);
+        assert!(RateLimiter::active(&limiter));
+        let started = Instant::now();
+        let limiter = Arc::new(limiter);
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let limiter = limiter.clone();
+            let cancel = cancel.clone();
+            handles.push(std::thread::spawn(move || {
+                // 32 KiB per thread => 64 KiB total; burst is 32 KiB, so the
+                // shared aggregate needs >= (64-32)/128 = 0.25 s.
+                assert!(limiter.consume(32 * 1024, &cancel));
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let elapsed = started.elapsed().as_secs_f64();
+        assert!(
+            elapsed >= 0.12,
+            "two consumers bypassed the shared aggregate limit: {elapsed}s"
+        );
+        assert!(
+            elapsed < 2.0,
+            "shared limiter stalled unexpectedly: {elapsed}s"
+        );
+        // Turning the setting to 0 releases immediately (dynamic disable).
+        rate.store(0, Ordering::Relaxed);
+        let started = Instant::now();
+        for _ in 0..4 {
+            assert!(limiter.consume(1024 * 1024, &cancel));
+        }
+        assert!(started.elapsed() < Duration::from_millis(200));
+    }
+
+    #[test]
+    fn d80_upload_rate_bps_from_config_matches_clamp_semantics() {
+        let mut map = serde_json::Map::new();
+        map.insert("upload_limit_kbps".into(), serde_json::json!(0));
+        assert_eq!(upload_rate_bps_from_config(&map), None);
+        map.insert("upload_limit_kbps".into(), serde_json::json!(512));
+        assert_eq!(upload_rate_bps_from_config(&map), Some(512 * 1024));
+        map.insert("upload_limit_kbps".into(), serde_json::json!("2048"));
+        assert_eq!(upload_rate_bps_from_config(&map), Some(2048 * 1024));
     }
 }

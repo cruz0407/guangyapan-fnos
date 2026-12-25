@@ -122,7 +122,7 @@ fn digest(s: &str) -> String {
 }
 // Python used json.dumps(sort_keys=True, separators=(",", ":")) with
 // ensure_ascii=True. Preserve those keys across upgrades, including surrogate pairs.
-fn legacy_key(hash: &str, selection: &Value, target: &str) -> String {
+fn legacy_key(client_id: &str, hash: &str, selection: &Value, target: &str) -> String {
     use std::fmt::Write;
     let mut encoded = String::new();
     for unit in selection.to_string().encode_utf16() {
@@ -132,7 +132,7 @@ fn legacy_key(hash: &str, selection: &Value, target: &str) -> String {
             let _ = write!(encoded, "\\u{unit:04x}");
         }
     }
-    digest(&format!("{hash}|{encoded}|{target}"))
+    digest(&format!("{client_id}|{hash}|{encoded}|{target}"))
 }
 
 fn slash(path: &Path) -> String {
@@ -171,10 +171,10 @@ impl JobStore {
             .cloned()
             .ok_or_else(|| Failure(404, "not_found", "作业不存在".into()))
     }
-    fn duplicate(&self, key: &Value) -> Option<Reply> {
+    fn duplicate(&self, key: &Value, client_id: &str) -> Option<Reply> {
         self.jobs()
             .iter()
-            .find(|j| j["idempotency_key"] == *key)
+            .find(|j| j["idempotency_key"] == *key && j["client_id"] == client_id)
             .map(|j| (200, json!({"job":public_job(j),"deduplicated":true})))
     }
     fn save(&mut self, mut job: Value) -> Result<Value> {
@@ -319,7 +319,7 @@ fn prepare(body: &Value, client: &AuthClient) -> Result<Value> {
     check_requested_target(body.get("target_dir"), &target)?;
     let base = target.clone();
     let key = if body["idempotency_key"].is_null() {
-        legacy_key(&hash, &selection, &target)
+        legacy_key(&client.client_id, &hash, &selection, &target)
     } else {
         body["idempotency_key"]
             .as_str()
@@ -362,7 +362,9 @@ fn prepare(body: &Value, client: &AuthClient) -> Result<Value> {
 
 fn create(shared: &Shared, body: &Value, cloud: &impl Cloud, client: &AuthClient) -> Result<Reply> {
     let mut job = prepare(body, client)?;
-    if let Some(reply) = locked(shared, |s| Ok(s.duplicate(&job["idempotency_key"])))? {
+    if let Some(reply) = locked(shared, |s| {
+        Ok(s.duplicate(&job["idempotency_key"], &client.client_id))
+    })? {
         return Ok(reply);
     }
     cloud.preflight().map_err(upstream)?;
@@ -373,7 +375,7 @@ fn create(shared: &Shared, body: &Value, cloud: &impl Cloud, client: &AuthClient
     }
     // Resolve is read-only. Atomically check again and durably reserve before submitting.
     let existing = locked(shared, |s| {
-        if let Some(reply) = s.duplicate(&job["idempotency_key"]) {
+        if let Some(reply) = s.duplicate(&job["idempotency_key"], &client.client_id) {
             return Ok(Some(reply));
         }
         if s.jobs().iter().any(|j| j["job_id"] == job["job_id"]) {
@@ -489,7 +491,10 @@ fn refresh_inner(
                     return None;
                 }
                 s.jobs().iter().find(|j| {
-                    j["job_id"] == id && j["status"] == "cloud_pending" && j["cloud_done"] != true
+                    j["job_id"] == id
+                        && j["status"] == "cloud_pending"
+                        && j["cloud_done"] != true
+                        && !s.client_revoked(j)
                 })
             })
             .and_then(|j| {
@@ -551,6 +556,51 @@ fn retry(shared: &Shared, id: &str, cloud: &impl Cloud, client_id: &str) -> Resu
         submit(shared, &job, cloud)?
     };
     Ok((200, json!({"job":view})))
+}
+
+/// D80 M2 / D81 F2: stop every queued/in-flight job owned by a revoked
+/// client, cancel its managed downloads, quarantine partial landing dirs and
+/// clear live ids so background reconcile no longer touches them.
+pub fn revoke_client_jobs(shared: &Mutex<Option<JobStore>>, client_id: &str) -> io::Result<()> {
+    let mut guard = shared
+        .lock()
+        .map_err(|_| io::Error::other("store poisoned"))?;
+    let Some(store) = guard.as_mut() else {
+        return Ok(());
+    };
+    store.revoked_clients.insert(client_id.to_owned());
+    let jobs: Vec<Value> = store
+        .jobs()
+        .iter()
+        .filter(|job| {
+            job["client_id"] == client_id
+                && !matches!(job["status"].as_str(), Some("local_done" | "cancelled"))
+        })
+        .cloned()
+        .collect();
+    for job in jobs {
+        let id = job["job_id"].as_str().unwrap_or_default().to_owned();
+        if finish(store, job.clone(), false).is_err() {
+            if let Some(mut current) = store.jobs().iter().find(|j| j["job_id"] == id).cloned() {
+                current["status"] = json!("cancelled");
+                current["last_error"] = json!("客户端授权已吊销");
+                current["can_retry"] = json!(false);
+                let _ = store.save(current);
+            }
+            store.live.remove(&id);
+        }
+    }
+    // Even completed/cancelled ids must not remain live for revoked owners.
+    let ids: Vec<String> = store
+        .jobs()
+        .iter()
+        .filter(|job| job["client_id"] == client_id)
+        .filter_map(|job| job["job_id"].as_str().map(str::to_owned))
+        .collect();
+    for id in ids {
+        store.live.remove(&id);
+    }
+    Ok(())
 }
 
 fn cancel(store: &mut JobStore, id: &str, client_id: &str) -> Result<Reply> {

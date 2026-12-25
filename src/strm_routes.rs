@@ -660,6 +660,19 @@ async fn gateway(
             return json_cors(StatusCode::BAD_REQUEST, json!({"error": err.to_string()}));
         }
     };
+    if file_id.chars().any(char::is_control) {
+        if is_head {
+            return empty_cors(StatusCode::BAD_REQUEST);
+        }
+        return json_cors(StatusCode::BAD_REQUEST, json!({"error": "fileId 非法"}));
+    }
+    // D80 L-5: never write raw path-decoded ids (newlines/control chars) to
+    // logs/export; bound and strip control characters for log fields.
+    let log_file_id: String = file_id
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(128)
+        .collect();
     let config_use_proxy = config.get("use_proxy").map(truthy).unwrap_or(false);
     let use_proxy =
         strm::resolve_use_proxy(query.get("proxy").map(String::as_str), config_use_proxy);
@@ -667,7 +680,7 @@ async fn gateway(
         Ok(signed_url) => {
             runtime.log(
                 "INFO",
-                &format!("🎬 STRM 媒体播放请求: FileID={file_id}"),
+                &format!("🎬 STRM 媒体播放请求: FileID={log_file_id}"),
                 &format!(
                     "来源IP: unknown | 模式: {}",
                     if use_proxy {
@@ -686,7 +699,7 @@ async fn gateway(
         Err(message) => {
             runtime.log(
                 "ERROR",
-                &format!("❌ STRM 获取直链失败: FileID={file_id}"),
+                &format!("❌ STRM 获取直链失败: FileID={log_file_id}"),
                 &format!("错误: {message}"),
             );
             if is_head {
@@ -1850,6 +1863,8 @@ mod tests {
             auth: Mutex::new(AuthRuntime::new()),
             integration: IntegrationRuntime::new(),
             transfers,
+            cloud: None,
+            update_gate: tokio::sync::Mutex::new(()),
             logs,
         })
     }
@@ -2041,6 +2056,11 @@ mod tests {
                 .get("access-control-allow-origin")
                 .map(String::as_str),
             Some("*")
+        );
+        let control = send(addr, "GET", "/strm/bad%0Aid/movie.mp4", None).await;
+        assert_eq!(
+            control.status, 400,
+            "control characters in fileId must be rejected"
         );
         let root = dir.join("root");
         let outside = dir.join("outside");
