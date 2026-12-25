@@ -351,7 +351,12 @@ async fn open_integration_resources(
     let job_config_path = config_path.to_path_buf();
     let job_integration = integration.clone();
     let mut store = match tokio::task::spawn_blocking(move || {
-        JobStore::open(&job_config_path, &job_integration, &approved_roots)
+        JobStore::open_with_revoked_clients(
+            &job_config_path,
+            &job_integration,
+            &approved_roots,
+            &revoked_clients,
+        )
     })
     .await
     {
@@ -360,7 +365,6 @@ async fn open_integration_resources(
         Ok(Err(err)) => return Err(err),
         Err(err) => return Err(io::Error::other(err.to_string())),
     };
-    store.set_revoked_clients(revoked_clients);
     store.enforce_revoked_clients()?;
     store.transfers = Some(state.transfers.clone());
     Ok(OpenedIntegration { pairing, store })
@@ -1015,10 +1019,17 @@ async fn integration_admin(
             let revoked_id = client_id.clone();
             match run_pairing(move || pairing.revoke(&client_id)).await {
                 Ok(payload) => {
-                    let _ = crate::integration::revoke_client_jobs(
+                    if let Err(err) = crate::integration::revoke_client_jobs(
                         &state.integration.store,
                         &revoked_id,
-                    );
+                    ) {
+                        state.logs.log(
+                            "ERROR",
+                            "system",
+                            &format!("❌ 停止已吊销客户端联动作业失败: {revoked_id}"),
+                            &err.to_string(),
+                        );
+                    }
                     state.integration.refresh_roots();
                     json_response(StatusCode::OK, payload, None)
                 }
@@ -1123,10 +1134,16 @@ async fn integration_client_api(
             let revoke_id = client_id.clone();
             match run_pairing(move || pairing.revoke(&client_id)).await {
                 Ok(payload) => {
-                    let _ = crate::integration::revoke_client_jobs(
-                        &state.integration.store,
-                        &revoke_id,
-                    );
+                    if let Err(err) =
+                        crate::integration::revoke_client_jobs(&state.integration.store, &revoke_id)
+                    {
+                        state.logs.log(
+                            "ERROR",
+                            "system",
+                            &format!("❌ 停止已吊销客户端联动作业失败: {revoke_id}"),
+                            &err.to_string(),
+                        );
+                    }
                     state.integration.refresh_roots();
                     json_response(StatusCode::OK, payload, None)
                 }
@@ -4788,7 +4805,7 @@ mod tests {
             assert!(pruned.revoked.contains_key(&nonce));
         }
     }
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn d80_update_routes_serialize_concurrent_start_and_confirm() {
         let (dir, store) = temp_config(
             "d80-update-gate",
@@ -4800,7 +4817,7 @@ mod tests {
         let start_task = tokio::spawn(async move {
             request(addr, "POST", "/api/update/start", &[], Some("{}")).await
         });
-        tokio::time::sleep(Duration::from_millis(80)).await;
+        std::thread::sleep(Duration::from_millis(80));
         assert!(
             !start_task.is_finished(),
             "update/start must wait for the Web-side update gate"
@@ -4825,7 +4842,7 @@ mod tests {
             )
             .await
         });
-        tokio::time::sleep(Duration::from_millis(80)).await;
+        std::thread::sleep(Duration::from_millis(80));
         assert!(
             !confirm_task.is_finished(),
             "update/confirm must wait for the Web-side update gate"

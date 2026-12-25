@@ -867,3 +867,82 @@ fn d80_poll_walks_pages_beyond_first_100_cloud_tasks() {
     assert_eq!(found["taskId"], "target");
     assert_eq!(*cloud.calls.borrow(), vec![0, 1]);
 }
+
+#[test]
+fn d84_revoked_client_history_does_not_block_store_open() {
+    let f = Fixture::new();
+    let landing = f.dir.join("gy-old-revoked");
+    fs::create_dir_all(&landing).unwrap();
+    let jobs = json!({
+        "version": 1,
+        "jobs": [{
+            "job_id": "gy-old-revoked",
+            "client_id": "revoked-client",
+            "idempotency_key": "old-key",
+            "name": "old",
+            "status": "downloading",
+            "cloud_done": true,
+            "target_dir": slash(&f.dir),
+            "landing_dir": slash(&landing),
+            "delivered_files": [{"file_id": "f1", "file_name": "movie.mp4", "size": 4}],
+            "files": [{"file_id": "f1", "file_name": "movie.mp4", "safe_name": "movie.mp4", "size": 4,
+                "state": "pending", "path": null, "verified_size": 0}]
+        }]
+    });
+    fs::write(f.dir.join("integration_jobs.json"), jobs.to_string()).unwrap();
+    let revoked = std::collections::HashSet::from(["revoked-client".to_string()]);
+    let mut store = JobStore::open_with_revoked_clients(
+        &f.dir.join("config.json"),
+        &json!({"enabled": true, "max_attempts": 3, "stability_seconds": 0}),
+        &[],
+        &revoked,
+    )
+    .expect("historical revoked job must not fail store open")
+    .unwrap();
+    store.enforce_revoked_clients().unwrap();
+    let job = store.find("gy-old-revoked").unwrap();
+    assert_eq!(job["status"], "cancelled");
+    assert_eq!(job["can_retry"], false);
+    assert!(store.active_jobs().is_empty());
+    assert!(store.roots.is_empty());
+}
+
+#[test]
+fn d84_legacy_v1314_default_key_still_deduplicates_same_client_only() {
+    let f = Fixture::new();
+    let cloud = Fake::new(&f.shared);
+    let mut old_job = prepare(&f.body, &f.client).unwrap();
+    let old_key = legacy_key_pre_client(
+        old_job["btih"].as_str().unwrap(),
+        &old_job["selection"],
+        old_job["target_dir"].as_str().unwrap(),
+    );
+    old_job["idempotency_key"] = json!(old_key);
+    old_job["name"] = json!("legacy-upgrade-job");
+    let old_id = old_job["job_id"].as_str().unwrap().to_owned();
+    locked(&f.shared, |s| s.save(old_job)).unwrap();
+
+    let (status, payload) = create(&f.shared, &f.body, &cloud, &f.client).unwrap();
+    assert_eq!(
+        status, 200,
+        "same client default request must dedup v1.3.14 key"
+    );
+    assert_eq!(payload["deduplicated"], true);
+    assert_eq!(payload["job"]["job_id"], old_id);
+    assert_eq!(payload["job"]["name"], "legacy-upgrade-job");
+
+    // Cross-client isolation remains intact even for the same old formula key.
+    let other = AuthClient {
+        client_id: "client-other".into(),
+        client_name: "Other".into(),
+        approved_dir: slash(&f.dir),
+    };
+    let (status_other, payload_other) = create(&f.shared, &f.body, &cloud, &other).unwrap();
+    assert_eq!(status_other, 201);
+    assert_eq!(payload_other["deduplicated"], false);
+    assert_ne!(payload_other["job"]["job_id"], old_id);
+    assert_ne!(
+        payload_other["job"]["idempotency_key"],
+        payload["job"]["idempotency_key"]
+    );
+}

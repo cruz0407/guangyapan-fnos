@@ -61,10 +61,23 @@ impl JobStore {
     /// `approved_roots` are the paired clients' administrator-approved
     /// directories (one per client); manual `allowed_roots` no longer exists.
     /// Disabled => None. Invalid stores are never truncated or treated as empty.
+    #[allow(dead_code)] // test/convenience wrapper; production uses open_with_revoked_clients
     pub fn open(
         config_path: &Path,
         integration: &Value,
         approved_roots: &[PathBuf],
+    ) -> io::Result<Option<Self>> {
+        Self::open_with_revoked_clients(config_path, integration, approved_roots, &HashSet::new())
+    }
+
+    /// D84-2: open the store with the revoked-client set already installed so
+    /// startup reconcile skips historical revoked jobs before their removed
+    /// directories are validated against `roots`.
+    pub fn open_with_revoked_clients(
+        config_path: &Path,
+        integration: &Value,
+        approved_roots: &[PathBuf],
+        revoked_clients: &HashSet<String>,
     ) -> io::Result<Option<Self>> {
         if integration["enabled"] != true {
             return Ok(None);
@@ -136,7 +149,7 @@ impl JobStore {
             snapshot,
             transfers: None,
             live: HashSet::new(),
-            revoked_clients: HashSet::new(),
+            revoked_clients: revoked_clients.clone(),
             roots,
             legacy_roots,
             stability_seconds,
@@ -178,6 +191,7 @@ impl JobStore {
         self.roots = roots;
     }
 
+    #[allow(dead_code)] // retained for callers/tests that open first and set later
     pub fn set_revoked_clients(&mut self, ids: HashSet<String>) {
         self.revoked_clients = ids;
     }

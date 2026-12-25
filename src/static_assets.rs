@@ -148,10 +148,13 @@ mod tests {
         // D80: rate-limit settings text now matches D53/D76/D78 multi-connection
         // and live-refresh behaviour; update retry state trusts server
         // active/stale flags so interrupted updates can be restarted.
-        assert_eq!(INDEX_HTML.len(), 543555);
+        // D83 UI audit: error/retry states, accessible dialog/nav/tab/form
+        // semantics, 320px settings containment, mobile theme/touch targets,
+        // localized upload errors and copy fixes.
+        assert_eq!(INDEX_HTML.len(), 566561);
         assert_eq!(
             sha(INDEX_HTML),
-            "a88cacbfcc55d592d1df38c0180c264208df807d1aa7d1d2440ae3b41eb0c8af"
+            "0f65ad93bdc647d3fdf86f749b2feaab0577ac572d1943ef9cad56580224df4f"
         );
         assert_eq!(QRCODE_JS.len(), 19_927);
         assert_eq!(

@@ -405,6 +405,17 @@
       color: var(--text-main);
     }
 
+    /* D83 F-03: visible keyboard focus for navigation/tabs/icon buttons */
+    .rail-btn:focus-visible,
+    .cat-tab-item:focus-visible,
+    .btn-icon:focus-visible,
+    .close-btn:focus-visible,
+    .rail-theme-btn:focus-visible,
+    .mobile-theme-toggle:focus-visible {
+      outline: 2px solid var(--brand);
+      outline-offset: 2px;
+    }
+
     .cat-tab-item.active {
       background: var(--bg-card);
       color: var(--brand);
@@ -1115,10 +1126,13 @@
     /* Settings Page Grid */
     .settings-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
       gap: 16px;
       padding: 18px;
       overflow-y: auto;
+      width: 100%;
+      max-width: 100%;
+      box-sizing: border-box;
     }
 
     .setting-card {
@@ -1130,6 +1144,9 @@
       flex-direction: column;
       gap: 14px;
       box-shadow: var(--shadow-sm);
+      min-width: 0;
+      max-width: 100%;
+      box-sizing: border-box;
     }
 
     .setting-card-title {
@@ -1620,6 +1637,83 @@
       .desktop-only-btn { display: none !important; }
     }
 
+    /* D83 F-07: theme toggle is hidden on desktop (rail-bottom has the main button) */
+    .mobile-theme-toggle {
+      display: none;
+      font-size: 16px;
+      padding: 0;
+      line-height: 1;
+    }
+
+    /* D83 F-06/F-08: 320px settings containment and mobile touch targets */
+    @media (max-width: 768px) {
+      .mobile-theme-toggle {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 44px;
+        min-height: 44px;
+      }
+      #nav-rail {
+        padding: 0 4px;
+      }
+      .rail-menu {
+        justify-content: space-between;
+        gap: 0;
+      }
+      .rail-btn {
+        width: 44px;
+        min-width: 44px;
+        height: 48px;
+      }
+      #fileTableContainer .actions-cell .btn-sm,
+      .cloud-add-footer .btn-primary,
+      .cloud-add-footer .btn-secondary,
+      .cloud-add-actions .btn-sm,
+      .cat-bar .cat-tab-item,
+      .btn-icon {
+        min-height: 44px;
+      }
+      .cat-bar .cat-tab-item {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 44px;
+        padding: 10px 14px;
+      }
+      #fileTableContainer .actions-cell .btn-sm {
+        height: 44px !important;
+        padding: 8px 10px !important;
+      }
+    }
+
+    @media (max-width: 420px) {
+      .settings-grid {
+        grid-template-columns: minmax(0, 1fr);
+        padding: 10px;
+        gap: 10px;
+      }
+      .setting-card {
+        padding: 14px;
+        width: 100%;
+        max-width: 100%;
+      }
+      .setting-card > div {
+        min-width: 0;
+        max-width: 100%;
+        flex-wrap: wrap;
+      }
+      .setting-card input,
+      .setting-card select,
+      .setting-card button {
+        max-width: 100%;
+      }
+      .setting-card [style*="white-space: nowrap"] {
+        white-space: normal !important;
+        word-break: break-all;
+      }
+    }
+
     /* Log Console Styles */
     .log-console-wrap {
       flex: 1;
@@ -1785,7 +1879,7 @@
 
     <!-- Middle Menu Items (4 Core Buttons) -->
     <div class="rail-menu">
-      <div class="rail-btn active" id="navFiles" onclick="switchView('files')" title="全部文件">
+      <div class="rail-btn active" id="navFiles" role="button" tabindex="0" aria-current="page" aria-label="全部文件" onclick="switchView('files')" onkeydown="railBtnKeydown(event, 'files')" title="全部文件">
         <div class="rail-btn-icon">
           <!-- Official TabbarHome SVG -->
           <svg width="20" height="20" viewBox="0 0 18 18" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -1795,7 +1889,7 @@
         <span class="rail-btn-label">首页</span>
       </div>
 
-      <div class="rail-btn" id="navOffline" onclick="switchView('offline')" title="云添加 / 离线任务">
+      <div class="rail-btn" id="navOffline" role="button" tabindex="0" aria-label="云添加 / 离线任务" onclick="switchView('offline')" onkeydown="railBtnKeydown(event, 'offline')" title="云添加 / 离线任务">
         <div class="rail-btn-icon">
           <!-- Official TabbarAddcloud SVG -->
           <svg width="20" height="20" viewBox="0 0 18 18" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -1806,7 +1900,7 @@
         <span class="rail-badge" id="cloudTaskBadge" style="display: none;">0</span>
       </div>
 
-      <div class="rail-btn" id="navTransfers" onclick="switchView('transfers')" title="传输与下载任务">
+      <div class="rail-btn" id="navTransfers" role="button" tabindex="0" aria-label="传输与下载任务" onclick="switchView('transfers')" onkeydown="railBtnKeydown(event, 'transfers')" title="传输与下载任务">
         <div class="rail-btn-icon">
           <!-- Official Download / Transfer SVG -->
           <svg width="20" height="20" viewBox="0 0 18 18" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -1817,7 +1911,7 @@
         <span class="rail-badge" id="activeDlBadge" style="display: none;">0</span>
       </div>
 
-      <div class="rail-btn" id="navStrm" onclick="switchView('strm')" title="STRM 影视库与 302 播放网关">
+      <div class="rail-btn" id="navStrm" role="button" tabindex="0" aria-label="STRM 影视库与 302 播放网关" onclick="switchView('strm')" onkeydown="railBtnKeydown(event, 'strm')" title="STRM 影视库与 302 播放网关">
         <div class="rail-btn-icon">
           <!-- Official Clapperboard / Stream SVG -->
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -1833,7 +1927,7 @@
         <span class="rail-badge dot" id="strmRunningBadge" style="display: none;"></span>
       </div>
 
-      <div class="rail-btn" id="navLogs" onclick="switchView('logs')" title="系统运行日志">
+      <div class="rail-btn" id="navLogs" role="button" tabindex="0" aria-label="系统运行日志" onclick="switchView('logs')" onkeydown="railBtnKeydown(event, 'logs')" title="系统运行日志">
         <div class="rail-btn-icon">
           <!-- Document / Terminal Logs SVG -->
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -1848,7 +1942,7 @@
         <span class="rail-badge dot" id="logErrorBadge" style="display: none; background: #ef4444;"></span>
       </div>
 
-      <div class="rail-btn" id="navTrash" onclick="switchView('trash')" title="回收站">
+      <div class="rail-btn" id="navTrash" role="button" tabindex="0" aria-label="回收站" onclick="switchView('trash')" onkeydown="railBtnKeydown(event, 'trash')" title="回收站">
         <div class="rail-btn-icon">
           <!-- Official TabbarRecycle SVG -->
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -1858,7 +1952,7 @@
         <span class="rail-btn-label">回收站</span>
       </div>
 
-      <div class="rail-btn" id="navSettings" onclick="switchView('settings')" title="设置">
+      <div class="rail-btn" id="navSettings" role="button" tabindex="0" aria-label="设置" onclick="switchView('settings')" onkeydown="railBtnKeydown(event, 'settings')" title="设置">
         <div class="rail-btn-icon">
           <!-- Official TabbarSetting SVG -->
           <svg width="20" height="20" viewBox="0 0 18 18" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -1872,7 +1966,7 @@
 
     <!-- Bottom Rail Items -->
     <div class="rail-bottom">
-      <button class="rail-theme-btn" id="themeToggleBtn" onclick="toggleTheme()" title="切换亮色/暗色模式">🌙</button>
+      <button class="rail-theme-btn" id="themeToggleBtn" onclick="toggleTheme()" title="切换亮色/暗色模式" aria-label="切换亮色/暗色主题">🌙</button>
     </div>
   </aside>
 
@@ -1964,8 +2058,11 @@
           </div>
         </div>
 
+        <!-- Mobile theme toggle (F-07): visible only on narrow viewports -->
+        <button class="btn-icon mobile-theme-toggle" id="mobileThemeToggleBtn" onclick="toggleTheme()" title="切换亮色/暗色模式" aria-label="切换亮色/暗色主题">☀️</button>
+
         <!-- Refresh Button -->
-        <button class="btn-icon" onclick="refreshCurrentView()" title="刷新当前页面">
+        <button class="btn-icon" onclick="refreshCurrentView()" title="刷新当前页面" aria-label="刷新当前页面">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2"/>
           </svg>
@@ -2043,7 +2140,7 @@
                   <circle cx="11" cy="11" r="8"/>
                   <line x1="21" y1="21" x2="16.65" y2="16.65"/>
                 </svg>
-                <input type="text" id="fileSearchInput" placeholder="搜索我的网盘全部文件..." oninput="handleSearch(this.value)">
+                <input type="text" id="fileSearchInput" aria-label="搜索我的网盘全部文件" placeholder="搜索我的网盘全部文件..." oninput="handleSearch(this.value)">
               </div>
               <select id="fileSearchTypeSelect" class="form-input" onchange="handleFileSearchTypeChange()" title="按文件类型筛选服务端搜索结果" style="height: 34px; width: auto; min-width: 104px; padding: 0 8px; font-size: 12px; font-weight: 500; background: var(--bg-card); border: 1px solid var(--border); color: var(--text-main); cursor: pointer;">
                 <option value="">全部类型</option>
@@ -2080,13 +2177,13 @@
                toolbar: all 7 categories always visible, no drawer trigger -->
           <div class="cat-bar" id="categoryBar">
             <div class="cat-tabs" id="categoryTabsNav" role="tablist" aria-label="文件分类筛选">
-              <div class="cat-tab-item active" data-cat="all" onclick="switchCategory('all')">全部</div>
-              <div class="cat-tab-item" data-cat="recent" onclick="switchCategory('recent')">最近</div>
-              <div class="cat-tab-item" data-cat="video" onclick="switchCategory('video')">视频</div>
-              <div class="cat-tab-item" data-cat="img" onclick="switchCategory('img')">图片</div>
-              <div class="cat-tab-item" data-cat="doc" onclick="switchCategory('doc')">文档</div>
-              <div class="cat-tab-item" data-cat="audio" onclick="switchCategory('audio')">音频</div>
-              <div class="cat-tab-item" data-cat="installer" onclick="switchCategory('installer')">安装包</div>
+              <div class="cat-tab-item active" role="tab" tabindex="0" aria-selected="true" data-cat="all" onclick="switchCategory('all')" onkeydown="catTabKeydown(event)">全部</div>
+              <div class="cat-tab-item" role="tab" tabindex="0" aria-selected="false" data-cat="recent" onclick="switchCategory('recent')" onkeydown="catTabKeydown(event)">最近</div>
+              <div class="cat-tab-item" role="tab" tabindex="0" aria-selected="false" data-cat="video" onclick="switchCategory('video')" onkeydown="catTabKeydown(event)">视频</div>
+              <div class="cat-tab-item" role="tab" tabindex="0" aria-selected="false" data-cat="img" onclick="switchCategory('img')" onkeydown="catTabKeydown(event)">图片</div>
+              <div class="cat-tab-item" role="tab" tabindex="0" aria-selected="false" data-cat="doc" onclick="switchCategory('doc')" onkeydown="catTabKeydown(event)">文档</div>
+              <div class="cat-tab-item" role="tab" tabindex="0" aria-selected="false" data-cat="audio" onclick="switchCategory('audio')" onkeydown="catTabKeydown(event)">音频</div>
+              <div class="cat-tab-item" role="tab" tabindex="0" aria-selected="false" data-cat="installer" onclick="switchCategory('installer')" onkeydown="catTabKeydown(event)">安装包</div>
             </div>
           </div>
 
@@ -2128,7 +2225,7 @@
               <span id="filePaginationInfo" style="color: var(--text-secondary); font-weight: 500;">共 0 项</span>
               <div style="display: flex; align-items: center; gap: 6px;">
                 <span style="color: var(--text-muted); font-size: 12px;">每页显示:</span>
-                <select id="filePageSizeSelect" class="form-input" style="height: 30px; width: auto; min-width: 96px; padding: 0 8px; font-size: 12px; font-weight: 500;" onchange="onFilePageSizeSelectChange(this.value)">
+                <select id="filePageSizeSelect" aria-label="每页显示条数" class="form-input" style="height: 30px; width: auto; min-width: 96px; padding: 0 8px; font-size: 12px; font-weight: 500;" onchange="onFilePageSizeSelectChange(this.value)">
                   <option value="10">10 条/页</option>
                   <option value="20" selected>20 条/页</option>
                   <option value="50">50 条/页</option>
@@ -2138,7 +2235,7 @@
                   <option value="custom">自定义...</option>
                 </select>
                 <div id="filePageSizeCustomWrap" style="display: flex; align-items: center; gap: 4px;" title="可直接输入任意每页显示条数 (1~5000，输入 0 为全部显示)">
-                  <input type="number" id="filePageSizeCustomInput" class="form-input" min="0" max="5000" value="20" style="width: 62px; height: 30px; padding: 0 6px; text-align: center; font-size: 12px; font-weight: 600; color: var(--brand);" onchange="setFilePageSize(this.value)">
+                  <input type="number" id="filePageSizeCustomInput" aria-label="自定义每页显示条数" class="form-input" min="0" max="5000" value="20" style="width: 62px; height: 30px; padding: 0 6px; text-align: center; font-size: 12px; font-weight: 600; color: var(--brand);" onchange="setFilePageSize(this.value)">
                   <span style="font-size: 12px; color: var(--text-muted);">条/页</span>
                 </div>
               </div>
@@ -2152,7 +2249,7 @@
               <button class="page-btn" id="btnLastPage" onclick="goToFilePage(getTotalFilePages())" title="最后一页">末页 ⏭</button>
               <div style="display: inline-flex; align-items: center; gap: 4px; margin-left: 4px; font-size: 12px; color: var(--text-muted);">
                 <span>跳至</span>
-                <input type="number" id="filePageJumpInput" class="form-input" min="1" value="1" style="width: 52px; height: 30px; padding: 0 4px; text-align: center; font-size: 12px; font-weight: 600;" onchange="goToFilePage(this.value)">
+                <input type="number" id="filePageJumpInput" aria-label="跳转到指定页" class="form-input" min="1" value="1" style="width: 52px; height: 30px; padding: 0 4px; text-align: center; font-size: 12px; font-weight: 600;" onchange="goToFilePage(this.value)">
                 <span>/ <strong id="fileTotalPagesText" style="color: var(--text-main);">1</strong> 页</span>
               </div>
             </div>
@@ -2312,7 +2409,7 @@
               <div>
                 <label style="font-size: 12.5px; font-weight: 600; color: var(--text-main); display: block; margin-bottom: 6px;">1. 光鸭网盘源目录（扫描范围）：</label>
                 <div style="display: flex; gap: 8px;">
-                  <input type="text" class="form-input" id="strmCloudPathInput" style="flex: 1; font-family: monospace; cursor: pointer;" readonly value="全部文件" onclick="pickStrmCloudFolder()">
+                  <input type="text" class="form-input" id="strmCloudPathInput" aria-label="云端同步目录路径" style="flex: 1; font-family: monospace; cursor: pointer;" readonly value="全部文件" onclick="pickStrmCloudFolder()">
                   <button class="btn-secondary" onclick="pickStrmCloudFolder()" style="flex-shrink: 0;">☁️ 选择网盘目录</button>
                 </div>
                 <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 4px;">支持映射整个网盘或指定特定影视文件夹（自动保持多级子目录树结构）。</div>
@@ -2322,7 +2419,7 @@
               <div>
                 <label style="font-size: 12.5px; font-weight: 600; color: var(--text-main); display: block; margin-bottom: 6px;">2. NAS 本地 STRM 存放目录（供飞牛影视/Emby 挂载）：</label>
                 <div style="display: flex; gap: 8px;">
-                  <input type="text" class="form-input" id="strmOutputDirInput" style="flex: 1; font-family: monospace;" placeholder="/vol1/1000/光鸭网盘/STRM影视库">
+                  <input type="text" class="form-input" id="strmOutputDirInput" aria-label="STRM 输出目录" style="flex: 1; font-family: monospace;" placeholder="/vol1/1000/光鸭网盘/STRM影视库">
                   <button class="btn-secondary" onclick="openFolderPicker(onStrmOutputFolderPicked, document.getElementById('strmOutputDirInput').value)" style="flex-shrink: 0;"><svg class="folder-icon" viewBox="0 -960 960 960" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="currentColor" d="M140-160q-24 0-42-18.5T80-220v-520q0-23 18-41.5t42-18.5h256q12 0 23.5 5t19.5 13l42 42h339q23 0 41.5 18.5T880-680v460q0 23-18.5 41.5T820-160H140Z"/></svg> 浏览 NAS 目录</button>
                 </div>
                 <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 4px;">在飞牛影视 / Emby / Jellyfin 媒体库中添加该 NAS 目录即可自动刮削海报墙。</div>
@@ -2332,7 +2429,7 @@
               <div>
                 <label style="font-size: 12.5px; font-weight: 600; color: var(--text-main); display: block; margin-bottom: 6px;">3. STRM 局域网/外网播放网关地址：</label>
                 <div style="display: flex; gap: 8px;">
-                  <input type="text" class="form-input" id="strmBaseUrlInput" style="flex: 1; font-family: monospace;" placeholder="http://192.168.x.x">
+                  <input type="text" class="form-input" id="strmBaseUrlInput" aria-label="STRM 网关地址" style="flex: 1; font-family: monospace;" placeholder="http://192.168.x.x">
                   <button class="btn-secondary" onclick="autoFillStrmBaseUrl()" style="flex-shrink: 0;" title="自动填入检测到的 NAS 局域网 IP">🔄 自动获取IP</button>
                 </div>
                 <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 4px;">请勿填写 127.0.0.1，应使用 NAS 局域网 IP 或反代域名，确保电视/手机/Docker 均可访问。</div>
@@ -2589,7 +2686,7 @@
               <div class="setting-card-title"><svg class="folder-icon" viewBox="0 -960 960 960" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="currentColor" d="M140-160q-24 0-42-18.5T80-220v-520q0-23 18-41.5t42-18.5h256q12 0 23.5 5t19.5 13l42 42h339q23 0 41.5 18.5T880-680v460q0 23-18.5 41.5T820-160H140Z"/></svg> NAS 落地下载目录与并发控制</div>
               <div class="setting-card-desc">指定光鸭网盘文件下载至飞牛 NAS 的本地共享文件夹路径，并设置最大同时下载个数。</div>
               <div style="display: flex; gap: 8px; margin-top: 4px;">
-                <input type="text" class="form-input" id="settingDownloadDirInput" style="flex: 1;" placeholder="/vol1/1000/下载/光鸭网盘">
+                <input type="text" class="form-input" id="settingDownloadDirInput" aria-label="NAS 本地下载目录" style="flex: 1;" placeholder="/vol1/1000/下载/光鸭网盘">
                 <button class="btn-secondary" onclick="openFolderPicker(onSettingFolderPicked, document.getElementById('settingDownloadDirInput').value)">浏览...</button>
               </div>
               <div style="margin-top: 8px; padding: 10px 12px; background: var(--bg-input); border-radius: var(--radius-sm); border: 1px solid var(--border-subtle); display: flex; align-items: center; justify-content: space-between; gap: 10px;">
@@ -2598,7 +2695,7 @@
                   <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 2px;">超出数量的任务自动排队，前序完成后自动接力（可手动输入 1 ~ 16）</div>
                 </div>
                 <div style="display: flex; align-items: center; gap: 6px; flex-shrink: 0;">
-                  <input type="number" class="form-input" id="settingMaxConcurrentInput" min="1" max="16" value="3" style="width: 68px; height: 34px; text-align: center; font-weight: 700; color: var(--brand); padding: 0 6px;">
+                  <input type="number" class="form-input" id="settingMaxConcurrentInput" aria-label="最大同时下载个数" min="1" max="16" value="3" style="width: 68px; height: 34px; text-align: center; font-weight: 700; color: var(--brand); padding: 0 6px;">
                   <span style="font-size: 12.5px; color: var(--text-secondary);">个</span>
                 </div>
               </div>
@@ -2608,7 +2705,7 @@
                   <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 2px;">可设为 10、20、50、100 或任意自定义条数（输入 0 代表单页全部显示）</div>
                 </div>
                 <div style="display: flex; align-items: center; gap: 6px; flex-shrink: 0;">
-                  <input type="number" class="form-input" id="settingFilePageSizeInput" min="0" max="5000" value="20" style="width: 68px; height: 34px; text-align: center; font-weight: 700; color: var(--brand); padding: 0 6px;">
+                  <input type="number" class="form-input" id="settingFilePageSizeInput" aria-label="文件列表每页显示数量" min="0" max="5000" value="20" style="width: 68px; height: 34px; text-align: center; font-weight: 700; color: var(--brand); padding: 0 6px;">
                   <span style="font-size: 12.5px; color: var(--text-secondary);">条/页</span>
                 </div>
               </div>
@@ -2637,7 +2734,7 @@
                   <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 2px;">所有下载任务合计不超过该值；多连接分片仍受此合计限速，保存后运行中任务 250ms 内按新速率生效</div>
                 </div>
                 <div style="display: flex; align-items: center; gap: 6px; flex-shrink: 0;">
-                  <input type="number" class="form-input" id="settingDownloadLimitInput" min="0" max="1048576" value="0" style="width: 92px; height: 34px; text-align: center; font-weight: 700; color: var(--brand); padding: 0 6px;">
+                  <input type="number" class="form-input" id="settingDownloadLimitInput" aria-label="下载限速 KB/s" min="0" max="1048576" value="0" style="width: 92px; height: 34px; text-align: center; font-weight: 700; color: var(--brand); padding: 0 6px;">
                   <span style="font-size: 12.5px; color: var(--text-secondary);">KB/s</span>
                 </div>
               </div>
@@ -2647,17 +2744,17 @@
                   <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 2px;">所有上传任务合计不超过该值；0 表示不限速</div>
                 </div>
                 <div style="display: flex; align-items: center; gap: 6px; flex-shrink: 0;">
-                  <input type="number" class="form-input" id="settingUploadLimitInput" min="0" max="1048576" value="0" style="width: 92px; height: 34px; text-align: center; font-weight: 700; color: var(--brand); padding: 0 6px;">
+                  <input type="number" class="form-input" id="settingUploadLimitInput" aria-label="上传限速 KB/s" min="0" max="1048576" value="0" style="width: 92px; height: 34px; text-align: center; font-weight: 700; color: var(--brand); padding: 0 6px;">
                   <span style="font-size: 12.5px; color: var(--text-secondary);">KB/s</span>
                 </div>
               </div>
               <div style="margin-top: 8px; padding: 10px 12px; background: var(--bg-input); border-radius: var(--radius-sm); border: 1px solid var(--border-subtle); display: flex; align-items: center; justify-content: space-between; gap: 10px;">
                 <div>
                   <div style="font-size: 13px; font-weight: 600; color: var(--text-main);">🧮 下载缓冲上限</div>
-                  <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 2px;">仅限速时作为每任务批量吹桶上限；越大越少限速器开销，但内存和进度刷新延迟增加（64-8192 KB，默认 512）</div>
+                  <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 2px;">仅限速时作为每任务批量令牌桶上限；越大越少限速器开销，但内存和进度刷新延迟增加（64-8192 KB，默认 512）</div>
                 </div>
                 <div style="display: flex; align-items: center; gap: 6px; flex-shrink: 0;">
-                  <input type="number" class="form-input" id="settingDownloadBufferInput" min="64" max="8192" step="64" value="512" style="width: 92px; height: 34px; text-align: center; font-weight: 700; color: var(--brand); padding: 0 6px;">
+                  <input type="number" class="form-input" id="settingDownloadBufferInput" aria-label="下载缓冲上限 KB" min="64" max="8192" step="64" value="512" style="width: 92px; height: 34px; text-align: center; font-weight: 700; color: var(--brand); padding: 0 6px;">
                   <span style="font-size: 12.5px; color: var(--text-secondary);">KB</span>
                 </div>
               </div>
@@ -2667,7 +2764,7 @@
                   <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 2px;">多连接 Range 分片，仅支持 Range 的大文件生效，仍受总下载限速；连接越多占用更多连接/内存；0 自动（0-16，默认 0）</div>
                 </div>
                 <div style="display: flex; align-items: center; gap: 6px; flex-shrink: 0;">
-                  <input type="number" class="form-input" id="settingDownloadConnectionsInput" min="0" max="16" step="1" value="0" style="width: 92px; height: 34px; text-align: center; font-weight: 700; color: var(--brand); padding: 0 6px;">
+                  <input type="number" class="form-input" id="settingDownloadConnectionsInput" aria-label="下载连接数" min="0" max="16" step="1" value="0" style="width: 92px; height: 34px; text-align: center; font-weight: 700; color: var(--brand); padding: 0 6px;">
                   <span style="font-size: 12.5px; color: var(--text-secondary);">连接</span>
                 </div>
               </div>
@@ -2717,16 +2814,16 @@
               </div>
               <div id="settingWebCurrentPwdRow" style="display: none; margin-top: 6px;">
                 <label style="font-size: 12px; font-weight: 600; color: var(--text-secondary); margin-bottom: 4px; display: block;">当前访问密码</label>
-                <input type="password" class="form-input" id="settingWebCurrentPwdInput" style="width: 100%;" placeholder="修改或关闭密码时需输入当前密码验证身份" autocomplete="current-password">
+                <input type="password" class="form-input" id="settingWebCurrentPwdInput" aria-label="当前访问密码" style="width: 100%;" placeholder="修改或关闭密码时需输入当前密码验证身份" autocomplete="current-password">
               </div>
               <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; margin-top: 6px;">
                 <div>
                   <label style="font-size: 12px; font-weight: 600; color: var(--text-secondary); margin-bottom: 4px; display: block;">新访问密码</label>
-                  <input type="password" class="form-input" id="settingWebNewPwdInput" style="width: 100%;" placeholder="输入新访问密码（至少 4 位）" autocomplete="new-password">
+                  <input type="password" class="form-input" id="settingWebNewPwdInput" aria-label="新访问密码" style="width: 100%;" placeholder="输入新访问密码（至少 4 位）" autocomplete="new-password">
                 </div>
                 <div>
                   <label style="font-size: 12px; font-weight: 600; color: var(--text-secondary); margin-bottom: 4px; display: block;">确认新密码</label>
-                  <input type="password" class="form-input" id="settingWebConfirmPwdInput" style="width: 100%;" placeholder="再次输入新访问密码" autocomplete="new-password">
+                  <input type="password" class="form-input" id="settingWebConfirmPwdInput" aria-label="确认新访问密码" style="width: 100%;" placeholder="再次输入新访问密码" autocomplete="new-password">
                 </div>
               </div>
               <div style="display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; align-items: center;">
@@ -2820,13 +2917,13 @@
 </div>
 
 <div class="modal-backdrop" id="updateConfirmModal" style="z-index: 1080;">
-    <div class="modal" style="width: 560px; max-width: 95vw;">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="updateConfirmModalTitle" tabindex="-1" style="width: 560px; max-width: 95vw;">
       <div class="modal-header">
         <div class="modal-title">
           <span style="font-size: 18px;">⚠️</span>
-          <span>确认安装未签名更新包</span>
+          <span id="updateConfirmModalTitle">确认安装未签名更新包</span>
         </div>
-        <button class="close-btn" onclick="closeUpdateConfirmModal()">&times;</button>
+        <button class="close-btn" aria-label="关闭" onclick="closeUpdateConfirmModal()">&times;</button>
       </div>
       <div class="modal-body" style="padding: 20px 24px; gap: 14px;">
         <div style="font-size: 13px; line-height: 1.7; color: var(--text-main);">
@@ -2851,13 +2948,13 @@
   </div>
 
 <div class="modal-backdrop" id="downloadConfirmModal">
-    <div class="modal" style="width: 620px; max-width: 95vw;">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="dlConfirmModalTitle" tabindex="-1" style="width: 620px; max-width: 95vw;">
       <div class="modal-header">
         <div class="modal-title">
           <span style="font-size: 18px;">⬇️</span>
           <span id="dlConfirmModalTitle">下载文件到 NAS</span>
         </div>
-        <button class="close-btn" onclick="closeModal('downloadConfirmModal')">&times;</button>
+        <button class="close-btn" aria-label="关闭" onclick="closeModal('downloadConfirmModal')">&times;</button>
       </div>
       <div class="modal-body" style="padding: 20px 24px; gap: 14px;">
         <div>
@@ -2874,7 +2971,7 @@
         <div>
           <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 6px; font-weight: 500;">选择 NAS 保存目录：</div>
           <div style="display: flex; gap: 8px;">
-            <input type="text" id="dlConfirmPathInput" style="flex: 1; height: 38px; font-size: 13px; font-family: monospace; background: var(--bg-input); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 0 12px; color: var(--text-main);" readonly onclick="openFolderPicker(onDlConfirmFolderPicked)">
+            <input type="text" id="dlConfirmPathInput" aria-label="NAS 保存目录" style="flex: 1; height: 38px; font-size: 13px; font-family: monospace; background: var(--bg-input); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 0 12px; color: var(--text-main);" readonly onclick="openFolderPicker(onDlConfirmFolderPicked)">
             <button class="btn-secondary" onclick="openFolderPicker(onDlConfirmFolderPicked)" style="height: 38px; padding: 0 16px; font-size: 13px; flex-shrink: 0;"><svg class="folder-icon" viewBox="0 -960 960 960" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="currentColor" d="M140-160q-24 0-42-18.5T80-220v-520q0-23 18-41.5t42-18.5h256q12 0 23.5 5t19.5 13l42 42h339q23 0 41.5 18.5T880-680v460q0 23-18.5 41.5T820-160H140Z"/></svg> 浏览目录</button>
           </div>
           <div id="dlTargetDiskSpace" style="display: none; font-size: 12px; margin-top: 6px; padding: 6px 10px; border-radius: 6px; justify-content: space-between; align-items: center;"></div>
@@ -2886,7 +2983,7 @@
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
           <div id="dlConfirmConflictBox" style="display: none; flex-direction: column; gap: 5px; padding: 10px 12px; background: var(--bg-subtle); border-radius: 8px; border: 1px solid var(--border-subtle);">
             <label style="font-size: 12px; color: var(--text-secondary); font-weight: 600;">同名文件处理策略：</label>
-            <select id="dlConfirmConflictSelect" class="form-input" style="height: 32px; font-size: 12.5px; padding: 0 8px;">
+            <select id="dlConfirmConflictSelect" aria-label="同名文件处理策略" class="form-input" style="height: 32px; font-size: 12.5px; padding: 0 8px;">
               <option value="skip">跳过已存在同名文件 (推荐)</option>
               <option value="overwrite">覆盖原文件</option>
               <option value="rename">自动重命名保留两份</option>
@@ -2900,7 +2997,7 @@
                 <div style="font-size: 11px; color: var(--text-muted);">超出限制的任务将自动排队依次下载</div>
               </div>
               <div style="display: flex; align-items: center; gap: 6px;">
-                <input type="number" id="dlConfirmMaxConcurrentInput" min="1" max="16" value="3" class="form-input" style="width: 64px; height: 32px; text-align: center; font-weight: 700; color: var(--brand); padding: 0 6px;">
+                <input type="number" id="dlConfirmMaxConcurrentInput" aria-label="同时下载任务上限" min="1" max="16" value="3" class="form-input" style="width: 64px; height: 32px; text-align: center; font-weight: 700; color: var(--brand); padding: 0 6px;">
                 <span style="font-size: 12px; color: var(--text-secondary);">个</span>
               </div>
             </div>
@@ -2922,13 +3019,13 @@
 
   <!-- Modal: Transfer Speed Limit (transfers view shortcut) -->
   <div class="modal-backdrop" id="transferLimitModal">
-    <div class="modal" style="width: 480px; max-width: 95vw;">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="transferLimitModalTitle" tabindex="-1" style="width: 480px; max-width: 95vw;">
       <div class="modal-header">
         <div class="modal-title">
           <span style="font-size: 18px;">🚦</span>
-          <span>传输限速</span>
+          <span id="transferLimitModalTitle">传输限速</span>
         </div>
-        <button class="close-btn" onclick="closeModal('transferLimitModal')">&times;</button>
+        <button class="close-btn" aria-label="关闭" onclick="closeModal('transferLimitModal')">&times;</button>
       </div>
       <div class="modal-body" style="padding: 20px 24px; gap: 14px;">
         <div style="font-size: 12.5px; color: var(--text-muted); line-height: 1.6;">
@@ -2937,14 +3034,14 @@
         <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; background: var(--bg-input); border-radius: 8px; border: 1px solid var(--border-subtle);">
           <div style="font-size: 13px; font-weight: 600; color: var(--text-main);">⬇️ 下载限速</div>
           <div style="display: flex; align-items: center; gap: 6px;">
-            <input type="number" class="form-input" id="transferModalDownloadLimit" min="0" max="1048576" value="0" style="width: 96px; height: 34px; text-align: center; font-weight: 700; color: var(--brand); padding: 0 6px;">
+            <input type="number" class="form-input" id="transferModalDownloadLimit" aria-label="下载限速 KB/s" min="0" max="1048576" value="0" style="width: 96px; height: 34px; text-align: center; font-weight: 700; color: var(--brand); padding: 0 6px;">
             <span style="font-size: 12px; color: var(--text-secondary);">KB/s</span>
           </div>
         </div>
         <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; background: var(--bg-input); border-radius: 8px; border: 1px solid var(--border-subtle);">
           <div style="font-size: 13px; font-weight: 600; color: var(--text-main);">⬆️ 上传限速</div>
           <div style="display: flex; align-items: center; gap: 6px;">
-            <input type="number" class="form-input" id="transferModalUploadLimit" min="0" max="1048576" value="0" style="width: 96px; height: 34px; text-align: center; font-weight: 700; color: var(--brand); padding: 0 6px;">
+            <input type="number" class="form-input" id="transferModalUploadLimit" aria-label="上传限速 KB/s" min="0" max="1048576" value="0" style="width: 96px; height: 34px; text-align: center; font-weight: 700; color: var(--brand); padding: 0 6px;">
             <span style="font-size: 12px; color: var(--text-secondary);">KB/s</span>
           </div>
         </div>
@@ -2958,13 +3055,13 @@
 
   <!-- Modal: Quick STRM Generator (一键生成目录/单文件 STRM) -->
   <div class="modal-backdrop" id="quickStrmModal">
-    <div class="modal" style="width: 620px; max-width: 95vw;">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="quickStrmModalTitle" tabindex="-1" style="width: 620px; max-width: 95vw;">
       <div class="modal-header">
         <div class="modal-title">
           <span style="font-size: 18px;">🎬</span>
-          <span>一键生成 STRM 流媒体映射</span>
+          <span id="quickStrmModalTitle">一键生成 STRM 流媒体映射</span>
         </div>
-        <button class="close-btn" onclick="closeModal('quickStrmModal')">&times;</button>
+        <button class="close-btn" aria-label="关闭" onclick="closeModal('quickStrmModal')">&times;</button>
       </div>
       <div class="modal-body" style="padding: 20px 24px; gap: 16px;">
         <div>
@@ -3007,13 +3104,13 @@
 
   <!-- Modal: NAS Folder Picker (Enhanced with All Shares & Intelligent Navigation) -->
   <div class="modal-backdrop" id="folderPickerModal" style="z-index: 1060;" onclick="if(event.target===this)closeModal('folderPickerModal')">
-    <div class="modal" style="width: 660px; max-width: 95vw; height: 85vh; max-height: 520px;">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="folderPickerModalTitle" tabindex="-1" style="width: 660px; max-width: 95vw; height: 85vh; max-height: 520px;">
       <div class="modal-header">
         <div class="modal-title">
           <span><svg class="folder-icon" viewBox="0 -960 960 960" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="currentColor" d="M140-160q-24 0-42-18.5T80-220v-520q0-23 18-41.5t42-18.5h256q12 0 23.5 5t19.5 13l42 42h339q23 0 41.5 18.5T880-680v460q0 23-18.5 41.5T820-160H140Z"/></svg></span>
-          <span>选择 NAS 目录 / 文件夹</span>
+          <span id="folderPickerModalTitle">选择 NAS 目录 / 文件夹</span>
         </div>
-        <button class="close-btn" onclick="closeModal('folderPickerModal')">&times;</button>
+        <button class="close-btn" aria-label="关闭" onclick="closeModal('folderPickerModal')">&times;</button>
       </div>
       
       <div class="modal-body" style="padding: 14px 20px; gap: 10px; display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden;">
@@ -3053,13 +3150,13 @@
 
   <!-- Modal: NAS File Picker (选择 NAS 上的文件) -->
   <div class="modal-backdrop" id="nasFilePickerModal" style="z-index: 1060;">
-    <div class="modal" style="width: 700px; max-width: 95vw; height: 85vh; max-height: 520px;">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="nasFilePickerModalTitle" tabindex="-1" style="width: 700px; max-width: 95vw; height: 85vh; max-height: 520px;">
       <div class="modal-header">
         <div class="modal-title">
           <span>🖥️</span>
-          <span>选择 NAS 上的文件</span>
+          <span id="nasFilePickerModalTitle">选择 NAS 上的文件</span>
         </div>
-        <button class="close-btn" onclick="closeModal('nasFilePickerModal')">&times;</button>
+        <button class="close-btn" aria-label="关闭" onclick="closeModal('nasFilePickerModal')">&times;</button>
       </div>
       
       <div class="modal-body" style="padding: 14px 20px; gap: 10px; display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden;">
@@ -3100,7 +3197,7 @@
 
   <!-- Modal: Cloud Add (Magnet & Torrent with Guangyapan Official Replica Layout) -->
   <div class="modal-backdrop" id="cloudAddModal">
-    <div class="modal" style="width: 660px; max-width: 95vw; border-radius: 16px; padding: 22px;">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="cloudAddModalTitle" tabindex="-1" style="width: 660px; max-width: 95vw; border-radius: 16px; padding: 22px;">
       <div class="modal-header" style="padding-bottom: 12px; margin-bottom: 12px; border-bottom: 1px solid var(--border-subtle);">
         <div style="display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 16px;">
           <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="color: #ff6600;">
@@ -3109,7 +3206,7 @@
           </svg>
           <span id="cloudAddModalTitle">云添加任务解析</span>
         </div>
-        <button class="close-btn" onclick="closeModal('cloudAddModal')">&times;</button>
+        <button class="close-btn" aria-label="关闭" onclick="closeModal('cloudAddModal')">&times;</button>
       </div>
 
       <!-- Step 1: Input Magnet / URL or Torrent -->
@@ -3123,7 +3220,7 @@
 
         <div id="magnetSection" style="height: 180px; display: flex; flex-direction: column;">
           <p style="font-size: 13px; color: var(--text-secondary); margin-bottom: 8px;">输入 magnet:?xt=urn:btih: 磁力链接或 HTTP 下载直链：</p>
-          <textarea id="magnetInput" style="flex: 1; width: 100%; box-sizing: border-box; resize: none; padding: 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg-input); color: var(--text-main); font-size: 13px; line-height: 1.5; outline: none;" placeholder="magnet:?xt=urn:btih:... 或 http://... / https://..."></textarea>
+          <textarea id="magnetInput" aria-label="磁力链接或下载网址" style="flex: 1; width: 100%; box-sizing: border-box; resize: none; padding: 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg-input); color: var(--text-main); font-size: 13px; line-height: 1.5; outline: none;" placeholder="magnet:?xt=urn:btih:... 或 http://... / https://..."></textarea>
         </div>
 
         <div id="torrentSection" style="height: 180px; display: none; flex-direction: column;">
@@ -3215,14 +3312,14 @@
 
   <!-- Modal: Cloud Drive Destination Folder Picker (保存到 - 复刻光鸭网页版树状目录) -->
   <div class="modal-backdrop" id="cloudFolderPickerModal" style="z-index: 1060;" onclick="if(event.target===this)closeModal('cloudFolderPickerModal')">
-    <div class="modal" style="width: 560px; max-width: 95vw; height: 85vh; max-height: 520px; border-radius: 14px; padding: 16px 20px; display: flex; flex-direction: column;">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="cloudFolderPickerModalTitle" tabindex="-1" style="width: 560px; max-width: 95vw; height: 85vh; max-height: 520px; border-radius: 14px; padding: 16px 20px; display: flex; flex-direction: column;">
       <!-- Header -->
       <div class="modal-header" style="border-bottom: 1px solid var(--border-subtle); padding: 0 0 10px 0; margin-bottom: 10px; flex-shrink: 0;">
         <div style="display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 16px;">
           <span style="font-size: 18px;">☁️</span>
-          <span>保存到网盘目录</span>
+          <span id="cloudFolderPickerModalTitle">保存到网盘目录</span>
         </div>
-        <button class="close-btn" onclick="closeModal('cloudFolderPickerModal')">&times;</button>
+        <button class="close-btn" aria-label="关闭" onclick="closeModal('cloudFolderPickerModal')">&times;</button>
       </div>
 
       <!-- Current Location & Restore Default Row -->
@@ -3256,13 +3353,13 @@
 
   <!-- Modal: Delete Cloud Offline Task Confirmation (删除离线任务) -->
   <div class="modal-backdrop" id="deleteCloudTaskModal" style="z-index: 1060;">
-    <div class="modal" style="width: 440px; max-width: 95vw; border-radius: 14px; padding: 22px;">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="deleteCloudTaskModalTitle" tabindex="-1" style="width: 440px; max-width: 95vw; border-radius: 14px; padding: 22px;">
       <div class="modal-header" style="border-bottom: 1px solid var(--border-subtle); padding-bottom: 12px; margin-bottom: 14px;">
         <div style="display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15px; color: #ef4444;">
           <span>🗑️</span>
-          <span>删除离线任务</span>
+          <span id="deleteCloudTaskModalTitle">删除离线任务</span>
         </div>
-        <button class="close-btn" onclick="closeModal('deleteCloudTaskModal')">&times;</button>
+        <button class="close-btn" aria-label="关闭" onclick="closeModal('deleteCloudTaskModal')">&times;</button>
       </div>
       <div>
         <div style="font-size: 14px; color: var(--text); margin-bottom: 12px; word-break: break-all;">
@@ -3285,13 +3382,13 @@
 
   <!-- Modal: Delete Local Transfer Task Confirmation (删除本地下载任务) -->
   <div class="modal-backdrop" id="deleteTransferModal" style="z-index: 1060;">
-    <div class="modal" style="width: 460px; max-width: 95vw; border-radius: 14px; padding: 22px;">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="deleteTransferModalTitle" tabindex="-1" style="width: 460px; max-width: 95vw; border-radius: 14px; padding: 22px;">
       <div class="modal-header" style="border-bottom: 1px solid var(--border-subtle); padding-bottom: 12px; margin-bottom: 14px;">
         <div style="display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15px; color: #ef4444;">
           <span>🗑️</span>
           <span id="deleteTransferModalTitle">删除下载任务</span>
         </div>
-        <button class="close-btn" onclick="closeModal('deleteTransferModal')">&times;</button>
+        <button class="close-btn" aria-label="关闭" onclick="closeModal('deleteTransferModal')">&times;</button>
       </div>
       <div>
         <div style="font-size: 14px; color: var(--text); margin-bottom: 8px; word-break: break-all;">
@@ -3317,13 +3414,13 @@
 
   <!-- Modal: Create Cloud Folder (新建网盘文件夹) -->
   <div class="modal-backdrop" id="createCloudFolderModal" style="z-index: 1070;" onclick="if(event.target===this)closeModal('createCloudFolderModal')">
-    <div class="modal" style="width: 440px; max-width: 95vw; border-radius: 14px; padding: 22px;">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="createCloudFolderModalTitle" tabindex="-1" style="width: 440px; max-width: 95vw; border-radius: 14px; padding: 22px;">
       <div class="modal-header" style="border-bottom: 1px solid var(--border-subtle); padding-bottom: 12px; margin-bottom: 14px;">
         <div style="display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15px; color: var(--brand);">
 <svg class="folder-icon" viewBox="0 -960 960 960" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="currentColor" d="M140-160q-24 0-42-18.5T80-220v-520q0-23 18-41.5t42-18.5h256q12.44 0 23.72 5t19.37 13.09L481-740h339q23 0 41.5 18.5T880-680v460q0 23-18.5 41.5T820-160H140Zm410-250v60q0 12.75 8.68 21.37 8.67 8.63 21.5 8.63 12.82 0 21.32-8.63 8.5-8.62 8.5-21.37v-60h60q12.75 0 21.38-8.68 8.62-8.67 8.62-21.5 0-12.82-8.62-21.32-8.63-8.5-21.38-8.5h-60v-60q0-12.75-8.68-21.38-8.67-8.62-21.5-8.62-12.82 0-21.32 8.62-8.5 8.63-8.5 21.38v60h-60q-12.75 0-21.37 8.68-8.63 8.67-8.63 21.5 0 12.82 8.63 21.32 8.62 8.5 21.37 8.5h60Z"/></svg>
           <span id="createCloudFolderModalTitle">新建网盘文件夹</span>
         </div>
-        <button class="close-btn" onclick="closeModal('createCloudFolderModal')">&times;</button>
+        <button class="close-btn" aria-label="关闭" onclick="closeModal('createCloudFolderModal')">&times;</button>
       </div>
       <div>
         <div style="font-size: 13px; color: var(--text-muted); margin-bottom: 12px; word-break: break-all;" id="createCloudFolderModalLocation">
@@ -3344,13 +3441,13 @@
 
   <!-- Modal: Duplicate File Warning (NAS 本地文件已存在提示) -->
   <div class="modal-backdrop" id="duplicateFileModal" style="z-index: 1060;">
-    <div class="modal" style="width: 480px; max-width: 95vw; border-radius: 14px; padding: 22px;">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="duplicateFileModalTitle" tabindex="-1" style="width: 480px; max-width: 95vw; border-radius: 14px; padding: 22px;">
       <div class="modal-header" style="border-bottom: 1px solid var(--border-subtle); padding-bottom: 12px; margin-bottom: 14px;">
         <div style="display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15px; color: #f59e0b;">
           <span>⚠️</span>
-          <span>目标文件已存在</span>
+          <span id="duplicateFileModalTitle">目标文件已存在</span>
         </div>
-        <button class="close-btn" onclick="closeModal('duplicateFileModal')">&times;</button>
+        <button class="close-btn" aria-label="关闭" onclick="closeModal('duplicateFileModal')">&times;</button>
       </div>
       <div>
         <div style="font-size: 13.5px; color: var(--text); margin-bottom: 10px;">
@@ -3381,13 +3478,13 @@
 
   <!-- Modal: Upload -->
   <div class="modal-backdrop" id="uploadModal">
-    <div class="modal" style="width: 580px; max-width: 95vw;">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="uploadModalTitle" tabindex="-1" style="width: 580px; max-width: 95vw;">
       <div class="modal-header">
         <div class="modal-title">
           <span>⬆️</span>
-          <span>上传文件到光鸭网盘</span>
+          <span id="uploadModalTitle">上传文件到光鸭网盘</span>
         </div>
-        <button class="close-btn" onclick="closeModal('uploadModal')">&times;</button>
+        <button class="close-btn" aria-label="关闭" onclick="closeModal('uploadModal')">&times;</button>
       </div>
       
       <div class="modal-body" style="padding: 18px 24px; gap: 14px;">
@@ -3504,13 +3601,13 @@
 
   <!-- Modal: Folder Upload (NAS Directory & Browser Directory) -->
   <div class="modal-backdrop" id="folderUploadModal" onclick="if(event.target===this)closeModal('folderUploadModal')">
-    <div class="modal" style="width: 600px; max-width: 95vw;">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="folderUploadModalTitle" tabindex="-1" style="width: 600px; max-width: 95vw;">
       <div class="modal-header">
         <div class="modal-title">
           <span><svg class="folder-icon" viewBox="0 -960 960 960" width="1em" height="1em" aria-hidden="true" focusable="false"><path fill="currentColor" d="M140-160q-24 0-42-18.5T80-220v-520q0-23 18-41.5t42-18.5h256q12 0 23.5 5t19.5 13l42 42h339q23 0 41.5 18.5T880-680v460q0 23-18.5 41.5T820-160H140Z"/></svg></span>
-          <span>上传文件夹到光鸭网盘</span>
+          <span id="folderUploadModalTitle">上传文件夹到光鸭网盘</span>
         </div>
-        <button class="close-btn" onclick="closeModal('folderUploadModal')">&times;</button>
+        <button class="close-btn" aria-label="关闭" onclick="closeModal('folderUploadModal')">&times;</button>
       </div>
       
       <div class="modal-body" style="padding: 18px 24px; gap: 14px;">
@@ -3637,13 +3734,13 @@
   
   <!-- Modal: Official Guangyapan Login (QR Code / SMS / Token) -->
   <div class="modal-backdrop" id="loginModal" onclick="if(event.target===this)closeLoginModal()">
-    <div class="modal" style="width: 460px; max-width: 95vw; overflow-y: auto;">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="loginModalTitle" tabindex="-1" style="width: 460px; max-width: 95vw; overflow-y: auto;">
       <div class="modal-header">
         <div style="display: flex; align-items: center; gap: 8px;">
           <img src="/icon.png?v=1.1.1" style="width: 26px; height: 26px; object-fit: contain; border-radius: 6px;">
-          <span>光鸭网盘 · 账号登录</span>
+          <span id="loginModalTitle">光鸭网盘 · 账号登录</span>
         </div>
-        <button class="close-btn" onclick="closeLoginModal()">&times;</button>
+        <button class="close-btn" aria-label="关闭" onclick="closeLoginModal()">&times;</button>
       </div>
 
       <!-- Tab Buttons -->
@@ -3689,13 +3786,13 @@
           <label style="font-size: 12px; font-weight: 600; margin-bottom: 6px; display: block;">手机号码</label>
           <div style="display: flex; align-items: center; gap: 8px;">
             <span style="padding: 8px 12px; background: var(--bg-tertiary); border: 1px solid var(--border); border-radius: 8px; font-size: 13px; font-weight: 600; color: var(--text-secondary); user-select: none;">+86</span>
-            <input type="tel" id="inputSmsPhone" maxlength="11" inputmode="numeric" placeholder="请输入 11 位手机号" style="flex: 1;" oninput="this.value=this.value.replace(/[^0-9]/g,'').slice(0,11); clearSmsLoginMsg();" onkeydown="if(event.key==='Enter')submitSmsLogin()">
+            <input type="tel" id="inputSmsPhone" aria-label="手机号码" maxlength="11" inputmode="numeric" placeholder="请输入 11 位手机号" style="flex: 1;" oninput="this.value=this.value.replace(/[^0-9]/g,'').slice(0,11); clearSmsLoginMsg();" onkeydown="if(event.key==='Enter')submitSmsLogin()">
           </div>
         </div>
         <div>
           <label style="font-size: 12px; font-weight: 600; margin-bottom: 6px; display: block;">短信验证码</label>
           <div style="display: flex; align-items: center; gap: 8px;">
-            <input type="text" id="inputSmsCode" maxlength="6" inputmode="numeric" placeholder="请输入短信验证码" style="flex: 1;" oninput="this.value=this.value.replace(/[^0-9]/g,'').slice(0,6); clearSmsLoginMsg();" onkeydown="if(event.key==='Enter')submitSmsLogin()">
+            <input type="text" id="inputSmsCode" aria-label="短信验证码" maxlength="6" inputmode="numeric" placeholder="请输入短信验证码" style="flex: 1;" oninput="this.value=this.value.replace(/[^0-9]/g,'').slice(0,6); clearSmsLoginMsg();" onkeydown="if(event.key==='Enter')submitSmsLogin()">
             <button type="button" class="btn-outline" id="btnSendSmsCode" style="white-space: nowrap; min-width: 118px; justify-content: center; padding: 8px 14px;" onclick="sendSmsCode()">获取验证码</button>
           </div>
         </div>
@@ -3710,11 +3807,11 @@
         </div>
         <div>
           <label style="font-size: 12px; font-weight: 600; margin-bottom: 4px; display: block;">Access Token (必填)</label>
-          <textarea id="inputAccessToken" rows="3" placeholder="eyJhbGciOiJSUzI1NiIs..."></textarea>
+          <textarea id="inputAccessToken" aria-label="Access Token" rows="3" placeholder="eyJhbGciOiJSUzI1NiIs..."></textarea>
         </div>
         <div>
           <label style="font-size: 12px; font-weight: 600; margin-bottom: 4px; display: block;">Refresh Token (可选)</label>
-          <input type="text" id="inputRefreshToken" placeholder="gy.4kf...">
+          <input type="text" id="inputRefreshToken" aria-label="Refresh Token" placeholder="gy.4kf...">
         </div>
         <button class="btn-primary" style="margin-top: 8px; justify-content: center;" onclick="submitTokenLogin()">确认登录</button>
       </div>
@@ -3723,14 +3820,14 @@
 
   <!-- Web Access Password Lock Screen Modal -->
   <div class="modal-backdrop" id="webAuthModal" style="z-index: 20000; display: none; backdrop-filter: blur(12px); background: rgba(15, 23, 42, 0.82);">
-    <div class="modal" style="width: 390px; max-width: 92vw; padding: 26px 24px;">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="webAuthModalTitle" tabindex="-1" style="width: 390px; max-width: 92vw; padding: 26px 24px;">
       <div style="text-align: center; margin-bottom: 18px;">
         <div style="width: 52px; height: 52px; margin: 0 auto 12px; border-radius: 14px; background: rgba(59, 130, 246, 0.14); border: 1px solid rgba(59, 130, 246, 0.3); display: flex; align-items: center; justify-content: center; font-size: 26px;">🔒</div>
-        <div style="font-size: 17px; font-weight: 700; color: var(--text-main);">光鸭网盘 · 访问受保护</div>
+        <div style="font-size: 17px; font-weight: 700; color: var(--text-main);" id="webAuthModalTitle">光鸭网盘 · 访问受保护</div>
         <div style="font-size: 12.5px; color: var(--text-muted); margin-top: 5px;">请输入 Web 访问密码以解锁管理控制台</div>
       </div>
       <div style="display: flex; flex-direction: column; gap: 10px;">
-        <input type="password" class="form-input" id="webAuthPasswordInput" placeholder="请输入访问密码..." autocomplete="current-password" style="width: 100%; height: 40px; font-size: 14px; text-align: center;" onkeydown="if(event.key==='Enter'){event.preventDefault();submitWebAuthLogin();}">
+        <input type="password" class="form-input" id="webAuthPasswordInput" aria-label="Web 访问密码" placeholder="请输入访问密码..." autocomplete="current-password" style="width: 100%; height: 40px; font-size: 14px; text-align: center;" onkeydown="if(event.key==='Enter'){event.preventDefault();submitWebAuthLogin();}">
         <div id="webAuthErrorMsg" style="display: none; font-size: 12px; color: #ef4444; text-align: center; font-weight: 500;"></div>
         <button type="button" class="btn-primary" id="webAuthSubmitBtn" style="width: 100%; height: 40px; justify-content: center; font-size: 14px; font-weight: 600;" onclick="submitWebAuthLogin()">🔓 解锁进入</button>
       </div>
@@ -4277,6 +4374,8 @@
       document.querySelectorAll('.cat-tab-item').forEach(el => {
         const isActive = el.dataset ? el.dataset.cat === activeCategory : false;
         if (el.classList) el.classList.toggle('active', isActive);
+        if (el.setAttribute) el.setAttribute('aria-selected', isActive ? 'true' : 'false');
+        if (el.setAttribute) el.setAttribute('tabindex', '0');
       });
     }
 
@@ -4901,6 +5000,10 @@
         document.getElementById("breadcrumbs").innerHTML = `<span class="crumb-item current">⚙️ 系统设置</span>`;
         loadSettings();
       }
+      document.querySelectorAll(".rail-btn").forEach(el => {
+        if (el.classList.contains("active")) el.setAttribute("aria-current", "page");
+        else el.removeAttribute("aria-current");
+      });
     }
 
     function refreshCurrentView() {
@@ -4989,8 +5092,11 @@
       }
       try {
         const res = await fetch("/api/trash?page=0&pageSize=200");
-        const json = await res.json();
-        currentRawTrash = json.list || [];
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok || json.error) {
+          throw new Error(json.error || `加载回收站失败 (HTTP ${res.status})`);
+        }
+        currentRawTrash = Array.isArray(json.list) ? json.list : [];
         // Keep selection for items that still exist instead of clearing it.
         const existingIds = new Set(currentRawTrash.map(it => String(it.fileId)));
         Array.from(selectedTrashIds).forEach(id => {
@@ -5000,10 +5106,20 @@
         renderTrashList();
         if (showToastNotice) showToast("回收站已刷新");
       } catch (e) {
-        if (tbody && !hasRenderedRows) {
-          tbody.innerHTML = `<tr><td colspan="6" style="text-align: center; color: #ef4444; padding: 50px;">加载回收站失败: ${escapeHtml(e.message)}</td></tr>`;
-        } else {
-          showToast("加载回收站失败: " + e.message);
+        const message = (e && e.message) ? e.message : "未知错误";
+        if (hasRenderedRows) {
+          showToast("加载回收站失败: " + message);
+          return;
+        }
+        const tableWrap = document.getElementById("trashTableWrap");
+        const emptyDiv = document.getElementById("trashEmptyContainer");
+        const totalInfo = document.getElementById("trashTotalInfo");
+        if (tableWrap) tableWrap.style.display = "block";
+        if (emptyDiv) emptyDiv.style.display = "none";
+        if (totalInfo) totalInfo.innerText = "回收站加载失败";
+        if (tbody) {
+          tbody.innerHTML = `<tr><td colspan="6" style="text-align: center; padding: 40px;"><div style="color: #ef4444; font-weight: 600; margin-bottom: 10px;">加载回收站失败</div><div style="color: var(--text-muted); font-size: 12px; margin-bottom: 12px;">${escapeHtml(message)}</div><button class="btn-secondary btn-sm" onclick="loadTrashFiles()">重试</button></td></tr>`;
+          if (tbody.dataset) tbody.dataset.incrementalPlaceholder = "";
         }
       }
     }
@@ -5484,8 +5600,8 @@
 
       try {
         const res = await fetch(`/api/files?parentId=${encodeURIComponent(parentId)}`);
-        const json = await res.json();
-        if (json.code === 401 || (!isLoggedIn && (!json.list || json.list.length === 0))) {
+        const json = await res.json().catch(() => ({}));
+        if (res.status === 401 || json.code === 401 || (res.ok && !isLoggedIn && (!json.list || json.list.length === 0))) {
           currentRawFiles = [];
           currentFilteredFiles = [];
           currentPageFiles = [];
@@ -5498,17 +5614,34 @@
           }
           return;
         }
-        currentRawFiles = json.list || [];
+        if (!res.ok || json.error) {
+          throw new Error(json.error || `加载目录失败 (HTTP ${res.status})`);
+        }
+        currentRawFiles = Array.isArray(json.list) ? json.list : [];
         const existingIds = new Set(currentRawFiles.map(f => String(f.fileId)));
         Array.from(selectedFileIds).forEach(id => {
           if (!existingIds.has(String(id))) selectedFileIds.delete(id);
         });
         renderFileList();
       } catch (e) {
-        if (keepDom) {
-          showToast("加载失败: " + e.message);
-        } else if (tbody) {
-          tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; color: #f87171; padding: 40px;">加载失败: ${escapeHtml(e.message)}</td></tr>`;
+        const message = (e && e.message) ? e.message : "未知错误";
+        if (keepDom && currentRawFiles.length > 0) {
+          showToast("加载文件失败: " + message);
+          return;
+        }
+        currentRawFiles = [];
+        currentFilteredFiles = [];
+        currentPageFiles = [];
+        selectedFileIds.clear();
+        renderFilePaginationBar();
+        updateBatchSelectionUI();
+        const grid = document.getElementById("fileGridContainer");
+        const tableWrap = document.getElementById("fileTableContainer");
+        if (grid) grid.style.display = "none";
+        if (tableWrap) tableWrap.style.display = "block";
+        if (tbody) {
+          tbody.innerHTML = `<tr><td colspan="5" style="padding: 0; border: none;"><div class="empty-container"><div style="font-size: 34px;">⚠️</div><div class="empty-title">加载目录文件失败</div><div class="empty-sub">${escapeHtml(message)}</div><button class="btn-secondary btn-sm" onclick="loadFiles(currentParentId, { reset: true })" style="margin-top: 12px;">重试</button></div></td></tr>`;
+          if (tbody.dataset) tbody.dataset.incrementalPlaceholder = "";
         }
       }
     }
@@ -6447,6 +6580,24 @@
       });
     }
 
+    function localizeUploadStageText(raw) {
+      let text = String(raw === undefined || raw === null ? "" : raw);
+      const replacements = [
+        [/Failed to get upload token[^\n]*/gi, "获取上传凭证失败，请检查网盘登录状态或稍后重试"],
+        [/Upload verification failed[^\n]*/gi, "云端文件校验未通过，请稍后重试"],
+        [/uploaded file size does not match source/gi, "上传文件大小与源文件不一致，请重试"],
+        [/remote name conflict[^\n]*/gi, "目标目录已存在同名文件或目录"],
+        [/physical transport not configured/gi, "当前环境不支持实体上传"],
+        [/timed out polling upload completion[^\n]*/gi, "等待云端确认超时，请稍后重试"],
+        [/request rejected|token denied|verify failed/gi, "云端请求被拒绝，请稍后重试"],
+        [/HTTP \d+ Error calling cloud API/gi, "云服务暂时不可用，请稍后重试"],
+        [/cloud request failed/gi, "云服务暂时不可用，请稍后重试"]
+      ];
+      for (const [pattern, replacement] of replacements) text = text.replace(pattern, replacement);
+      if (!/[\u4e00-\u9fff]/.test(text) && /[A-Za-z]/.test(text)) return "上传失败，请稍后重试";
+      return text;
+    }
+
     function buildUploadCardHtml(t) {
       const isFolder = (t.taskType === "folder");
       const isDone = (t.status === "completed");
@@ -6468,6 +6619,8 @@
 
       let pct = isFolder ? (t.overallPercent || 0) : (t.percent || 0);
       if (isDone) pct = 100;
+      if (isFailed || isCancelled) pct = 0;
+      const pctLabel = (isFailed || isCancelled) ? "—" : `${pct}%`;
 
       let infoLine = "";
       if (isFolder) {
@@ -6484,7 +6637,8 @@
       } else {
         infoLine = `${formatBytes(t.uploadedBytes || 0)} / ${formatBytes(t.fileSize || 0)}`;
         if (t.stageText) {
-          infoLine += ` · ${escapeHtml(t.stageText)}`;
+          const stageText = (isFailed || isCancelled) ? localizeUploadStageText(t.stageText) : t.stageText;
+          infoLine += ` · ${escapeHtml(stageText)}`;
         }
       }
 
@@ -6512,7 +6666,7 @@
             <div class="progress-bar-bg" style="flex: 1; height: 6px; background: var(--bg-subtle); border-radius: 3px; overflow: hidden;">
               <div class="progress-bar-fill" style="width: ${pct}%; height: 100%; background: var(--primary); transition: width 0.3s ease;"></div>
             </div>
-            <span style="font-size: 11.5px; font-weight: 700; color: var(--primary); width: 36px; text-align: right;">${pct}%</span>
+            <span style="font-size: 11.5px; font-weight: 700; color: ${(isFailed || isCancelled) ? 'var(--text-muted)' : 'var(--primary)'}; width: 36px; text-align: right;">${pctLabel}</span>
           </div>
         `;
     }
@@ -7276,14 +7430,13 @@
       if (link) link.href = url;
       if (manualBtn) manualBtn.href = url;
       updateConfirmShownFor = data.fingerprint || "";
-      if (modal) modal.style.display = "flex";
+      openModal("updateConfirmModal");
       const reopen = document.getElementById("updateReopenConfirmBtn");
       if (reopen) reopen.style.display = "none";
     }
 
     function closeUpdateConfirmModal() {
-      const modal = document.getElementById("updateConfirmModal");
-      if (modal) modal.style.display = "none";
+      closeModal("updateConfirmModal");
       const reopen = document.getElementById("updateReopenConfirmBtn");
       if (reopen && updateStatusCache && updateStatusCache.needs_confirmation) {
         reopen.style.display = "inline-flex";
@@ -7972,6 +8125,15 @@
       if (modalUl) modalUl.value = uploadLimitKbps;
     }
 
+    function restoreTransferLimitInputs() {
+      syncTransferLimitInputs(downloadLimitKbps, uploadLimitKbps);
+      const bufEl = document.getElementById("settingDownloadBufferInput");
+      if (bufEl) bufEl.value = downloadBufferKb;
+      const connEl = document.getElementById("settingDownloadConnectionsInput");
+      if (connEl) connEl.value = downloadConnections;
+      updateTransferLimitStatus();
+    }
+
     function openTransferLimitModal() {
       const modalDl = document.getElementById("transferModalDownloadLimit");
       const modalUl = document.getElementById("transferModalUploadLimit");
@@ -7991,7 +8153,10 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload)
       });
-      const d = await res.json();
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok || d.success === false || d.error) {
+        throw new Error(d.error || `保存限速失败 (HTTP ${res.status})`);
+      }
       if (bufferKb !== undefined && bufferKb !== null) {
         downloadBufferKb = (d.download_buffer_kb !== undefined && d.download_buffer_kb !== null)
           ? normalizeDownloadBufferKb(d.download_buffer_kb)
@@ -8027,6 +8192,7 @@
         closeModal("transferLimitModal");
         showToast(`限速已保存：下载 ${formatTransferLimit(dl)} / 上传 ${formatTransferLimit(ul)}`);
       } catch (e) {
+        restoreTransferLimitInputs();
         alert("保存限速失败: " + e.message);
       }
     }
@@ -8064,12 +8230,14 @@
         await applyTransferLimits(dl, ul, bufferKb, connections);
         showToast(`限速已保存：下载 ${formatTransferLimit(dl)} / 上传 ${formatTransferLimit(ul)} · 缓冲 ${bufferKb} KB · 连接 ${formatDownloadConnections(connections)}`);
       } catch (e) {
+        restoreTransferLimitInputs();
         alert("保存限速失败: " + e.message);
       }
     }
 
     async function saveDownloadDirSetting() {
-      const path = document.getElementById("settingDownloadDirInput").value.trim();
+      const pathInput = document.getElementById("settingDownloadDirInput");
+      const path = pathInput ? pathInput.value.trim() : "";
       const mcEl = document.getElementById("settingMaxConcurrentInput");
       const psEl = document.getElementById("settingFilePageSizeInput");
       let mcVal = mcEl ? parseInt(mcEl.value, 10) : maxConcurrentDownloads;
@@ -8078,9 +8246,13 @@
       let psVal = psEl ? parseInt(psEl.value, 10) : filePageSize;
       if (isNaN(psVal) || psVal < 0) psVal = 20;
       if (psVal > 5000) psVal = 5000;
-      if (!path) return;
+      if (!path) {
+        alert("下载目录路径不能为空，请输入 NAS 本地文件夹路径");
+        if (pathInput) pathInput.focus();
+        return;
+      }
       try {
-        await fetch("/api/settings", {
+        const res = await fetch("/api/settings", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -8089,9 +8261,19 @@
             file_page_size: psVal
           })
         });
-        defaultDownloadDir = path;
-        syncMaxConcurrentInputs(mcVal);
-        syncFilePageSizeInputs(psVal);
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok || d.success === false || d.error) {
+          throw new Error(d.error || `保存失败 (HTTP ${res.status})`);
+        }
+        const savedPath = (typeof d.download_dir === "string" && d.download_dir) ? d.download_dir : path;
+        const savedMc = (d.max_concurrent_downloads !== undefined && d.max_concurrent_downloads !== null)
+          ? parseInt(d.max_concurrent_downloads, 10) : mcVal;
+        const savedPs = (d.file_page_size !== undefined && d.file_page_size !== null)
+          ? parseInt(d.file_page_size, 10) : psVal;
+        defaultDownloadDir = savedPath;
+        if (pathInput) pathInput.value = savedPath;
+        if (!isNaN(savedMc)) syncMaxConcurrentInputs(savedMc);
+        if (!isNaN(savedPs)) syncFilePageSizeInputs(savedPs);
         renderFileList();
         showToast("NAS 下载目录、并发与分页设置已保存");
       } catch (e) {
@@ -8193,6 +8375,22 @@
       }
     }
 
+    function cleanCloudAddError(raw, fallbackLabel) {
+      const label = fallbackLabel || "解析失败";
+      let text = String(raw === undefined || raw === null ? "" : raw).trim();
+      if (!text) return label + "，请稍后重试";
+      const nested = text.match(/解析失败\s*[:：]\s*(.+)$/);
+      if (nested && nested[1]) {
+        return "解析失败：" + nested[1].trim().replace(/^(?:解析失败|解析资源失败|解析种子失败)\s*[:：]\s*/, "");
+      }
+      text = text
+        .replace(/^(?:解析失败|解析资源失败|解析种子失败)\s*[:：]\s*/, "")
+        .replace(/^云端请求失败\s*[:：]\s*/, "")
+        .trim();
+      if (!text) return label + "，请稍后重试";
+      return label + "：" + text;
+    }
+
     async function resolveCloudAdd() {
       const nextBtn = document.getElementById("cloudAddNextBtn");
 
@@ -8215,7 +8413,7 @@
             resolvedCloudData = d;
             showCloudAddStep2(d);
           } else {
-            alert("解析失败: " + (d.error || JSON.stringify(d)));
+            alert(cleanCloudAddError(d.error || (d && d.msg), "解析失败"));
             nextBtn.disabled = false;
             nextBtn.innerText = "下一步：解析任务 ➔";
           }
@@ -8243,7 +8441,7 @@
             resolvedCloudData = d;
             showCloudAddStep2(d);
           } else {
-            alert("解析种子失败: " + (d.error || JSON.stringify(d)));
+            alert(cleanCloudAddError(d.error || (d && d.msg), "解析种子失败"));
             nextBtn.disabled = false;
             nextBtn.innerText = "下一步：解析任务 ➔";
           }
@@ -8890,7 +9088,10 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload)
         });
-        const d = await res.json();
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok || d.error || d.success === false || d.ok === false) {
+          throw new Error(d.error || `保存 STRM 配置失败 (HTTP ${res.status})`);
+        }
         if (d.config) {
           strmState.outputDir = d.config.output_dir;
           strmState.baseUrl = d.config.base_url;
@@ -10301,9 +10502,140 @@
       switchTransferType("upload");
     }
 
-    // Modal helpers
-    function openModal(id) { document.getElementById(id).style.display = "flex"; }
-    function closeModal(id) { document.getElementById(id).style.display = "none"; }
+    // D83 F-04: modal helpers with dialog focus management and focus trap.
+    let modalReturnFocus = null;
+
+    function getOpenModalBackdrops() {
+      return Array.from(document.querySelectorAll('.modal-backdrop')).filter(m => {
+        if (!m || !m.style) return false;
+        if (m.style.display === 'flex' || m.style.display === 'block') return true;
+        if (!m.style.display || m.style.display === 'none') return false;
+        try {
+          return window.getComputedStyle(m).display === 'flex';
+        } catch (_e) {
+          return false;
+        }
+      });
+    }
+
+    function modalFocusableElements(backdrop) {
+      if (!backdrop || typeof backdrop.querySelectorAll !== 'function') return [];
+      const selector = 'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
+      return Array.from(backdrop.querySelectorAll(selector)).filter(el => {
+        if (!el || el.disabled || el.hidden) return false;
+        if (el.getAttribute && el.getAttribute('aria-hidden') === 'true') return false;
+        if (el.type && String(el.type).toLowerCase() === 'hidden') return false;
+        if (el.style && (el.style.display === 'none' || el.style.visibility === 'hidden')) return false;
+        if (typeof el.getClientRects === 'function') {
+          try {
+            if (el.getClientRects().length === 0) return false;
+          } catch (_e) {}
+        }
+        return true;
+      });
+    }
+
+    function focusFirstInModal(backdrop) {
+      if (!backdrop) return;
+      const focusable = modalFocusableElements(backdrop);
+      const dialog = typeof backdrop.querySelector === 'function' ? backdrop.querySelector('.modal') : null;
+      const target = focusable[0] || dialog || backdrop;
+      if (target && typeof target.focus === 'function') {
+        try { target.focus(); } catch (_e) {}
+      }
+    }
+
+    function openModal(id, trigger) {
+      const modal = document.getElementById(id);
+      if (!modal) return;
+      const openBefore = getOpenModalBackdrops();
+      if (openBefore.length === 0) {
+        modalReturnFocus = trigger || document.activeElement || null;
+      }
+      modal.style.display = "flex";
+      if (modal.setAttribute) modal.setAttribute('aria-hidden', 'false');
+      const dialog = typeof modal.querySelector === 'function' ? modal.querySelector('.modal') : null;
+      if (dialog && dialog.setAttribute && !dialog.getAttribute('tabindex')) {
+        dialog.setAttribute('tabindex', '-1');
+      }
+      focusFirstInModal(modal);
+    }
+
+    function closeModal(id) {
+      const modal = document.getElementById(id);
+      if (!modal) return;
+      modal.style.display = "none";
+      if (modal.setAttribute) modal.setAttribute('aria-hidden', 'true');
+      const remaining = getOpenModalBackdrops().filter(m => m !== modal);
+      if (remaining.length > 0) {
+        focusFirstInModal(remaining[remaining.length - 1]);
+        return;
+      }
+      const target = modalReturnFocus;
+      modalReturnFocus = null;
+      if (target && typeof target.focus === 'function') {
+        try { target.focus(); } catch (_e) {}
+      }
+    }
+
+    // D83 F-03: keyboard activation for navigation rail and category tabs.
+    function railBtnKeydown(event, view) {
+      if (!event) return;
+      if (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar') {
+        event.preventDefault();
+        switchView(view);
+      }
+    }
+
+    function catTabKeydown(event) {
+      if (!event) return;
+      const current = event.currentTarget || event.target;
+      const tabs = Array.from(document.querySelectorAll('.cat-tab-item'));
+      const index = tabs.indexOf(current);
+      const activate = (tab) => {
+        if (!tab) return;
+        if (typeof tab.focus === 'function') tab.focus();
+        const cat = tab.dataset ? tab.dataset.cat : tab.getAttribute('data-cat');
+        if (cat) switchCategory(cat);
+      };
+      if (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar') {
+        event.preventDefault();
+        activate(current);
+      } else if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+        event.preventDefault();
+        activate(tabs[(index + 1 + tabs.length) % tabs.length]);
+      } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        activate(tabs[(index - 1 + tabs.length) % tabs.length]);
+      } else if (event.key === 'Home') {
+        event.preventDefault();
+        activate(tabs[0]);
+      } else if (event.key === 'End') {
+        event.preventDefault();
+        activate(tabs[tabs.length - 1]);
+      }
+    }
+
+    // D83 F-05: guarantee every visible form control has an accessible name.
+    function hasAccessibleName(el) {
+      if (!el || typeof el.getAttribute !== 'function') return false;
+      if (el.getAttribute('aria-label') || el.getAttribute('aria-labelledby') || el.getAttribute('title')) return true;
+      if (el.id && document.querySelector && document.querySelector(`label[for="${el.id}"]`)) return true;
+      if (typeof el.closest === 'function' && el.closest('label')) return true;
+      return false;
+    }
+
+    function ensureAccessibleFormLabels(root) {
+      const scope = root && typeof root.querySelectorAll === 'function' ? root : document;
+      if (!scope || typeof scope.querySelectorAll !== 'function') return;
+      scope.querySelectorAll('input,select,textarea').forEach((el, index) => {
+        if (hasAccessibleName(el)) return;
+        const type = String(el.type || '').toLowerCase();
+        if (['hidden', 'file', 'checkbox', 'radio', 'submit', 'button', 'reset'].includes(type)) return;
+        const label = el.getAttribute('placeholder') || el.getAttribute('data-label') || el.getAttribute('id') || `表单输入 ${index + 1}`;
+        if (el.setAttribute) el.setAttribute('aria-label', label);
+      });
+    }
 
 
     // ================= AUTH / LOGIN / LOGOUT =================
@@ -10498,6 +10830,13 @@
       }
     }
 
+    function renderQrCodeError(message) {
+      const container = document.getElementById("qrCodeCanvas");
+      if (!container) return;
+      const text = message || "授权服务暂时不可用，请稍后重试";
+      container.innerHTML = `<div style="display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; width: 180px; height: 180px; padding: 8px; text-align: center; color: #111; box-sizing: border-box;"><div style="font-size: 30px;">⚠️</div><div style="font-size: 12px; font-weight: 600; line-height: 1.4; word-break: break-word;">${escapeHtml(text)}</div><button type="button" class="btn-secondary btn-sm" onclick="refreshDeviceCode()" style="cursor: pointer;">🔄 重试获取二维码</button></div>`;
+    }
+
     async function refreshDeviceCode() {
       if (devicePollTimer) {
         clearInterval(devicePollTimer);
@@ -10512,10 +10851,18 @@
 
       try {
         const res = await fetch("/api/auth/device-code", { method: "POST" });
-        const data = await res.json();
-        if (data.error || !data.device_code) {
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 401) {
           badge.className = "status-badge status-failed";
-          badge.innerText = "❌ 获取授权码失败: " + (data.error || "网络异常");
+          badge.innerText = "❌ 获取授权码失败: 请先解锁页面后重试";
+          renderQrCodeError("请先解锁页面后重试");
+          return;
+        }
+        if (!res.ok || data.error || !data.device_code) {
+          const message = (data && data.error) ? String(data.error) : "授权服务暂时不可用，请稍后重试";
+          badge.className = "status-badge status-failed";
+          badge.innerText = "❌ 获取授权码失败: " + message;
+          renderQrCodeError(message);
           return;
         }
 
@@ -10543,8 +10890,10 @@
         const interval = Math.max(2, data.interval || 2);
         devicePollTimer = setInterval(pollLoginStatus, interval * 1000);
       } catch (e) {
+        const message = "网络异常，请检查 NAS 网络后重试";
         badge.className = "status-badge status-failed";
-        badge.innerText = "❌ 获取授权码出错: " + e.message;
+        badge.innerText = "❌ 获取授权码出错: " + message;
+        renderQrCodeError(message);
       }
     }
 
@@ -10668,13 +11017,17 @@
       document.body.setAttribute("data-theme", theme);
       localStorage.setItem("gyp_theme", theme);
       const btn = document.getElementById("themeToggleBtn");
-      if (btn) {
+      const mobileBtn = document.getElementById("mobileThemeToggleBtn");
+      for (const el of [btn, mobileBtn]) {
+        if (!el) continue;
         if (theme === "light") {
-          btn.innerHTML = "🌙";
-          btn.title = "切换为夜间模式";
+          el.innerHTML = "🌙";
+          el.title = "切换为夜间模式";
+          if (el.setAttribute) el.setAttribute("aria-label", "切换为夜间模式");
         } else {
-          btn.innerHTML = "☀️";
-          btn.title = "切换为日间模式";
+          el.innerHTML = "☀️";
+          el.title = "切换为日间模式";
+          if (el.setAttribute) el.setAttribute("aria-label", "切换为日间模式");
         }
       }
     }
@@ -10894,6 +11247,7 @@
     let allLoadedLogs = [];
     let lastLogMaxId = 0;
     let isLogsLoading = false;
+    let logLoadError = "";
     let renderedLogViewKey = "";
     let renderedLogIds = null;
 
@@ -10964,8 +11318,11 @@
         const useSince = (incremental && lastLogMaxId > 0) ? lastLogMaxId : 0;
         const limit = useSince > 0 ? 300 : 600;
         const res = await fetch(`/api/logs?category=all&level=ALL&since_id=${useSince}&limit=${limit}`);
-        if (!res.ok) return;
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.error) {
+          throw new Error(data.error || `加载日志失败 (HTTP ${res.status})`);
+        }
+        logLoadError = "";
 
         // Detect service restart or log buffer reset
         if (useSince > 0 && typeof data.max_id === "number" && data.max_id < lastLogMaxId) {
@@ -11039,6 +11396,8 @@
         renderLogs(forceScroll);
       } catch (e) {
         console.error("Failed to load logs:", e);
+        logLoadError = (e && e.message) ? e.message : "加载日志失败";
+        renderLogs();
       } finally {
         isLogsLoading = false;
         if (needFullReload) {
@@ -11052,6 +11411,14 @@
       const emptyEl = document.getElementById("logEmptyState");
       const container = document.getElementById("logConsoleContainer");
       if (!listEl || !container) return;
+
+      if (logLoadError) {
+        listEl.innerHTML = `<div style="padding: 40px 16px; text-align: center;"><div style="color: #ef4444; font-weight: 600; margin-bottom: 8px;">加载日志失败</div><div style="color: var(--text-muted); font-size: 12px; margin-bottom: 12px;">${escapeHtml(logLoadError)}</div><button class="btn-secondary btn-sm" onclick="loadLogs(true, false)">重试</button></div>`;
+        renderedLogViewKey = "";
+        renderedLogIds = new Set();
+        if (emptyEl) emptyEl.style.display = "none";
+        return;
+      }
 
       let filtered = allLoadedLogs;
 
@@ -11130,6 +11497,7 @@
 
     async function bootstrapApp() {
       initTheme();
+      ensureAccessibleFormLabels();
       try {
         const res = await fetch("/api/web-auth/status");
         if (res.ok) {
@@ -11244,10 +11612,7 @@
     window.addEventListener('keydown', (e) => {
       // Esc to close the top-most open modal (lock screen webAuthModal is non-dismissible)
       if (e.key === 'Escape') {
-        const openModals = Array.from(document.querySelectorAll('.modal-backdrop')).filter(m => {
-          if (m.id === 'webAuthModal') return false;
-          return m.style.display === 'flex' || window.getComputedStyle(m).display === 'flex';
-        });
+        const openModals = getOpenModalBackdrops().filter(m => m.id !== 'webAuthModal');
         if (openModals.length > 0) {
           openModals.sort((a, b) => {
             const za = parseInt(window.getComputedStyle(a).zIndex || '0', 10) || 0;
@@ -11255,11 +11620,46 @@
             return zb - za;
           });
           const topModal = openModals[0];
-          topModal.style.display = 'none';
           if (topModal.id === 'loginModal' && typeof closeLoginModal === 'function') {
             closeLoginModal();
+          } else if (topModal.id === 'updateConfirmModal' && typeof closeUpdateConfirmModal === 'function') {
+            closeUpdateConfirmModal();
+          } else {
+            closeModal(topModal.id);
           }
           e.preventDefault();
+        }
+      }
+      // D83 F-04: keep Tab/Shift+Tab focus cycling inside the top-most modal.
+      if (e.key === 'Tab') {
+        const openModals = getOpenModalBackdrops();
+        if (openModals.length > 0) {
+          openModals.sort((a, b) => {
+            const za = parseInt(window.getComputedStyle(a).zIndex || '0', 10) || 0;
+            const zb = parseInt(window.getComputedStyle(b).zIndex || '0', 10) || 0;
+            return zb - za;
+          });
+          const topModal = openModals[0];
+          const focusable = modalFocusableElements(topModal);
+          if (focusable.length === 0) {
+            e.preventDefault();
+            const dialog = topModal.querySelector ? topModal.querySelector('.modal') : null;
+            if (dialog && typeof dialog.focus === 'function') dialog.focus();
+            return;
+          }
+          const first = focusable[0];
+          const last = focusable[focusable.length - 1];
+          const active = document.activeElement;
+          const contains = topModal.contains && active ? topModal.contains(active) : false;
+          if (e.shiftKey) {
+            if (active === first || !contains) {
+              e.preventDefault();
+              if (typeof last.focus === 'function') last.focus();
+            }
+          } else if (active === last || !contains) {
+            e.preventDefault();
+            if (typeof first.focus === 'function') first.focus();
+          }
         }
       }
       // Ctrl+A / Cmd+A to select all files when browsing files

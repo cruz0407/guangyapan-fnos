@@ -2418,7 +2418,13 @@ async fn run_file_upload(
                     &format!("错误: {}", logging::error_details(&err.to_string())),
                 );
             }
-            finish_file_failure(&runtime, &id, &err.to_string(), &cancel);
+            finish_file_failure(
+                &runtime,
+                &id,
+                &err.to_string(),
+                "云服务客户端不可用，请检查网盘登录状态后重试",
+                &cancel,
+            );
             runtime
                 .cancels
                 .lock()
@@ -2553,7 +2559,13 @@ async fn run_file_upload(
                     &format!("错误: {}", logging::error_details(&err.to_string())),
                 );
             }
-            finish_file_failure(&runtime, &id, &err.to_string(), &cancel);
+            finish_file_failure(
+                &runtime,
+                &id,
+                &err.to_string(),
+                &user_upload_error(&err),
+                &cancel,
+            );
         }
     }
     runtime
@@ -2563,10 +2575,37 @@ async fn run_file_upload(
         .remove(&id);
 }
 
+/// D83 F-11: user-facing Chinese upload error; raw upstream English/codes
+/// stay in server logs only.
+fn user_upload_error(err: &upload::UploadError) -> String {
+    use upload::UploadError as E;
+    match err {
+        E::Local(_) => "本地文件读取失败，请检查文件是否存在或可读",
+        E::Cancelled => "上传任务已取消",
+        E::Worker => "上传任务异常中断，请重试",
+        E::Request("token") => "获取上传凭证失败，请检查网盘登录状态或稍后重试",
+        E::Request(_) => "上传请求失败，请稍后重试",
+        E::Invalid(_) => "云端返回数据格式异常，请稍后重试",
+        E::PhysicalUnsupported => "当前环境不支持实体上传",
+        E::Config(_) => "存储服务配置不可用，请检查配置后重试",
+        E::Provider(_) => "暂不支持该存储服务商",
+        E::Storage(_) => "文件上传到云存储失败，请稍后重试",
+        E::Integrity => "上传文件校验失败，请重试",
+        E::Token(_, _) => "获取上传凭证失败，请检查网盘登录状态或稍后重试",
+        E::Verification(_, _) => "云端文件校验未通过，请稍后重试",
+        E::Timeout(_) => "等待云端确认超时，请稍后重试",
+        E::ResultUnknown(_) => "上传结果未知，请核对网盘文件后再决定是否重新上传",
+        E::Conflict(_) => "目标目录已存在同名文件或目录",
+        E::SizeMismatch => "上传文件大小与源文件不一致，请重试",
+    }
+    .to_owned()
+}
+
 fn finish_file_failure(
     runtime: &Arc<UploadRuntime>,
     id: &str,
-    message: &str,
+    raw_message: &str,
+    display_message: &str,
     cancel: &CancelToken,
 ) {
     runtime.update_file(id, |task| {
@@ -2577,8 +2616,10 @@ fn finish_file_failure(
         } else {
             task["status"] = json!("failed");
             task["stage"] = json!("failed");
-            task["error"] = json!(message);
-            task["stageText"] = json!(format!("❌ 上传失败: {message}"));
+            // Keep the stable machine/parity error field; the user-facing card
+            // renders stageText (localized) and never shows raw upstream text.
+            task["error"] = json!(raw_message);
+            task["stageText"] = json!(format!("❌ 上传失败: {display_message}"));
         }
         task["finishTime"] = json!(now_secs());
     });
@@ -2792,8 +2833,14 @@ async fn run_folder_upload(
     );
     let client = match cloud_client(&state) {
         Ok(client) => client,
-        Err(err) => {
-            finish_folder_failure(&runtime, &id, &logs, &folder_name, &err.to_string());
+        Err(_) => {
+            finish_folder_failure(
+                &runtime,
+                &id,
+                &logs,
+                &folder_name,
+                "云服务客户端或云端目录暂不可用，请检查网盘登录状态后重试",
+            );
             return;
         }
     };
@@ -2807,8 +2854,14 @@ async fn run_folder_upload(
         .await
     {
         Ok(id) => id,
-        Err(err) => {
-            finish_folder_failure(&runtime, &id, &logs, &folder_name, &err.to_string());
+        Err(_) => {
+            finish_folder_failure(
+                &runtime,
+                &id,
+                &logs,
+                &folder_name,
+                "云服务客户端或云端目录暂不可用，请检查网盘登录状态后重试",
+            );
             return;
         }
     };
@@ -2844,8 +2897,14 @@ async fn run_folder_upload(
                 Ok(child) => {
                     dir_map.insert(accumulated.clone(), child);
                 }
-                Err(err) => {
-                    finish_folder_failure(&runtime, &id, &logs, &folder_name, &err.to_string());
+                Err(_) => {
+                    finish_folder_failure(
+                        &runtime,
+                        &id,
+                        &logs,
+                        &folder_name,
+                        "云服务客户端或云端目录暂不可用，请检查网盘登录状态后重试",
+                    );
                     return;
                 }
             }
@@ -2961,7 +3020,7 @@ async fn run_folder_upload(
             }
             Err(err) => {
                 failed_files += 1;
-                errors.push(json!({"file": file.rel_path, "error": err.to_string()}));
+                errors.push(json!({"file": file.rel_path, "error": user_upload_error(&err)}));
                 runtime.update_folder(&id, |task| {
                     task["failedFiles"] = json!(failed_files);
                     task["errors"] = Value::Array(errors.clone());
@@ -3950,7 +4009,7 @@ async fn post_upload_browser_file(
             )
         }
         Err(err) => {
-            let message = err.to_string();
+            let message = user_upload_error(&err);
             if !cancel.is_cancelled() {
                 runtime.update_folder(&upload_id, |task| {
                     let failed = task["failedFiles"].as_u64().unwrap_or(0) + 1;
@@ -3963,7 +4022,7 @@ async fn post_upload_browser_file(
                     &logs,
                     "ERROR",
                     &format!("❌ 本机浏览器文件上传失败: {rel_path}"),
-                    &format!("错误: {}", logging::error_details(&message)),
+                    &format!("错误: {}", logging::error_details(&err.to_string())),
                 );
             }
             json_response(
@@ -4433,5 +4492,22 @@ mod d69_tests {
         let cancel = CancelToken::new();
         cancel.cancel();
         assert!(gate.acquire(&cancel).await.is_none());
+    }
+    #[test]
+    fn d83_upload_errors_are_localized_and_hide_raw_cloud_text() {
+        use guangyapan_hash::upload::UploadError as E;
+        let token = user_upload_error(&E::Token("1".into(), "request rejected"));
+        assert_eq!(token, "获取上传凭证失败，请检查网盘登录状态或稍后重试");
+        assert!(!token.contains("request rejected"));
+        let request = user_upload_error(&E::Request("token"));
+        assert!(request.contains("获取上传凭证失败"));
+        let conflict = user_upload_error(&E::Conflict("remote name conflict"));
+        assert_eq!(conflict, "目标目录已存在同名文件或目录");
+        let storage = user_upload_error(&E::Storage("put"));
+        assert!(!storage.contains("put"));
+        assert!(storage.contains("云存储失败"));
+        let unknown = user_upload_error(&E::ResultUnknown("raw backend detail"));
+        assert!(!unknown.contains("raw backend detail"));
+        assert!(unknown.contains("上传结果未知"));
     }
 }

@@ -10,7 +10,7 @@ P1 packager sources. Formal Rust FPK releases are built and published by
 | Job | What it does |
 | --- | --- |
 | `packager-tests` | Runs `cargo test --offline --manifest-path packaging/fpk-packager/Cargo.toml` and the isolated verifier/compatibility tests in `tests/packaging_ci/test_verify_fpk.py` and `tests/packaging_ci/test_deploy_compat.py`. |
-| `package-verify` (matrix `x86_64`, `arm64`) | Compiles the Rust server binary on `ubuntu-22.04` (Rust `1.97.1` + arm64 cross linker retained; glibc 2.35 / arm64 cross libc) for `x86_64-unknown-linux-gnu` / `aarch64-unknown-linux-gnu` via `packaging/build_fpk.sh build-rust` (D47: reads `packaging/rust/manifest` version and injects `GYP_RUNTIME_VERSION=1.3.15`), checks GLIBC symbol versions <= 2.36 with `tests/packaging_ci/check_glibc.py` (built binary + FPK payload), builds the FPK with `packaging/build_fpk.sh --profile rust`, verifies it with `tests/packaging_ci/verify_fpk.py --smoke-start`, then runs `tests/packaging_ci/debian12_smoke.sh` inside a `debian:12` container (arm64 via QEMU) for binary/FPK start/stop, `0.0.0.0` LAN bind, `BIND_ADDR=127.0.0.1` override, packaged `--version` / startup log / `/api/settings` runtime-version assertions and legacy-data isolation. |
+| `package-verify` (matrix `x86_64`, `arm64`) | Compiles the Rust server binary on `ubuntu-22.04` (Rust `1.97.1` + arm64 cross linker retained; glibc 2.35 / arm64 cross libc) for `x86_64-unknown-linux-gnu` / `aarch64-unknown-linux-gnu` via `packaging/build_fpk.sh build-rust` (D47: reads `packaging/rust/manifest` version and injects `GYP_RUNTIME_VERSION=1.3.16`), checks GLIBC symbol versions <= 2.36 with `tests/packaging_ci/check_glibc.py` (built binary + FPK payload), builds the FPK with `packaging/build_fpk.sh --profile rust`, verifies it with `tests/packaging_ci/verify_fpk.py --smoke-start`, then runs `tests/packaging_ci/debian12_smoke.sh` inside a `debian:12` container (arm64 via QEMU) for binary/FPK start/stop, `0.0.0.0` LAN bind, `BIND_ADDR=127.0.0.1` override, packaged `--version` / startup log / `/api/settings` runtime-version assertions and legacy-data isolation. |
 
 The workflow runs on `push` to `main`, `pull_request` and `workflow_dispatch`.
 It has `permissions: contents: read`, uses no secrets, detects required tools
@@ -102,7 +102,7 @@ actual compiled ELF artifacts (never a `legacy-python` FPK):
 
 - FPK filename is `guangyapan-<packaging/rust/manifest version>-<arch>.fpk` and
   matches the production Rust manifest (`appname=guangyapan-rust`,
-  `version=1.3.15`, `service_port=8999`). The legacy root `manifest` must
+  `version=1.3.16`, `service_port=8999`). The legacy root `manifest` must
   remain `guangyapan`/`1.2.19`/`8998`.
 - Outer archive entries are exactly the rust contract: `cmd/`, `config/`,
   `app.tgz`, `manifest`, `cmd/*` (9 lifecycle scripts), `config/*`, and the
@@ -133,7 +133,7 @@ actual compiled ELF artifacts (never a `legacy-python` FPK):
   `guangyapan-rs --version` (with any ambient `GYP_RUNTIME_VERSION` removed so a
   missing build injection cannot be masked) and checks the startup init log line
   and `GET /api/settings.version` equal the manifest version
-  (`1.3.15`) with no legacy `1.2.19`. The Debian 12 container smoke gate
+  (`1.3.16`) with no legacy `1.2.19`. The Debian 12 container smoke gate
   (`debian12_smoke.sh`) repeats binary execution, FPK lifecycle, runtime-version
   assertions, bind checks and a legacy `@appdata/guangyapan` sentinel on both
   matrix legs (arm64 via QEMU).

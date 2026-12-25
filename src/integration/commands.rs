@@ -122,7 +122,7 @@ fn digest(s: &str) -> String {
 }
 // Python used json.dumps(sort_keys=True, separators=(",", ":")) with
 // ensure_ascii=True. Preserve those keys across upgrades, including surrogate pairs.
-fn legacy_key(client_id: &str, hash: &str, selection: &Value, target: &str) -> String {
+fn encoded_selection(selection: &Value) -> String {
     use std::fmt::Write;
     let mut encoded = String::new();
     for unit in selection.to_string().encode_utf16() {
@@ -132,7 +132,19 @@ fn legacy_key(client_id: &str, hash: &str, selection: &Value, target: &str) -> S
             let _ = write!(encoded, "\\u{unit:04x}");
         }
     }
+    encoded
+}
+
+fn legacy_key(client_id: &str, hash: &str, selection: &Value, target: &str) -> String {
+    let encoded = encoded_selection(selection);
     digest(&format!("{client_id}|{hash}|{encoded}|{target}"))
+}
+
+/// v1.3.14 default key (without client_id), used only for same-client upgrade
+/// deduplication; cross-client matching is still blocked by client_id.
+fn legacy_key_pre_client(hash: &str, selection: &Value, target: &str) -> String {
+    let encoded = encoded_selection(selection);
+    digest(&format!("{hash}|{encoded}|{target}"))
 }
 
 fn slash(path: &Path) -> String {
@@ -171,10 +183,19 @@ impl JobStore {
             .cloned()
             .ok_or_else(|| Failure(404, "not_found", "作业不存在".into()))
     }
-    fn duplicate(&self, key: &Value, client_id: &str) -> Option<Reply> {
+    fn duplicate(
+        &self,
+        key: &Value,
+        client_id: &str,
+        legacy_default: Option<&str>,
+    ) -> Option<Reply> {
         self.jobs()
             .iter()
-            .find(|j| j["idempotency_key"] == *key && j["client_id"] == client_id)
+            .find(|j| {
+                j["client_id"] == client_id
+                    && (j["idempotency_key"] == *key
+                        || legacy_default.is_some_and(|old| j["idempotency_key"] == old))
+            })
             .map(|j| (200, json!({"job":public_job(j),"deduplicated":true})))
     }
     fn save(&mut self, mut job: Value) -> Result<Value> {
@@ -362,8 +383,21 @@ fn prepare(body: &Value, client: &AuthClient) -> Result<Value> {
 
 fn create(shared: &Shared, body: &Value, cloud: &impl Cloud, client: &AuthClient) -> Result<Reply> {
     let mut job = prepare(body, client)?;
+    let legacy_default = if body.get("idempotency_key").is_none_or(Value::is_null) {
+        Some(legacy_key_pre_client(
+            job["btih"].as_str().unwrap_or(""),
+            &job["selection"],
+            job["target_dir"].as_str().unwrap_or(""),
+        ))
+    } else {
+        None
+    };
     if let Some(reply) = locked(shared, |s| {
-        Ok(s.duplicate(&job["idempotency_key"], &client.client_id))
+        Ok(s.duplicate(
+            &job["idempotency_key"],
+            &client.client_id,
+            legacy_default.as_deref(),
+        ))
     })? {
         return Ok(reply);
     }
@@ -375,7 +409,11 @@ fn create(shared: &Shared, body: &Value, cloud: &impl Cloud, client: &AuthClient
     }
     // Resolve is read-only. Atomically check again and durably reserve before submitting.
     let existing = locked(shared, |s| {
-        if let Some(reply) = s.duplicate(&job["idempotency_key"], &client.client_id) {
+        if let Some(reply) = s.duplicate(
+            &job["idempotency_key"],
+            &client.client_id,
+            legacy_default.as_deref(),
+        ) {
             return Ok(Some(reply));
         }
         if s.jobs().iter().any(|j| j["job_id"] == job["job_id"]) {
@@ -616,10 +654,12 @@ fn cancel(store: &mut JobStore, id: &str, client_id: &str) -> Result<Reply> {
 
 fn finish(store: &mut JobStore, mut job: Value, failed: bool) -> Result<Reply> {
     let id = text(&job, "job_id")?.to_owned();
+    // Stop managed downloads before landing validation so a revoked/broken
+    // target directory can never leave a managed transfer running.
+    delivery::stop(store, &job);
     let landing = verify::landing(&job, &store.roots)
         .map_err(|_| forbidden())?
         .to_owned();
-    delivery::stop(store, &job);
     let mut moved = None;
     if landing.try_exists()? {
         let base = fs::canonicalize(

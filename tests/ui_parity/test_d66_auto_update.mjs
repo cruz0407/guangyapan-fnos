@@ -83,6 +83,11 @@ function makeElement(tag = "div") {
 
 const FUNCS = [
   "escapeHtml",
+  "getOpenModalBackdrops",
+  "modalFocusableElements",
+  "focusFirstInModal",
+  "openModal",
+  "closeModal",
   "updateStageLabel",
   "stopUpdatePolling",
   "startUpdatePolling",

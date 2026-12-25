@@ -1728,11 +1728,16 @@ fn submit_and_poll_with_hook(
 // ---------------------------------------------------------------------------
 
 fn make_progress_updater(dir: PathBuf, base: UpdateState) -> impl FnMut(&str, u64) {
-    let mut state = base;
+    // D84-1: always merge into the latest persisted state so progress callbacks
+    // never overwrite fields written concurrently (notably App Center task_id,
+    // target/package metadata and confirmation fingerprints).
+    let mut fallback = base;
     move |stage, progress| {
+        let mut state = read_state(&dir).unwrap_or_else(|| fallback.clone());
         state.stage = stage.to_string();
         state.progress = progress.min(100);
         state.updated_at = now_unix();
+        fallback = state.clone();
         let _ = write_state(&dir, &state);
     }
 }
@@ -2043,6 +2048,11 @@ async fn run_confirm(dir: &Path, fingerprint: &str) -> Result<(), String> {
     if state.stage != "awaiting_confirmation" || !state.needs_confirmation {
         return Err("当前更新状态不需要确认".to_string());
     }
+    let now = now_unix();
+    if let Some(reason) = confirmation_invalid_reason(&state, now) {
+        clear_awaiting_confirmation_for(dir, state, reason, now);
+        return Err(format!("{reason}，请重新检查更新"));
+    }
     let stored = state.fingerprint.trim().to_string();
     if stored.is_empty()
         || validate_fingerprint(fingerprint).ok().as_deref() != Some(stored.as_str())
@@ -2051,6 +2061,9 @@ async fn run_confirm(dir: &Path, fingerprint: &str) -> Result<(), String> {
         state.message = "确认指纹与内部校验结果不一致，请重新检查更新".to_string();
         state.error = state.message.clone();
         state.needs_confirmation = false;
+        state.fingerprint.clear();
+        state.staged_path.clear();
+        state.package_sha256.clear();
         cleanup_package(&state);
         write_state(dir, &state)?;
         return Err("确认指纹与内部校验结果不一致".to_string());
@@ -2061,6 +2074,9 @@ async fn run_confirm(dir: &Path, fingerprint: &str) -> Result<(), String> {
         state.message = "暂存的更新包已丢失，请重新检查更新".to_string();
         state.error = state.message.clone();
         state.needs_confirmation = false;
+        state.fingerprint.clear();
+        state.staged_path.clear();
+        state.package_sha256.clear();
         write_state(dir, &state)?;
         return Err("暂存的更新包已丢失".to_string());
     }
@@ -2075,6 +2091,9 @@ async fn run_confirm(dir: &Path, fingerprint: &str) -> Result<(), String> {
         state.message = "暂存更新包 SHA256 与校验记录不一致，已拒绝安装".to_string();
         state.error = state.message.clone();
         state.needs_confirmation = false;
+        state.fingerprint.clear();
+        state.staged_path.clear();
+        state.package_sha256.clear();
         cleanup_package(&state);
         write_state(dir, &state)?;
         return Err("暂存更新包校验失败".to_string());
@@ -2153,7 +2172,7 @@ async fn run_resume(dir: &Path) -> Result<(), String> {
     let Some(mut state) = read_state(dir) else {
         return Ok(());
     };
-    if state.task_id.is_empty() || state.stage != "installing" {
+    if state.task_id.is_empty() || !matches!(state.stage.as_str(), "installing" | "restarting") {
         return Ok(());
     }
     state.stage = "installing".to_string();
@@ -2245,10 +2264,54 @@ fn clear_obsolete_state_for(
     state
 }
 
+fn confirmation_invalid_reason(state: &UpdateState, now: u64) -> Option<&'static str> {
+    if state.stage != "awaiting_confirmation" {
+        return None;
+    }
+    if now.saturating_sub(state.updated_at) > CONFIRM_TTL_SECS {
+        return Some("确认已过期");
+    }
+    if state.staged_path.trim().is_empty() || !Path::new(&state.staged_path).is_file() {
+        return Some("暂存的更新包已失效");
+    }
+    if !state.needs_confirmation || state.fingerprint.trim().is_empty() {
+        return Some("确认状态无效");
+    }
+    None
+}
+
+fn confirmation_valid_at(state: &UpdateState, now: u64) -> bool {
+    state.stage == "awaiting_confirmation" && confirmation_invalid_reason(state, now).is_none()
+}
+
+fn clear_awaiting_confirmation_for(
+    dir: &Path,
+    mut state: UpdateState,
+    reason: &str,
+    now: u64,
+) -> UpdateState {
+    cleanup_package(&state);
+    state.stage = "failed".to_string();
+    state.message = format!("{reason}，请重新检查更新");
+    state.error = state.message.clone();
+    state.needs_confirmation = false;
+    state.fingerprint.clear();
+    state.staged_path.clear();
+    state.package_sha256.clear();
+    state.task_id.clear();
+    state.updated_at = now;
+    let _ = write_state(dir, &state);
+    state
+}
+
 fn effective_state_for(dir: &Path, current_version: &str) -> Option<UpdateState> {
     let state = read_state(dir)?;
     if state_is_obsolete_for(&state, current_version) {
         return Some(clear_obsolete_state_for(dir, state, current_version));
+    }
+    let now = now_unix();
+    if let Some(reason) = confirmation_invalid_reason(&state, now) {
+        return Some(clear_awaiting_confirmation_for(dir, state, reason, now));
     }
     Some(state)
 }
@@ -2325,9 +2388,8 @@ fn public_status_for(dir: &Path, current_version: &str) -> Value {
         ..UpdateState::default()
     });
     let lock_active = lock_is_active(dir);
-    let needs_confirmation = state.stage == "awaiting_confirmation"
-        && state.needs_confirmation
-        && !state.fingerprint.is_empty();
+    let status_now = now_unix();
+    let needs_confirmation = confirmation_valid_at(&state, status_now);
     let stage = if state.stage.is_empty() {
         "idle".to_string()
     } else {
@@ -2336,7 +2398,7 @@ fn public_status_for(dir: &Path, current_version: &str) -> Value {
     // D80 H2: a crashed/interrupted active stage must not stay "active" forever.
     // Awaiting confirmation keeps its own TTL/confirm flow; other active stages
     // become retryable once the worker lock is gone and the heartbeat is stale.
-    let age = now_unix().saturating_sub(state.updated_at);
+    let age = status_now.saturating_sub(state.updated_at);
     let stale_active = !lock_active
         && active_stage(&stage)
         && if stage == "awaiting_confirmation" {
@@ -2453,7 +2515,7 @@ fn recover_interrupted_update(dir: &Path, current_version: &str) -> bool {
     let Some(mut state) = effective_state_for(dir, current_version) else {
         return false;
     };
-    if state.stage == "installing" && !state.task_id.is_empty() {
+    if matches!(state.stage.as_str(), "installing" | "restarting") && !state.task_id.is_empty() {
         return true;
     }
     // No worker holds the lock and no resumable task exists. Recover
@@ -2761,12 +2823,14 @@ mod tests {
     #[test]
     fn d66_public_status_never_exposes_paths_or_credentials() {
         let dir = tempfile::tempdir().unwrap();
+        let staged = dir.path().join("secret.fpk");
+        fs::write(&staged, b"staged").unwrap();
         let mut state = UpdateState {
             stage: "awaiting_confirmation".to_string(),
             target_version: "1.3.2".to_string(),
             fingerprint: "fp-123456".to_string(),
             needs_confirmation: true,
-            staged_path: "/var/tmp/guangyapan-rust-update/secret.fpk".to_string(),
+            staged_path: staged.display().to_string(),
             download_task_id: "dl-secret".to_string(),
             task_id: "task-secret".to_string(),
             ..UpdateState::default()
@@ -2774,7 +2838,7 @@ mod tests {
         write_state(dir.path(), &state).unwrap();
         let payload = public_status(dir.path());
         let text = payload.to_string();
-        assert!(!text.contains("/var/tmp"), "{text}");
+        assert!(!text.contains("secret.fpk"), "{text}");
         assert!(!text.contains("dl-secret"));
         assert!(!text.contains("task-secret"));
         assert_eq!(payload["needs_confirmation"], json!(true));
@@ -3864,9 +3928,11 @@ mod tests {
         )
         .unwrap();
         let expired = public_status_for(dir.path(), "1.3.14");
+        assert_eq!(expired["stage"], json!("failed"));
         assert_eq!(expired["active"], json!(false));
-        assert_eq!(expired["stale"], json!(true));
+        assert_eq!(expired["stale"], json!(false));
         assert_eq!(expired["can_retry"], json!(true));
+        assert_eq!(expired["needs_confirmation"], json!(false));
         assert!(start_block_reason_for(dir.path(), "1.3.14").is_none());
         assert!(!recover_interrupted_update(dir.path(), "1.3.14"));
         assert_eq!(
@@ -3890,5 +3956,110 @@ mod tests {
         .unwrap();
         assert!(recover_interrupted_update(dir.path(), "1.3.14"));
         assert_eq!(read_state(dir.path()).unwrap().task_id, "task-99");
+    }
+    #[test]
+    fn d84_progress_updater_preserves_persisted_task_id_and_resume_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = UpdateState {
+            stage: "installing".to_string(),
+            progress: 75,
+            message: "正在提交更新任务...".to_string(),
+            target_version: "1.3.16".to_string(),
+            current_version: "1.3.15".to_string(),
+            package_type: "thirdparty".to_string(),
+            download_task_id: "dl-1".to_string(),
+            installed_volume_id: "vol1".to_string(),
+            updated_at: now_unix(),
+            ..UpdateState::default()
+        };
+        let mut progress = make_progress_updater(dir.path().to_path_buf(), base.clone());
+        // Simulate the submit hook persisting task_id after the progress
+        // closure was created (D84-1 real ordering).
+        let mut hooked = base.clone();
+        hooked.task_id = "task-abc".to_string();
+        write_state(dir.path(), &hooked).unwrap();
+        progress("installing", 80);
+        let after = read_state(dir.path()).unwrap();
+        assert_eq!(
+            after.task_id, "task-abc",
+            "progress update must not erase persisted task_id"
+        );
+        assert_eq!(after.stage, "installing");
+        assert_eq!(after.progress, 80);
+        assert_eq!(after.target_version, "1.3.16");
+        assert_eq!(after.package_type, "thirdparty");
+        assert_eq!(after.download_task_id, "dl-1");
+        progress("restarting", 98);
+        let final_state = read_state(dir.path()).unwrap();
+        assert_eq!(final_state.task_id, "task-abc");
+        assert_eq!(final_state.stage, "restarting");
+        assert_eq!(final_state.progress, 98);
+        // Crash after progress callbacks: restart must still resume, not fail.
+        assert!(recover_interrupted_update(dir.path(), "1.3.15"));
+        assert_eq!(read_state(dir.path()).unwrap().task_id, "task-abc");
+    }
+
+    #[test]
+    fn d84_expired_or_missing_confirmation_clears_state_and_allows_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let staged = dir.path().join("staged-1.3.16.fpk");
+        fs::write(&staged, b"staged").unwrap();
+        let fresh = UpdateState {
+            stage: "awaiting_confirmation".to_string(),
+            progress: 70,
+            message: "等待确认".to_string(),
+            target_version: "1.3.16".to_string(),
+            current_version: "1.3.15".to_string(),
+            needs_confirmation: true,
+            fingerprint: "fp-valid".to_string(),
+            staged_path: staged.display().to_string(),
+            package_sha256: "a".repeat(64),
+            updated_at: now_unix(),
+            ..UpdateState::default()
+        };
+        write_state(dir.path(), &fresh).unwrap();
+        let valid = public_status_for(dir.path(), "1.3.15");
+        assert_eq!(valid["stage"], json!("awaiting_confirmation"));
+        assert_eq!(valid["needs_confirmation"], json!(true));
+        assert_eq!(valid["fingerprint"], json!("fp-valid"));
+
+        // Expired while process stays up: status read cleans confirmation fields
+        // into failed/retryable and removes the old fingerprint.
+        let mut expired = fresh.clone();
+        expired.updated_at = now_unix().saturating_sub(CONFIRM_TTL_SECS + 10);
+        fs::write(
+            state_path(dir.path()),
+            serde_json::to_vec(&expired).unwrap(),
+        )
+        .unwrap();
+        let cleaned = public_status_for(dir.path(), "1.3.15");
+        assert_eq!(cleaned["stage"], json!("failed"));
+        assert_eq!(cleaned["needs_confirmation"], json!(false));
+        assert_eq!(cleaned["fingerprint"], json!(""));
+        assert_eq!(cleaned["can_retry"], json!(true));
+        assert!(cleaned.get("blocked_reason").is_none(), "{cleaned}");
+        let persisted = read_state(dir.path()).unwrap();
+        assert!(persisted.fingerprint.is_empty());
+        assert!(persisted.staged_path.is_empty());
+        assert!(!persisted.needs_confirmation);
+        assert!(can_confirm(dir.path(), "fp-valid").is_err());
+        assert_eq!(read_state(dir.path()).unwrap().stage, "failed");
+        assert!(start_block_reason_for(dir.path(), "1.3.15").is_none());
+
+        // Fresh confirmation but missing staged package: also recovered.
+        let mut missing = fresh.clone();
+        missing.staged_path = dir.path().join("gone.fpk").display().to_string();
+        fs::write(
+            state_path(dir.path()),
+            serde_json::to_vec(&missing).unwrap(),
+        )
+        .unwrap();
+        let cleaned = public_status_for(dir.path(), "1.3.15");
+        assert_eq!(cleaned["stage"], json!("failed"));
+        assert_eq!(cleaned["needs_confirmation"], json!(false));
+        assert_eq!(cleaned["fingerprint"], json!(""));
+        assert_eq!(cleaned["can_retry"], json!(true));
+        assert!(cleaned.get("blocked_reason").is_none(), "{cleaned}");
+        assert_eq!(read_state(dir.path()).unwrap().stage, "failed");
     }
 }
