@@ -72,6 +72,14 @@ fn cancellation_during_poll_cannot_be_undone_by_late_cloud_success() {
                 _ => panic!("unexpected endpoint"),
             }
         }
+
+        fn list_children(&self, _: &str) -> std::result::Result<Vec<Value>, String> {
+            Ok(vec![json!({
+                "fileId": "default-parent",
+                "fileName": "来自：云添加",
+                "resType": 2
+            })])
+        }
     }
     let f = Fixture::new();
     let (_, payload) = create(&f.shared, &f.body, &Cancelling(&f.shared), &f.client).unwrap();
@@ -140,6 +148,15 @@ impl Cloud for Fake<'_> {
             ),
             _ => panic!("unexpected cloud command {endpoint}"),
         }
+    }
+
+    fn list_children(&self, parent: &str) -> std::result::Result<Vec<Value>, String> {
+        assert_eq!(parent, "", "default parent lookup must list the cloud root");
+        Ok(vec![json!({
+            "fileId": "default-parent",
+            "fileName": "来自：云添加",
+            "resType": 2
+        })])
     }
 }
 
@@ -537,6 +554,15 @@ impl Cloud for D77Cloud {
         }
     }
 
+    fn list_children(&self, parent: &str) -> std::result::Result<Vec<Value>, String> {
+        assert_eq!(parent, "", "default parent lookup must list the cloud root");
+        Ok(vec![json!({
+            "fileId": "default-parent",
+            "fileName": "来自：云添加",
+            "resType": 2
+        })])
+    }
+
     fn ensure_folder(&self, name: &str, parent: &str) -> std::result::Result<String, String> {
         self.folder_calls
             .lock()
@@ -655,7 +681,7 @@ fn d77_wrap_folder_without_subfiles_is_allowed_and_multi_selection_is_rejected()
     assert_eq!(status, 201);
     assert_eq!(
         *cloud.folder_calls.lock().unwrap(),
-        vec![("SingleWrap".to_owned(), String::new())]
+        vec![("SingleWrap".to_owned(), "default-parent".to_owned())]
     );
     let create_body = &cloud.bodies("v1/create_task")[0];
     assert_eq!(create_body["parentId"], "dir-wrap");
@@ -997,6 +1023,15 @@ impl Cloud for D86Cloud {
             _ => Err("unexpected endpoint".into()),
         }
     }
+    fn list_children(&self, parent: &str) -> std::result::Result<Vec<Value>, String> {
+        assert_eq!(parent, "", "default parent lookup must list the cloud root");
+        Ok(vec![json!({
+            "fileId": "default-parent",
+            "fileName": "来自：云添加",
+            "resType": 2
+        })])
+    }
+
     fn ensure_folder(&self, name: &str, parent: &str) -> std::result::Result<String, String> {
         self.folder_calls
             .lock()
@@ -1451,4 +1486,356 @@ fn d86_wrap_public_job_and_legacy_landing_recover() {
     assert_eq!(view["wrap_folder_name"], "LegacyWrap");
     assert_eq!(view["files"][0]["path"], slash(&landing.join("movie.mp4")));
     let _ = id;
+}
+
+// ---------------- D267: default cloud parent folder (来自：云添加) ----------------
+
+struct DefaultParentCloud {
+    resolve: Value,
+    root: std::sync::Mutex<Vec<Value>>,
+    list_fail: std::sync::atomic::AtomicBool,
+    create_fail: std::sync::atomic::AtomicBool,
+    create_empty: std::sync::atomic::AtomicBool,
+    wrap_fail: std::sync::atomic::AtomicBool,
+    task_fail: std::sync::atomic::AtomicBool,
+    list_calls: std::sync::Mutex<Vec<String>>,
+    folder_calls: std::sync::Mutex<Vec<(String, String)>>,
+    calls: std::sync::Mutex<Vec<(String, Value)>>,
+}
+
+impl DefaultParentCloud {
+    fn new(resolve: Value, root: Vec<Value>) -> Self {
+        Self {
+            resolve,
+            root: std::sync::Mutex::new(root),
+            list_fail: std::sync::atomic::AtomicBool::new(false),
+            create_fail: std::sync::atomic::AtomicBool::new(false),
+            create_empty: std::sync::atomic::AtomicBool::new(false),
+            wrap_fail: std::sync::atomic::AtomicBool::new(false),
+            task_fail: std::sync::atomic::AtomicBool::new(false),
+            list_calls: std::sync::Mutex::new(Vec::new()),
+            folder_calls: std::sync::Mutex::new(Vec::new()),
+            calls: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    fn bodies(&self, endpoint: &str) -> Vec<Value> {
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(name, _)| name == endpoint)
+            .map(|(_, body)| body.clone())
+            .collect()
+    }
+}
+
+impl Cloud for DefaultParentCloud {
+    fn post(&self, endpoint: &str, body: Value) -> std::result::Result<Value, String> {
+        self.calls.lock().unwrap().push((endpoint.to_owned(), body));
+        match endpoint {
+            "v1/resolve_res" => Ok(self.resolve.clone()),
+            "v1/create_task" => {
+                if self.task_fail.load(Ordering::SeqCst) {
+                    Err("quota exceeded token SECRET".into())
+                } else {
+                    Ok(json!({"taskId":"cloud-d267"}))
+                }
+            }
+            "v1/list_task" => Ok(json!({"list":[{
+                "taskId":"cloud-d267","status":2,"fileId":"file-d267",
+                "fileName":"D267.mp4","fileSize":8,"resType":1
+            }],"total":1})),
+            "v2/retry_task" => Ok(json!({})),
+            _ => Err("unexpected endpoint".into()),
+        }
+    }
+
+    fn list_children(&self, parent: &str) -> std::result::Result<Vec<Value>, String> {
+        self.list_calls.lock().unwrap().push(parent.to_owned());
+        if self.list_fail.load(Ordering::SeqCst) {
+            return Err("list failed token SECRET".into());
+        }
+        Ok(self.root.lock().unwrap().clone())
+    }
+
+    fn ensure_folder(&self, name: &str, parent: &str) -> std::result::Result<String, String> {
+        self.folder_calls
+            .lock()
+            .unwrap()
+            .push((name.to_owned(), parent.to_owned()));
+        let is_default = name == cloud::DEFAULT_PARENT_NAME;
+        if is_default && self.create_fail.load(Ordering::SeqCst) {
+            return Err("network failed token SECRET".into());
+        }
+        if is_default && self.create_empty.load(Ordering::SeqCst) {
+            return Ok("   ".into());
+        }
+        if !is_default && self.wrap_fail.load(Ordering::SeqCst) {
+            return Err("wrap failed token SECRET".into());
+        }
+        let id = if is_default {
+            "dir-default"
+        } else {
+            "dir-wrap"
+        };
+        if parent.is_empty() {
+            self.root.lock().unwrap().push(json!({
+                "fileId": id,
+                "fileName": name,
+                "resType": 2
+            }));
+        }
+        Ok(id.into())
+    }
+}
+
+fn d267_one_file_resolve() -> Value {
+    json!({"btResInfo":{"fileName":"D267","subfiles":[
+        {"fileIndex":0,"fileName":"D267.mp4","fileSize":8}
+    ],"excludeIndices":[]}})
+}
+
+#[test]
+fn d267_empty_parent_reuses_existing_variant_folder_without_wrap() {
+    let f = Fixture::new();
+    let cloud = DefaultParentCloud::new(
+        d267_one_file_resolve(),
+        vec![
+            json!({"fileId":"file-match","fileName":"来自：云添加","resType":1}),
+            json!({"fileId":"dir-match","fileName":"来自: 云添加","resType":2}),
+            json!({"fileId":"dir-other","fileName":"Other","resType":2}),
+        ],
+    );
+    let (status, _) = create(&f.shared, &f.body, &cloud, &f.client).unwrap();
+    assert_eq!(status, 201);
+    assert_eq!(*cloud.list_calls.lock().unwrap(), vec![String::new()]);
+    assert!(
+        cloud.folder_calls.lock().unwrap().is_empty(),
+        "existing default folder must be reused, not recreated"
+    );
+    assert_eq!(cloud.bodies("v1/create_task")[0]["parentId"], "dir-match");
+    let id = locked(&f.shared, |s| {
+        Ok(s.jobs()[0]["job_id"].as_str().unwrap().to_owned())
+    })
+    .unwrap();
+    let job = locked(&f.shared, |s| s.find(&id)).unwrap();
+    assert_eq!(job["cloud_parent_id"], "dir-match");
+    assert_eq!(job["cloud_wrap_folder_id"], "");
+}
+
+#[test]
+fn d267_missing_default_parent_is_created_and_wrap_folder_below_it() {
+    let f = Fixture::new();
+    let cloud = DefaultParentCloud::new(d267_one_file_resolve(), vec![]);
+    let mut body = f.body.clone();
+    body["selection"] = json!({"file_indexes":[0]});
+    body["wrap_folder_name"] = json!("WrapD267");
+    let (status, payload) = create(&f.shared, &body, &cloud, &f.client).unwrap();
+    assert_eq!(status, 201);
+    assert_eq!(*cloud.list_calls.lock().unwrap(), vec![String::new()]);
+    assert_eq!(
+        *cloud.folder_calls.lock().unwrap(),
+        vec![
+            (cloud::DEFAULT_PARENT_NAME.to_owned(), String::new()),
+            ("WrapD267".to_owned(), "dir-default".to_owned())
+        ]
+    );
+    let create_body = &cloud.bodies("v1/create_task")[0];
+    assert_eq!(create_body["parentId"], "dir-wrap");
+    assert_eq!(create_body["fileIndexes"], json!([0]));
+    let id = payload["job"]["job_id"].as_str().unwrap();
+    let job = locked(&f.shared, |s| s.find(id)).unwrap();
+    assert_eq!(job["cloud_parent_id"], "dir-default");
+    assert_eq!(job["cloud_wrap_folder_id"], "dir-wrap");
+    assert_eq!(job["wrap_folder_name"], "WrapD267");
+    assert_eq!(job["landing_dir"], slash(&f.dir.join("WrapD267")));
+}
+
+#[test]
+fn d267_explicit_parent_takes_priority_and_skips_default_lookup() {
+    let f = Fixture::new();
+    let cloud = DefaultParentCloud::new(
+        d267_one_file_resolve(),
+        vec![json!({"fileId":"existing-default","fileName":"来自：云添加","resType":2})],
+    );
+    let mut plain = f.body.clone();
+    plain["cloud_parent_id"] = json!("explicit-parent");
+    let (status, _) = create(&f.shared, &plain, &cloud, &f.client).unwrap();
+    assert_eq!(status, 201);
+    assert!(cloud.list_calls.lock().unwrap().is_empty());
+    assert!(cloud.folder_calls.lock().unwrap().is_empty());
+    assert_eq!(
+        cloud.bodies("v1/create_task")[0]["parentId"],
+        "explicit-parent"
+    );
+
+    let mut wrapped = f.body.clone();
+    wrapped["magnet"] = json!(format!("magnet:?xt=urn:btih:{}", "B".repeat(40)));
+    wrapped["selection"] = json!({"file_indexes":[0]});
+    wrapped["cloud_parent_id"] = json!("explicit-parent");
+    wrapped["wrap_folder_name"] = json!("ExplicitWrap");
+    let (status, _) = create(&f.shared, &wrapped, &cloud, &f.client).unwrap();
+    assert_eq!(status, 201);
+    assert!(cloud.list_calls.lock().unwrap().is_empty());
+    assert_eq!(
+        *cloud.folder_calls.lock().unwrap(),
+        vec![("ExplicitWrap".to_owned(), "explicit-parent".to_owned())]
+    );
+    assert_eq!(cloud.bodies("v1/create_task")[1]["parentId"], "dir-wrap");
+}
+
+#[test]
+fn d267_default_parent_failures_are_safe_upstream_errors_without_root_fallback() {
+    // Listing failure: sanitized 502, no create_task, job retryable; once the
+    // cloud recovers a retry resolves and persists the real parent.
+    let f = Fixture::new();
+    let cloud = DefaultParentCloud::new(d267_one_file_resolve(), vec![]);
+    cloud.list_fail.store(true, Ordering::SeqCst);
+    let error = create(&f.shared, &f.body, &cloud, &f.client).unwrap_err();
+    assert_eq!(error.0, 502);
+    assert_eq!(error.1, "upstream");
+    assert!(error.2.contains("解析默认云文件夹失败"), "{}", error.2);
+    assert!(!error.2.contains("SECRET"), "{}", error.2);
+    assert!(cloud.bodies("v1/create_task").is_empty());
+    assert!(cloud.folder_calls.lock().unwrap().is_empty());
+    let id = locked(&f.shared, |s| {
+        Ok(s.jobs()[0]["job_id"].as_str().unwrap().to_owned())
+    })
+    .unwrap();
+    let failed = locked(&f.shared, |s| s.find(&id)).unwrap();
+    assert_eq!(failed["status"], "failed");
+    assert_eq!(failed["can_retry"], true);
+    assert_eq!(failed["cloud_parent_id"], "");
+    assert_eq!(failed["attempts"], 0);
+
+    cloud.list_fail.store(false, Ordering::SeqCst);
+    let (status, payload) = retry(&f.shared, &id, &cloud, "client-test").unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(payload["job"]["status"], "cloud_done");
+    assert_eq!(cloud.bodies("v1/create_task")[0]["parentId"], "dir-default");
+    let recovered = locked(&f.shared, |s| s.find(&id)).unwrap();
+    assert_eq!(recovered["cloud_parent_id"], "dir-default");
+
+    // Default folder creation failure.
+    let f2 = Fixture::new();
+    let cloud2 = DefaultParentCloud::new(d267_one_file_resolve(), vec![]);
+    cloud2.create_fail.store(true, Ordering::SeqCst);
+    let error = create(&f2.shared, &f2.body, &cloud2, &f2.client).unwrap_err();
+    assert_eq!(error.0, 502);
+    assert!(error.2.contains("创建默认云文件夹失败"), "{}", error.2);
+    assert!(!error.2.contains("SECRET"), "{}", error.2);
+    assert!(cloud2.bodies("v1/create_task").is_empty());
+    let job = locked(&f2.shared, |s| Ok(s.jobs()[0].clone())).unwrap();
+    assert_eq!(job["status"], "failed");
+    assert_eq!(job["can_retry"], true);
+    assert_eq!(job["cloud_parent_id"], "");
+
+    // Empty folder id from creation is also an explicit error, never "" parent.
+    let f3 = Fixture::new();
+    let cloud3 = DefaultParentCloud::new(d267_one_file_resolve(), vec![]);
+    cloud3.create_empty.store(true, Ordering::SeqCst);
+    let error = create(&f3.shared, &f3.body, &cloud3, &f3.client).unwrap_err();
+    assert_eq!(error.0, 502);
+    assert!(
+        error.2.contains("创建默认云文件夹失败：未返回文件夹ID"),
+        "{}",
+        error.2
+    );
+    assert!(cloud3.bodies("v1/create_task").is_empty());
+    let job = locked(&f3.shared, |s| Ok(s.jobs()[0].clone())).unwrap();
+    assert_eq!(job["cloud_parent_id"], "");
+}
+
+#[test]
+fn d267_retry_after_restart_reuses_persisted_default_parent() {
+    let f = Fixture::new();
+    let cloud = DefaultParentCloud::new(
+        d267_one_file_resolve(),
+        vec![json!({"fileId":"dir-existing","fileName":"来自：云添加","resType":2})],
+    );
+    cloud.task_fail.store(true, Ordering::SeqCst);
+    let error = create(&f.shared, &f.body, &cloud, &f.client).unwrap_err();
+    assert_eq!(error.0, 502);
+    assert!(!error.2.contains("SECRET"), "{}", error.2);
+    let id = locked(&f.shared, |s| {
+        Ok(s.jobs()[0]["job_id"].as_str().unwrap().to_owned())
+    })
+    .unwrap();
+    let job = locked(&f.shared, |s| s.find(&id)).unwrap();
+    assert_eq!(job["status"], "failed");
+    assert_eq!(job["cloud_parent_id"], "dir-existing");
+    assert_eq!(*cloud.list_calls.lock().unwrap(), vec![String::new()]);
+
+    cloud.task_fail.store(false, Ordering::SeqCst);
+    let restarted = Mutex::new(Fixture::open(&f.dir));
+    let (status, payload) = retry(&restarted, &id, &cloud, "client-test").unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(payload["job"]["status"], "cloud_done");
+    assert_eq!(
+        *cloud.list_calls.lock().unwrap(),
+        vec![String::new()],
+        "retry must reuse the persisted parent instead of listing the root again"
+    );
+    assert!(cloud.folder_calls.lock().unwrap().is_empty());
+    assert_eq!(
+        cloud.bodies("v1/create_task")[1]["parentId"],
+        "dir-existing"
+    );
+    let stored = locked(&restarted, |s| s.find(&id)).unwrap();
+    assert_eq!(stored["cloud_parent_id"], "dir-existing");
+}
+
+#[test]
+fn d267_created_default_parent_persists_when_wrap_fails_and_retry_reuses_it() {
+    let f = Fixture::new();
+    let cloud = DefaultParentCloud::new(d267_one_file_resolve(), vec![]);
+    cloud.wrap_fail.store(true, Ordering::SeqCst);
+    let mut body = f.body.clone();
+    body["selection"] = json!({"file_indexes":[0]});
+    body["wrap_folder_name"] = json!("RetryWrapD267");
+    let error = create(&f.shared, &body, &cloud, &f.client).unwrap_err();
+    assert_eq!(error.0, 502);
+    assert!(error.2.contains("创建同名文件夹失败"), "{}", error.2);
+    assert!(!error.2.contains("SECRET"), "{}", error.2);
+    assert!(cloud.bodies("v1/create_task").is_empty());
+    let id = locked(&f.shared, |s| {
+        Ok(s.jobs()[0]["job_id"].as_str().unwrap().to_owned())
+    })
+    .unwrap();
+    let job = locked(&f.shared, |s| s.find(&id)).unwrap();
+    assert_eq!(job["status"], "failed");
+    assert_eq!(job["cloud_parent_id"], "dir-default");
+    assert_eq!(job["cloud_wrap_folder_id"], "");
+    assert_eq!(
+        *cloud.folder_calls.lock().unwrap(),
+        vec![
+            (cloud::DEFAULT_PARENT_NAME.to_owned(), String::new()),
+            ("RetryWrapD267".to_owned(), "dir-default".to_owned())
+        ]
+    );
+
+    cloud.wrap_fail.store(false, Ordering::SeqCst);
+    let restarted = Mutex::new(Fixture::open(&f.dir));
+    let (status, payload) = retry(&restarted, &id, &cloud, "client-test").unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(payload["job"]["status"], "cloud_done");
+    assert_eq!(
+        *cloud.list_calls.lock().unwrap(),
+        vec![String::new()],
+        "already-resolved default parent must not be looked up again"
+    );
+    assert_eq!(
+        *cloud.folder_calls.lock().unwrap(),
+        vec![
+            (cloud::DEFAULT_PARENT_NAME.to_owned(), String::new()),
+            ("RetryWrapD267".to_owned(), "dir-default".to_owned()),
+            ("RetryWrapD267".to_owned(), "dir-default".to_owned())
+        ],
+        "the default folder is created once; only the failed wrap folder is retried"
+    );
+    assert_eq!(cloud.bodies("v1/create_task")[0]["parentId"], "dir-wrap");
+    let stored = locked(&restarted, |s| s.find(&id)).unwrap();
+    assert_eq!(stored["cloud_parent_id"], "dir-default");
+    assert_eq!(stored["cloud_wrap_folder_id"], "dir-wrap");
 }

@@ -17,6 +17,10 @@ pub(super) trait Cloud {
     fn preflight(&self) -> Result<(), String> {
         Ok(())
     }
+    /// List every direct child entry of a cloud folder (`""` is the root).
+    fn list_children(&self, _parent: &str) -> Result<Vec<Value>, String> {
+        Err("当前联动云通道不支持读取云盘目录".to_owned())
+    }
     /// Reuse or create a same-name cloud folder through the account client.
     fn ensure_folder(&self, _name: &str, _parent: &str) -> Result<String, String> {
         Err("当前联动云通道不支持创建同名文件夹".to_owned())
@@ -51,8 +55,8 @@ pub(super) fn isolation_proxy_configured() -> bool {
     )
 }
 
-impl Cloud for ProxyCloud {
-    fn post(&self, endpoint: &str, body: Value) -> Result<Value, String> {
+impl ProxyCloud {
+    fn call(&self, url: &str, body: Value) -> Result<Value, String> {
         let proxy = std::env::var("HTTPS_PROXY").unwrap_or_default();
         let addr = loopback_proxy(&proxy).ok_or("隔离云通道不可用")?;
         let ca = std::env::var_os("SSL_CERT_FILE")
@@ -80,9 +84,7 @@ impl Cloud for ProxyCloud {
                 "--data-binary",
                 "@-",
             ])
-            .arg(format!(
-                "https://api.guangyapan.com/cloudcollection/{endpoint}"
-            ))
+            .arg(url)
             .env_remove("GUANGYAPAN_INTEGRATION_TOKEN")
             .env_remove("SSLKEYLOGFILE")
             .stdin(Stdio::piped())
@@ -109,6 +111,115 @@ impl Cloud for ProxyCloud {
             });
         }
         Ok(res["data"].clone())
+    }
+}
+
+fn entry_is_folder(item: &Value) -> bool {
+    item["resType"] == 2 || item["resType"] == "2" || item["isDir"] == true
+}
+
+fn entry_name(item: &Value) -> &str {
+    item["fileName"]
+        .as_str()
+        .or_else(|| item["name"].as_str())
+        .unwrap_or_default()
+        .trim()
+}
+
+fn folder_by_name(items: &[Value], name: &str) -> Option<String> {
+    items.iter().find_map(|item| {
+        if !entry_is_folder(item) || entry_name(item) != name.trim() {
+            return None;
+        }
+        item["fileId"]
+            .as_str()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+    })
+}
+
+fn list_all_children(call: impl Fn(u32) -> Result<Value, String>) -> Result<Vec<Value>, String> {
+    let mut all = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for page in 0..500u32 {
+        let data = call(page)?;
+        let items = data["list"].as_array().cloned().unwrap_or_default();
+        if items.is_empty() {
+            break;
+        }
+        let mut new_count = 0usize;
+        for item in &items {
+            let id = item["fileId"]
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                .to_owned();
+            if !id.is_empty() && seen.insert(id) {
+                all.push(item.clone());
+                new_count += 1;
+            }
+        }
+        let total = data["total"]
+            .as_u64()
+            .or_else(|| data["totalCount"].as_u64())
+            .unwrap_or(0);
+        if new_count == 0
+            || (total > 0 && all.len() as u64 >= total)
+            || (total == 0 && items.len() < 100)
+        {
+            break;
+        }
+    }
+    Ok(all)
+}
+
+impl Cloud for ProxyCloud {
+    fn post(&self, endpoint: &str, body: Value) -> Result<Value, String> {
+        self.call(
+            &format!("https://api.guangyapan.com/cloudcollection/{endpoint}"),
+            body,
+        )
+    }
+
+    fn list_children(&self, parent: &str) -> Result<Vec<Value>, String> {
+        list_all_children(|page| {
+            self.call(
+                "https://api.guangyapan.com/userres/v1/file/get_file_list",
+                json!({"parentId":parent,"page":page,"pageSize":100,"orderBy":3,"sortType":1}),
+            )
+        })
+    }
+
+    fn ensure_folder(&self, name: &str, parent: &str) -> Result<String, String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("文件夹名称不能为空".into());
+        }
+        if let Ok(items) = self.list_children(parent)
+            && let Some(id) = folder_by_name(&items, name)
+        {
+            return Ok(id);
+        }
+        let data = self.call(
+            "https://api.guangyapan.com/userres/v1/file/create_dir",
+            json!({"dirName":name,"name":name,"parentId":parent,"failIfNameExist":false}),
+        )?;
+        let id = data
+            .as_str()
+            .map(str::to_owned)
+            .or_else(|| data["fileId"].as_str().map(str::to_owned))
+            .unwrap_or_default();
+        let id = id.trim();
+        if !id.is_empty() {
+            return Ok(id.to_owned());
+        }
+        if let Ok(items) = self.list_children(parent)
+            && let Some(id) = folder_by_name(&items, name)
+        {
+            return Ok(id);
+        }
+        Err("创建文件夹失败：未返回文件夹ID".into())
     }
 }
 
@@ -163,6 +274,10 @@ impl Cloud for AccountCloud {
         run_cloud_future(self.client.integration_cloud_post(endpoint, body))
     }
 
+    fn list_children(&self, parent: &str) -> Result<Vec<Value>, String> {
+        run_cloud_future(self.client.list_all_files(parent))
+    }
+
     fn ensure_folder(&self, name: &str, parent: &str) -> Result<String, String> {
         let id = run_cloud_future(self.client.get_or_create_folder(name, parent))?;
         let id = id.trim();
@@ -184,6 +299,13 @@ impl Cloud for Transport {
         match self {
             Self::Account(cloud) => cloud.post(endpoint, body),
             Self::Proxy(cloud) => cloud.post(endpoint, body),
+        }
+    }
+
+    fn list_children(&self, parent: &str) -> Result<Vec<Value>, String> {
+        match self {
+            Self::Account(cloud) => cloud.list_children(parent),
+            Self::Proxy(cloud) => cloud.list_children(parent),
         }
     }
 
@@ -293,6 +415,53 @@ pub(super) fn resolve(cloud: &impl Cloud, job: &mut Value) -> Result<(), Resolve
     Ok(())
 }
 
+/// Legacy cloud-add default destination folder. Mirrors the Web UI's root
+/// discovery: a folder whose name contains `来自：云添加` or `来自: 云添加`,
+/// or equals `云添加`.
+pub(super) const DEFAULT_PARENT_NAME: &str = "来自：云添加";
+
+pub(super) fn default_parent_matches(name: &str) -> bool {
+    let name = name.trim();
+    name.contains("来自：云添加") || name.contains("来自: 云添加") || name == "云添加"
+}
+
+/// First folder entry in cloud listing order matching the legacy cloud-add
+/// names. Non-folder entries (even same-named files) and empty ids are skipped,
+/// mirroring `assets/web/index.html` (`resType === 2` + `list.find`).
+pub(super) fn find_default_parent(entries: &[Value]) -> Option<String> {
+    entries.iter().find_map(|item| {
+        if !entry_is_folder(item) || !default_parent_matches(entry_name(item)) {
+            return None;
+        }
+        item["fileId"]
+            .as_str()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+    })
+}
+
+/// D267: when `cloud_parent_id` is empty, reuse the same default folder as
+/// manual cloud-add in the account root, or create `来自：云添加` there when
+/// missing. Any listing/creation failure is a sanitized upstream error; it
+/// never silently falls back to the root (`""`).
+pub(super) fn resolve_default_parent(cloud: &impl Cloud) -> Result<String, String> {
+    let entries = cloud
+        .list_children("")
+        .map_err(|err| format!("解析默认云文件夹失败: {}", safe_text(&err)))?;
+    if let Some(id) = find_default_parent(&entries) {
+        return Ok(id);
+    }
+    let id = cloud
+        .ensure_folder(DEFAULT_PARENT_NAME, "")
+        .map_err(|err| format!("创建默认云文件夹失败: {}", safe_text(&err)))?;
+    let id = id.trim();
+    if id.is_empty() {
+        return Err("创建默认云文件夹失败：未返回文件夹ID".to_owned());
+    }
+    Ok(id.to_owned())
+}
+
 pub(super) fn submit(cloud: &impl Cloud, job: &mut Value) -> Result<String, String> {
     if let Some(id) = job["cloud_task_id"].as_str().filter(|s| !s.is_empty()) {
         cloud
@@ -300,7 +469,15 @@ pub(super) fn submit(cloud: &impl Cloud, job: &mut Value) -> Result<String, Stri
             .map_err(|err| safe_text(&err))?;
         return Ok(id.to_owned());
     }
-    let mut parent = job["cloud_parent_id"].as_str().unwrap_or("").to_owned();
+    let mut parent = job["cloud_parent_id"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    if parent.is_empty() {
+        parent = resolve_default_parent(cloud)?;
+        job["cloud_parent_id"] = json!(parent);
+    }
     let wrap_name = job["wrap_folder_name"]
         .as_str()
         .unwrap_or("")
@@ -519,6 +696,45 @@ mod tests {
         assert_eq!(
             safe_cloud_error(CloudError::Unauthorized),
             "HTTP 401 Error calling cloud API"
+        );
+    }
+
+    #[test]
+    fn d267_default_parent_matches_legacy_cloud_add_names() {
+        for name in ["来自：云添加", "来自: 云添加", "云添加", " 来自：云添加 "]
+        {
+            assert!(default_parent_matches(name), "{name}");
+        }
+        for name in ["来自云添加", "云添加任务", "Other", ""] {
+            assert!(!default_parent_matches(name), "{name}");
+        }
+        assert_eq!(DEFAULT_PARENT_NAME, "来自：云添加");
+    }
+
+    #[test]
+    fn d267_find_default_parent_uses_listing_order_and_ignores_files_and_empty_ids() {
+        let entries = vec![
+            json!({"fileId":"f1","fileName":"来自：云添加","resType":1}),
+            json!({"fileId":"d0","fileName":"Other","resType":2}),
+            json!({"fileId":"","fileName":"来自：云添加","resType":2}),
+            json!({"fileId":"d1","fileName":"来自: 云添加","resType":2}),
+            json!({"fileId":"d2","fileName":"云添加","resType":"2"}),
+        ];
+        assert_eq!(find_default_parent(&entries).as_deref(), Some("d1"));
+        assert!(
+            find_default_parent(&entries[..2]).is_none(),
+            "a same-named file or unrelated folder is not a default parent"
+        );
+        // The Web UI uses `list.find`, so the first matching folder wins even
+        // when the legacy exact `云添加` folder appears first.
+        let ordered = vec![
+            json!({"fileId":"legacy","fileName":"云添加","resType":2}),
+            json!({"fileId":"canonical","fileName":"来自：云添加","resType":2}),
+        ];
+        assert_eq!(find_default_parent(&ordered).as_deref(), Some("legacy"));
+        assert_eq!(
+            find_default_parent(&[json!({"fileId":"","fileName":"云添加","resType":2})]),
+            None
         );
     }
 }

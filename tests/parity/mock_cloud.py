@@ -46,6 +46,7 @@ class FakeCloud:
         self.resolve_error: str | None = None
         self.create_error: str | None = None
         self.create_dir_error: str | None = None
+        self.file_list_error: str | None = None
         self.list_error: str | None = None
         self.deleted = []
         self.retried = []
@@ -55,6 +56,7 @@ class FakeCloud:
         self.download_requests = []
         self.file_list_requests = []
         self._task_seq = 0
+        self._folder_seq = 0
         self.requests = []
         self._lock = threading.Lock()
         self._socket = None
@@ -285,6 +287,8 @@ class FakeCloud:
         if path.endswith("/userres/v1/file/get_file_list"):
             parent_id = str((body or {}).get("parentId") or "")
             self.file_list_requests.append(parent_id)
+            if self.file_list_error:
+                return {"code": 1, "msg": self.file_list_error}
             children = list(self.folders.get(parent_id, []))
             return {
                 "code": 0,
@@ -312,8 +316,8 @@ class FakeCloud:
                     item.get("resType") == 2 or item.get("isDir")
                 ):
                     return {"code": 0, "data": {"fileId": str(item.get("fileId") or "")}}
-            self._task_seq += 1
-            folder_id = f"dir-{self._task_seq}"
+            self._folder_seq += 1
+            folder_id = f"dir-{self._folder_seq}"
             children.append({"fileId": folder_id, "fileName": name, "name": name, "resType": 2, "fileSize": 0})
             return {"code": 0, "data": {"fileId": folder_id}}
         if path.endswith("/userres/v1/get_res_download_url"):

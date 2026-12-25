@@ -102,11 +102,12 @@ impl Cloud for JobCloud<'_> {
         self.transport()?.post(endpoint, body)
     }
 
+    fn list_children(&self, parent: &str) -> std::result::Result<Vec<Value>, String> {
+        self.transport()?.list_children(parent)
+    }
+
     fn ensure_folder(&self, name: &str, parent: &str) -> std::result::Result<String, String> {
-        let Some(client) = self.account_client()? else {
-            return Err("联动云通道不可用：无法创建同名文件夹".to_owned());
-        };
-        cloud::AccountCloud::new(client).ensure_folder(name, parent)
+        self.transport()?.ensure_folder(name, parent)
     }
 }
 fn now() -> Value {
@@ -587,12 +588,14 @@ fn submit(shared: &Shared, job: &Value, cloud: &impl Cloud) -> Result<Value> {
     let mut attempt = job.clone();
     let result = cloud::submit(cloud, &mut attempt);
     let wrap_folder_id = attempt["cloud_wrap_folder_id"].clone();
+    let cloud_parent_id = attempt["cloud_parent_id"].clone();
     let task_id = locked(shared, |s| {
         let mut current = s.find(id)?;
         if current["status"] != "cloud_pending" || current["attempts"] != job["attempts"] {
             return Err(conflict());
         }
         current["cloud_wrap_folder_id"] = wrap_folder_id;
+        current["cloud_parent_id"] = cloud_parent_id;
         match result {
             Ok(task_id) => {
                 current["cloud_task_id"] = json!(task_id);

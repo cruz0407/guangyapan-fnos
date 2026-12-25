@@ -533,8 +533,13 @@ class IntegrationHttpParityTest(unittest.TestCase):
         self.assertLess(idx["/cloudcollection/v1/create_task"][0],
                         idx["/cloudcollection/v1/list_task"][0],
                         "INT-06: create_task must precede list_task reconcile")
-        self.assertLess(idx["/cloudcollection/v1/list_task"][0],
-                        idx["/userres/v1/file/get_file_list"][0],
+        # D267: integration jobs may list the cloud root (`get_file_list`) to
+        # resolve/create the default parent folder before create_task; folder
+        # expansion still happens after list_task completes.
+        folder_list_calls = [i for i, p in enumerate(paths)
+                             if p.endswith("/userres/v1/file/get_file_list")
+                             and i > idx["/cloudcollection/v1/list_task"][0]]
+        self.assertTrue(folder_list_calls,
                         "INT-06: list_task completion must precede folder expansion")
         url_calls = [r for r in self.cloud.snapshot()
                      if r["path"].endswith("/userres/v1/get_res_download_url")]
@@ -1070,7 +1075,8 @@ class IntegrationHttpParityTest(unittest.TestCase):
         )
         self.assertEqual(single_wrap.status, 201, single_wrap.text)
         dir_calls = [r for r in self.cloud.snapshot()
-                     if r["path"].endswith("/userres/v1/file/create_dir")]
+                     if r["path"].endswith("/userres/v1/file/create_dir")
+                     and (r.get("body") or {}).get("parentId") == "parent-root"]
         self.assertEqual(len(dir_calls), 1, "D77: wrap folder must create a folder once")
         self.assertEqual(dir_calls[0]["body"].get("parentId"), "parent-root")
         self.assertEqual(dir_calls[0]["body"].get("name"), "a_b_",
@@ -1131,7 +1137,8 @@ class IntegrationHttpParityTest(unittest.TestCase):
         self.assertEqual(other_saved.get("wrap_folder_name"), "OtherWrap")
         self.assertTrue(str(other_saved.get("landing_dir", "")).replace(chr(92), "/").endswith("/OtherWrap"))
         dir_calls = [r for r in self.cloud.snapshot()
-                     if r["path"].endswith("/userres/v1/file/create_dir")]
+                     if r["path"].endswith("/userres/v1/file/create_dir")
+                     and (r.get("body") or {}).get("parentId") == "parent-root"]
         self.assertEqual(len(dir_calls), 2, "D86: different wrap name creates its own cloud folder")
         self.assertEqual(dir_calls[-1]["body"].get("name"), "OtherWrap")
 
@@ -1226,6 +1233,185 @@ class IntegrationHttpParityTest(unittest.TestCase):
                         if r["path"].endswith("/cloudcollection/v1/create_task")]
         self.assertEqual(create_calls[-1]["body"].get("parentId"),
                          retried_saved.get("cloud_wrap_folder_id"))
+
+    def test_D267_01_default_parent_reuses_manual_folder_creates_when_missing_and_wraps(self):
+        """D267: empty cloud_parent_id reuses/creates 来自：云添加 like manual cloud-add."""
+        self.cloud.folders = {
+            "": [
+                {"fileId": "file-same-name", "fileName": "来自：云添加", "resType": 1},
+                {"fileId": "manual-default", "fileName": "来自: 云添加", "resType": 2},
+                {"fileId": "other-folder", "fileName": "Other", "resType": 2},
+            ]
+        }
+        server = self.start(
+            config=self._account_config(),
+            env_extra={"GUANGYAPAN_CURL": os.path.join(self.tmp, "no-such-curl")},
+        )
+        first = server.request(
+            "POST", "/api/integration/jobs",
+            body=self._body(auto_download=False), headers=self._headers(),
+        )
+        self.assertEqual(first.status, 201, first.text)
+        create_calls = [r for r in self.cloud.snapshot()
+                        if r["path"].endswith("/cloudcollection/v1/create_task")]
+        self.assertEqual(create_calls[-1]["body"].get("parentId"), "manual-default",
+                         "D267: existing manual default folder must be reused")
+        self.assertEqual(
+            [r for r in self.cloud.snapshot()
+             if r["path"].endswith("/userres/v1/file/create_dir")],
+            [],
+            "D267: reusing an existing default folder must not create another",
+        )
+        self.assertIn("", self.cloud.file_list_requests,
+                      "D267: default discovery must list the account root")
+        first_saved = self._read_saved_jobs()[-1]
+        self.assertEqual(first_saved.get("cloud_parent_id"), "manual-default")
+
+        # Missing default folder: create canonical 来自：云添加 under the root.
+        self.cloud.folders = {}
+        second = server.request(
+            "POST", "/api/integration/jobs",
+            body=self._body(
+                auto_download=False,
+                magnet="magnet:?xt=urn:btih:ABABABABABABABABABABABABABABABABABABABAB",
+            ),
+            headers=self._headers(),
+        )
+        self.assertEqual(second.status, 201, second.text)
+        dir_calls = [r for r in self.cloud.snapshot()
+                     if r["path"].endswith("/userres/v1/file/create_dir")]
+        self.assertEqual(len(dir_calls), 1, "D267: missing default folder must be created once")
+        self.assertEqual(dir_calls[0]["body"].get("name"), "来自：云添加")
+        self.assertEqual(dir_calls[0]["body"].get("parentId"), "")
+        create_calls = [r for r in self.cloud.snapshot()
+                        if r["path"].endswith("/cloudcollection/v1/create_task")]
+        created_parent = str(create_calls[-1]["body"].get("parentId") or "")
+        self.assertTrue(created_parent.startswith("dir-"), created_parent)
+        second_saved = self._read_saved_jobs()[-1]
+        self.assertEqual(second_saved.get("cloud_parent_id"), created_parent,
+                         "D267: resolved default parent id must be persisted")
+
+        # The created default folder is reused by the next job (no duplicate).
+        third = server.request(
+            "POST", "/api/integration/jobs",
+            body=self._body(
+                auto_download=False,
+                magnet="magnet:?xt=urn:btih:CDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCD",
+            ),
+            headers=self._headers(),
+        )
+        self.assertEqual(third.status, 201, third.text)
+        self.assertEqual(
+            len([r for r in self.cloud.snapshot()
+                 if r["path"].endswith("/userres/v1/file/create_dir")]),
+            1,
+            "D267: later jobs must reuse the created default folder",
+        )
+        create_calls = [r for r in self.cloud.snapshot()
+                        if r["path"].endswith("/cloudcollection/v1/create_task")]
+        self.assertEqual(create_calls[-1]["body"].get("parentId"), created_parent)
+
+        # wrap_folder_name creates its wrapper folder under the default parent.
+        wrapped = server.request(
+            "POST", "/api/integration/jobs",
+            body=self._body(
+                auto_download=False,
+                selection={"file_indexes": [0]},
+                magnet="magnet:?xt=urn:btih:EFEFEFEFEFEFEFEFEFEFEFEFEFEFEFEFEFEFEFEF",
+                wrap_folder_name="WrapD267",
+            ),
+            headers=self._headers(),
+        )
+        self.assertEqual(wrapped.status, 201, wrapped.text)
+        dir_calls = [r for r in self.cloud.snapshot()
+                     if r["path"].endswith("/userres/v1/file/create_dir")]
+        self.assertEqual(len(dir_calls), 2)
+        self.assertEqual(dir_calls[-1]["body"].get("name"), "WrapD267")
+        self.assertEqual(dir_calls[-1]["body"].get("parentId"), created_parent)
+        create_calls = [r for r in self.cloud.snapshot()
+                        if r["path"].endswith("/cloudcollection/v1/create_task")]
+        wrap_id = str(create_calls[-1]["body"].get("parentId") or "")
+        self.assertTrue(wrap_id.startswith("dir-") and wrap_id != created_parent, wrap_id)
+        wrapped_saved = self._read_saved_jobs()[-1]
+        self.assertEqual(wrapped_saved.get("cloud_parent_id"), created_parent)
+        self.assertEqual(wrapped_saved.get("cloud_wrap_folder_id"), wrap_id)
+        self.assertTrue(str(wrapped_saved.get("landing_dir", "")).replace(chr(92), "/").endswith("/WrapD267"))
+
+        # Explicit cloud_parent_id wins and never lists the root for defaults.
+        root_lists_before = self.cloud.file_list_requests.count("")
+        explicit = server.request(
+            "POST", "/api/integration/jobs",
+            body=self._body(
+                auto_download=False,
+                magnet="magnet:?xt=urn:btih:1212121212121212121212121212121212121212",
+                cloud_parent_id="parent-explicit",
+            ),
+            headers=self._headers(),
+        )
+        self.assertEqual(explicit.status, 201, explicit.text)
+        self.assertEqual(self.cloud.file_list_requests.count(""), root_lists_before,
+                         "D267: explicit parent must skip default root discovery")
+        create_calls = [r for r in self.cloud.snapshot()
+                        if r["path"].endswith("/cloudcollection/v1/create_task")]
+        self.assertEqual(create_calls[-1]["body"].get("parentId"), "parent-explicit")
+        self.assertEqual(self._read_saved_jobs()[-1].get("cloud_parent_id"), "parent-explicit")
+
+    def test_D267_02_default_parent_failures_are_safe_and_retryable(self):
+        """D267: lookup/create failures return sanitized 502 and never root-fallback."""
+        server = self.start(
+            config=self._account_config(),
+            env_extra={"GUANGYAPAN_CURL": os.path.join(self.tmp, "no-such-curl")},
+        )
+        self.cloud.create_dir_error = "token SECRET"
+        failed = server.request(
+            "POST", "/api/integration/jobs",
+            body=self._body(auto_download=False), headers=self._headers(),
+        )
+        self.assertEqual(failed.status, 502, failed.text)
+        self.assertEqual((failed.json or {}).get("code"), "upstream")
+        self.assertIn("创建默认云文件夹失败", str((failed.json or {}).get("error")))
+        self.assertNotIn("SECRET", failed.text)
+        self.assertEqual(self.cloud.count("/cloudcollection/v1/create_task"), 0,
+                         "D267: default folder failure must not submit a root task")
+        saved = self._read_saved_jobs()[-1]
+        self.assertEqual(saved.get("status"), "failed")
+        self.assertTrue(saved.get("can_retry"))
+        self.assertEqual(saved.get("cloud_parent_id"), "")
+
+        self.cloud.create_dir_error = None
+        retried = server.request(
+            "POST", f"/api/integration/jobs/{saved.get('job_id')}/retry",
+            body={}, headers=self._headers(),
+        )
+        self.assertEqual(retried.status, 200, retried.text)
+        retried_saved = self._read_saved_jobs()[-1]
+        parent = str(retried_saved.get("cloud_parent_id") or "")
+        self.assertTrue(parent.startswith("dir-"), parent)
+        create_calls = [r for r in self.cloud.snapshot()
+                        if r["path"].endswith("/cloudcollection/v1/create_task")]
+        self.assertEqual(create_calls[-1]["body"].get("parentId"), parent)
+
+        # Root listing failure is also a sanitized 502 before create_task.
+        self.cloud.file_list_error = "token SECRET"
+        before_create = self.cloud.count("/cloudcollection/v1/create_task")
+        failed_list = server.request(
+            "POST", "/api/integration/jobs",
+            body=self._body(
+                auto_download=False,
+                magnet="magnet:?xt=urn:btih:5656565656565656565656565656565656565656",
+            ),
+            headers=self._headers(),
+        )
+        self.assertEqual(failed_list.status, 502, failed_list.text)
+        self.assertEqual((failed_list.json or {}).get("code"), "upstream")
+        self.assertIn("解析默认云文件夹失败", str((failed_list.json or {}).get("error")))
+        self.assertNotIn("SECRET", failed_list.text)
+        self.assertEqual(self.cloud.count("/cloudcollection/v1/create_task"), before_create,
+                         "D267: lookup failure must not submit a root task")
+        failed_list_saved = self._read_saved_jobs()[-1]
+        self.assertEqual(failed_list_saved.get("status"), "failed")
+        self.assertTrue(failed_list_saved.get("can_retry"))
+        self.assertEqual(failed_list_saved.get("cloud_parent_id"), "")
 
     def test_INT_11_legacy_manual_token_rejected_and_client_self_revoke(self):
         """INT-11: legacy manual tokens stay invalid; paired client can self-revoke."""

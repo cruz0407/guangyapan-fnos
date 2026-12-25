@@ -6,12 +6,12 @@ name: Rust FPK Release
 # 发布前会检查目标 tag/Release 是否已存在、版本号是否高于现有最新发布；手动触发时已存在
 # 或未递增直接失败；push main 自动模式遇到已发布 tag/Release 或未递增版本会跳过发布，
 # 但 tag 已存在却没有对应 Release 时明确失败并提示人工处理。绝不覆盖/刷新已有版本 Release
-# 的资产或正文，也不复用/移动已发布 tag。默认标签为 v<manifest version>（当前 v1.3.17）。
+# 的资产或正文，也不复用/移动已发布 tag。默认标签为 v<manifest version>（当前 v1.3.18）。
 on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: '可选：指定发布标签；留空则使用 packaging/rust/manifest 的版本（v1.3.17）'
+        description: '可选：指定发布标签；留空则使用 packaging/rust/manifest 的版本（v1.3.18）'
         required: false
         default: ''
   push:
@@ -183,7 +183,7 @@ jobs:
       - name: Build x86_64 Rust server binary (inject manifest runtime version)
         run: |
           # packaging/build_fpk.sh reads packaging/rust/manifest and exports
-          # GYP_RUNTIME_VERSION so packaged binaries report 1.3.17 everywhere.
+          # GYP_RUNTIME_VERSION so packaged binaries report 1.3.18 everywhere.
           ./packaging/build_fpk.sh build-rust --target x86_64-unknown-linux-gnu
           ls -l target/x86_64-unknown-linux-gnu/release/guangyapan-rs
 

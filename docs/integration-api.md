@@ -165,12 +165,14 @@ X-Pair-Token: <poll_token>
 ### 创建作业的选择与同名文件夹
 
 - `selection` 可带 `file_indexes` / `file_names`；**省略或为空时默认采用解析结果中 `selected=true` 的文件索引**（与光鸭云添加默认选择一致，不再默认全选），显式 `file_indexes`/`file_names` 优先。`expected_files` 与提交云端 `create_task` 的 `fileIndexes` 只包含所选文件。
-- `wrap_folder_name`（非空字符串）同时用于云端同名文件夹与本地落盘目录：在 `cloud_parent_id` 下通过已登录账号客户端的 `get_or_create_folder` 创建/复用同名文件夹，并将云端 `create_task` 的 `parentId` 指向该文件夹；**仅当解析结果无子文件或恰好选中 1 个文件时允许**，多选返回 `400 {"code":"bad_request","error":"同名文件夹仅支持无子文件或仅选择 1 个文件"}`。
+- **默认父文件夹（与手工云添加一致）**：`cloud_parent_id` 为空或省略时，不再把云端 `create_task` 的 `parentId` 传空（真实云盘根目录），而是按 Web 端手动云添加（`assets/web/index.html`）相同的发现规则读取账号根目录（`parentId=""`）：取列表顺序中第一个文件夹（`resType=2`，忽略同名文件）且文件夹名包含 `来自：云添加` 或 `来自: 云添加`，或等于 `云添加` 的目录，直接复用其 `fileId`（不重复创建）；根目录不存在时通过账号客户端在根目录创建 `来自：云添加`。解析/创建出的真实 folderId 写回作业并持久化到 `cloud_parent_id`，后续失败重试与重启直接复用同一父文件夹；显式传入的非空 `cloud_parent_id` 始终优先，跳过根目录查找/默认文件夹创建。
+- **默认父文件夹失败安全**：根目录列表失败、默认文件夹创建失败或返回空 folderId 均返回脱敏的 `502 {"code":"upstream","error":"..."}`（含「解析默认云文件夹失败」/「创建默认云文件夹失败」前缀，不泄露 token/凭据），作业按既有状态机落为 `failed`/`can_retry=true` 且 `cloud_parent_id` 保持空，**绝不静默回退到根目录 `parentId=""`** 或提交云端任务。
+- `wrap_folder_name`（非空字符串）同时用于云端同名文件夹与本地落盘目录：在解析出的父文件夹（显式 `cloud_parent_id` 或上述默认父文件夹）下通过已登录账号客户端的 `get_or_create_folder` 创建/复用同名文件夹，并将云端 `create_task` 的 `parentId` 指向该文件夹；**仅当解析结果无子文件或恰好选中 1 个文件时允许**，多选返回 `400 {"code":"bad_request","error":"同名文件夹仅支持无子文件或仅选择 1 个文件"}`。
 - 名称校验：合法名称（如 `LAFBD-41`）保持不变；与云添加一致的非法字符（`:`、`*`、`?`、`"`、`<`、`>`、`|` 及空白段等）按云添加规则折叠为 `_`、去除首尾空格和点、最多 120 字符；显式空值/纯空白、路径分隔符（`/`、`\`）、`..`、控制字符（含 NUL/TAB/CR/LF）及 `.guangyapan-incomplete` 半成品目录名直接 `400 {"code":"bad_request","error":"wrap_folder_name ..."}`，清理后非法同样拒绝。
 - 本地 landing：提供有效 `wrap_folder_name` 时，作业 `landing_dir` 为 `<approved_target>/<wrap_folder_name>`（与云端文件夹同名），`files[].path` 指向该目录内文件；未提供 `wrap_folder_name` 时保持旧 `<approved_target>/<job_id>` 兼容。旧版本已持久化且使用 `<approved_target>/<job_id>` 的 wrap 作业仍可按原路径恢复/对账。
 - 目录冲突与隔离：新作业要求 `<approved_target>/<wrap_folder_name>` 尚不存在；目标路径已存在（即使是空目录）、不是目录、为符号链接或已被其他未取消作业占用时，`409 {"code":"conflict"}` 或 `403 {"code":"forbidden"}` 明确拒绝，绝不复用会互相 quarantine 的目录。仅本作业失败重试/恢复可复用其专属落地目录；取消/失败时 quarantine 仅移动本作业目录到 `<approved_target>/.guangyapan-incomplete/`。作业 `public_job` 保留合法的 `wrap_folder_name`/`landing_dir` 视图。
 - 幂等：默认幂等键纳入 `client_id`、magnet、selection、`target_dir` 与 `wrap_folder_name`，同客户端同参数重试去重、不同 `wrap_folder_name` 不误去重；未提供 wrap 时继续兼容 v1.3.14/v1.3.15 旧默认键，跨客户端始终隔离；显式 `idempotency_key` 保持原有同客户端按键去重语义。
-- 作业持久化 `wrap_folder_name` 与 `cloud_wrap_folder_id`，失败重试复用已创建的云端同名文件夹与本地专属目录，不重复创建云端任务文件夹，不破坏同名文件夹语义。
+- 作业持久化 `cloud_parent_id`、`wrap_folder_name` 与 `cloud_wrap_folder_id`，失败重试复用已解析的默认父文件夹、已创建的云端同名文件夹与本地专属目录，不重复查找/创建默认父文件夹或云端任务文件夹，不破坏同名文件夹语义。
 - 联动作业提交的云端任务仍走已登录账号云通道，可在光鸭「云添加」任务列表（`/api/cloud-add/tasks`）中查看并正常进入任务/下载队列。
 
 ## 迁移与回滚
