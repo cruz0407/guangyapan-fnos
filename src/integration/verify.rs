@@ -22,6 +22,22 @@ pub(super) fn leaf(name: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// D86: validated single-component wrap folder name used for local landing.
+pub(super) fn wrap_leaf(name: &str) -> io::Result<()> {
+    if name.is_empty()
+        || name.starts_with(' ')
+        || name.ends_with(['.', ' '])
+        || name.contains(['/', '\\', ':', '\0'])
+        || name.chars().any(char::is_control)
+        || name == "."
+        || name == ".."
+        || name.eq_ignore_ascii_case(".guangyapan-incomplete")
+    {
+        return Err(invalid("unsafe wrap folder name"));
+    }
+    Ok(())
+}
+
 fn directory(raw: &str) -> io::Result<&Path> {
     let path = Path::new(raw);
     if (cfg!(unix) && raw.contains('\\'))
@@ -41,9 +57,23 @@ pub(super) fn landing<'a>(job: &'a Value, roots: &[PathBuf]) -> io::Result<&'a P
     let landing = directory(text(job, "landing_dir")?)?;
     let id = text(job, "job_id")?;
     leaf(id)?;
-    if target.join(id) != landing {
+    let wrap = job["wrap_folder_name"].as_str().unwrap_or_default().trim();
+    let expected_wrap = if wrap.is_empty() {
+        None
+    } else {
+        wrap_leaf(wrap)?;
+        Some(target.join(wrap))
+    };
+    let legacy = target.join(id);
+    let component = if expected_wrap.as_deref() == Some(landing) {
+        wrap
+    } else if landing == legacy.as_path() {
+        // Pre-D86 jobs (including those with cloud wrap_folder_name) used
+        // <target>/<job_id> for local landing; keep that layout recoverable.
+        id
+    } else {
         return Err(invalid("landing path mismatch"));
-    }
+    };
     let real = fs::canonicalize(target)?;
     if !roots
         .iter()
@@ -56,7 +86,7 @@ pub(super) fn landing<'a>(job: &'a Value, roots: &[PathBuf]) -> io::Result<&'a P
     }
     match fs::symlink_metadata(landing) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-        Ok(m) if m.is_dir() && fs::canonicalize(landing)? == real.join(id) => (),
+        Ok(m) if m.is_dir() && fs::canonicalize(landing)? == real.join(component) => (),
         Err(e) => return Err(e),
         _ => return Err(invalid("invalid landing directory")),
     }

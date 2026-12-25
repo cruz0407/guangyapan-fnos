@@ -4,6 +4,28 @@
 - 禁止复用或移动已发布 tag，禁止覆盖/刷新已有 Release 的资产或正文；`.github/workflows/release.yml` 在合并到 `main` 后自动触发发布：manifest 版本已递增且目标 tag/Release 不存在时自动创建新 tag/Release（Latest，含 x86_64 + arm FPK 与 `SHA256SUMS.txt`）；若该版本 Release 已存在或 manifest 版本未高于现有最新发布，则自动跳过并成功结束（普通未递增推送不失败）；若 tag 已存在但缺少对应 Release，则明确失败并提示人工处理。手动 `workflow_dispatch` 仍严格校验新版本，已有 tag/Release 或未递增时直接失败并提示递增版本号。
 - 应用内「检查更新」基于 GitHub `/releases/latest` 与当前版本号比较，只有递增版本号并发布新 Release 才能让已安装旧版发现更新。
 
+## 光鸭网盘 fnOS 原生适配版 v1.3.17（Rust 正式版）
+
+`v1.3.17` 是光鸭网盘 fnOS 原生适配版的当前正式版本，延续 Rust 正式版全部能力：以单一 Rust 二进制 `guangyapan-rs` 交付，套件标识 `guangyapan-rust`，默认端口 `8999`，面向 Debian 12（GLIBC <= 2.36）构建，支持 x86_64 与 ARM/ARM64（RK3588 / RK3568 / 斐讯 N1 等）双架构。
+
+### 🆕 v1.3.17 更新内容
+
+- **联动同名文件夹本地落盘（D86）**：`wrap_folder_name` 不再只用于云端同名文件夹，而是同时作为本地落地目录名 `<approved_target>/<wrap_folder_name>`；成功交付的 `files[].path` 指向该目录内文件；未提供 `wrap_folder_name` 时保持 `<approved_target>/<job_id>` 旧布局兼容。
+- **名称校验与安全清理**：合法名称（例如 `LAFBD-41`）保持不变；与云添加一致的非法字符沿用清理规则（折叠为 `_`、去除首尾空格和点、最多 120 字符）；显式空值/纯空白、路径分隔符、`..`、控制字符及 `.guangyapan-incomplete` 半成品目录名返回 400；多选仍返回 400 且不提交云端任务。
+- **目录冲突与隔离策略**：新作业目标同名目录已存在（含空目录）、不是目录、为符号链接或已被其他未取消作业占用时，返回 409/403 明确拒绝，绝不复用可能互相隔离的目录；仅本作业失败重试/恢复可复用其专属落地目录；取消/失败时隔离移动只涉及本作业目录，重试可正确恢复并完成。
+- **云端与本地同名一致**：保留 `cloud_parent_id` 下 `get_or_create_folder` 创建/复用同名文件夹与 `cloud_wrap_folder_id` 复用语义，失败重试不重复创建云端文件夹或重复提交云端任务，云端文件夹名与本地落盘目录名一致。
+- **幂等键升级兼容**：默认幂等键纳入 `client_id`、magnet、selection、目标目录与 `wrap_folder_name`，同客户端相同请求去重、不同 wrap 名称不误去重；未提供 wrap 时继续兼容 v1.3.14/v1.3.15 旧默认键，跨客户端隔离不变；显式 `idempotency_key` 行为保持；旧版本使用 `<approved_target>/<job_id>` 落盘的 wrap 作业可继续恢复/对账。
+- **对外视图与文档**：`public_job` 保留合法的 `wrap_folder_name`、`landing_dir` 视图；更新 `docs/integration-api.md` 与 README 说明。
+- **版本递增与身份同步**：`packaging/rust/manifest` 版本递增为 `1.3.17`（`appname="guangyapan-rust"`、`service_port="8999"` 保持不变），同步 README、RELEASE_NOTES、CI 说明与产物名 `guangyapan-1.3.17-x86_64.fpk` / `guangyapan-1.3.17-arm.fpk`；二进制通过 `GYP_RUNTIME_VERSION=1.3.17` 注入，`--version`、启动日志、`/api/settings.version`、版本检查与联动健康检查统一显示 `1.3.17`。
+- **既有能力延续**：完整保留联动配对授权与自助吊销、联动授权启停开关、联动资源解析与同名文件夹、联动作业账号云通道、云离线、本地下载、校验、失败重试与取消、多连接 Range 分片与断点续传、STRM 302 网关、回收站/云添加闭环、Web 访问密码与日志中心、应用内更新与自动发布防覆盖规则等既有能力。
+- **发布规则**：本版本仅创建新的 `v1.3.17` tag 与 Release，不复用或移动已发布 tag，不覆盖 `v1.3.16`、`v1.3.15`、`v1.3.14` 及更早 Release 的资产或正文；发布前需保持 manifest 版本严格递增并通过 `check_release_version.py` 校验。
+
+### 📦 安装包
+
+- **Intel / AMD x86_64**: `guangyapan-1.3.17-x86_64.fpk`
+- **ARM / ARM64 (斐讯 N1 / RK3588 / RK3568 等)**: `guangyapan-1.3.17-arm.fpk`
+- **校验文件**: `SHA256SUMS.txt`
+
 ## 光鸭网盘 fnOS 原生适配版 v1.3.16（Rust 正式版）
 
 `v1.3.16` 是光鸭网盘 fnOS 原生适配版的当前正式版本，延续 Rust 正式版全部能力：以单一 Rust 二进制 `guangyapan-rs` 交付，套件标识 `guangyapan-rust`，默认端口 `8999`，面向 Debian 12（GLIBC <= 2.36）构建，支持 x86_64 与 ARM/ARM64（RK3588 / RK3568 / 斐讯 N1 等）双架构。

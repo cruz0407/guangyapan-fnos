@@ -281,12 +281,13 @@ pub(super) fn resolve(cloud: &impl Cloud, job: &mut Value) -> Result<(), Resolve
     if job["wrap_folder_name"]
         .as_str()
         .is_some_and(|s| !s.is_empty())
-        && has_subfiles
-        && expected.len() != 1
     {
-        return Err(ResolveError::BadRequest(
-            "同名文件夹仅支持无子文件或仅选择 1 个文件".to_owned(),
-        ));
+        let explicit_count = names.len().max(indexes.len());
+        if explicit_count > 1 || (has_subfiles && expected.len() != 1) {
+            return Err(ResolveError::BadRequest(
+                "同名文件夹仅支持无子文件或仅选择 1 个文件".to_owned(),
+            ));
+        }
     }
     job["expected_files"] = Value::Array(expected);
     Ok(())

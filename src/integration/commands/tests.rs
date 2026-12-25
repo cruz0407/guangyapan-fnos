@@ -626,20 +626,23 @@ fn d77_wrap_folder_single_file_sanitizes_and_targets_folder() {
     let mut body = f.body.clone();
     body["selection"] = json!({"file_indexes":[0]});
     body["cloud_parent_id"] = json!("parent-root");
-    body["wrap_folder_name"] = json!(" a/b:c*?\"<>|\r\n ");
+    body["wrap_folder_name"] = json!(" a:b*?\"<>| ");
     let (status, payload) = create(&f.shared, &body, &cloud, &f.client).unwrap();
     assert_eq!(status, 201);
     assert_eq!(
         *cloud.folder_calls.lock().unwrap(),
-        vec![("a_b_c_".to_owned(), "parent-root".to_owned())]
+        vec![("a_b_".to_owned(), "parent-root".to_owned())]
     );
     let create_body = &cloud.bodies("v1/create_task")[0];
     assert_eq!(create_body["parentId"], "dir-wrap");
     assert_eq!(create_body["fileIndexes"], json!([0]));
     let id = payload["job"]["job_id"].as_str().unwrap();
     let job = locked(&f.shared, |s| s.find(id)).unwrap();
-    assert_eq!(job["wrap_folder_name"], "a_b_c_");
+    assert_eq!(job["wrap_folder_name"], "a_b_");
     assert_eq!(job["cloud_wrap_folder_id"], "dir-wrap");
+    assert_eq!(job["landing_dir"], slash(&f.dir.join("a_b_")));
+    assert_eq!(payload["job"]["wrap_folder_name"], "a_b_");
+    assert_eq!(payload["job"]["landing_dir"], slash(&f.dir.join("a_b_")));
 }
 
 #[test]
@@ -945,4 +948,507 @@ fn d84_legacy_v1314_default_key_still_deduplicates_same_client_only() {
         payload_other["job"]["idempotency_key"],
         payload["job"]["idempotency_key"]
     );
+}
+
+// ---------------- D86: wrap_folder_name local landing + upgrade compat ----------------
+
+struct D86Cloud {
+    resolve: Value,
+    folder_calls: std::sync::Mutex<Vec<(String, String)>>,
+    calls: std::sync::Mutex<Vec<(String, Value)>>,
+    list: Value,
+}
+
+impl D86Cloud {
+    fn new(resolve: Value) -> Self {
+        Self {
+            resolve,
+            folder_calls: std::sync::Mutex::new(Vec::new()),
+            calls: std::sync::Mutex::new(Vec::new()),
+            list: json!([]),
+        }
+    }
+    fn with_cloud_task(mut self, file_name: &str, size: u64) -> Self {
+        self.list = json!([{
+            "taskId": "cloud-wrap", "status": 2, "resType": 1,
+            "fileId": "file-wrap", "fileName": file_name, "fileSize": size
+        }]);
+        self
+    }
+    fn bodies(&self, endpoint: &str) -> Vec<Value> {
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(name, _)| name == endpoint)
+            .map(|(_, body)| body.clone())
+            .collect()
+    }
+}
+
+impl Cloud for D86Cloud {
+    fn post(&self, endpoint: &str, body: Value) -> std::result::Result<Value, String> {
+        self.calls.lock().unwrap().push((endpoint.to_owned(), body));
+        match endpoint {
+            "v1/resolve_res" => Ok(self.resolve.clone()),
+            "v1/create_task" => Ok(json!({"taskId":"cloud-wrap"})),
+            "v1/list_task" => Ok(json!({"list": self.list.clone()})),
+            "v2/retry_task" => Ok(json!({})),
+            _ => Err("unexpected endpoint".into()),
+        }
+    }
+    fn ensure_folder(&self, name: &str, parent: &str) -> std::result::Result<String, String> {
+        self.folder_calls
+            .lock()
+            .unwrap()
+            .push((name.to_owned(), parent.to_owned()));
+        Ok("dir-wrap".into())
+    }
+}
+
+fn d86_one_file_resolve() -> Value {
+    json!({"btResInfo":{"fileName":"LAFBD-41.H265","subfiles":[
+        {"fileIndex":0,"fileName":"LAFBD-41.H265","fileSize":4}
+    ],"excludeIndices":[]}})
+}
+
+#[test]
+fn d86_single_wrap_lands_in_same_named_folder_and_public_view() {
+    let f = Fixture::new();
+    let cloud = D86Cloud::new(d86_one_file_resolve()).with_cloud_task("LAFBD-41.H265", 4);
+    let mut body = f.body.clone();
+    body["auto_download"] = json!(true);
+    body["cloud_parent_id"] = json!("parent-root");
+    body["wrap_folder_name"] = json!("LAFBD-41");
+    let (status, payload) = create(&f.shared, &body, &cloud, &f.client).unwrap();
+    assert_eq!(status, 201);
+    assert_eq!(
+        *cloud.folder_calls.lock().unwrap(),
+        vec![("LAFBD-41".to_owned(), "parent-root".to_owned())]
+    );
+    assert_eq!(cloud.bodies("v1/create_task")[0]["parentId"], "dir-wrap");
+    assert_eq!(
+        payload["job"]["landing_dir"],
+        slash(&f.dir.join("LAFBD-41"))
+    );
+    assert_eq!(payload["job"]["wrap_folder_name"], "LAFBD-41");
+    let id = payload["job"]["job_id"].as_str().unwrap().to_owned();
+    // Simulate completed local download inside <target>/<wrap>/.
+    let landing = f.dir.join("LAFBD-41");
+    fs::create_dir(&landing).unwrap();
+    fs::write(landing.join("LAFBD-41.H265"), b"data").unwrap();
+    let job = locked(&f.shared, |s| Ok(s.get_job(&id)?)).unwrap().unwrap();
+    assert_eq!(job["status"], "local_done");
+    let expected_file = slash(&landing.join("LAFBD-41.H265"));
+    assert_eq!(job["files"][0]["path"], expected_file);
+    assert_eq!(job["landing_dir"], slash(&landing));
+    assert_eq!(job["wrap_folder_name"], "LAFBD-41");
+    assert!(
+        job["files"][0]["path"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("{}/LAFBD-41/", slash(&f.dir)))
+    );
+}
+
+#[test]
+fn d86_no_wrap_keeps_job_id_landing_and_no_subfile_wrap_uses_wrap_folder() {
+    let f = Fixture::new();
+    let cloud = D86Cloud::new(d86_one_file_resolve()).with_cloud_task("LAFBD-41.H265", 4);
+    let (status, payload) = create(&f.shared, &f.body, &cloud, &f.client).unwrap();
+    assert_eq!(status, 201);
+    let id = payload["job"]["job_id"].as_str().unwrap();
+    assert_eq!(payload["job"]["landing_dir"], slash(&f.dir.join(id)));
+    assert_eq!(payload["job"]["wrap_folder_name"], "");
+
+    let f2 = Fixture::new();
+    let cloud2 = D86Cloud::new(json!({"btResInfo":{"fileName":"NoSub","subfiles":[]}}));
+    let mut body = f2.body.clone();
+    body["wrap_folder_name"] = json!("NoSubWrap");
+    let (status, payload) = create(&f2.shared, &body, &cloud2, &f2.client).unwrap();
+    assert_eq!(status, 201);
+    assert_eq!(
+        payload["job"]["landing_dir"],
+        slash(&f2.dir.join("NoSubWrap"))
+    );
+    assert!(
+        cloud2.bodies("v1/create_task")[0]
+            .get("fileIndexes")
+            .is_none()
+    );
+}
+
+#[test]
+fn d86_wrap_validation_rejects_empty_traversal_separators_control_and_incomplete() {
+    let f = Fixture::new();
+    let cloud = D86Cloud::new(d86_one_file_resolve());
+    let invalid = [
+        json!(""),
+        json!("   "),
+        json!("..."),
+        json!("."),
+        json!(".."),
+        json!("../evil"),
+        json!("a/b"),
+        json!("a\\b"),
+        json!("a..b"),
+        json!("a\r\nb"),
+        json!("a\tb"),
+        json!("a\0b"),
+        json!(".guangyapan-incomplete"),
+        json!(".GUANGYAPAN-INCOMPLETE"),
+        json!(123),
+        json!(null),
+    ];
+    for (idx, value) in invalid.into_iter().enumerate() {
+        let mut body = f.body.clone();
+        if value.is_null() {
+            // null means no wrap; use a legal magnet to prove it is not rejected.
+            body["wrap_folder_name"] = json!(null);
+            assert!(
+                prepare(&body, &f.client).is_ok(),
+                "null wrap must mean absent"
+            );
+            continue;
+        }
+        body["wrap_folder_name"] = value.clone();
+        let err = prepare(&body, &f.client)
+            .err()
+            .unwrap_or_else(|| panic!("wrap {value} must be rejected"));
+        assert_eq!(err.0, 400, "case {idx}: {}", err.2);
+        assert!(err.2.contains("wrap_folder_name"), "case {idx}: {}", err.2);
+        let err = create(&f.shared, &body, &cloud, &f.client).unwrap_err();
+        assert_eq!(err.0, 400, "case {idx}");
+    }
+    assert_eq!(cloud.bodies("v1/resolve_res").len(), 0);
+    assert!(locked(&f.shared, |s| Ok(s.jobs().is_empty())).unwrap());
+}
+
+#[test]
+fn d86_wrap_legal_name_unchanged_and_illegal_chars_cleaned_with_120_limit() {
+    let f = Fixture::new();
+    let mut body = f.body.clone();
+    body["wrap_folder_name"] = json!("LAFBD-41");
+    assert_eq!(parse_wrap_folder_name(&body).unwrap(), "LAFBD-41");
+    body["wrap_folder_name"] = json!("  LAFBD 41  ");
+    assert_eq!(parse_wrap_folder_name(&body).unwrap(), "LAFBD 41");
+    body["wrap_folder_name"] = json!(" a:b*?\"<>| ");
+    let cleaned = parse_wrap_folder_name(&body).unwrap();
+    assert!(!cleaned.is_empty());
+    assert!(!cleaned.contains([':', '*', '?', '"', '<', '>', '|']));
+    let long = "x".repeat(130);
+    body["wrap_folder_name"] = json!(long);
+    let truncated = parse_wrap_folder_name(&body).unwrap();
+    assert_eq!(truncated.chars().count(), 120);
+}
+
+#[test]
+fn d86_wrap_conflicts_reject_other_job_existing_dir_file_and_symlink() {
+    let f = Fixture::new();
+    let cloud = D86Cloud::new(d86_one_file_resolve());
+    let mut body = f.body.clone();
+    body["auto_download"] = json!(false);
+    body["wrap_folder_name"] = json!("WrapBusy");
+    let (status, _) = create(&f.shared, &body, &cloud, &f.client).unwrap();
+    assert_eq!(status, 201);
+    // Same visible folder from another job is reserved -> 409 before cloud work.
+    let mut second = body.clone();
+    second["magnet"] = json!(format!("magnet:?xt=urn:btih:{}", "B".repeat(40)));
+    let resolve_before = cloud.bodies("v1/resolve_res").len();
+    let err = create(&f.shared, &second, &cloud, &f.client).unwrap_err();
+    assert_eq!(err.0, 409);
+    assert!(
+        err.2.contains("占用") || err.2.contains("已存在"),
+        "{}",
+        err.2
+    );
+    assert_eq!(cloud.bodies("v1/resolve_res").len(), resolve_before);
+
+    // Existing empty directory is deliberately not reused: explicit 409 rule.
+    let f2 = Fixture::new();
+    fs::create_dir(f2.dir.join("ExistingDir")).unwrap();
+    let mut b2 = f2.body.clone();
+    b2["wrap_folder_name"] = json!("ExistingDir");
+    let err = create(&f2.shared, &b2, &cloud, &f2.client).unwrap_err();
+    assert_eq!(err.0, 409);
+    assert!(err.2.contains("已存在"), "{}", err.2);
+
+    // Non-directory at target path -> 409.
+    fs::write(f2.dir.join("ExistingFile"), b"x").unwrap();
+    b2["wrap_folder_name"] = json!("ExistingFile");
+    let err = create(&f2.shared, &b2, &cloud, &f2.client).unwrap_err();
+    assert_eq!(err.0, 409);
+    assert!(err.2.contains("不是目录"), "{}", err.2);
+}
+
+#[cfg(unix)]
+#[test]
+fn d86_wrap_symlink_target_is_rejected() {
+    use std::os::unix::fs::symlink;
+    let f = Fixture::new();
+    let outside = f.dir.join("outside");
+    fs::create_dir(&outside).unwrap();
+    symlink(&outside, f.dir.join("LinkWrap")).unwrap();
+    let cloud = D86Cloud::new(d86_one_file_resolve());
+    let mut body = f.body.clone();
+    body["wrap_folder_name"] = json!("LinkWrap");
+    let err = create(&f.shared, &body, &cloud, &f.client).unwrap_err();
+    assert_eq!(err.0, 403);
+    assert!(err.2.contains("符号链接"), "{}", err.2);
+}
+
+#[test]
+fn d86_wrap_cancel_quarantine_and_new_job_after_cancel() {
+    let f = Fixture::new();
+    let cloud = D86Cloud::new(d86_one_file_resolve()).with_cloud_task("LAFBD-41.H265", 4);
+    let mut body = f.body.clone();
+    body["auto_download"] = json!(true);
+    body["wrap_folder_name"] = json!("CancelWrap");
+    let (status, payload) = create(&f.shared, &body, &cloud, &f.client).unwrap();
+    assert_eq!(status, 201);
+    let id = payload["job"]["job_id"].as_str().unwrap().to_owned();
+    let landing = f.dir.join("CancelWrap");
+    fs::create_dir(&landing).unwrap();
+    fs::write(landing.join("partial.bin"), b"partial").unwrap();
+    let view = locked(&f.shared, |s| cancel(s, &id, "client-test"))
+        .unwrap()
+        .1;
+    assert_eq!(view["job"]["status"], "cancelled");
+    assert_eq!(view["job"]["landing_dir"], slash(&landing));
+    assert_eq!(view["job"]["wrap_folder_name"], "CancelWrap");
+    let quarantine = view["job"]["quarantine_dir"].as_str().unwrap();
+    assert!(
+        quarantine.contains(".guangyapan-incomplete"),
+        "{quarantine}"
+    );
+    assert!(Path::new(quarantine).is_dir());
+    assert!(Path::new(quarantine).join("partial.bin").is_file());
+    assert!(!landing.exists(), "quarantined wrap landing must move away");
+
+    // A new job may reuse the visible name only after the old job was cancelled
+    // and its landing moved out; it must never share the old quarantine folder.
+    let cloud2 = D86Cloud::new(d86_one_file_resolve());
+    let mut next = f.body.clone();
+    next["magnet"] = json!(format!("magnet:?xt=urn:btih:{}", "C".repeat(40)));
+    next["auto_download"] = json!(false);
+    next["wrap_folder_name"] = json!("CancelWrap");
+    let (status, payload2) = create(&f.shared, &next, &cloud2, &f.client).unwrap();
+    assert_eq!(status, 201);
+    assert_ne!(payload2["job"]["job_id"], id);
+    assert_eq!(
+        payload2["job"]["landing_dir"],
+        slash(&f.dir.join("CancelWrap"))
+    );
+}
+
+#[test]
+fn d86_wrap_failed_retry_reuses_landing_name_and_cloud_folder_id() {
+    let f = Fixture::new();
+    let cloud = D77Cloud::new(d77_resolve_three());
+    cloud
+        .create_fail
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut body = f.body.clone();
+    body["selection"] = json!({"file_indexes":[0]});
+    body["cloud_parent_id"] = json!("root-parent");
+    body["wrap_folder_name"] = json!("RetryWrap");
+    let err = create(&f.shared, &body, &cloud, &f.client).unwrap_err();
+    assert_eq!(err.0, 502);
+    let job = locked(&f.shared, |s| Ok(s.jobs()[0].clone())).unwrap();
+    let id = job["job_id"].as_str().unwrap().to_owned();
+    assert_eq!(job["status"], "failed");
+    assert_eq!(job["landing_dir"], slash(&f.dir.join("RetryWrap")));
+    assert_eq!(job["cloud_wrap_folder_id"], "dir-wrap");
+    assert_eq!(job["wrap_folder_name"], "RetryWrap");
+
+    cloud
+        .create_fail
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let (status, payload) = retry(&f.shared, &id, &cloud, "client-test").unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(
+        payload["job"]["landing_dir"],
+        slash(&f.dir.join("RetryWrap"))
+    );
+    assert_eq!(payload["job"]["wrap_folder_name"], "RetryWrap");
+    let stored = locked(&f.shared, |s| s.find(&id)).unwrap();
+    assert_eq!(stored["cloud_wrap_folder_id"], "dir-wrap");
+    assert_eq!(cloud.bodies("v1/create_task")[1]["parentId"], "dir-wrap");
+    assert_eq!(cloud.folder_calls.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn d86_wrap_idempotency_same_client_wrap_diff_wrap_and_old_keys() {
+    let f = Fixture::new();
+    let cloud = D86Cloud::new(d77_resolve_three());
+    let mut body = f.body.clone();
+    body["selection"] = json!({"file_indexes":[0]});
+    body["wrap_folder_name"] = json!("WrapA");
+    let (status, first) = create(&f.shared, &body, &cloud, &f.client).unwrap();
+    assert_eq!(status, 201);
+    let id_a = first["job"]["job_id"].as_str().unwrap().to_owned();
+    let key_a = first["job"]["idempotency_key"].as_str().unwrap().to_owned();
+    assert!(
+        key_a
+            != legacy_key(
+                "client-test",
+                &"A".repeat(40),
+                &json!({"file_indexes":[0],"file_names":[]}),
+                &slash(&f.dir)
+            )
+    );
+
+    // Same client + same magnet/selection/target/wrap dedups.
+    let (status, again) = create(&f.shared, &body, &cloud, &f.client).unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(again["deduplicated"], true);
+    assert_eq!(again["job"]["job_id"], id_a);
+
+    // Different wrap name must not dedup; lands in its own folder.
+    let mut other_wrap = body.clone();
+    other_wrap["magnet"] = json!(format!("magnet:?xt=urn:btih:{}", "D".repeat(40)));
+    other_wrap["wrap_folder_name"] = json!("WrapB");
+    let (status, b) = create(&f.shared, &other_wrap, &cloud, &f.client).unwrap();
+    assert_eq!(status, 201);
+    assert_ne!(b["job"]["idempotency_key"], key_a);
+    assert_eq!(b["job"]["landing_dir"], slash(&f.dir.join("WrapB")));
+
+    // Upgrade compatibility: a v1.3.15 job with wrap saved under the no-wrap
+    // legacy key still dedups only for the same wrap, never a different wrap.
+    let f2 = Fixture::new();
+    let cloud2 = D77Cloud::new(d77_resolve_three());
+    let mut legacy = prepare(&f2.body, &f2.client).unwrap();
+    let legacy_sel = json!({"file_indexes":[0],"file_names":[]});
+    legacy["selection"] = legacy_sel.clone();
+    legacy["wrap_folder_name"] = json!("OldWrap");
+    legacy["landing_dir"] = json!(slash(&f2.dir.join("OldWrap")));
+    legacy["idempotency_key"] = json!(legacy_key(
+        "client-test",
+        &"A".repeat(40),
+        &legacy_sel,
+        &slash(&f2.dir)
+    ));
+    let old_id = legacy["job_id"].as_str().unwrap().to_owned();
+    locked(&f2.shared, |s| s.save(legacy.clone())).unwrap();
+    let mut same = f2.body.clone();
+    same["selection"] = legacy_sel.clone();
+    same["wrap_folder_name"] = json!("OldWrap");
+    let (status, dedup) = create(&f2.shared, &same, &cloud2, &f2.client).unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(dedup["job"]["job_id"], old_id);
+    let mut no_wrap = same.clone();
+    no_wrap.as_object_mut().unwrap().remove("wrap_folder_name");
+    let (status, no_wrap_job) = create(&f2.shared, &no_wrap, &cloud2, &f2.client).unwrap();
+    assert_eq!(status, 201);
+    assert_ne!(no_wrap_job["job"]["job_id"], old_id);
+    let mut diff_wrap = same.clone();
+    diff_wrap["magnet"] = json!(format!("magnet:?xt=urn:btih:{}", "E".repeat(40)));
+    diff_wrap["wrap_folder_name"] = json!("DifferentWrap");
+    let (status, diff_job) = create(&f2.shared, &diff_wrap, &cloud2, &f2.client).unwrap();
+    assert_eq!(status, 201);
+    assert_ne!(
+        diff_job["job"]["idempotency_key"],
+        legacy["idempotency_key"]
+    );
+
+    // Cross-client isolation for default wrap keys.
+    let other = AuthClient {
+        client_id: "client-other".into(),
+        client_name: "Other".into(),
+        approved_dir: slash(&f.dir),
+    };
+    let other_root = f.dir.join("other-root");
+    fs::create_dir(&other_root).unwrap();
+    let other = AuthClient {
+        approved_dir: slash(&other_root),
+        ..other
+    };
+    let mut cross = body.clone();
+    cross["magnet"] = json!(format!("magnet:?xt=urn:btih:{}", "F".repeat(40)));
+    cross["target_dir"] = json!(slash(&other_root));
+    let (status, cross_job) = create(&f.shared, &cross, &cloud, &other).unwrap();
+    assert_eq!(status, 201);
+    assert_ne!(cross_job["job"]["job_id"], id_a);
+    assert_ne!(cross_job["job"]["idempotency_key"], key_a);
+    assert_eq!(
+        cross_job["job"]["landing_dir"],
+        slash(&other_root.join("WrapA"))
+    );
+}
+
+#[test]
+fn d86_wrap_local_failure_quarantines_then_retry_restores_and_completes() {
+    let f = Fixture::new();
+    let cloud = D86Cloud::new(d86_one_file_resolve()).with_cloud_task("LAFBD-41.H265", 4);
+    let mut body = f.body.clone();
+    body["auto_download"] = json!(true);
+    body["wrap_folder_name"] = json!("LocalFailWrap");
+    let (status, payload) = create(&f.shared, &body, &cloud, &f.client).unwrap();
+    assert_eq!(status, 201);
+    let id = payload["job"]["job_id"].as_str().unwrap().to_owned();
+    let landing = f.dir.join("LocalFailWrap");
+    fs::create_dir(&landing).unwrap();
+    fs::write(landing.join("LAFBD-41.H265"), b"part").unwrap();
+    // Simulate a local download failure: quarantine only this job's directory.
+    let failed = locked(&f.shared, |s| {
+        let job = s.find(&id)?;
+        finish(s, job, true)
+    })
+    .unwrap()
+    .1;
+    assert_eq!(failed["job"]["status"], "failed");
+    let quarantine = failed["job"]["quarantine_dir"].as_str().unwrap();
+    assert!(
+        quarantine.contains(".guangyapan-incomplete"),
+        "{quarantine}"
+    );
+    assert!(Path::new(quarantine).join("LAFBD-41.H265").is_file());
+    assert!(!landing.exists());
+
+    let (status, retried) = retry(&f.shared, &id, &cloud, "client-test").unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(retried["job"]["landing_dir"], slash(&landing));
+    assert_eq!(retried["job"]["wrap_folder_name"], "LocalFailWrap");
+    assert_eq!(retried["job"]["quarantine_dir"], "");
+    let stored = locked(&f.shared, |s| s.find(&id)).unwrap();
+    assert_eq!(stored["quarantine_dir"], "");
+    assert_eq!(stored["landing_dir"], slash(&landing));
+
+    // Retry restores <target>/<wrap>/ and completes with paths inside it.
+    fs::create_dir(&landing).unwrap();
+    fs::write(landing.join("LAFBD-41.H265"), b"data").unwrap();
+    let done = locked(&f.shared, |s| Ok(s.get_job(&id)?)).unwrap().unwrap();
+    assert_eq!(done["status"], "local_done");
+    assert_eq!(
+        done["files"][0]["path"],
+        slash(&landing.join("LAFBD-41.H265"))
+    );
+}
+
+#[test]
+fn d86_wrap_public_job_and_legacy_landing_recover() {
+    // Existing v1.3.15 wrap job with <target>/<job_id> remains recoverable.
+    let f = Fixture::new();
+    let landing = f.dir.join("gy-legacy-wrap");
+    fs::create_dir(&landing).unwrap();
+    fs::write(landing.join("movie.mp4"), b"0123456789").unwrap();
+    let mut job = prepare(&f.body, &f.client).unwrap();
+    let id = job["job_id"].as_str().unwrap().to_owned();
+    job["job_id"] = json!("gy-legacy-wrap");
+    job["landing_dir"] = json!(slash(&landing));
+    job["wrap_folder_name"] = json!("LegacyWrap");
+    job["auto_download"] = json!(true);
+    job["cloud_done"] = json!(true);
+    job["status"] = json!("cloud_done");
+    job["delivered_files"] = json!([{"file_id":"f1","file_name":"movie.mp4","size":10}]);
+    job["files"] = json!([]);
+    locked(&f.shared, |s| s.save(job)).unwrap();
+    let view = locked(&f.shared, |s| Ok(s.get_job("gy-legacy-wrap")?))
+        .unwrap()
+        .unwrap();
+    assert_eq!(view["status"], "local_done");
+    assert_eq!(view["landing_dir"], slash(&landing));
+    assert_eq!(view["wrap_folder_name"], "LegacyWrap");
+    assert_eq!(view["files"][0]["path"], slash(&landing.join("movie.mp4")));
+    let _ = id;
 }

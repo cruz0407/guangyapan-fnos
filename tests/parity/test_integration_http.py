@@ -1064,7 +1064,7 @@ class IntegrationHttpParityTest(unittest.TestCase):
                 magnet="magnet:?xt=urn:btih:1111111111111111111111111111111111111111",
                 selection={"file_indexes": [0]},
                 cloud_parent_id="parent-root",
-                wrap_folder_name=' a/b:c*?"<>|\r\n ',
+                wrap_folder_name=' a:b*?"<>| ',
             ),
             headers=self._headers(),
         )
@@ -1073,8 +1073,8 @@ class IntegrationHttpParityTest(unittest.TestCase):
                      if r["path"].endswith("/userres/v1/file/create_dir")]
         self.assertEqual(len(dir_calls), 1, "D77: wrap folder must create a folder once")
         self.assertEqual(dir_calls[0]["body"].get("parentId"), "parent-root")
-        self.assertEqual(dir_calls[0]["body"].get("name"), "a_b_c_",
-                         "D77: wrap folder name must use the shared sanitizer")
+        self.assertEqual(dir_calls[0]["body"].get("name"), "a_b_",
+                         "D77/D86: wrap folder name must use the shared sanitizer")
         create_calls = [r for r in self.cloud.snapshot()
                         if r["path"].endswith("/cloudcollection/v1/create_task")]
         wrapped_body = create_calls[-1]["body"]
@@ -1082,10 +1082,16 @@ class IntegrationHttpParityTest(unittest.TestCase):
                         "D77: create_task parent must point at the wrap folder")
         self.assertEqual(wrapped_body.get("fileIndexes"), [0])
         wrapped_saved = self._read_saved_jobs()[-1]
-        self.assertEqual(wrapped_saved.get("wrap_folder_name"), "a_b_c_")
+        self.assertEqual(wrapped_saved.get("wrap_folder_name"), "a_b_")
         self.assertTrue(str(wrapped_saved.get("cloud_wrap_folder_id", "")).startswith("dir-"))
+        self.assertTrue(str(wrapped_saved.get("landing_dir", "")).replace(chr(92), "/").endswith("/a_b_"),
+                        "D86: local landing must use <target>/<wrap_folder_name>")
+        self.assertEqual(wrapped_saved.get("target_dir"),
+                         os.path.dirname(str(wrapped_saved.get("landing_dir", ""))).replace(chr(92), "/"))
 
-        # Reusing the same wrap folder must reuse the existing folder id.
+        # D86: another job must not share the same local visible wrap folder.
+        before_create = len([r for r in self.cloud.snapshot()
+                             if r["path"].endswith("/cloudcollection/v1/create_task")])
         reuse = server.request(
             "POST", "/api/integration/jobs",
             body=self._body(
@@ -1094,18 +1100,40 @@ class IntegrationHttpParityTest(unittest.TestCase):
                 magnet="magnet:?xt=urn:btih:2222222222222222222222222222222222222222",
                 selection={"file_indexes": [2]},
                 cloud_parent_id="parent-root",
-                wrap_folder_name="a_b_c_",
+                wrap_folder_name="a_b_",
             ),
             headers=self._headers(),
         )
-        self.assertEqual(reuse.status, 201, reuse.text)
+        self.assertEqual(reuse.status, 409, reuse.text)
+        self.assertEqual((reuse.json or {}).get("code"), "conflict")
+        self.assertIn("占用", str((reuse.json or {}).get("error")))
+        after_create = len([r for r in self.cloud.snapshot()
+                            if r["path"].endswith("/cloudcollection/v1/create_task")])
+        self.assertEqual(after_create, before_create,
+                         "D86: conflicting local wrap folder must reject before cloud create")
+
+        # A different wrap name remains independent and gets its own local and
+        # cloud same-named folder.
+        different = server.request(
+            "POST", "/api/integration/jobs",
+            body=self._body(
+                auto_download=False,
+                name="Wrapped3",
+                magnet="magnet:?xt=urn:btih:2222222222222222222222222222222222222223",
+                selection={"file_indexes": [2]},
+                cloud_parent_id="parent-root",
+                wrap_folder_name="OtherWrap",
+            ),
+            headers=self._headers(),
+        )
+        self.assertEqual(different.status, 201, different.text)
+        other_saved = self._read_saved_jobs()[-1]
+        self.assertEqual(other_saved.get("wrap_folder_name"), "OtherWrap")
+        self.assertTrue(str(other_saved.get("landing_dir", "")).replace(chr(92), "/").endswith("/OtherWrap"))
         dir_calls = [r for r in self.cloud.snapshot()
                      if r["path"].endswith("/userres/v1/file/create_dir")]
-        self.assertEqual(len(dir_calls), 1, "D77: existing wrap folder must be reused")
-        create_calls = [r for r in self.cloud.snapshot()
-                        if r["path"].endswith("/cloudcollection/v1/create_task")]
-        self.assertEqual(create_calls[-1]["body"].get("parentId"),
-                         wrapped_saved.get("cloud_wrap_folder_id"))
+        self.assertEqual(len(dir_calls), 2, "D86: different wrap name creates its own cloud folder")
+        self.assertEqual(dir_calls[-1]["body"].get("name"), "OtherWrap")
 
         # Multi-select with wrap folder is a clear 400 before any cloud create.
         before = len([r for r in self.cloud.snapshot()
@@ -1146,7 +1174,9 @@ class IntegrationHttpParityTest(unittest.TestCase):
         self.assertNotIn("fileIndexes", create_calls[-1]["body"],
                          "D77: no-subfile wrap job must omit fileIndexes")
         self.assertTrue(create_calls[-1]["body"].get("parentId", "").startswith("dir-"))
-        self.assertEqual(self._read_saved_jobs()[-1].get("wrap_folder_name"), "SingleWrap")
+        no_sub_saved = self._read_saved_jobs()[-1]
+        self.assertEqual(no_sub_saved.get("wrap_folder_name"), "SingleWrap")
+        self.assertTrue(str(no_sub_saved.get("landing_dir", "")).replace(chr(92), "/").endswith("/SingleWrap"))
 
         # Folder creation failure is a safe 502 and leaves the job retryable.
         self.cloud.resolve_data = {
@@ -1180,6 +1210,7 @@ class IntegrationHttpParityTest(unittest.TestCase):
         self.assertEqual(failed_saved.get("status"), "failed")
         self.assertTrue(failed_saved.get("can_retry"))
         self.assertEqual(failed_saved.get("cloud_wrap_folder_id"), "")
+        self.assertTrue(str(failed_saved.get("landing_dir", "")).replace(chr(92), "/").endswith("/FailWrap"))
 
         self.cloud.create_dir_error = None
         task_id = str(failed_saved.get("job_id") or "")
@@ -1190,6 +1221,7 @@ class IntegrationHttpParityTest(unittest.TestCase):
         self.assertEqual(retried.status, 200, retried.text)
         retried_saved = self._read_saved_jobs()[-1]
         self.assertTrue(str(retried_saved.get("cloud_wrap_folder_id", "")).startswith("dir-"))
+        self.assertTrue(str(retried_saved.get("landing_dir", "")).replace(chr(92), "/").endswith("/FailWrap"))
         create_calls = [r for r in self.cloud.snapshot()
                         if r["path"].endswith("/cloudcollection/v1/create_task")]
         self.assertEqual(create_calls[-1]["body"].get("parentId"),

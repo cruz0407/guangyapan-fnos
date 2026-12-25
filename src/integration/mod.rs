@@ -353,6 +353,7 @@ fn public_job(job: &Value) -> Value {
         "cloud_task_id",
         "target_dir",
         "landing_dir",
+        "wrap_folder_name",
         "last_error",
         "quarantine_dir",
     ] {

@@ -58,6 +58,9 @@ fn forbidden_target(message: &'static str) -> Failure {
 fn conflict() -> Failure {
     Failure(409, "conflict", "当前状态不允许此操作".into())
 }
+fn conflict_message(message: &'static str) -> Failure {
+    Failure(409, "conflict", message.into())
+}
 fn upstream(msg: String) -> Failure {
     Failure(502, "upstream", msg)
 }
@@ -147,6 +150,19 @@ fn legacy_key_pre_client(hash: &str, selection: &Value, target: &str) -> String 
     digest(&format!("{hash}|{encoded}|{target}"))
 }
 
+/// D86 default key for explicit wrap folder: include wrap_folder_name (and
+/// client_id) so different wrap names never deduplicate into each other.
+fn wrap_key(client_id: &str, hash: &str, selection: &Value, target: &str, wrap: &str) -> String {
+    let encoded = encoded_selection(selection);
+    digest(&format!("{client_id}|{hash}|{encoded}|{target}|{wrap}"))
+}
+
+fn normalized_landing(raw: &str) -> String {
+    raw.replace('\\', "/")
+        .trim_end_matches('/')
+        .to_ascii_lowercase()
+}
+
 fn slash(path: &Path) -> String {
     path.to_string_lossy()
         .trim_start_matches(r"\\?\")
@@ -187,14 +203,29 @@ impl JobStore {
         &self,
         key: &Value,
         client_id: &str,
-        legacy_default: Option<&str>,
+        wrap_filter: Option<&str>,
+        legacy_v1315: Option<&str>,
+        legacy_v1314: Option<&str>,
     ) -> Option<Reply> {
         self.jobs()
             .iter()
             .find(|j| {
-                j["client_id"] == client_id
-                    && (j["idempotency_key"] == *key
-                        || legacy_default.is_some_and(|old| j["idempotency_key"] == old))
+                if j["client_id"] != client_id {
+                    return false;
+                }
+                if let Some(wrap) = wrap_filter {
+                    let existing_wrap = j["wrap_folder_name"].as_str().unwrap_or("");
+                    if existing_wrap != wrap {
+                        return false;
+                    }
+                    j["idempotency_key"] == *key
+                        || legacy_v1315.is_some_and(|old| j["idempotency_key"] == old)
+                        || legacy_v1314.is_some_and(|old| j["idempotency_key"] == old)
+                } else {
+                    // Explicit idempotency_key preserves historical behavior:
+                    // same client + key deduplicates regardless of other fields.
+                    j["idempotency_key"] == *key
+                }
             })
             .map(|j| (200, json!({"job":public_job(j),"deduplicated":true})))
     }
@@ -262,6 +293,99 @@ fn check_requested_target(raw: Option<&Value>, approved: &str) -> Result<()> {
         return Err(forbidden_target("target_dir 不在允许的下载根目录内"));
     }
     Ok(())
+}
+
+fn parse_wrap_folder_name(body: &Value) -> Result<String> {
+    let raw = match body
+        .get("wrap_folder_name")
+        .or_else(|| body.get("wrapFolderName"))
+    {
+        None | Some(Value::Null) => return Ok(String::new()),
+        Some(Value::String(text)) => text.as_str(),
+        Some(_) => return Err(bad_message("wrap_folder_name 必须是字符串")),
+    };
+    // D86: path separators, traversal, control chars and internal incomplete
+    // directory names are rejected rather than silently rewritten.
+    if raw.contains(['/', '\\']) {
+        return Err(bad("wrap_folder_name 不能包含路径分隔符"));
+    }
+    if raw.chars().any(char::is_control) {
+        return Err(bad("wrap_folder_name 不能包含控制字符"));
+    }
+    if raw.contains("..") {
+        return Err(bad("wrap_folder_name 不允许包含 .."));
+    }
+    if raw.trim().is_empty() || raw.trim_matches(|c| c == ' ' || c == '.').is_empty() {
+        return Err(bad("wrap_folder_name 不能为空"));
+    }
+    if raw.trim().eq_ignore_ascii_case(".guangyapan-incomplete") {
+        return Err(bad("wrap_folder_name 不能使用半成品目录名"));
+    }
+    // Same safe cleanup as cloud-add for remaining forbidden chars (e.g.
+    // Windows-invalid characters); legal names stay byte-for-byte unchanged.
+    let cleaned = sanitize_cloud_folder_name(raw);
+    if cleaned.is_empty()
+        || cleaned == "."
+        || cleaned == ".."
+        || cleaned
+            .trim()
+            .eq_ignore_ascii_case(".guangyapan-incomplete")
+        || cleaned.contains(['/', '\\', '\0'])
+        || cleaned.chars().any(char::is_control)
+    {
+        return Err(bad("wrap_folder_name 清理后非法"));
+    }
+    verify::wrap_leaf(&cleaned).map_err(|_| bad("wrap_folder_name 清理后非法"))?;
+    Ok(cleaned)
+}
+
+fn wrap_path_conflict(job: &Value) -> Result<()> {
+    let wrap = job["wrap_folder_name"].as_str().unwrap_or("");
+    if wrap.is_empty() {
+        return Ok(());
+    }
+    let target = job["target_dir"].as_str().unwrap_or_default();
+    let path = Path::new(target).join(wrap);
+    match fs::symlink_metadata(&path) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Ok(meta) if meta.file_type().is_symlink() => {
+            Err(forbidden_target("目标同名文件夹不允许符号链接"))
+        }
+        Ok(meta) if meta.is_dir() => Err(conflict_message("目标同名文件夹已存在")),
+        Ok(_) => Err(conflict_message("目标同名文件夹已存在且不是目录")),
+        Err(_) => Err(forbidden_target("目标同名文件夹不可用")),
+    }
+}
+
+fn reserved_wrap_conflict(store: &JobStore, job: &Value) -> Result<()> {
+    let wrap = job["wrap_folder_name"].as_str().unwrap_or("");
+    if wrap.is_empty() {
+        return Ok(());
+    }
+    let expected = normalized_landing(job["landing_dir"].as_str().unwrap_or_default());
+    for other in store.jobs() {
+        if other["job_id"] == job["job_id"] {
+            continue;
+        }
+        // Cancelled jobs have already moved their landing to quarantine and
+        // cannot be retried; they do not reserve the visible folder anymore.
+        if other["status"] == "cancelled" {
+            continue;
+        }
+        let other_landing = normalized_landing(other["landing_dir"].as_str().unwrap_or_default());
+        let same_visible_folder = other["wrap_folder_name"].as_str().unwrap_or("") == wrap
+            && normalized_landing(other["target_dir"].as_str().unwrap_or_default())
+                == normalized_landing(job["target_dir"].as_str().unwrap_or_default());
+        if other_landing == expected || same_visible_folder {
+            return Err(conflict_message("目标同名文件夹已被其他作业占用"));
+        }
+    }
+    Ok(())
+}
+
+fn wrap_landing_conflict(store: &JobStore, job: &Value) -> Result<()> {
+    reserved_wrap_conflict(store, job)?;
+    wrap_path_conflict(job)
 }
 
 fn selection(raw: &Value) -> Result<Value> {
@@ -339,8 +463,19 @@ fn prepare(body: &Value, client: &AuthClient) -> Result<Value> {
     let target = approved_target(client)?;
     check_requested_target(body.get("target_dir"), &target)?;
     let base = target.clone();
+    let wrap_folder_name = parse_wrap_folder_name(body)?;
     let key = if body["idempotency_key"].is_null() {
-        legacy_key(&client.client_id, &hash, &selection, &target)
+        if wrap_folder_name.is_empty() {
+            legacy_key(&client.client_id, &hash, &selection, &target)
+        } else {
+            wrap_key(
+                &client.client_id,
+                &hash,
+                &selection,
+                &target,
+                &wrap_folder_name,
+            )
+        }
     } else {
         body["idempotency_key"]
             .as_str()
@@ -358,22 +493,14 @@ fn prepare(body: &Value, client: &AuthClient) -> Result<Value> {
         .chars()
         .take(200)
         .collect::<String>();
-    let wrap_raw = match body
-        .get("wrap_folder_name")
-        .or_else(|| body.get("wrapFolderName"))
-    {
-        None | Some(Value::Null) => "",
-        Some(Value::String(text)) => text.trim(),
-        Some(_) => return Err(bad_message("wrap_folder_name 必须是字符串")),
-    };
-    let wrap_folder_name = if wrap_raw.is_empty() {
-        String::new()
+    let landing_component = if wrap_folder_name.is_empty() {
+        id.clone()
     } else {
-        sanitize_cloud_folder_name(wrap_raw)
+        wrap_folder_name.clone()
     };
     Ok(json!({
         "job_id":id,"idempotency_key":key,"name":name,"client_id":client.client_id,"btih":hash,"magnet":magnet,"magnet_hash":digest(magnet),
-        "selection":selection,"target_dir":target,"base_dir":base,"landing_dir":slash(&Path::new(&target).join(&id)),
+        "selection":selection,"target_dir":target,"base_dir":base,"landing_dir":slash(&Path::new(&target).join(&landing_component)),
         "cloud_parent_id":body["cloud_parent_id"].as_str().unwrap_or_default().trim(),"cloud_task_id":"","cloud_status":null,
         "wrap_folder_name":wrap_folder_name,"cloud_wrap_folder_id":"",
         "cloud_done":false,"delivered_files":[],"expected_files":[],"auto_download":body["auto_download"].as_bool().unwrap_or(true),
@@ -383,24 +510,44 @@ fn prepare(body: &Value, client: &AuthClient) -> Result<Value> {
 
 fn create(shared: &Shared, body: &Value, cloud: &impl Cloud, client: &AuthClient) -> Result<Reply> {
     let mut job = prepare(body, client)?;
-    let legacy_default = if body.get("idempotency_key").is_none_or(Value::is_null) {
+    let explicit_key = !body.get("idempotency_key").is_none_or(Value::is_null);
+    let wrap = job["wrap_folder_name"].as_str().unwrap_or("").to_owned();
+    let legacy_v1315 = if explicit_key {
+        None
+    } else {
+        Some(legacy_key(
+            &client.client_id,
+            job["btih"].as_str().unwrap_or(""),
+            &job["selection"],
+            job["target_dir"].as_str().unwrap_or(""),
+        ))
+    };
+    let legacy_v1314 = if explicit_key || !wrap.is_empty() {
+        None
+    } else {
         Some(legacy_key_pre_client(
             job["btih"].as_str().unwrap_or(""),
             &job["selection"],
             job["target_dir"].as_str().unwrap_or(""),
         ))
-    } else {
+    };
+    let wrap_filter = if explicit_key {
         None
+    } else {
+        Some(wrap.as_str())
     };
     if let Some(reply) = locked(shared, |s| {
         Ok(s.duplicate(
             &job["idempotency_key"],
             &client.client_id,
-            legacy_default.as_deref(),
+            wrap_filter,
+            legacy_v1315.as_deref(),
+            legacy_v1314.as_deref(),
         ))
     })? {
         return Ok(reply);
     }
+    locked(shared, |s| wrap_landing_conflict(s, &job))?;
     cloud.preflight().map_err(upstream)?;
     match cloud::resolve(cloud, &mut job) {
         Ok(()) => (),
@@ -412,13 +559,16 @@ fn create(shared: &Shared, body: &Value, cloud: &impl Cloud, client: &AuthClient
         if let Some(reply) = s.duplicate(
             &job["idempotency_key"],
             &client.client_id,
-            legacy_default.as_deref(),
+            wrap_filter,
+            legacy_v1315.as_deref(),
+            legacy_v1314.as_deref(),
         ) {
             return Ok(Some(reply));
         }
         if s.jobs().iter().any(|j| j["job_id"] == job["job_id"]) {
             return Err(conflict());
         }
+        wrap_landing_conflict(s, &job)?;
         s.save(job.clone())?;
         if job["auto_download"] == true {
             s.live.insert(text(&job, "job_id")?.to_owned());
@@ -565,6 +715,19 @@ fn retry(shared: &Shared, id: &str, cloud: &impl Cloud, client_id: &str) -> Resu
         let attempts = job["attempts"].as_u64().ok_or_else(conflict)?;
         if job["status"] != "failed" || attempts >= s.max_attempts {
             return Err(conflict());
+        }
+        // Retry reuses this job's own landing directory, but must never share
+        // it with another non-cancelled job (quarantine would corrupt both).
+        if let Some(landing) = job["landing_dir"].as_str() {
+            let normalized = normalized_landing(landing);
+            if s.jobs().iter().any(|other| {
+                other["job_id"] != job["job_id"]
+                    && other["status"] != "cancelled"
+                    && normalized_landing(other["landing_dir"].as_str().unwrap_or_default())
+                        == normalized
+            }) {
+                return Err(conflict_message("目标同名文件夹已被其他作业占用"));
+            }
         }
         verify::landing(&job, &s.roots).map_err(|_| forbidden())?;
         job["attempts"] = json!(attempts + 1);
