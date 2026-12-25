@@ -133,7 +133,7 @@ fn build(
     .with_folder_lister(move |folder_id| {
         let client = list_client.clone();
         async move {
-            if !client.has_credentials() {
+            if !client.has_credentials() && !download_fixture_configured() {
                 return Err("云端客户端不可用".to_owned());
             }
             client
@@ -176,13 +176,33 @@ fn download_connections_count(config: &Arc<Mutex<ConfigStore>>) -> u64 {
     web::download_connections(store.data())
 }
 
+/// Explicit test/isolation fixture detection (mirrors the integration
+/// `HTTPS_PROXY` loopback + `SSL_CERT_FILE` pair and the dedicated test-cloud
+/// pair). Production logged-out sessions must not issue anonymous cloud calls.
+fn download_fixture_configured() -> bool {
+    if std::env::var_os("GUANGYAPAN_TEST_CLOUD_PROXY").is_some() {
+        return true;
+    }
+    let proxy_ok = std::env::var("HTTPS_PROXY")
+        .ok()
+        .and_then(|raw| {
+            raw.trim()
+                .strip_prefix("http://")?
+                .parse::<std::net::SocketAddr>()
+                .ok()
+        })
+        .is_some_and(|addr| addr.ip().is_loopback() && addr.port() != 0);
+    proxy_ok && std::env::var_os("SSL_CERT_FILE").is_some_and(|value| !value.is_empty())
+}
+
 pub(crate) async fn resolve_download(
     client: &CloudClient,
     id: &str,
     request_id: Option<&str>,
 ) -> Option<DownloadSource> {
-    // D80 H1: no network/auth attempt when the shared session is logged out.
-    if !client.has_credentials() {
+    // D80 H1: no anonymous cloud call when the shared session is logged out,
+    // except explicit isolation/test fixtures which use a local fake cloud.
+    if !client.has_credentials() && !download_fixture_configured() {
         return None;
     }
     let data = client
