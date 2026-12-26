@@ -203,6 +203,10 @@ fn initial_status() -> Value {
     })
 }
 
+fn strm_enabled(value: Option<&Value>) -> bool {
+    matches!(value, Some(Value::Bool(true)))
+}
+
 fn truthy(value: &Value) -> bool {
     match value {
         Value::Null => false,
@@ -249,7 +253,7 @@ fn resolved_config_with_ip(state: &AppState, ip: &str) -> Map<String, Value> {
         .get("strm_config")
         .and_then(Value::as_object)
         .unwrap_or(&empty);
-    let enabled = saved.get("enabled").map(truthy).unwrap_or(true);
+    let enabled = strm_enabled(saved.get("enabled"));
     let base_saved = saved.get("base_url").and_then(Value::as_str).unwrap_or("");
     let base_url = if base_saved.is_empty() {
         strm::normalize_base_url(&strm::default_base_url_for_port(
@@ -406,7 +410,7 @@ async fn post_config(
     };
     let mut config = resolved_config_with_ip(&state, &runtime.detected_ip());
     if let Some(value) = body.get("enabled") {
-        let enabled = truthy(value);
+        let enabled = strm_enabled(Some(value));
         config.insert("enabled".into(), json!(enabled));
         if !enabled {
             runtime.cancelled.store(true, Ordering::SeqCst);
@@ -641,7 +645,7 @@ async fn gateway(
 ) -> Response {
     let is_head = method == Method::HEAD;
     let config = resolved_config(&state);
-    let enabled = config.get("enabled").map(truthy).unwrap_or(true);
+    let enabled = strm_enabled(config.get("enabled"));
     if !enabled {
         if is_head {
             return empty_cors(StatusCode::FORBIDDEN);
@@ -1025,7 +1029,7 @@ fn try_start_sync(
     overrides: Option<&Map<String, Value>>,
     reason: String,
 ) -> SyncStart {
-    let enabled = config.get("enabled").map(truthy).unwrap_or(true);
+    let enabled = strm_enabled(config.get("enabled"));
     if !enabled {
         let status = runtime
             .status
@@ -1637,7 +1641,7 @@ fn is_running(runtime: &StrmRuntime) -> bool {
 fn scheduler_settings(state: &Arc<AppState>) -> (Map<String, Value>, SchedulerSettings) {
     let config = resolved_config(state);
     let settings = SchedulerSettings {
-        enabled: config.get("enabled").map(truthy).unwrap_or(true),
+        enabled: strm_enabled(config.get("enabled")),
         auto_sync_offline: config.get("auto_sync_offline").map(truthy).unwrap_or(true),
         interval_min: config
             .get("schedule_interval_min")
@@ -1851,6 +1855,26 @@ mod tests {
         (dir, store)
     }
 
+    fn temp_store_raw(
+        name: &str,
+        raw: Option<&Value>,
+    ) -> (std::path::PathBuf, crate::config::ConfigStore) {
+        let dir = std::env::temp_dir().join(format!(
+            "gyp-d19-{}-{}-{}",
+            name,
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        if let Some(value) = raw {
+            fs::write(&path, serde_json::to_string_pretty(value).unwrap()).unwrap();
+        }
+        let store = crate::config::ConfigStore::initialize(path).unwrap();
+        (dir, store)
+    }
+
     fn state(store: crate::config::ConfigStore) -> Arc<AppState> {
         let logs = match store.path().parent() {
             Some(dir) => LogStore::with_log_dir(dir),
@@ -1953,7 +1977,7 @@ mod tests {
         .into_iter()
         .collect();
         assert_eq!(keys, expected);
-        assert_eq!(payload["config"]["enabled"], json!(true));
+        assert_eq!(payload["config"]["enabled"], json!(false));
         assert_eq!(payload["config"]["cloud_folder_path"], json!("全部文件"));
         assert_eq!(payload["status"]["status"], json!("idle"));
 
@@ -2041,8 +2065,239 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn strm_default_disabled_for_fresh_empty_and_missing_strm_config() {
+        let raw_empty = json!({});
+        let raw_legacy = json!({
+            "download_dir": "",
+            "web_session_secret": "s".repeat(64),
+            "integration": {"enabled": false}
+        });
+        let raw_no_enabled = json!({
+            "strm_config": {
+                "base_url": "",
+                "output_dir": "",
+                "cloud_folder_path": "全部文件"
+            }
+        });
+        let cases: [(&str, Option<&Value>, bool); 4] = [
+            ("fresh", None, true),
+            ("empty", Some(&raw_empty), false),
+            ("legacy", Some(&raw_legacy), false),
+            ("no-enabled", Some(&raw_no_enabled), false),
+        ];
+        for (name, raw, persisted_default) in cases {
+            let (dir, store) = temp_store_raw(name, raw);
+            if persisted_default {
+                let persisted: Value =
+                    serde_json::from_str(&fs::read_to_string(dir.join("config.json")).unwrap())
+                        .unwrap();
+                assert_eq!(
+                    persisted["strm_config"]["enabled"],
+                    json!(false),
+                    "fresh config must persist enabled=false"
+                );
+            }
+            let addr = spawn(state(store)).await;
+            let initial = send(addr, "GET", "/api/strm/config", None).await;
+            assert_eq!(initial.status, 200, "{name}");
+            assert_eq!(
+                initial.json()["config"]["enabled"],
+                json!(false),
+                "{name}: missing/non-true enabled must report false"
+            );
+            let gateway = send(addr, "GET", "/strm/f1/Movie.mp4", None).await;
+            assert_eq!(gateway.status, 403, "{name}: default-off gateway GET");
+            assert_eq!(
+                gateway.json(),
+                json!({"error": "STRM 影视库与 302 网关已关闭"}),
+                "{name}"
+            );
+            let head = send(addr, "HEAD", "/strm/f1/Movie.mp4", None).await;
+            assert_eq!(head.status, 403, "{name}: default-off gateway HEAD");
+            assert!(head.body.is_empty(), "{name}");
+            let sync = send(addr, "POST", "/api/strm/sync", Some("{}")).await;
+            assert_eq!(sync.status, 200, "{name}");
+            assert_eq!(sync.json()["started"], json!(false), "{name}");
+            assert!(
+                sync.json()["error"].as_str().unwrap().contains("已关闭"),
+                "{name}"
+            );
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn strm_explicit_enable_persists_across_restart_and_disable_closes_gate() {
+        let (dir, store) = temp_store("enabled-persist");
+        let addr = spawn(state(store)).await;
+
+        let before = send(addr, "GET", "/api/strm/config", None).await;
+        assert_eq!(before.json()["config"]["enabled"], json!(false));
+
+        let enabled = send(
+            addr,
+            "POST",
+            "/api/strm/config",
+            Some(r#"{"enabled":true}"#),
+        )
+        .await;
+        assert_eq!(enabled.status, 200);
+        assert_eq!(enabled.json()["config"]["enabled"], json!(true));
+        let persisted: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
+        assert_eq!(persisted["strm_config"]["enabled"], json!(true));
+
+        // Saving unrelated fields without `enabled` must keep the explicit true.
+        let saved = send(
+            addr,
+            "POST",
+            "/api/strm/config",
+            Some(r#"{"base_url":"http://nas.test:8998/"}"#),
+        )
+        .await;
+        assert_eq!(saved.status, 200);
+        assert_eq!(saved.json()["config"]["enabled"], json!(true));
+        assert_eq!(
+            saved.json()["config"]["base_url"],
+            json!("http://nas.test:8998")
+        );
+
+        // Enabled gateway reaches the normal request validation (missing fileId 400).
+        let open = send(addr, "GET", "/strm/", None).await;
+        assert_eq!(open.status, 400);
+        assert_eq!(
+            open.json(),
+            json!({"error": "Missing fileId for STRM stream"})
+        );
+
+        // Restart with the same config file keeps enabled=true.
+        let restarted_store =
+            crate::config::ConfigStore::initialize(dir.join("config.json")).unwrap();
+        let restarted = spawn(state(restarted_store)).await;
+        let after_restart = send(restarted, "GET", "/api/strm/config", None).await;
+        assert_eq!(after_restart.json()["config"]["enabled"], json!(true));
+        let open_restart = send(restarted, "GET", "/strm/", None).await;
+        assert_eq!(open_restart.status, 400);
+
+        let disabled = send(
+            restarted,
+            "POST",
+            "/api/strm/config",
+            Some(r#"{"enabled":false}"#),
+        )
+        .await;
+        assert_eq!(disabled.json()["config"]["enabled"], json!(false));
+        let closed = send(restarted, "GET", "/strm/f1/Movie.mp4", None).await;
+        assert_eq!(closed.status, 403);
+
+        // Non-boolean truthy values are not an explicit enable.
+        let loosened = send(
+            restarted,
+            "POST",
+            "/api/strm/config",
+            Some(r#"{"enabled":"true"}"#),
+        )
+        .await;
+        assert_eq!(loosened.status, 200);
+        assert_eq!(loosened.json()["config"]["enabled"], json!(false));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn strm_disable_cancels_running_sync_and_preserves_existing_strm() {
+        let (dir, store) = temp_store_with("disable-preserve", |cfg| {
+            cfg["strm_config"]["enabled"] = json!(true);
+        });
+        let out_dir = dir.join("downloads").join("STRM影视库");
+        fs::create_dir_all(&out_dir).unwrap();
+        let existing = out_dir.join("Existing.strm");
+        fs::write(&existing, "http://nas.test:8998/strm/f1/Existing.mp4\n").unwrap();
+
+        let st = state(store);
+        let (_cell, clock) = fake_clock(SCHED_BASE);
+        let runtime = Arc::new(StrmRuntime::with_clock(LogStore::new(), clock));
+        set_field(&runtime, "running", json!(true));
+        set_field(&runtime, "status", json!("running"));
+
+        let response = post_config(
+            State(st.clone()),
+            Extension(runtime.clone()),
+            HeaderMap::new(),
+            Query(HashMap::new()),
+            Bytes::from_static(br#"{"enabled":false}"#),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(runtime.cancelled.load(Ordering::SeqCst));
+        assert_eq!(runtime.status.lock().unwrap()["status"], json!("cancelled"));
+        assert_eq!(resolved_config(&st)["enabled"], json!(false));
+        let persisted: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
+        assert_eq!(persisted["strm_config"]["enabled"], json!(false));
+        assert!(
+            existing.is_file(),
+            "disabling must keep generated .strm files"
+        );
+        assert_eq!(
+            fs::read_to_string(&existing).unwrap(),
+            "http://nas.test:8998/strm/f1/Existing.mp4\n"
+        );
+
+        let uri: Uri = "/strm/f1/Existing.mp4".parse().unwrap();
+        let gateway_response = gateway(
+            State(st.clone()),
+            Extension(runtime.clone()),
+            Method::GET,
+            uri,
+            HeaderMap::new(),
+            Query(HashMap::new()),
+        )
+        .await;
+        assert_eq!(gateway_response.status(), StatusCode::FORBIDDEN);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn strm_default_disabled_blocks_scheduler_and_offline_linkage() {
+        let token = test_token();
+        let (dir, store) = temp_store_with("default-off-linkage", |cfg| {
+            account_config(cfg, &token);
+            cfg["strm_config"]["schedule_interval_min"] = json!(5);
+            cfg["strm_config"]["auto_sync_offline"] = json!(true);
+        });
+        let st = state(store);
+        let (cell, clock) = fake_clock(SCHED_BASE);
+        let runtime = Arc::new(StrmRuntime::with_clock(LogStore::new(), clock));
+        set_clock(&cell, SCHED_BASE + 3000.0);
+
+        let tick = scheduler_tick(&st, &runtime).await;
+        assert!(!tick.polled, "default-off must not poll offline tasks");
+        assert_eq!(tick.scheduled_reason, None);
+        assert_eq!(tick.start, None);
+        assert_eq!(runtime.status.lock().unwrap()["status"], json!("idle"));
+        assert_eq!(runtime.status.lock().unwrap()["running"], json!(false));
+
+        let done = json!({"taskId": "t1", "status": 2, "fileName": "Old.mkv"});
+        let newly = json!({"taskId": "t2", "status": 2, "fileName": "New.mkv"});
+        on_manual_cloud_tasks(&st, &runtime, std::slice::from_ref(&done));
+        on_manual_cloud_tasks(&st, &runtime, &[done, newly]);
+        assert_eq!(runtime.status.lock().unwrap()["status"], json!("idle"));
+        assert_eq!(runtime.status.lock().unwrap()["running"], json!(false));
+        {
+            let scheduler = runtime.scheduler.lock().unwrap_or_else(|e| e.into_inner());
+            assert!(
+                scheduler.seen_completed_offline_ids.is_none(),
+                "disabled linkage must not baseline or trigger offline sync"
+            );
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn strm_gateway_missing_file_id_and_helpers_guard_escape() {
-        let (dir, store) = temp_store("gateway");
+        let (dir, store) = temp_store_with("gateway", |cfg| {
+            cfg["strm_config"]["enabled"] = json!(true);
+        });
         let addr = spawn(state(store)).await;
         let missing = send(addr, "GET", "/strm/", None).await;
         assert_eq!(missing.status, 400);
@@ -2290,6 +2545,7 @@ mod tests {
     #[tokio::test]
     async fn strm_scheduler_tick_is_inert_without_account_and_fails_honestly_when_due() {
         let (dir, store) = temp_store_with("sched-inert", |cfg| {
+            cfg["strm_config"]["enabled"] = json!(true);
             cfg["strm_config"]["schedule_interval_min"] = json!(5);
         });
         let st = state(store);
@@ -2307,6 +2563,7 @@ mod tests {
         let token = test_token();
         let (dir, store) = temp_store_with("sched-due", |cfg| {
             account_config(cfg, &token);
+            cfg["strm_config"]["enabled"] = json!(true);
             cfg["strm_config"]["schedule_interval_min"] = json!(5);
             cfg["strm_config"]["auto_sync_offline"] = json!(false);
         });
@@ -2340,6 +2597,7 @@ mod tests {
         let token = test_token();
         let (dir, store) = temp_store_with("sched-mutex", |cfg| {
             account_config(cfg, &token);
+            cfg["strm_config"]["enabled"] = json!(true);
             cfg["strm_config"]["schedule_interval_min"] = json!(1);
             cfg["strm_config"]["auto_sync_offline"] = json!(false);
         });
@@ -2392,6 +2650,7 @@ mod tests {
         let token = test_token();
         let (dir, store) = temp_store_with("sched-cancel", |cfg| {
             account_config(cfg, &token);
+            cfg["strm_config"]["enabled"] = json!(true);
             cfg["strm_config"]["schedule_interval_min"] = json!(1);
             cfg["strm_config"]["auto_sync_offline"] = json!(false);
         });
@@ -2439,6 +2698,7 @@ mod tests {
         let token = test_token();
         let (dir, store) = temp_store_with("sched-poll-fail", |cfg| {
             account_config(cfg, &token);
+            cfg["strm_config"]["enabled"] = json!(true);
             cfg["strm_config"]["auto_sync_offline"] = json!(true);
             cfg["strm_config"]["schedule_interval_min"] = json!(0);
         });
@@ -2468,6 +2728,7 @@ mod tests {
         let token = test_token();
         let (dir, store) = temp_store_with("sched-manual-hook", |cfg| {
             account_config(cfg, &token);
+            cfg["strm_config"]["enabled"] = json!(true);
             cfg["strm_config"]["auto_sync_offline"] = json!(true);
             cfg["strm_config"]["schedule_interval_min"] = json!(0);
         });
@@ -2500,6 +2761,7 @@ mod tests {
         let token = test_token();
         let (dir, store) = temp_store_with("sched-manual-hook-off", |cfg| {
             account_config(cfg, &token);
+            cfg["strm_config"]["enabled"] = json!(true);
             cfg["strm_config"]["auto_sync_offline"] = json!(false);
             cfg["strm_config"]["schedule_interval_min"] = json!(0);
         });

@@ -2110,7 +2110,7 @@
                 </svg>
                 <span>云添加 (磁链/BT)</span>
               </button>
-              <button class="btn-secondary" id="toolbarQuickStrmBtn" onclick="openQuickStrmModalForCurrentDir()" title="将当前网盘目录一键生成为本地 STRM 影视库文件">
+              <button class="btn-secondary" id="toolbarQuickStrmBtn" onclick="openQuickStrmModalForCurrentDir()" title="将当前网盘目录一键生成为本地 STRM 影视库文件" style="display: none;">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color: var(--brand);">
                   <rect x="2" y="3" width="20" height="18" rx="3"/>
                   <polygon points="10 9.5 16 12.5 10 15.5 10 9.5" fill="currentColor"/>
@@ -2364,7 +2364,7 @@
               <div>
                 <div style="font-size: 16px; font-weight: 700; color: var(--text-main); display: flex; align-items: center; gap: 8px;">
                   <span>STRM 影视库 &amp; 302 动态串流网关</span>
-                  <span class="status-badge status-success" id="strmTopStatusBadge">就绪</span>
+                  <span class="status-badge status-warning" id="strmTopStatusBadge">⏸ 已关闭</span>
                 </div>
                 <div style="font-size: 12.5px; color: var(--text-muted); margin-top: 4px; line-height: 1.5;">
                   将光鸭网盘海量视频以百字节 <code>.strm</code> 映射至飞牛影视 / Emby / Jellyfin / Infuse，零占用本地硬盘，302 动态直连光鸭 CDN 原画秒播。
@@ -2382,15 +2382,15 @@
                   <input type="checkbox" id="strmEnabledSwitch" onchange="onStrmEnabledSwitchChange(this)">
                   <span class="slider"></span>
                 </label>
-                <span id="strmEnabledText" style="font-size: 12px; color: var(--text-muted); font-weight: 600;">已启用</span>
+                <span id="strmEnabledText" style="font-size: 12px; color: var(--text-muted); font-weight: 600;">已关闭</span>
               </div>
               <button class="btn-danger" id="strmCancelSyncBtn" onclick="cancelStrmSync()" style="display: none;">⏹️ 停止同步</button>
               <button class="btn-outline" id="strmClearFilesBtn" onclick="clearGeneratedStrmFiles()">🧹 清除已生成 STRM</button>
-              <button class="btn-primary" id="strmStartSyncBtn" onclick="triggerFullStrmSync()">⚡ 立即同步 STRM 影视库</button>
+              <button class="btn-primary" id="strmStartSyncBtn" onclick="triggerFullStrmSync()" disabled>⏸ STRM 已关闭</button>
             </div>
           </div>
 
-          <div id="strmDisabledBanner" style="display: none; align-items: center; gap: 8px; padding: 10px 14px; border-radius: var(--radius-sm); background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.35); color: #b45309; font-size: 12.5px; line-height: 1.5;">
+          <div id="strmDisabledBanner" style="display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-radius: var(--radius-sm); background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.35); color: #b45309; font-size: 12.5px; line-height: 1.5;">
             <span style="font-size: 15px;">⏸</span>
             <span>STRM 影视库与 302 网关已关闭：不会自动同步，<code>/strm/...</code> 播放地址返回 403。重新打开右上角开关即可恢复（已生成的 .strm 文件不会被自动删除）。</span>
           </div>
@@ -8866,7 +8866,7 @@
       detectedIp: "127.0.0.1",
       panelTab: "recent",
       running: false,
-      enabled: true
+      enabled: false
     };
 
     let quickStrmTarget = {
@@ -8892,7 +8892,7 @@
         strmState.detectedIp = data.detected_ip || "127.0.0.1";
         strmState.outputDir = cfg.output_dir || "";
         strmState.baseUrl = cfg.base_url || buildAccessUrlForHost(strmState.detectedIp || window.location.hostname || "127.0.0.1");
-        strmState.enabled = cfg.enabled !== false;
+        strmState.enabled = cfg.enabled === true;
         const baseUrlInput = document.getElementById("strmBaseUrlInput");
         if (baseUrlInput) baseUrlInput.placeholder = buildAccessUrlForHost("192.168.x.x");
 
@@ -9090,6 +9090,9 @@
         if (d.config) {
           strmState.outputDir = d.config.output_dir;
           strmState.baseUrl = d.config.base_url;
+          if (typeof d.config.enabled === "boolean") {
+            applyStrmEnabledState(d.config.enabled === true);
+          }
         }
         if (showNotification) showToast("STRM 映射与播放网关配置已保存");
         return true;
@@ -9100,7 +9103,7 @@
     }
 
     function refreshStrmQuickActionVisibility() {
-      const hidden = strmState.enabled === false;
+      const hidden = strmState.enabled !== true;
       const toolbarBtn = document.getElementById("toolbarQuickStrmBtn");
       if (toolbarBtn) toolbarBtn.style.display = hidden ? "none" : "";
       document.querySelectorAll(".row-strm-btn").forEach((btn) => {
@@ -9109,20 +9112,21 @@
     }
 
     function applyStrmEnabledState(enabled) {
-      strmState.enabled = !!enabled;
+      const on = enabled === true;
+      strmState.enabled = on;
       const sw = document.getElementById("strmEnabledSwitch");
-      if (sw) sw.checked = !!enabled;
+      if (sw) sw.checked = on;
       const txt = document.getElementById("strmEnabledText");
-      if (txt) txt.innerText = enabled ? "已启用" : "已关闭";
+      if (txt) txt.innerText = on ? "已启用" : "已关闭";
       const banner = document.getElementById("strmDisabledBanner");
-      if (banner) banner.style.display = enabled ? "none" : "flex";
+      if (banner) banner.style.display = on ? "none" : "flex";
       refreshStrmQuickActionVisibility();
       const startBtn = document.getElementById("strmStartSyncBtn");
       if (startBtn && !strmState.running) {
-        startBtn.disabled = !enabled;
-        startBtn.innerText = enabled ? "⚡ 立即同步 STRM 影视库" : "⏸ STRM 已关闭";
+        startBtn.disabled = !on;
+        startBtn.innerText = on ? "⚡ 立即同步 STRM 影视库" : "⏸ STRM 已关闭";
       }
-      if (!enabled) {
+      if (!on) {
         const badge = document.getElementById("strmTopStatusBadge");
         if (badge && !strmState.running) {
           badge.className = "status-badge status-warning";
@@ -9132,7 +9136,7 @@
     }
 
     async function onStrmEnabledSwitchChange(el) {
-      const enabled = !!el.checked;
+      const enabled = el.checked === true;
       el.disabled = true;
       try {
         const res = await fetch("/api/strm/config", {
@@ -9140,13 +9144,17 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ enabled })
         });
-        const d = await res.json();
-        const actual = (d.config && d.config.enabled !== undefined) ? !!d.config.enabled : enabled;
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok || d.error || d.success === false) {
+          throw new Error(d.error || `切换 STRM 开关失败 (HTTP ${res.status})`);
+        }
+        const actual = d.config && typeof d.config.enabled === "boolean" ? d.config.enabled === true : enabled;
         applyStrmEnabledState(actual);
         showToast(actual ? "已启用 STRM 影视库与 302 网关" : "已关闭 STRM 影视库与 302 网关");
         loadStrmView(false);
       } catch (e) {
-        el.checked = !enabled;
+        el.checked = strmState.enabled === true;
+        applyStrmEnabledState(strmState.enabled);
         alert("切换 STRM 开关失败: " + e.message);
       } finally {
         el.disabled = false;
@@ -9172,7 +9180,7 @@
     }
 
     async function triggerFullStrmSync() {
-      if (strmState.enabled === false) {
+      if (strmState.enabled !== true) {
         alert("STRM 功能已关闭，请先打开右上角开关");
         return;
       }
@@ -9219,6 +9227,10 @@
 
     // Quick STRM Modal from File Explorer
     async function openQuickStrmModal(fileId, fileName, isDir) {
+      if (strmState.enabled !== true) {
+        alert("STRM 功能已关闭，请先在 STRM 页面打开右上角开关");
+        return;
+      }
       if (!strmState.outputDir) {
         try {
           const r = await fetch("/api/strm/config");

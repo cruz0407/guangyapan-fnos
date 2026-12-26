@@ -236,7 +236,7 @@ D17 `CloudClient`/`cloud_client` 传输与 `trusted_download_url`、D3 `LogStore
 
 | 路由 | 认证 | 行为 |
 | --- | --- | --- |
-| `GET /api/strm/config`、`GET /api/strm/status` | Web 会话 | 返回 `{config, detected_ip, cache_count, total_hits, status}`；`config` 固定 12 键（`enabled` 默认 true、`base_url` 空时回退 `http://<detect_local_ip()>:<当前实际端口>`（D46/G-02：真实局域网 IP + 运行端口；未识别到时才回落 `127.0.0.1` 与 legacy 8998；旧写死 `http://127.0.0.1:8998` 已修复）、`output_dir` 空时回退 `<download_dir>/STRM影视库`、`cloud_folder_path` 回退 `全部文件`） |
+| `GET /api/strm/config`、`GET /api/strm/status` | Web 会话 | 返回 `{config, detected_ip, cache_count, total_hits, status}`；`config` 固定 12 键（`enabled` 默认 false：新配置初始关闭，缺失或非布尔 `true` 按关闭处理，显式 `enabled: true` 保持开启；`base_url` 空时回退 `http://<detect_local_ip()>:<当前实际端口>`（D46/G-02：真实局域网 IP + 运行端口；未识别到时才回落 `127.0.0.1` 与 legacy 8998；旧写死 `http://127.0.0.1:8998` 已修复）、`output_dir` 空时回退 `<download_dir>/STRM影视库`、`cloud_folder_path` 回退 `全部文件`） |
 | `POST /api/strm/config` | Web 会话 | 子集更新、`base_url` 去尾 `/`、`output_dir` 规范化并创建目录、`schedule_interval_min` 负值钳制 0、持久化到 `config.json.strm_config`；`enabled=false` 同时取消运行中同步 |
 | `POST /api/strm/sync` | Web 会话 | 关闭返回 200 `{started:false,error:"…已关闭…"}`；运行中拒绝；否则启动后台扫描，返回 `taskId` 与状态 |
 | `POST /api/strm/cancel` | Web 会话 | 置取消标记，运行中状态改 `cancelled`，返回 `{"success": true}` |
@@ -426,3 +426,13 @@ LOCAL_WEB_TARGET_EXE="$PWD/target/debug/guangyapan-rs.exe" LOCAL_WEB_TARGET_ARGS
 2. 真实 NAS 进程跨多分钟的 30 秒后台循环/定时自动同步实际执行、真实重启后的基线行为。
 3. 真实网络在途同步的取消竞态、并发手动/定时 HTTP 请求竞态、大影视库长时间同步。
 4. 真实云配置缺失时的用户侧日志展示效果（仅验证隔离传输失败与状态诚实）。
+
+---
+
+## 6. 1.3.21 STRM 默认关闭
+
+- 新安装写入的 `strm_config.enabled` 为 `false`；读取配置时 `enabled` 缺失、为空或非布尔 `true` 一律按关闭处理，显式 `enabled: true` 保持开启，不会被强制关闭。
+- `GET /api/strm/config` 在缺失时返回 `enabled: false`；关闭状态下 `/strm/...` 与 `/api/strm/stream` 保持既有 403 语义；手动同步、定时同步与离线下载完成联动均以 `enabled` 为 `true` 为门，关闭时不启动同步。
+- `POST /api/strm/config` 仅在显式提交布尔 `true` 时开启并持久化；保存其他字段不会关闭已开启的开关；提交 `false` 会取消运行中的同步，但不会删除已生成的 `.strm` 文件，重新打开开关后恢复服务。
+- 前端以 `cfg.enabled === true` 判断开启，缺失或非 `true` 时渲染为已关闭、开关关闭并显示禁用提示；开关保存失败时回滚界面状态；保存成功后立即应用并持久化。
+- 内嵌页面长度与 SHA-256 断言同步更新；界面脚本测试覆盖缺失/非布尔/显式 `true` 与保存回滚；接口对照测试在 Rust 目标下断言默认关闭，旧版对照目标保持原有基线断言。

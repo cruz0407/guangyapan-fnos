@@ -203,6 +203,142 @@ await check("STRM quick-STRM toolbar and row buttons hide/show immediately on to
   assert.equal(vm.runInContext("strmState.enabled", sandbox), true);
 });
 
+await check("STRM load treats missing/non-true enabled as off and explicit true as on", async () => {
+  const toolbar = { style: {} };
+  const row = { style: {} };
+  const switchEl = { checked: false };
+  const enabledText = { innerText: "" };
+  const banner = { style: {} };
+  const startBtn = { disabled: false, innerText: "" };
+  const badge = { className: "", innerText: "" };
+  const baseUrlInput = { value: "", placeholder: "" };
+  const elements = {
+    toolbarQuickStrmBtn: toolbar,
+    strmEnabledSwitch: switchEl,
+    strmEnabledText: enabledText,
+    strmDisabledBanner: banner,
+    strmStartSyncBtn: startBtn,
+    strmTopStatusBadge: badge,
+    strmBaseUrlInput: baseUrlInput,
+  };
+  const sandbox = {
+    window: { location: {
+      origin: "http://192.168.5.250:8999",
+      protocol: "http:",
+      hostname: "192.168.5.250",
+      port: "8999",
+      host: "192.168.5.250:8999",
+    } },
+    document: {
+      getElementById: (id) => elements[id] ?? null,
+      querySelectorAll: (sel) => (sel === ".row-strm-btn" ? [row] : []),
+    },
+    cfgResponse: { config: {}, detected_ip: "192.168.5.250" },
+    fetch: async () => ({ json: async () => sandbox.cfgResponse }),
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(
+    [
+      'let strmState = { enabled: true, running: false, detectedIp: "127.0.0.1", outputDir: "", baseUrl: "" };',
+      "function renderStrmStatus() {}",
+      functionSource("getCurrentWebAccessInfo"),
+      functionSource("buildAccessUrlForHost"),
+      functionSource("refreshStrmQuickActionVisibility"),
+      functionSource("applyStrmEnabledState"),
+      functionSource("loadStrmView"),
+    ].join("\n"),
+    sandbox,
+  );
+
+  for (const config of [{}, { enabled: false }, { enabled: "true" }, { enabled: 1 }, { enabled: null }]) {
+    vm.runInContext("strmState.enabled = true;", sandbox);
+    sandbox.cfgResponse = { config, detected_ip: "192.168.5.250" };
+    await vm.runInContext("loadStrmView(false)", sandbox);
+    assert.equal(vm.runInContext("strmState.enabled", sandbox), false, JSON.stringify(config));
+    assert.equal(switchEl.checked, false, JSON.stringify(config));
+    assert.equal(enabledText.innerText, "已关闭", JSON.stringify(config));
+    assert.equal(banner.style.display, "flex", JSON.stringify(config));
+    assert.equal(startBtn.disabled, true, JSON.stringify(config));
+    assert.equal(startBtn.innerText, "⏸ STRM 已关闭", JSON.stringify(config));
+    assert.equal(toolbar.style.display, "none", JSON.stringify(config));
+    assert.equal(row.style.display, "none", JSON.stringify(config));
+  }
+
+  sandbox.cfgResponse = { config: { enabled: true }, detected_ip: "192.168.5.250" };
+  await vm.runInContext("loadStrmView(false)", sandbox);
+  assert.equal(vm.runInContext("strmState.enabled", sandbox), true);
+  assert.equal(switchEl.checked, true);
+  assert.equal(enabledText.innerText, "已启用");
+  assert.equal(banner.style.display, "none");
+  assert.equal(startBtn.disabled, false);
+  assert.equal(startBtn.innerText, "⚡ 立即同步 STRM 影视库");
+  assert.equal(toolbar.style.display, "");
+  assert.equal(row.style.display, "");
+});
+
+await check("STRM switch errors roll back and explicit true saves via POST", async () => {
+  const toolbar = { style: {} };
+  const row = { style: {} };
+  const switchEl = { checked: true, disabled: false };
+  const enabledText = { innerText: "" };
+  const banner = { style: {} };
+  const startBtn = { disabled: false, innerText: "" };
+  const badge = { className: "", innerText: "" };
+  const elements = {
+    toolbarQuickStrmBtn: toolbar,
+    strmEnabledSwitch: switchEl,
+    strmEnabledText: enabledText,
+    strmDisabledBanner: banner,
+    strmStartSyncBtn: startBtn,
+    strmTopStatusBadge: badge,
+  };
+  const alerts = [];
+  const posts = [];
+  const sandbox = {
+    document: {
+      getElementById: (id) => elements[id] ?? null,
+      querySelectorAll: (sel) => (sel === ".row-strm-btn" ? [row] : []),
+    },
+    alert: (message) => alerts.push(message),
+    showToast: () => {},
+    loadStrmView: () => {},
+    fetch: async (url, opts) => {
+      posts.push({ url, opts });
+      return sandbox.response;
+    },
+    response: { ok: false, status: 500, json: async () => ({ error: "保存失败" }) },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(
+    [
+      "let strmState = { enabled: false, running: false };",
+      functionSource("refreshStrmQuickActionVisibility"),
+      functionSource("applyStrmEnabledState"),
+      functionSource("onStrmEnabledSwitchChange"),
+    ].join("\n"),
+    sandbox,
+  );
+
+  await vm.runInContext("onStrmEnabledSwitchChange({ checked: true, disabled: false })", sandbox);
+  assert.equal(posts.length, 1);
+  assert.equal(JSON.parse(posts[0].opts.body).enabled, true);
+  assert.equal(vm.runInContext("strmState.enabled", sandbox), false);
+  assert.equal(switchEl.checked, false);
+  assert.equal(enabledText.innerText, "已关闭");
+  assert.equal(banner.style.display, "flex");
+  assert.equal(alerts.length, 1);
+
+  const el = { checked: true, disabled: false };
+  sandbox.response = { ok: true, status: 200, json: async () => ({ success: true, config: { enabled: true } }) };
+  await vm.runInContext("onStrmEnabledSwitchChange({ checked: true, disabled: false })", sandbox);
+  assert.equal(JSON.parse(posts[1].opts.body).enabled, true);
+  assert.equal(vm.runInContext("strmState.enabled", sandbox), true);
+  assert.equal(switchEl.checked, true);
+  assert.equal(enabledText.innerText, "已启用");
+  assert.equal(banner.style.display, "none");
+  assert.equal(el.disabled, false);
+});
+
 await check("STRM base_url fallback/placeholder/auto-fill use current origin port", async () => {
   const baseUrlInput = { value: "", placeholder: "" };
   const sandbox = {

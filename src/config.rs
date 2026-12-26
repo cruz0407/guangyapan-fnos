@@ -77,6 +77,7 @@ fn default_config() -> Map<String, Value> {
         "web_password_hash": "",
         "web_session_secret": "",
         "strm_config": {
+            "enabled": false,
             "base_url": "",
             "output_dir": "",
             "cloud_parent_id": "",
@@ -479,6 +480,7 @@ mod tests {
         assert_eq!(cfg["max_concurrent_uploads"], json!(2));
         assert_eq!(cfg["file_page_size"], json!(20));
         assert_eq!(cfg["use_aria2"], json!(true));
+        assert_eq!(cfg["strm_config"]["enabled"], json!(false));
         assert_eq!(cfg["strm_config"]["cloud_folder_path"], json!("全部文件"));
         assert_eq!(cfg["strm_config"]["download_subtitles"], json!(true));
         assert_eq!(cfg["strm_config"]["download_metadata"], json!(false));

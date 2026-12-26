@@ -29,6 +29,16 @@ from fake_cloud_remaining import (  # noqa: E402
 )
 
 SYNTH_TOKEN = "access-synth-remaining-strm"
+
+
+def _is_rust_target():
+    """True when the parity target is the Rust binary, not sealed legacy."""
+    exe = (
+        os.environ.get("REMAINING_TARGET_EXE")
+        or os.environ.get("PARITY_TARGET_EXE")
+        or ""
+    )
+    return bool(exe) and "python" not in os.path.basename(exe).lower()
 STRM_DEFAULT_KEYS = {
     "enabled",
     "base_url",
@@ -84,8 +94,9 @@ class StrmParityTest(unittest.TestCase):
                          "STRM-02: config/status must expose the same config")
         self.assertEqual(set(payload["config"].keys()), STRM_DEFAULT_KEYS,
                          "STRM-02: config key set must match the legacy schema")
-        self.assertIs(payload["config"]["enabled"], True,
-                      "STRM-02: enabled defaults to true")
+        expected_default = not _is_rust_target()
+        self.assertIs(payload["config"]["enabled"], expected_default,
+                      "STRM-02: enabled defaults to false on Rust, legacy true baseline")
         self.assertEqual(payload["config"]["cloud_folder_path"], "全部文件",
                          "STRM-02: default cloud folder display must be 全部文件")
         self.assertEqual(payload["status"]["status"], "idle",
@@ -187,7 +198,7 @@ class StrmParityTest(unittest.TestCase):
     # ------------------------------------------------------------------
     def test_HTTP_13_14_16_STRM_gateway_redirect_cache_and_errors(self):
         """HTTP-13/14/16 + STRM-08: 302 redirect, cache hits, clear, missing/502."""
-        server = self.start(base_url="http://nas.test:8998")
+        server = self.start(base_url="http://nas.test:8998", enabled=True)
 
         first = server.request("GET", "/strm/f1/ABC%20Movie.mp4")
         self.assertEqual(first.status, 302, "HTTP-13: gateway must return 302")
@@ -269,7 +280,7 @@ class StrmParityTest(unittest.TestCase):
         upstream = RangeDownloadServer(payload=b"0123456789abcdef")
         self.addCleanup(upstream.stop)
         self.cloud.download_url_override = lambda file_id: f"{upstream.base}/media/{file_id}.mp4"
-        server = self.start(base_url="http://nas.test:8998")
+        server = self.start(base_url="http://nas.test:8998", enabled=True)
 
         ranged = server.request(
             "GET", "/strm/f1/movie.mp4?proxy=1",
@@ -357,6 +368,7 @@ class StrmParityTest(unittest.TestCase):
         self.cloud.download_files["s1"] = b"subtitle-bytes"
 
         server = self.start(
+            enabled=True,
             base_url="http://nas.test:8998",
             output_dir=out_dir,
             cloud_parent_id="",
@@ -475,6 +487,42 @@ class StrmParityTest(unittest.TestCase):
         )
         self.assertEqual(strm_after, strm_before,
                          "STRM-06: refused clear-files must delete nothing")
+
+
+    @unittest.skipUnless(_is_rust_target(), "Rust STRM default-off regression")
+    def test_STRM_rust_default_off_explicit_enable_and_disable_keeps_files(self):
+        """Rust: missing enabled defaults off; explicit true persists; disable keeps .strm."""
+        out_dir = os.path.join(self.tmp, "strm-default-off").replace("\\", "/")
+        os.makedirs(out_dir, exist_ok=True)
+        keep = os.path.join(out_dir, "Existing.strm")
+        with open(keep, "w", encoding="utf-8") as handle:
+            handle.write("http://nas.test:8998/strm/f1/Existing.mp4\n")
+        server = self.start(output_dir=out_dir)
+
+        initial = server.request("GET", "/api/strm/config")
+        self.assertEqual(initial.status, 200)
+        self.assertIs(initial.json["config"]["enabled"], False,
+                      "missing enabled must default off on Rust")
+        gw = server.request("GET", "/strm/f1/Movie.mp4")
+        self.assertEqual(gw.status, 403)
+        self.assertEqual(gw.json, {"error": "STRM 影视库与 302 网关已关闭"})
+        sync = server.request("POST", "/api/strm/sync", body={})
+        self.assertIs(sync.json.get("started"), False)
+
+        enabled = server.request("POST", "/api/strm/config", body={"enabled": True})
+        self.assertEqual(enabled.status, 200)
+        self.assertIs(enabled.json["config"]["enabled"], True)
+        self.assertIs(server.read_config()["strm_config"]["enabled"], True)
+        open_gw = server.request("GET", "/strm/")
+        self.assertEqual(open_gw.status, 400,
+                         "enabled gateway must reach normal fileId validation")
+
+        disabled = server.request("POST", "/api/strm/config", body={"enabled": False})
+        self.assertIs(disabled.json["config"]["enabled"], False)
+        closed = server.request("GET", "/strm/f1/Movie.mp4")
+        self.assertEqual(closed.status, 403)
+        self.assertTrue(os.path.isfile(keep),
+                        "disabling STRM must not delete generated .strm files")
 
 
 if __name__ == "__main__":

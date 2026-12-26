@@ -36,6 +36,18 @@ from harness import (  # noqa: E402
     start_server,
 )
 
+
+def _is_rust_target():
+    """True when the local-web target is the Rust binary, not sealed legacy."""
+    exe = (
+        os.environ.get("LOCAL_WEB_TARGET_EXE")
+        or os.environ.get("REMAINING_TARGET_EXE")
+        or os.environ.get("PARITY_TARGET_EXE")
+        or ""
+    )
+    return bool(exe) and "python" not in os.path.basename(exe).lower()
+
+
 STRM_DEFAULT_KEYS = {
     "enabled",
     "base_url",
@@ -75,6 +87,12 @@ class StrmLocalHttpParityTest(unittest.TestCase):
         self.assertEqual(set(payload["config"].keys()), STRM_DEFAULT_KEYS)
         self.assertEqual(payload["config"], status.json["config"])
         self.assertEqual(payload["config"]["cloud_folder_path"], "全部文件")
+        expected_default = not _is_rust_target()
+        self.assertIs(
+            payload["config"]["enabled"],
+            expected_default,
+            "enabled defaults off on Rust and stays legacy-true on the sealed baseline",
+        )
         self.assertEqual(payload["status"]["status"], "idle")
         self.assertIs(payload["status"]["running"], False)
 

@@ -152,10 +152,12 @@ mod tests {
         // semantics, 320px settings containment, mobile theme/touch targets,
         // localized upload errors and copy fixes.
         // D87: transfer actions check HTTP status and actual counts.
-        assert_eq!(INDEX_HTML.len(), 566913);
+        // STRM default-off: initial page shows disabled state, missing
+        // `enabled` renders off, explicit true enables, switch errors roll back.
+        assert_eq!(INDEX_HTML.len(), 567469);
         assert_eq!(
             sha(INDEX_HTML),
-            "0595f373439d9b9a7c7467996cc101add5650fffaaa4e851fa888a7da536da0b"
+            "2d68d18987685bc793dee7051c08f4aec2e00e4d7b9e94581223ff277882b299"
         );
         assert_eq!(QRCODE_JS.len(), 19_927);
         assert_eq!(
@@ -513,7 +515,7 @@ mod tests {
         );
 
         let sync = js_function(html, "refreshStrmQuickActionVisibility");
-        assert!(sync.contains("strmState.enabled === false"), "{sync}");
+        assert!(sync.contains("strmState.enabled !== true"), "{sync}");
         assert!(
             sync.contains(r#"document.getElementById("toolbarQuickStrmBtn")"#),
             "{sync}"
@@ -534,12 +536,42 @@ mod tests {
         // Toggling the settings switch applies the state immediately without a
         // page refresh; the settings switch and maintenance actions stay intact.
         let apply = js_function(html, "applyStrmEnabledState");
-        assert!(apply.contains("strmState.enabled = !!enabled;"), "{apply}");
+        assert!(apply.contains("const on = enabled === true;"), "{apply}");
+        assert!(apply.contains("strmState.enabled = on;"), "{apply}");
         assert!(
             apply.contains("refreshStrmQuickActionVisibility();"),
             "{apply}"
         );
-        assert!(apply.contains("sw.checked = !!enabled;"), "{apply}");
+        assert!(apply.contains("sw.checked = on;"), "{apply}");
+        let load = js_function(html, "loadStrmView");
+        assert!(
+            load.contains("strmState.enabled = cfg.enabled === true;"),
+            "{load}"
+        );
+        assert!(!load.contains("cfg.enabled !== false"), "{load}");
+        for (id, needle) in [
+            ("strmEnabledText", "已关闭"),
+            ("strmTopStatusBadge", "⏸ 已关闭"),
+            ("strmStartSyncBtn", "⏸ STRM 已关闭"),
+        ] {
+            let tag = element_tag(html, id);
+            assert!(tag.contains(needle), "{id} initial state: {tag}");
+        }
+        let start_tag = element_tag(html, "strmStartSyncBtn");
+        assert!(start_tag.contains("disabled"), "{start_tag}");
+        let banner_tag = element_tag(html, "strmDisabledBanner");
+        assert!(banner_tag.contains("display: flex"), "{banner_tag}");
+        let toolbar_tag = element_tag(html, "toolbarQuickStrmBtn");
+        assert!(toolbar_tag.contains("display: none"), "{toolbar_tag}");
+        let toggle = js_function(html, "onStrmEnabledSwitchChange");
+        assert!(
+            toggle.contains("el.checked = strmState.enabled === true;"),
+            "{toggle}"
+        );
+        assert!(
+            toggle.contains("if (!res.ok || d.error || d.success === false)"),
+            "{toggle}"
+        );
         let switch_tag = element_tag(html, "strmEnabledSwitch");
         assert!(
             switch_tag.contains("onStrmEnabledSwitchChange"),
