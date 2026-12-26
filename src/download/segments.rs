@@ -374,8 +374,8 @@ fn validate_segment_url(url: &str) -> Result<(), DownloadError> {
 }
 
 /// Per-connection throttled batch budget: `min(cap / N, rate / (4 N))`.
-/// Every connection stays within its share so the sum of in-flight buffers
-/// never exceeds the task's `download_buffer_kb` cap (plus one HTTP chunk).
+/// Each connection can overshoot its target by one whole HTTP chunk. This
+/// limits logical batching, not allocation capacity or network buffers.
 pub fn segment_batch_budget(limit: Option<u64>, cap_bytes: u64, connections: usize) -> usize {
     let connections = connections.max(1) as u64;
     let cap = cap_bytes.clamp(MIN_BUFFER_CAP, MAX_BUFFER_CAP);
@@ -604,11 +604,8 @@ async fn run_segment(job: SegmentJob) -> Result<(), WorkerFailure> {
     let mut read_error = false;
     let mut eof = false;
     loop {
-        let budget = segment_batch_budget(
-            limiter.limit(),
-            current_buffer_cap(opt.buffer_cap_provider.as_ref()),
-            connections,
-        );
+        let cap = current_buffer_cap(opt.buffer_cap_provider.as_ref());
+        let mut budget = segment_batch_budget(limiter.limit(), cap, connections);
         while !eof && pending.len() < budget {
             match response.chunk().await {
                 Ok(Some(chunk)) => {
@@ -623,7 +620,9 @@ async fn run_segment(job: SegmentJob) -> Result<(), WorkerFailure> {
                     }
                     pending.extend_from_slice(&chunk);
                     if let Some(provider) = &opt.limit_provider {
-                        limiter.set_limit(provider());
+                        limiter.refresh_limit(provider.as_ref());
+                        budget =
+                            budget.min(segment_batch_budget(limiter.limit(), cap, connections));
                     }
                 }
                 Ok(None) => {
@@ -659,7 +658,7 @@ async fn run_segment(job: SegmentJob) -> Result<(), WorkerFailure> {
                 return Err(WorkerFailure::error(DownloadError::Cancelled));
             }
             if let Some(provider) = &opt.limit_provider {
-                limiter.set_limit(provider());
+                limiter.refresh_limit(provider.as_ref());
             }
             let take = match limiter.limit() {
                 Some(_) => (pending.len() - consumed).min(
@@ -672,9 +671,10 @@ async fn run_segment(job: SegmentJob) -> Result<(), WorkerFailure> {
                 ),
                 None => pending.len() - consumed,
             };
-            acquire_with_limit(
+            let take = acquire_with_limit(
                 &limiter,
-                take as u64,
+                take,
+                connections,
                 &token,
                 &mut refresh,
                 opt.limit_provider.as_ref(),
@@ -888,7 +888,7 @@ pub async fn fetch_segmented<F: FnMut(Progress)>(
         None => Arc::new(RateLimiter::new(config.global_download_limit)),
     };
     if let Some(provider) = &opt.limit_provider {
-        limiter.set_limit(provider());
+        limiter.refresh_limit(provider.as_ref());
     }
     // D58: our fair limiter owns throttling for every connection; the pool's
     // private one-second burst budget must not stack on top of it.

@@ -46,30 +46,30 @@ serde_json = "1" # 仅探针
 | 断流保留断点、取消/超时清理、显式重试续传 | 断流/短流保留已验证 `.part` 前缀与身份；取消/超时/哈希失败清理；显式 retry 复用断点；恢复中断任务标记 `WORKER_EXITED` 且不自动重放（D15 语义不变） | 采纳 |
 | 错误码（`DOWNLOAD_FAILED` / `DOWNLOAD_RANGE_MISMATCH` / `DOWNLOAD_SIZE_MISMATCH` / `DOWNLOAD_HASH_MISMATCH` / `DOWNLOAD_URL_MISSING` / `LOCAL_TARGET_CONFLICT` / `LOCAL_TEMP_CONFLICT` / `USER_STOPPED`） | 任务快照新增 `errorCode` 字段（持久化白名单，仅安全枚举），原中文 `error` 文案保留兼容 UI/CLI | 采纳 |
 | 单文件与目录递归语义 | 单文件由队列任务逐项执行；目录由集成作业 `delivery::expand` 展开子项后逐文件入队，managed 目标拒绝重复/冲突；本轮不新增整目录预检身份记录 | 部分采纳（范围外保留现状） |
-| gosh-dl 单 GET 引擎、无 HEAD、断流长度校验、并发/限速/持久化/benchmark 路径 | `download::run` / `Options` / probe JSON 协议保持不变；队列改用 `fetch_to_part`（仍复用 gosh-dl `ConnectionPool` 与 `acquire_download` 限速） | 保留 |
+| gosh-dl 单 GET 引擎、无 HEAD、断流长度校验、并发/限速/持久化/benchmark 路径 | `download::run` / `Options` / probe JSON 协议保持不变；队列改用 `fetch_to_part`（复用 gosh-dl `ConnectionPool`，由本地共享限速器计费） | 保留 |
 | 跟随重定向（Skill 为 `redirect: error`） | 维持现有 HTTP 客户端重定向策略，避免破坏真实 CDN 直链 | 保留（有意差异） |
 
 验证：`cargo test --offline`（lib 99 + bin 110）、`cargo clippy --offline --all-targets -- -D warnings`、`cargo fmt --check`、`tests.queue_persistence.test_queue_restart`（3/3）、`tests.download_parity`（19 项，仅历史 LEGACY-DEFECT-01 `E-R2 legacy-builtin` 失败，`E-R1` 因未配置 `DOWNLOAD_PARITY_ENGINE_CMD` 跳过）、`tests.cli_audit.test_external`（8/8）。未验证：真实云直链、真实 NAS/fnOS 实机、浏览器下载队列 UI。
 
 ## D48 Web 队列下载限速接线（共享合计限速）
 
-- `PartOptions` 新增 `limiter: Option<Arc<RateLimiter>>` 与 `limit_provider: Option<LimitProvider>`；`fetch_to_part` 在共享 limiter 存在时不再使用 `ConnectionPool` 的私有预算，chunk 写盘前经共享 `gosh_dl::RateLimiter::acquire`，同一 `Arc` 的所有并发任务共用一个令牌桶，保证「所有任务合计」不超限。`limiter`/`rate_bps` 均为 `None` 时保持不限速且行为与旧调用完全一致。
-- `limit_provider` 每次读取当前配置（bytes/s；`None`/0 不限速）：每个 chunk 前刷新，并在等待限速额度时以 250ms 周期调用 `limiter.set_limit`，因此运行中调低、调高、设 0 均在约 250–500ms 内生效。
+- `PartOptions` 新增 `limiter: Option<Arc<RateLimiter>>` 与 `limit_provider: Option<LimitProvider>`；`fetch_to_part` 在共享 limiter 存在时不再使用 `ConnectionPool` 的私有预算，写盘前从同一 `Arc<RateLimiter>` 预约额度，控制同一调度器内所有并发任务的长期合计速率。`limiter`/`rate_bps` 均为 `None` 时保持不限速且行为与旧调用完全一致。
+- `limit_provider` 每次读取当前配置（bytes/s；`None`/0 不限速）：收到 chunk 后和写入切片前读取，等待额度时另有 250 ms 定时刷新（跳过错过的 tick）。调度、网络或磁盘阻塞可能延迟采样，并非硬实时推送。
 - 限速等待与 `CancellationToken` 用 `select!` 竞争，取消立即返回 `Cancelled`，不会被 limiter 的内部 sleep 拖住；`fetch_to_part` 既有的 Range/206 校验、200 reset、断点、取消/超时清理行为不变。
 - 新增单测：`fetch_to_part_default_is_unlimited`、`fetch_to_part_shared_limiter_caps_aggregate_and_cancels_promptly`、`fetch_to_part_limit_provider_applies_live_and_zero_lifts`。
 
 ## D49 下载提速滞后与速度统计（基线 2ff999f / D48）
 
 - 根因一（实际吞吐被配置读取拖住）：D48 的 `download_limit_provider` 每个 chunk（以及 limiter 等待期间的 250ms tick）都会调用 `web::settings_payload`，其中 `effective_download_dir → host_env::detect_default_download_dir` 每次读取 `/proc/mounts`、探测 66 个 `/volN` 目录并构造整份 JSON。回环实测旧实现 2000 次读取耗时 2.59s（Windows 本机，约 1.3ms/次；NAS 更慢），按 8–64 KiB chunk 计算正好把 50 MB/s 拖到 ~24 MB/s。现改为 `web::download_limit_kbps(data)` 只读单个钳制后的字段（`store.data()` 一次加锁 + 一个字段解析，无目录探测、无 JSON 构造），语义与 `settings_payload` 完全一致。
-- 根因二（数量级过高的 acquire/timer 开销）：`fetch_body` 逐 chunk `acquire`，50 MB/s 下 8–64 KiB chunk 需要每秒数千次加锁/注册定时器。按旧版 `downloader.py` 的自适应读块思路，改为先按当前 limiter 速率攒批再记账：`batch_budget(rate) = clamp(rate/4, 16 KiB, 512 KiB)`（0.25 s 数据量；不限速时为 1 → 仍逐 chunk 立即落盘），批量 `acquire` → `write_all` → 报进度。任何速率下约 4 次 acquire/s，内存上限 512 KiB（超出仅可能多出最后一个 chunk），取消检查仍在每个 chunk 与每次等待前执行。`gosh_dl::RateLimiter` 保持原样（burst = max(速率, 8 KiB)，1 s 额度；调限速即时重置桶并清掉旧债务），运行中调低/设 0/调高仍在 ≤250ms 刷新 + ≤500ms 内生效。
+- 根因二（数量级过高的 acquire/timer 开销）：`fetch_body` 逐 chunk `acquire`，50 MB/s 下 8–64 KiB chunk 需要每秒数千次加锁/注册定时器。按旧版 `downloader.py` 的自适应读块思路，改为先按当前 limiter 速率攒批再记账：`batch_budget(rate) = clamp(rate/4, 16 KiB, 512 KiB)`（0.25 s 数据量；不限速时为 1 → 仍逐 chunk 立即落盘），批量 `acquire` → `write_all` → 报进度。这是 D49 的历史读取策略。后续版本允许自定义读取目标，并将读取、计费和写入粒度分开，详见下文。
 - 单测：`batch_budget_adapts_to_limit_and_stays_bounded`、`fetch_to_part_raising_limit_mid_run_reaches_new_rate`（回环 16 MiB：512 KiB/s 稳定后运行中提升到 8 MiB/s，尾部 7 MiB 实测 5–11 MiB/s 且 2s 内完成；旧限速残余债务会需要约 30s）。既有 D48 断言（合计限速、调低、设 0、取消）与 D37 Range/206/断点/长度校验均未改动。
 
 ## D50 可调下载缓冲上限（Rust-only `download_buffer_kb`）
 
 - 新设置 `download_buffer_kb`（整数 KB，Rust-only，旧版 Python 无此字段）：默认 512，合法范围 clamp 64..=8192；缺失、`0`（视为默认/自动）、负数与非数字回落 512，其余钳制进范围。`GET /api/settings` 与 `POST /api/settings` 均包含该字段（POST 响应同时回显），旧版 11 个字段和语义不变；`apply_settings` 持久化归一化后的数值。
-- 有效批量大小（仅限速时）：`min(user_cap_bytes, max(MIN_BATCH 16 KiB, rate/4))`，即上限只做封顶，不会放大低速率 `rate/4` 批次；不限速时仍是逐 chunk flush、cap 不参与。默认 512 KiB 与 D49 行为一致；调大只在高速率下减少 acquire 次数，调小立即收紧单批内存与进度粒度。
+- 有效批量大小（仅限速时）：`min(user_cap_bytes, max(MIN_BATCH 16 KiB, rate/4))`，即上限只做封顶，不会放大低速率 `rate/4` 批次；不限速时仍是逐 chunk flush、cap 不参与。默认 512 KiB 与 D49 行为一致；调大只在高速率下减少 acquire 次数，调小影响后续预算，不回收已经读取的字节或分配的容量。
 - `PartOptions.buffer_cap_provider`（`Scheduler::with_download_buffer_cap_provider`，`transfer_host` 注入 `web::download_buffer_kb(data) * 1024` 的轻量读取）在每个批次边界读取，运行中保存设置即在下一批生效；与限速 provider 一样只读单个配置字段，不做 `settings_payload`/目录探测。
-- 内存影响：同一时刻最多为 `并发下载任务数 × download_buffer_kb`（再加最多一个 HTTP chunk 的余量）；默认 3 并发 × 512 KiB ≈ 1.5 MiB，最大 16 并发 × 8 MiB = 128 MiB。
+- 缓冲估算：配置稳定且限速时，单任务逻辑待写量按 `download_buffer_kb` 加每条连接各一个完整 HTTP chunk 估算；多任务分别累加。`Vec` 的容量、客户端、网络栈和文件缓存另计，不是进程内存硬上界。
 - 单测：`batch_budget_is_rate_quarter_bounded_by_user_buffer_cap`（默认/上下限 clamp、cap 不放大低速率、高限速下 cap 增大 batch、不限速忽略 cap）、`fetch_to_part_buffer_cap_sizes_batches_and_applies_live`（回环 16 MiB/s：64 KiB cap 起步，运行中提升到 4 MiB cap，批量粒度随之从 ≤1 MiB 变为 ≥3 MiB 且不超 cap）；`transfer_host::tests::download_buffer_cap_defaults_to_512_kib_and_clamps_to_range`；`web::tests::d50_*` 覆盖 GET/POST 与持久化。
 
 ## D53 可配置多连接 Range 分片下载（Rust-only `download_connections`）
@@ -78,7 +78,7 @@ serde_json = "1" # 仅探针
 - 自动/手动分段策略：仅当已知 `expected` 总大小、有效连接数 `>1`、文件 `>= 8 MiB` 且每段至少 `MIN_SEGMENT = 1 MiB` 时才分段；`0`（自动）取 `min(4, total/1MiB, 16)`，手动取 `min(设置值, total/1MiB, 16)`；不足 2 段、未知大小、`<8 MiB` 小文件或 `connections=1` 一律走原 `fetch_body` 单流。分段计划把 `0..total` 切成等长（余数均摊）的连续不重叠闭区间。
 - 每个分段发 `GET Range: bytes=start-end`，严格校验 `206`、`Content-Range: bytes start-end/total`（start/end/total 与计划完全一致）以及 `Content-Length == end-start+1`；HTTP 客户端沿用 `gosh_dl::ConnectionPool`（`accept_invalid_certs=false`、`max_retries=0`、现有重定向策略），且只接受无凭据的 `http/https` URL。任一返回 `200`（忽略 Range）或 206/Range 头不合规/超长响应时，安全中止并 join 全部段，删除 `.part` 与 sidecar 后回退单流从头重下，绝不发布损坏文件。
 - 写入与断点：结果写入既有确定性 `.part`（创建时 `create_new` 并 `set_len(total)` 预留区间；重试/续传先校验 `.segmeta` 中的 part identity 与总大小），所有写入按分段偏移定位，区间不重叠且覆盖完整。sidecar `.part.segmeta` 以 JSON 原子写入（临时文件 `sync_all` + rename），记录 `version/total/part(len+dev/ino 或 Windows file id)/segments[{start,end,written}]`；运行中最多每 250ms 及每段完成/失败时落盘。重试从每段 `written` 偏移继续，只请求缺失区间；若 `.segmeta` 损坏、身份不匹配或区间校验失败，连同 `.part` 一并丢弃后从头开始，不拼接错位。`transfer_exec` 在取消/超时/MD5 或大小校验失败/成功发布时删除 `.segmeta`；未完成的预分配 `.part` 因 sidecar 仍为 `Incomplete` 不会被当作完成文件发布。
-- 限速与内存：所有分段的每个批次都从任务同一个 `Arc<RateLimiter>` 扣令牌，并与 D48/D49 `limit_provider` 的 250ms 刷新及 D50 `buffer_cap_provider` 联动，合计不超过配置限速，运行中调高/调低/设 0 在刷新窗口内生效。每连接批次预算 `min(cap/N, rate/(4N))`（不限速仍逐 chunk 落盘；cap 先钳制到 64 KiB..=8 MiB），N 条连接合计缓冲不超任务 `download_buffer_kb`（另加每连接最多一个 HTTP chunk 余量）；取消令牌在请求、chunk、令牌等待与信号量等待处生效。
+- 限速与内存：所有分段的每个批次都从任务同一个 `Arc<RateLimiter>` 扣令牌，并与 D48/D49 `limit_provider` 的 250ms 刷新及 D50 `buffer_cap_provider` 联动，每连接读取目标 `min(cap/N, max(1, rate/(4N)))`（不限速仍逐 chunk 落盘；cap 先钳制到 64 KiB..=8 MiB），允许每连接各一个 HTTP chunk 的余量；取消令牌在请求、chunk、令牌等待与信号量等待处生效。
 - 进度：按所有分段已写字节数聚合（续传起点为各段 `written` 之和，而非预分配长度），`downloaded` 单调不减、`percent` 基于 `expected`（发布前最多 99%，完成 100%），`SpeedMeter/speedBytes` 反映多连接合计实际吞吐。
 - 单测（`cargo test --offline --locked --lib download`）：计划/自动/手动/`min_segment`/16 上限、每连接批预算、回环真实并发段数与区间完整无重叠、共享限速合计与运行中上调、Range 返回 200 与错误 206 回退/拒绝、截断后续传只补缺失区间、损坏 `.segmeta` 安全重来、小文件/未知大小/`connections=1` 单流、取消及时。真实云（CDN 返回 200 或忽略 Range）与真机 NAS 尚未验证。
 
@@ -87,9 +87,10 @@ serde_json = "1" # 仅探针
 - 根因：D48/D49/D53 复用的 `gosh_dl::RateLimiter` 是「立即记债务 + 1 秒突发（`max(rate, 8 KiB)`）」模型且没有公平队列。多任务/多连接会先一起突发掉合计约 1 秒甚至更多的额度，随后各自背负债务互抢，0.8 s 速度采样因此剧烈波动（截图 14.0 + 47.8 = 61.8 MB/s 超限），任务间分配失衡；暂停/取消只能整任务取消重下。
 - 新 `src/download/limiter.rs` 保持兼容 API（`new` / `limit` / `set_limit` / `acquire`），`download` 模块、`segments.rs`、`transfer_exec` 不再直接依赖 `gosh_dl::RateLimiter` 类型（`ConnectionPool::with_limits(..., None, ...)` 不再叠加私有 1 秒预算；`run`/`fresh_get` 也走本限速器）。
 - 设计参数：
-  - **小突发** `burst = clamp(rate / 4, 16 KiB, 1 MiB)`：最多 0.25 s 额度，50 MB/s 时 1 MiB 仅约 20 ms（不再有 1 秒突发）。
-  - **严格 FIFO 公平队列**：等待者按到达顺序服务，只有队首累计令牌；队首请求大于突发时桶上限临时抬到该请求（不超过其需求），完成后下一等待者接棒。同一任务的多连接每批依次排队，多任务获得均衡份额；取消/暂停（future drop）自动移除队列条目并把机会让给下一等待者，不留下幽灵债务。
-  - **即时变速**：`set_limit` 仅在有效速率变化时重置到新速率的小突发并唤醒全部等待者；同值刷新（每 chunk 调用）是无锁竞争的 no-op；未限速/0 立即放行。
-  - **批量切片**：`fetch_body` / `run_segment` 按 `batch_budget`/`segment_batch_budget` 精确切片（保留未满批尾部给下一次读取），合并后的超大 HTTP chunk 不会让慢速限速等待整块，进度粒度均匀；不限速时仍逐 chunk 落盘。
+  - **突发与统计**：初始和空闲余额上限 `clamp(rate / 4, 16 KiB, 1 MiB)`。1 KiB/s 时相当于 16 秒，50 MiB/s 时约 20 ms。允许大于突发的预约等待后整笔完成；调度延迟可使多个到期者集中写入。限制的是写入前的累计计费，不是任意滑窗上限、网卡整形或跨进程限速。
+  - **FIFO**：按预约顺序分配绝对时间段，不保证完成顺序、连接或任务均分。取消等待时移除未付工作，已付部分按可退余额向后传递；跨满桶空闲期不再抵扣。绝对时间饱和时仍保留各笔未付工作，取消时重建日历。
+  - **调速**：有限速率间切换保留各预约已付部分，只按新速率排剩余工作，空闲余额封顶到新桶。仅通知期限提前者；同值刷新仍加锁但不改排期。配置读取在锁外，旧读取不能覆盖已应用的更新。设 0 清队并通知全部，再启用时有新桶；旧等待者若此时才被轮询则重新预约。重启不持久化余额。
+  - **写入切片**：`fetch_body` / `run_segment` 以已读数据预约可写前缀。降速后在原位置保留已付字节（不足一字节向上取整），或按 `max(1, rate/(4N))` 预约小片；只写实际获批字节，余量保留在缓冲区，下一片重新参与排队。1 KiB/s 下单流用完初始额度后通常每片 256 B，四连接每片 64 B。公共 `acquire` 仍整笔等待；仅下载写入路径选择自适应前缀。
+  - **边界**：定点时间每笔向下截断不足 2⁻⁶⁴ 秒，极高速率的小请求可能有相对误差。定时器最长一次睡眠 3600 秒，到时复查。状态机与本地 HTTP 测试不覆盖跨小时实等、实际云端调度或 NAS 文件系统性能。
 - 暂停保留：`fetch_body`/`segments` 的取消路径不删除已验证 `.part`，`segments.rs` 新增 `PersistGuard` 在 future 被外层取消直接 drop 时仍以当前 `Shared` 快照原子落盘 `.segmeta`，并在取消错误分支 `flush + sync_data`；`transfer_exec` 在暂停时对 `.part` 做 `sync_all` 并写入 `partIdentity`，恢复时沿用单流 Range 前缀 / 多连接仅补缺失区间 / MD5 与大小最终校验。
-- 单测（`cargo test --offline --locked --lib download::`）：small burst 上下界与不超 1 秒、5 秒 2 等待者平均 ≤ 限速 ×1.05 且份额均衡、FIFO 顺序、请求大于突发不死锁、丢弃等待者可放行下一个、上调即时释放/下调生效、同值 `set_limit` 不重置额度；既有 D37/D48/D49/D50/D53 下载回归全部通过。
+- 单测（`cargo test --offline --locked --lib download::`）：burst 上下界、5 秒 2 等待者平均 ≤ 限速 ×1.05 且份额均衡、FIFO 顺序、请求大于突发不死锁、丢弃等待者可放行下一个、上调即时释放/下调生效、同值 `set_limit` 不重置额度；既有 D37/D48/D49/D50/D53 下载回归全部通过。

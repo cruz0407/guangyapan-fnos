@@ -62,8 +62,8 @@ pub struct PartOptions {
     /// Shared aggregate limiter: every concurrent task using the same `Arc`
     /// draws from one bucket, so the configured limit caps their total rate.
     pub limiter: Option<Arc<RateLimiter>>,
-    /// Optional live configuration reader; refreshed before each chunk and at
-    /// most every 250 ms while waiting for limiter credit.
+    /// Live configuration reader; sampled on chunks and writes, plus a
+    /// best-effort 250 ms interval during limiter waits.
     pub limit_provider: Option<LimitProvider>,
     /// D50: optional live reader for the adaptive batch cap in bytes (default
     /// 512 KiB, valid 64 KiB..=8 MiB). Read at each batch boundary so a saved
@@ -77,17 +77,17 @@ pub struct PartOptions {
     pub connections_provider: Option<ConnectionProvider>,
 }
 
-/// Acquire `bytes` from `limiter` while still reacting to cancellation and
-/// live limit changes. The acquire future is created once so bytes are booked
-/// exactly once even when a refresh tick interrupts the wait.
+/// Book a writable prefix once across refresh ticks. Unbooked bytes stay in
+/// the caller's read buffer; only the returned prefix advances file offsets.
 async fn acquire_with_limit(
     limiter: &RateLimiter,
-    bytes: u64,
+    bytes: usize,
+    streams: usize,
     token: &CancellationToken,
     refresh: &mut tokio::time::Interval,
     provider: Option<&LimitProvider>,
-) -> Result<(), DownloadError> {
-    let acquire = limiter.acquire(bytes);
+) -> Result<usize, DownloadError> {
+    let acquire = limiter.acquire_prefix(bytes as u64, streams as u64);
     tokio::pin!(acquire);
     loop {
         tokio::select! {
@@ -95,10 +95,10 @@ async fn acquire_with_limit(
             _ = token.cancelled() => return Err(DownloadError::Cancelled),
             _ = refresh.tick(), if provider.is_some() => {
                 if let Some(provider) = provider {
-                    limiter.set_limit(provider());
+                    limiter.refresh_limit(provider.as_ref());
                 }
             }
-            _ = &mut acquire => return Ok(()),
+            granted = &mut acquire => return Ok(granted as usize),
         }
     }
 }
@@ -291,7 +291,7 @@ async fn fetch_body(
         None => Arc::new(RateLimiter::new(config.global_download_limit)),
     };
     if let Some(provider) = &opt.limit_provider {
-        limiter.set_limit(provider());
+        limiter.refresh_limit(provider.as_ref());
     }
     // D58: the fair limiter (shared or local) owns throttling; the pool's
     // private one-second-burst budget must never stack on top of it.
@@ -400,19 +400,10 @@ async fn fetch_body(
     let mut pending: Vec<u8> = Vec::new();
     let mut eof = false;
     loop {
-        // D49/D58: read at most one adaptive batch before booking limiter
-        // credit. D58 flushes exact `batch_budget` slices (leaving any tail in
-        // `pending` for the next read) so a coalesced oversized HTTP chunk can
-        // never stall progress behind a large wait, and every progress update
-        // reflects a uniform amount of credit.
-        let read_budget = match limiter.limit() {
-            Some(_) => batch_budget(
-                limiter.limit(),
-                current_buffer_cap(opt.buffer_cap_provider.as_ref()),
-            )
-            .max(1),
-            None => 1,
-        };
+        // Whole HTTP chunks can overshoot the read target. It is independent
+        // of the (possibly much smaller) credit and write quantum.
+        let cap = current_buffer_cap(opt.buffer_cap_provider.as_ref());
+        let mut read_budget = batch_budget(limiter.limit(), cap);
         while !eof && pending.len() < read_budget {
             let Some(chunk) = response
                 .chunk()
@@ -436,7 +427,8 @@ async fn fetch_body(
             }
             pending.extend_from_slice(&chunk);
             if let Some(provider) = &opt.limit_provider {
-                limiter.set_limit(provider());
+                limiter.refresh_limit(provider.as_ref());
+                read_budget = read_budget.min(batch_budget(limiter.limit(), cap));
             }
         }
         if pending.is_empty() {
@@ -454,7 +446,7 @@ async fn fetch_body(
                 return Err(DownloadError::Cancelled);
             }
             if let Some(provider) = &opt.limit_provider {
-                limiter.set_limit(provider());
+                limiter.refresh_limit(provider.as_ref());
             }
             let limit_now = limiter.limit();
             let remaining = pending.len() - consumed;
@@ -465,7 +457,7 @@ async fn fetch_body(
                         current_buffer_cap(opt.buffer_cap_provider.as_ref()),
                     )
                     .max(1);
-                    if eof {
+                    if eof || limit_now.is_some_and(|rate| rate / 4 < MIN_BATCH as u64) {
                         remaining.min(budget)
                     } else if remaining >= budget {
                         budget
@@ -476,9 +468,10 @@ async fn fetch_body(
                 }
                 None => remaining,
             };
-            acquire_with_limit(
+            let take = acquire_with_limit(
                 &limiter,
-                take as u64,
+                take,
+                1,
                 &token,
                 &mut refresh,
                 opt.limit_provider.as_ref(),

@@ -89,6 +89,65 @@ async fn fast_source(total: u64) -> FastRangeSource {
     FastRangeSource { url, task }
 }
 
+/// Large buffered reads must not turn into large atomic writes at 1 KiB/s.
+/// Exercise both writers and verify the suffix survives a subsequent raise.
+#[tokio::test]
+async fn downgrade_then_raise_preserves_buffered_single_and_range_data() {
+    const TOTAL: u64 = 8 * 1024 * 1024;
+    for connections in [1, 4] {
+        let src = fast_source(TOTAL).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let part = tmp.path().join("prefix.part");
+        let limiter = Arc::new(RateLimiter::new(Some(4 * 1024 * 1024)));
+        let speed = Arc::new(AtomicU64::new(4 * 1024 * 1024));
+        let read = speed.clone();
+        let mut samples = Vec::new();
+        let mut low_start = None;
+        let mut raised = false;
+        let n = fetch_to_part(
+            &src.url,
+            &part,
+            0,
+            PartOptions {
+                expected: Some(TOTAL),
+                connections: Some(connections),
+                limit_provider: Some(Arc::new(move || Some(read.load(Ordering::Relaxed)))),
+                limiter: Some(limiter.clone()),
+                ..Default::default()
+            },
+            CancellationToken::new(),
+            Duration::from_secs(10),
+            |p| {
+                if p.downloaded >= 1024 * 1024 && low_start.is_none() {
+                    speed.store(1024, Ordering::Relaxed);
+                    limiter.set_limit(Some(1024));
+                    low_start = Some(std::time::Instant::now());
+                }
+                if let Some(start) = low_start
+                    && !raised
+                {
+                    samples.push(p.downloaded);
+                    if samples
+                        .windows(2)
+                        .filter(|w| w[1] > w[0] && w[1] - w[0] <= 256)
+                        .count()
+                        >= 2
+                    {
+                        assert!(start.elapsed() < Duration::from_secs(3));
+                        speed.store(50 * 1024 * 1024, Ordering::Relaxed);
+                        raised = true;
+                    }
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert!(raised, "missing low-rate progress: {samples:?}");
+        assert_eq!(n, TOTAL);
+        assert_eq!(std::fs::read(part).unwrap(), vec![7; TOTAL as usize]);
+    }
+}
+
 /// One measured run: progress samples taken on a 0.5 s grid.
 struct RunResult {
     elapsed: f64,

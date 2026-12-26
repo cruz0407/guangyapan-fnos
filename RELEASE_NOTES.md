@@ -4,6 +4,22 @@
 - 禁止复用或移动已发布 tag，禁止覆盖/刷新已有 Release 的资产或正文；`.github/workflows/release.yml` 在合并到 `main` 后自动触发发布：manifest 版本已递增且目标 tag/Release 不存在时自动创建新 tag/Release（Latest，含 x86_64 + arm FPK 与 `SHA256SUMS.txt`）；若该版本 Release 已存在或 manifest 版本未高于现有最新发布，则自动跳过并成功结束（普通未递增推送不失败）；若 tag 已存在但缺少对应 Release，则明确失败并提示人工处理。手动 `workflow_dispatch` 仍严格校验新版本，已有 tag/Release 或未递增时直接失败并提示递增版本号。
 - 应用内「检查更新」基于 GitHub `/releases/latest` 与当前版本号比较，只有递增版本号并发布新 Release 才能让已安装旧版发现更新。
 
+## 光鸭网盘 fnOS 原生适配版 v1.3.19（Rust 正式版）
+
+### 下载限速与进度
+
+- 大幅降低下载限速时，单流和多连接 Range 下载按已获额度拆分待写数据，无需等旧的大批次全部攒够额度才显示进度。
+- 提速或反复调速只重新计算剩余等待量，保留原有排队顺序。并发刷新时，较早发起的读取不会覆盖已生效的较新设置。
+- 修复暂停或取消后跨空闲期重复退还额度的问题，并改进超大预约和极端速率下的计算。下载任务继续共享限速器，暂停保留断点。
+
+### 安装包
+
+套件 `guangyapan-rust`，默认端口 `8999`，单一 Rust 二进制 `guangyapan-rs`。
+
+- Intel / AMD x86_64：`guangyapan-1.3.19-x86_64.fpk`
+- ARM64：`guangyapan-1.3.19-arm.fpk`
+- SHA-256 校验文件：`SHA256SUMS.txt`
+
 ## 光鸭网盘 fnOS 原生适配版 v1.3.18（Rust 正式版）
 
 `v1.3.18` 是光鸭网盘 fnOS 原生适配版的当前正式版本，延续 Rust 正式版全部能力：以单一 Rust 二进制 `guangyapan-rs` 交付，套件标识 `guangyapan-rust`，默认端口 `8999`，面向 Debian 12（GLIBC <= 2.36）构建，支持 x86_64 与 ARM/ARM64（RK3588 / RK3568 / 斐讯 N1 等）双架构。

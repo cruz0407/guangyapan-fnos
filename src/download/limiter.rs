@@ -23,26 +23,26 @@
 //! - **FIFO absolute calendar**: a request of `bytes` reserves `bytes / rate`
 //!   and its deadline is `max(now, finish - burst_time)`. Late wake-ups only
 //!   delay their own request; later reservations keep their ideal slots.
-//! - **Cancellation reclaims its slot**: dropping the `acquire` future removes
-//!   the waiter, shifts later reservations earlier by that slot and wakes only
-//!   the waiters whose deadlines became earlier. No ghost debt or broadcast
-//!   thundering herd.
-//! - **Dynamic `set_limit`**: only an effective rate change acts. The bucket
-//!   balance is converted to the new rate without discarding existing credit
-//!   or handing out a free burst (credit is capped at the new burst, debt is
-//!   kept), every queued reservation is rescheduled at the new rate in FIFO
-//!   order, and only waiters whose deadline moved earlier are woken. Identical
-//!   refreshes stay a cheap no-op.
+//! - **Cancellation**: rebuild from remaining service, never subtract from a
+//!   saturated deadline. Refund paid work only where bucket headroom survived.
+//! - **Dynamic limits**: idle credit and payment on each slot are distinct.
+//!   HTTP writers may shorten a slot in place to its paid prefix or a small
+//!   quantum, keeping the unbooked suffix buffered. Public `acquire` is atomic.
+//!   Same-value refreshes lock but do not reschedule. FIFO is booking order,
+//!   not execution order, equal task shares or an arbitrary sliding-window cap.
 //! - **Wake path**: each waiter sleeps until its absolute fixed-point deadline
 //!   (rounded up to the next nanosecond, capped so timers cannot overflow, and
 //!   using an absolute timer so CPU preemption cannot add delay to every small
 //!   batch) and is interrupted by its own `Notify` when its deadline is
-//!   shortened or the limiter becomes unlimited. Immediate reservations
-//!   complete on a single lock acquisition without allocating a waiter.
+//!   shortened or the limiter becomes unlimited. A whole request covered by
+//!   idle credit with an empty queue needs no waiter allocation.
 
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 use tokio::sync::Notify;
@@ -77,9 +77,9 @@ fn time_units_for_bytes(bytes: u64, rate: u64) -> u128 {
 }
 
 fn nanos_to_units(nanos: u128) -> u128 {
-    nanos
-        .checked_mul(TIME_SCALE)
-        .map_or(u128::MAX, |scaled| scaled / 1_000_000_000)
+    let seconds = nanos / 1_000_000_000;
+    let fraction = (nanos % 1_000_000_000) * TIME_SCALE / 1_000_000_000;
+    seconds.saturating_mul(TIME_SCALE).saturating_add(fraction)
 }
 
 /// Convert virtual-time units to a `Duration`, rounding up so a waiter never
@@ -99,8 +99,40 @@ fn units_to_duration_ceil(units: u128) -> Duration {
 struct Waiter {
     id: u64,
     bytes: u64,
+    /// Zero for atomic acquire; otherwise split the rate across these streams.
+    streams: u64,
+    /// Unpaid bytes (Q64) at service start. Unlike the projected deadline,
+    /// this remains recoverable even if successive slots overflow the axis.
+    work: u128,
+    start: u128,
     deadline: u128,
+    /// Minimum bucket headroom (Q64 bytes) between this slot and the next.
+    /// A full refill cuts all refund propagation across that boundary.
+    room: u128,
     notify: Arc<Notify>,
+}
+
+fn scaled(bytes: u64) -> u128 {
+    (bytes as u128) << 64
+}
+
+fn slice(bytes: u64, streams: u64, rate: u64, paid: u128) -> u64 {
+    if streams == 0 {
+        return bytes;
+    }
+    let quantum = (rate / 4 / streams).max(1);
+    // Round up: even the last fractional byte of accrued service stays booked.
+    bytes.min(quantum.max(paid.div_ceil(TIME_SCALE) as u64))
+}
+
+impl Waiter {
+    fn unpaid(&self, rate: u64, now: u128) -> u128 {
+        if now >= self.deadline {
+            return 0;
+        }
+        self.work
+            .saturating_sub(now.saturating_sub(self.start).saturating_mul(rate as u128))
+    }
 }
 
 struct State {
@@ -111,110 +143,173 @@ struct State {
     tat: u128,
     queue: VecDeque<Waiter>,
     next_id: u64,
+    applied: u64,
 }
 
 impl State {
     /// Reserve `bytes` for a request arriving at `now` and return its deadline.
     /// Keeps FIFO order: the calendar extends from the current `tat`.
     fn reserve(&mut self, rate: u64, now: u128, bytes: u64) -> u128 {
-        if self.tat < now {
-            self.tat = now;
-        }
+        self.record_room(rate, now);
+        self.tat = self.tat.max(now);
         let burst_time = time_units_for_bytes(burst_for(rate), rate);
         let duration = time_units_for_bytes(bytes, rate);
         let finish = self.tat.saturating_add(duration);
-        let deadline = finish.saturating_sub(burst_time).max(now);
+        let deadline = if finish == u128::MAX {
+            // The deadline may still fit even when the refill time does not.
+            // Subtract the burst from the larger operand before adding.
+            self.tat
+                .max(duration)
+                .saturating_sub(burst_time)
+                .saturating_add(self.tat.min(duration))
+                .max(now)
+        } else {
+            finish.saturating_sub(burst_time).max(now)
+        };
         self.tat = finish;
         deadline
     }
 
-    /// Replace the rate at `now`, preserving the current bucket balance (credit
-    /// or debt) in bytes across the change, and reschedule queued waiters at
-    /// the new rate in FIFO order. Returns only the waiters whose deadline
-    /// became earlier and therefore need an early wake-up.
+    fn room(&self, rate: u64, now: u128) -> u128 {
+        let room = self
+            .tat
+            .saturating_sub(now)
+            .saturating_mul(rate as u128)
+            .min(scaled(burst_for(rate)));
+        // Invert the floor in time_units_for_bytes when this timestamp is
+        // precisely the projection of a whole byte. Otherwise a tiny rounding
+        // residue could turn a paid 16 KiB prefix into a wait for byte 16385.
+        let whole = room.next_multiple_of(TIME_SCALE);
+        if whole - room < rate as u128 {
+            whole
+        } else {
+            room
+        }
+    }
+
+    fn record_room(&mut self, rate: u64, now: u128) {
+        let room = self.room(rate, now);
+        if let Some(last) = self.queue.back_mut() {
+            last.room = last.room.min(room);
+        }
+    }
+
+    fn book(
+        &mut self,
+        rate: u64,
+        now: u128,
+        bytes: u64,
+        streams: u64,
+        id: u64,
+        notify: Arc<Notify>,
+    ) -> u128 {
+        let credit = scaled(burst_for(rate)) - self.room(rate, now);
+        let bytes = slice(bytes, streams, rate, credit.min(scaled(bytes)));
+        let start = self
+            .tat
+            .saturating_sub(time_units_for_bytes(burst_for(rate), rate))
+            .max(now);
+        let deadline = self.reserve(rate, now, bytes);
+        self.queue.push_back(Waiter {
+            id,
+            bytes,
+            streams,
+            start,
+            deadline,
+            notify,
+            work: scaled(bytes).saturating_sub(credit),
+            room: u128::MAX,
+        });
+        deadline
+    }
+
     fn set_rate(&mut self, new_rate: Option<u64>, now: u128) -> Vec<Arc<Notify>> {
         if self.rate == new_rate {
             return Vec::new();
         }
-        let old_rate = self.rate;
-        let Some(new_rate) = new_rate else {
-            let wakes: Vec<Arc<Notify>> = self.queue.iter().map(|w| w.notify.clone()).collect();
-            self.queue.clear();
-            self.rate = None;
-            self.tat = now;
-            return wakes;
-        };
-        let new_burst = burst_for(new_rate);
-        let full_new = (new_burst as i128) << 64;
-        // Convert the balance to `bytes * 2^64` (signed: positive = credit,
-        // negative = debt). Pending reservations are already encoded in `tat`;
-        // undo them first so they are not counted twice when rescheduled.
-        let balance_scaled: i128 = match old_rate {
-            Some(old_rate) => {
-                let pending: u128 = self.queue.iter().fold(0u128, |acc, waiter| {
-                    acc.saturating_add(time_units_for_bytes(waiter.bytes, old_rate))
-                });
-                let base_tat = self.tat.saturating_sub(pending).max(now);
-                let burst_time = time_units_for_bytes(burst_for(old_rate), old_rate);
-                let remaining = base_tat.saturating_sub(now);
-                if remaining <= burst_time {
-                    ((burst_time - remaining).saturating_mul(old_rate as u128) as i128)
-                        .min(full_new)
-                } else {
-                    let debt = (remaining - burst_time)
-                        .saturating_mul(old_rate as u128)
-                        .min(i128::MAX as u128) as i128;
-                    -debt
-                }
+        let old = self.rate;
+        self.rate = new_rate;
+        match (old, new_rate) {
+            (Some(old), Some(new)) => {
+                self.record_room(old, now);
+                let wakes = self.rebuild(old, new, now, None);
+                self.record_room(new, now);
+                wakes
             }
-            // Enabling a limit starts with one full (bounded) burst.
-            None => full_new,
-        };
-        // Credit is capped at the new burst so an old-rate hoard cannot leak
-        // through, while debt is preserved (no free fresh burst on a raise).
-        let balance = balance_scaled.min(full_new);
-        let burst_time_new = time_units_for_bytes(new_burst, new_rate);
-        let time_to_full = (full_new - balance) as u128 / new_rate as u128;
-        let mut tat = now.saturating_add(time_to_full);
-        self.rate = Some(new_rate);
-        let mut wakes = Vec::new();
-        for waiter in &mut self.queue {
-            let old_deadline = waiter.deadline;
-            let duration = time_units_for_bytes(waiter.bytes, new_rate);
-            let finish = tat.saturating_add(duration);
-            waiter.deadline = finish.saturating_sub(burst_time_new).max(now);
-            tat = finish;
-            if waiter.deadline < old_deadline {
-                wakes.push(waiter.notify.clone());
+            _ => {
+                self.tat = now;
+                self.queue.drain(..).map(|w| w.notify).collect()
             }
         }
-        self.tat = tat;
+    }
+
+    /// Each slot owns its payments. Only idle credit is burst-capped. When
+    /// cancelling, the unused service vanishes and paid credit can move forward
+    /// at most once across each recorded refill boundary.
+    fn rebuild(
+        &mut self,
+        old: u64,
+        new: u64,
+        now: u128,
+        cancel: Option<usize>,
+    ) -> Vec<Arc<Notify>> {
+        let full = scaled(burst_for(new));
+        let idle = (scaled(burst_for(old)) - self.room(old, now)).min(full);
+        // Only non-queued history can leave debt outside the queued slots.
+        let debt = if self.queue.back().is_some_and(|w| w.deadline > now) {
+            0
+        } else {
+            self.tat
+                .saturating_sub(now)
+                .saturating_sub(time_units_for_bytes(burst_for(old), old))
+                .saturating_mul(old as u128)
+        };
+        let mut cursor = now.saturating_add(debt / new as u128);
+        let mut refund = 0;
+        let mut wakes = Vec::new();
+        for (i, w) in self.queue.iter_mut().enumerate() {
+            let unpaid = w.unpaid(old, now);
+            let paid = scaled(w.bytes) - unpaid;
+            if Some(i) == cancel {
+                refund = paid.min(full);
+            } else {
+                let previous = w.deadline;
+                if new < old {
+                    w.bytes = slice(w.bytes, w.streams, new, paid);
+                }
+                let remaining = scaled(w.bytes) - paid;
+                let used = refund.min(remaining);
+                refund -= used;
+                w.work = remaining - used;
+                w.start = cursor;
+                cursor = cursor.saturating_add(w.work / new as u128);
+                w.deadline = cursor;
+                if cursor < previous {
+                    wakes.push(w.notify.clone());
+                }
+            }
+            refund = refund.min(w.room);
+            w.room -= refund;
+        }
+        let empty = full.saturating_sub(idle + refund);
+        self.tat = cursor.saturating_add(empty / new as u128);
         wakes
     }
 
-    /// Remove a waiter. With `reallocate`, its reserved slot is given back by
-    /// shifting later reservations earlier (clamped at `now`), returning the
-    /// waiters whose deadline became earlier.
     fn remove(&mut self, id: u64, reallocate: bool, now: u128) -> Vec<Arc<Notify>> {
-        let Some(index) = self.queue.iter().position(|waiter| waiter.id == id) else {
+        let Some(index) = self.queue.iter().position(|w| w.id == id) else {
             return Vec::new();
         };
-        let Some(removed) = self.queue.remove(index) else {
-            return Vec::new();
+        let wakes = match self.rate {
+            Some(rate) if reallocate => self.rebuild(rate, rate, now, Some(index)),
+            _ => Vec::new(),
         };
-        let mut wakes = Vec::new();
-        if reallocate && let Some(rate) = self.rate {
-            let duration = time_units_for_bytes(removed.bytes, rate);
-            self.tat = self.tat.saturating_sub(duration).max(now);
-            for waiter in self.queue.iter_mut().skip(index) {
-                let old = waiter.deadline;
-                let new = old.saturating_sub(duration).max(now);
-                waiter.deadline = new;
-                if new < old {
-                    wakes.push(waiter.notify.clone());
-                }
-            }
+        // A later due slot can finish before an earlier one is polled. Keep
+        // its intervening refill boundary even when removing it out of order.
+        if index > 0 {
+            self.queue[index - 1].room = self.queue[index - 1].room.min(self.queue[index].room);
         }
+        self.queue.remove(index);
         wakes
     }
 }
@@ -251,6 +346,7 @@ impl Drop for Registration<'_> {
 pub struct RateLimiter {
     origin: Instant,
     state: Mutex<State>,
+    issued: AtomicU64,
 }
 
 impl RateLimiter {
@@ -260,11 +356,13 @@ impl RateLimiter {
         let rate = normalize(limit);
         Self {
             origin: Instant::now(),
+            issued: AtomicU64::new(0),
             state: Mutex::new(State {
                 rate,
                 tat: 0,
                 queue: VecDeque::new(),
                 next_id: 0,
+                applied: 0,
             }),
         }
     }
@@ -282,13 +380,24 @@ impl RateLimiter {
     }
 
     /// Replace the limit immediately. `None` or `Some(0)` means unlimited.
-    /// Unchanged values are a no-op (the per-chunk refresh calls this often).
+    /// Unchanged values take the lock without rebuilding the calendar.
     pub fn set_limit(&self, limit: Option<u64>) {
-        let rate = normalize(limit);
+        self.refresh_limit(|| limit);
+    }
+
+    /// Sequence before reading configuration. A stalled reader cannot overwrite
+    /// a later applied refresh (even a same-value one). Never hold the calendar
+    /// lock while invoking external code.
+    pub fn refresh_limit(&self, read: impl FnOnce() -> Option<u64>) {
+        let ticket = self.issued.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        let rate = normalize(read());
         let wakes = {
-            let now = self.now_units();
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            state.set_rate(rate, now)
+            if ticket.wrapping_sub(state.applied) > u64::MAX / 2 {
+                return;
+            }
+            state.applied = ticket;
+            state.set_rate(rate, self.now_units())
         };
         for waiter in wakes {
             waiter.notify_one();
@@ -298,28 +407,29 @@ impl RateLimiter {
     /// Wait until `bytes` fit the shared aggregate limit, then return.
     /// Dropping the returned future cancels the reservation cleanly.
     pub async fn acquire(&self, bytes: u64) {
+        self.acquire_prefix(bytes, 0).await;
+    }
+
+    /// Return exactly the number of bytes paid for. A nonzero stream count
+    /// opts into adaptive writes. The caller still owns the untouched suffix.
+    pub(super) async fn acquire_prefix(&self, bytes: u64, streams: u64) -> u64 {
         if bytes == 0 {
-            return;
+            return 0;
         }
         let (id, notify) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            let Some(rate) = state.rate else { return };
+            let Some(rate) = state.rate else { return bytes };
             let now = self.now_units();
-            let deadline = state.reserve(rate, now, bytes);
-            // Fast path: an immediate reservation needs no waiter allocation,
-            // no queue entry and no second lock acquisition.
-            if state.queue.is_empty() && deadline <= now {
-                return;
+            if state.queue.is_empty()
+                && scaled(bytes) <= scaled(burst_for(rate)) - state.room(rate, now)
+            {
+                state.reserve(rate, now, bytes);
+                return bytes;
             }
             state.next_id = state.next_id.wrapping_add(1);
             let id = state.next_id;
             let notify = Arc::new(Notify::new());
-            state.queue.push_back(Waiter {
-                id,
-                bytes,
-                deadline,
-                notify: notify.clone(),
-            });
+            state.book(rate, now, bytes, streams, id, notify.clone());
             (id, notify)
         };
         let mut registration = Registration {
@@ -328,61 +438,26 @@ impl RateLimiter {
             armed: true,
         };
         loop {
-            let deadline = {
+            let (deadline, now) = {
                 let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-                if state.rate.is_none() {
-                    drop(state);
+                let Some(rate) = state.rate else {
                     registration.armed = false;
-                    return;
+                    return bytes;
+                };
+                let now = self.now_units();
+                let Some(waiter) = state.queue.iter().find(|w| w.id == id) else {
+                    // Unlimited and back before this poll: book again.
+                    state.book(rate, now, bytes, streams, id, notify.clone());
+                    continue;
+                };
+                if waiter.deadline <= now {
+                    let granted = waiter.bytes;
+                    state.remove(id, false, now);
+                    registration.armed = false;
+                    return granted;
                 }
-                if let Some(waiter) = state.queue.iter().find(|waiter| waiter.id == id) {
-                    waiter.deadline
-                } else {
-                    // The queue was cleared while the limit flipped to
-                    // unlimited and back before this future was polled: book
-                    // the request again at the current rate rather than
-                    // letting it through unaccounted.
-                    let Some(rate) = state.rate else {
-                        drop(state);
-                        registration.armed = false;
-                        return;
-                    };
-                    let now = self.now_units();
-                    let deadline = state.reserve(rate, now, bytes);
-                    state.queue.push_back(Waiter {
-                        id,
-                        bytes,
-                        deadline,
-                        notify: notify.clone(),
-                    });
-                    deadline
-                }
+                (waiter.deadline, now)
             };
-            let now = self.now_units();
-            if now >= deadline {
-                let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-                if state.rate.is_none() {
-                    drop(state);
-                    registration.armed = false;
-                    return;
-                }
-                let due = state
-                    .queue
-                    .iter()
-                    .position(|waiter| waiter.id == id)
-                    .is_some_and(|index| state.queue[index].deadline <= now);
-                if due {
-                    // Its slot has arrived: consume it. Absent a concurrent
-                    // cancellation no later reservation changes, so there is
-                    // nothing to wake.
-                    let _ = state.remove(id, false, now);
-                    drop(state);
-                    registration.armed = false;
-                    return;
-                }
-                // Rescheduled to a later deadline while we were waking.
-                continue;
-            }
             // Sleep on the absolute deadline rather than a relative wait:
             // under CPU contention a task can be preempted between reading
             // `now` and registering a relative timer, which would add that
@@ -436,6 +511,7 @@ mod tests {
             tat: 0,
             queue: VecDeque::new(),
             next_id: 0,
+            applied: 0,
         }
     }
 
@@ -448,14 +524,154 @@ mod tests {
     fn enqueue(state: &mut State, rate: u64, now: u128, bytes: u64) -> u128 {
         state.next_id = state.next_id.wrapping_add(1);
         let id = state.next_id;
-        let deadline = state.reserve(rate, now, bytes);
-        state.queue.push_back(Waiter {
-            id,
-            bytes,
-            deadline,
-            notify: Arc::new(Notify::new()),
+        state.book(rate, now, bytes, 0, id, Arc::new(Notify::new()))
+    }
+
+    #[test]
+    fn regression_downgrade_slices_in_place() {
+        for streams in [1, 4, 16] {
+            let rate = 50 * 1024 * 1024;
+            let mut s = state_with(rate);
+            s.reserve(rate, 0, burst_for(rate) - MIN_BURST);
+            for id in 1..=2 {
+                s.book(rate, 0, 524288, streams, id, Arc::new(Notify::new()));
+            }
+            let wakes = s.set_rate(Some(1024), 0);
+            // At 16 streams the second slot now costs only 15.625 ms,
+            // earlier than the old ~19.69 ms deadline, so both must wake.
+            assert_eq!(wakes.len(), if streams == 16 { 2 } else { 1 });
+            let quantum = 256 / streams;
+            assert_eq!(
+                (s.queue[0].id, s.queue[0].bytes, s.queue[0].deadline),
+                (1, MIN_BURST, 0)
+            );
+            assert_eq!(
+                (s.queue[1].id, s.queue[1].bytes, s.queue[1].deadline),
+                (2, quantum, scaled(quantum) / 1024)
+            );
+            s.remove(1, false, 0);
+            s.book(
+                1024,
+                0,
+                524288 - MIN_BURST,
+                streams,
+                3,
+                Arc::new(Notify::new()),
+            );
+            assert_eq!(s.queue[1].deadline, scaled(2 * quantum) / 1024);
+            s.remove(2, true, 0);
+            assert_eq!(s.queue[0].deadline, scaled(quantum) / 1024);
+        }
+    }
+
+    #[tokio::test]
+    async fn regression_pending_prefix_rebooks_after_unlimited_and_cancels() {
+        use std::task::{Context, Waker};
+        let limiter = RateLimiter::new(Some(1024));
+        limiter.acquire(MIN_BURST).await;
+        let mut future = Box::pin(limiter.acquire_prefix(524288, 1));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(future.as_mut().poll(&mut cx).is_pending());
+        limiter.set_limit(None);
+        limiter.set_limit(Some(1024));
+        limiter.acquire(MIN_BURST).await;
+        assert!(future.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(limiter.state.lock().unwrap().queue[0].bytes, 256);
+        drop(future);
+        assert!(limiter.state.lock().unwrap().queue.is_empty());
+    }
+
+    #[test]
+    fn regression_partial_refill_only_returns_remaining_room() {
+        let r = 65536;
+        let mut s = state_with(r);
+        enqueue(&mut s, r, 0, MIN_BURST);
+        let now = TIME_SCALE / 8;
+        enqueue(&mut s, r, now, r);
+        s.remove(1, true, now);
+        assert_eq!(s.queue[0].deadline, now + 3 * TIME_SCALE / 4);
+    }
+
+    #[test]
+    fn regression_stalled_provider_cannot_override_later_set() {
+        let limiter = RateLimiter::new(Some(1024));
+        std::thread::scope(|scope| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (resume, wait) = std::sync::mpsc::channel();
+            let l = &limiter;
+            scope.spawn(move || {
+                l.refresh_limit(|| {
+                    tx.send(()).unwrap();
+                    wait.recv().unwrap();
+                    Some(2048)
+                })
+            });
+            rx.recv().unwrap();
+            limiter.set_limit(Some(1024));
+            resume.send(()).unwrap();
         });
-        deadline
+        assert_eq!(limiter.limit(), Some(1024));
+    }
+
+    #[test]
+    fn regression_rate_changes_keep_paid_work() {
+        let mut s = state_with(1024);
+        assert_eq!(enqueue(&mut s, 1024, 0, 524288), secs_units(496));
+        s.set_rate(Some(2048), secs_units(480));
+        assert_eq!(s.queue[0].deadline, secs_units(488));
+        s.set_rate(Some(1024), secs_units(484));
+        assert_eq!(s.queue[0].deadline, secs_units(492));
+        assert!(s.set_rate(Some(1024), secs_units(490)).is_empty());
+        assert_eq!(s.queue[0].deadline, secs_units(492));
+        let mut s = state_with(1024);
+        enqueue(&mut s, 1024, 0, 524288);
+        for (t, rate, end) in [(100, 2048, 298), (200, 1024, 396), (300, 2048, 348)] {
+            s.set_rate(Some(rate), secs_units(t));
+            assert_eq!(s.queue[0].deadline, secs_units(end));
+        }
+    }
+
+    #[test]
+    fn regression_idle_gap_expires_refunds() {
+        let r = 65536;
+        let now = secs_units(10);
+        let mut s = state_with(r);
+        enqueue(&mut s, r, 0, r);
+        let due = enqueue(&mut s, r, now, r);
+        assert_eq!(due, now + 3 * TIME_SCALE / 4);
+        s.remove(1, true, now);
+        assert_eq!(s.queue[0].deadline, due);
+        let mut s = state_with(r);
+        s.reserve(r, 0, MIN_BURST);
+        enqueue(&mut s, r, 0, MIN_BURST);
+        enqueue(&mut s, r, now, MIN_BURST);
+        enqueue(&mut s, r, now, MIN_BURST);
+        s.remove(2, false, now);
+        s.remove(1, true, now);
+        assert_eq!(s.queue[0].deadline, now + TIME_SCALE / 4);
+    }
+
+    #[test]
+    fn regression_saturated_tail_remains_chargeable() {
+        let mut s = state_with(1);
+        let due = enqueue(&mut s, 1, 0, u64::MAX);
+        enqueue(&mut s, 1, 0, u64::MAX);
+        s.remove(1, true, 0);
+        assert_eq!(s.queue[0].deadline, due);
+        let mut s = state_with(1);
+        assert_eq!(enqueue(&mut s, 1, TIME_SCALE, u64::MAX), due + TIME_SCALE);
+        assert_eq!(
+            nanos_to_units(20_000_000_000 * 1_000_000_000),
+            secs_units(20_000_000_000)
+        );
+    }
+
+    #[test]
+    fn regression_inverted_time_cannot_overflow() {
+        let mut s = state_with(u64::MAX);
+        s.reserve(u64::MAX, TIME_SCALE, 1);
+        s.set_rate(Some(1024), 0);
+        assert!(s.tat > 0);
     }
 
     #[test]

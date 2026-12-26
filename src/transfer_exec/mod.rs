@@ -204,7 +204,7 @@ impl Scheduler {
         F: Fn() -> Option<u64> + Send + Sync + 'static,
     {
         let provider: download::LimitProvider = Arc::new(provider);
-        self.download_limiter.set_limit(provider());
+        self.download_limiter.refresh_limit(provider.as_ref());
         self.download_limit_provider = Some(provider);
         self
     }
@@ -952,7 +952,7 @@ impl Scheduler {
                 .unwrap_or_default();
             let limiter = Arc::clone(&self.download_limiter);
             if let Some(provider) = &self.download_limit_provider {
-                limiter.set_limit(provider());
+                limiter.refresh_limit(provider.as_ref());
             }
             let mut speed = SpeedMeter::new(downloaded);
             let result = download::fetch_to_part(
