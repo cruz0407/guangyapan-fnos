@@ -4,6 +4,21 @@
 - 禁止复用或移动已发布 tag，禁止覆盖/刷新已有 Release 的资产或正文；`.github/workflows/release.yml` 在合并到 `main` 后自动触发发布：manifest 版本已递增且目标 tag/Release 不存在时自动创建新 tag/Release（Latest，含 x86_64 + arm FPK 与 `SHA256SUMS.txt`）；若该版本 Release 已存在或 manifest 版本未高于现有最新发布，则自动跳过并成功结束（普通未递增推送不失败）；若 tag 已存在但缺少对应 Release，则明确失败并提示人工处理。手动 `workflow_dispatch` 仍严格校验新版本，已有 tag/Release 或未递增时直接失败并提示递增版本号。
 - 应用内「检查更新」基于 GitHub `/releases/latest` 与当前版本号比较，只有递增版本号并发布新 Release 才能让已安装旧版发现更新。
 
+## 光鸭网盘 fnOS 原生适配版 v1.3.25（Rust 正式版）
+
+### 传输任务与操作栏
+
+- 本地下载与网盘上传采用分段切换，点按双向限速摘要即可调整。清空入口只在对应的历史记录中显示。
+- 桌面按列对齐文件、进度、速度和操作。手机上自动分行，长文件名保留完整标题，保存路径可以一键复制。
+- 键盘操作时，进度刷新保留当前按钮焦点。列表加载失败可直接重试。
+
+### 安装包
+
+- Intel / AMD x86_64：`guangyapan-1.3.25-x86_64.fpk`
+- ARM64：`guangyapan-1.3.25-arm.fpk`
+
+---
+
 ## 光鸭网盘 fnOS 原生适配版 v1.3.24（Rust 正式版）
 
 ### 下载速度与剩余时间同步刷新
