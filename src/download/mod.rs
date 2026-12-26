@@ -55,7 +55,7 @@ pub type ConnectionProvider = Arc<dyn Fn() -> u64 + Send + Sync>;
 
 #[derive(Default, Clone)]
 pub struct PartOptions {
-    /// Expected total representation length from the cloud listing; required for resume.
+    /// Cloud-listed length, or None to learn it from a complete 200/206 response.
     pub expected: Option<u64>,
     /// Per-call limit used when no shared `limiter` is supplied.
     pub rate_bps: Option<u64>,
@@ -244,7 +244,7 @@ pub async fn fetch_to_part(
         )
         .await;
     }
-    if effective_resume > 0 && expected.is_none_or(|expected| effective_resume >= expected) {
+    if effective_resume > 0 && expected.is_some_and(|expected| effective_resume >= expected) {
         return Err(DownloadError::Range);
     }
     let resume_from = effective_resume;
@@ -299,17 +299,37 @@ async fn fetch_body(
     let mut refresh = tokio::time::interval(Duration::from_millis(250));
     refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     refresh.tick().await;
-    let mut request = pool
-        .client()
-        .get(url)
-        .header("User-Agent", "GuangShanYun/1.0.0")
-        .header("Accept-Encoding", "identity");
+    let get = || {
+        pool.client()
+            .get(url)
+            .header("User-Agent", "GuangShanYun/1.0.0")
+            .header("Accept-Encoding", "identity")
+    };
+    let mut request = get();
     if resume_from > 0 {
         request = request.header("Range", format!("bytes={resume_from}-"));
     }
     let mut response = request.send().await.map_err(|_| DownloadError::Transfer)?;
+    let mut expected = opt.expected;
+    // Pause may win after the last write but before EOF. Even a matching 416
+    // only proves length, not coverage: obtain a full representation instead.
+    if response.status().as_u16() == 416 && resume_from > 0 && expected.is_none() {
+        let total = response
+            .headers()
+            .get("content-range")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("bytes */"))
+            .and_then(|v| v.parse::<u64>().ok());
+        if total != Some(resume_from) {
+            return Err(DownloadError::Range);
+        }
+        response = get().send().await.map_err(|_| DownloadError::Transfer)?;
+        if response.status().as_u16() != 200 {
+            return Err(DownloadError::Range);
+        }
+        expected = total;
+    }
     let status = response.status().as_u16();
-    let expected = opt.expected;
     let mut offset = resume_from;
     let mut append = false;
     match status {
@@ -317,12 +337,16 @@ async fn fetch_body(
             if response.headers().contains_key("content-range") {
                 return Err(DownloadError::Transfer);
             }
+            expected = expected.or_else(|| response.content_length());
             if resume_from > 0 {
                 // Server ignored Range: reset the owned prefix and rewrite from zero.
                 offset = 0;
             }
         }
         206 if resume_from > 0 => {
+            if response.headers().get_all("content-range").iter().count() != 1 {
+                return Err(DownloadError::Range);
+            }
             let (start, end, total) = response
                 .headers()
                 .get("content-range")
@@ -331,7 +355,7 @@ async fn fetch_body(
                 .ok_or(DownloadError::Range)?;
             if start != resume_from
                 || end < start
-                || end >= total
+                || end.checked_add(1) != Some(total)
                 || expected.is_some_and(|value| total != value)
             {
                 return Err(DownloadError::Range);
@@ -342,6 +366,7 @@ async fn fetch_body(
             {
                 return Err(DownloadError::Range);
             }
+            expected = Some(total);
             append = true;
         }
         other => return Err(DownloadError::Status(other)),

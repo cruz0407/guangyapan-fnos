@@ -35,6 +35,8 @@ pub struct TransferQueue {
 
 struct QueueState {
     seq: u64,
+    // Completed managed transfers removed from history. True means explicitly unlinked.
+    detached: HashMap<String, bool>,
     protected: HashSet<String>,
     managed: HashSet<String>,
     delivered: HashMap<String, exec::Receipt>,
@@ -59,6 +61,7 @@ struct QueueStore {
 
 struct Restored {
     seq: u64,
+    detached: HashMap<String, bool>,
     protected: HashSet<String>,
     managed: HashSet<String>,
     delivered: HashMap<String, exec::Receipt>,
@@ -101,6 +104,7 @@ impl TransferQueue {
                             read_only: false,
                         }));
                         state.seq = restored.seq;
+                        state.detached = restored.detached;
                         state.protected = restored.protected;
                         state.managed = restored.managed;
                         state.delivered = restored.delivered;
@@ -139,7 +143,9 @@ impl TransferQueue {
         file_size: i64,
     ) -> String {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        Self::insert(&mut state, file_id, file_name, target_dir, file_size)
+        let id = Self::insert(&mut state, file_id, file_name, target_dir, file_size);
+        state.commit();
+        id
     }
 
     fn insert(
@@ -217,7 +223,6 @@ impl TransferQueue {
             "partIdentity": null
         });
         state.tasks.insert(task_id.clone(), task);
-        state.commit();
         task_id
     }
 
@@ -234,6 +239,7 @@ impl QueueState {
     fn empty(store: Option<QueueStore>) -> Self {
         Self {
             seq: 0,
+            detached: HashMap::new(),
             protected: HashSet::new(),
             managed: HashSet::new(),
             delivered: HashMap::new(),
@@ -247,24 +253,27 @@ impl QueueState {
 
     /// Durably commit the whole queue as one atomic replace. Never rewrites a
     /// damaged store and stops writing if another process edited it in between.
-    fn commit(&mut self) {
-        if self.store.as_ref().is_none_or(|store| store.read_only) {
-            return;
+    fn commit(&mut self) -> bool {
+        if self.store.is_none() {
+            return true;
         }
-        let Ok(bytes) = serde_json::to_vec_pretty(&self.persisted()) else {
-            return;
-        };
-        let Some(store) = self.store.as_mut() else {
-            return;
-        };
-        if read_store_bytes(&store.path).ok().flatten().as_deref() != store.last.as_deref() {
-            // Out-of-band edit or damage: keep the evidence, stop writing.
+        if self.save().is_ok() {
+            return true;
+        }
+        eprintln!("WARN QUEUE_PERSIST_FAILED: 下载队列保存失败，检查磁盘空间、权限及队列文件");
+        false
+    }
+
+    fn save(&mut self) -> io::Result<()> {
+        let bytes = serde_json::to_vec_pretty(&self.persisted())?;
+        let store = self.store.as_mut().expect("durable queue");
+        if store.read_only || read_store_bytes(&store.path)? != store.last {
             store.read_only = true;
-            return;
+            return Err(io::Error::other("queue store read only"));
         }
-        if atomic_save(&store.path, &bytes).is_ok() {
-            store.last = Some(bytes);
-        }
+        atomic_save(&store.path, &bytes)?;
+        store.last = Some(bytes);
+        Ok(())
     }
 
     fn persisted(&self) -> Value {
@@ -295,6 +304,7 @@ impl QueueState {
         json!({
             "version": QUEUE_STORE_VERSION,
             "seq": self.seq,
+            "detached":self.detached,
             "protected": names(&self.protected),
             "managed": names(&self.managed),
             "delivered": receipts(&self.delivered),
@@ -417,6 +427,12 @@ fn parse_store(bytes: &[u8]) -> Option<Restored> {
     restored_delivered.retain(|id, _| tasks.contains_key(id));
     Some(Restored {
         seq,
+        detached: object
+            .get("detached")
+            .map(|v| serde_json::from_value(v.clone()))
+            .transpose()
+            .ok()?
+            .unwrap_or_default(),
         protected: keep(protected),
         managed: keep(managed),
         delivered: restored_delivered,
@@ -538,6 +554,23 @@ fn recover_task(
                 final_status = "failed".to_owned();
                 error = Some(RECOVERED_INTERRUPTED_ERROR.to_owned());
                 error_code = json!("WORKER_EXITED");
+                // Only a worker interrupted while writing can advance an old receipt.
+                #[cfg(any(unix, windows))]
+                if status == "downloading"
+                    && let Some(old) = exec::Receipt::from_json(&part_identity)
+                {
+                    let part = exec::part_path(path, id, file_id);
+                    if let Some(current) = exec::Receipt::capture(&part)
+                        && (file_size <= 0 || current.len() <= file_size as u64)
+                        && old.advanced(
+                            &current,
+                            guangyapan_hash::download::segments::segment_progress(&part).is_some(),
+                        )
+                        && let Some(updated) = current.to_json()
+                    {
+                        part_identity = updated;
+                    }
+                }
                 downloaded = "--".to_owned();
                 total = format_size(file_size);
             }

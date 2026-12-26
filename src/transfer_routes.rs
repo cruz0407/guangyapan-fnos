@@ -71,6 +71,9 @@ async fn control(
                         _ => 0,
                     },
                 };
+                if res_type == 2 && (id.trim().is_empty() || name.trim().is_empty()) {
+                    return error_json(StatusCode::BAD_REQUEST, "下载目录缺少标识或名称");
+                }
                 if id.trim().is_empty() || name.trim().is_empty() || !matches!(res_type, 1 | 2) {
                     continue;
                 }
@@ -118,8 +121,12 @@ async fn control(
                 .unwrap_or_default();
             match path {
                 "/api/transfers/cancel" => {
-                    let _ = queue.cancel(&id);
-                    json!({"success":true})
+                    let cancelled = queue.cancel(&id);
+                    if body.get("reportResult").and_then(Value::as_bool) == Some(true) {
+                        json!({"success":cancelled,"cancelled":usize::from(cancelled)})
+                    } else {
+                        json!({"success":true})
+                    }
                 }
                 "/api/transfers/retry" => json!({"success":queue.retry(&id)}),
                 "/api/transfers/pause" => json!({"success":queue.pause(&id)}),

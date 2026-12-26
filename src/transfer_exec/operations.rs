@@ -10,7 +10,9 @@ pub struct BatchItem {
     pub file_size: i64,
 }
 
-const SYNC_FOLDER_LIMIT: usize = 5;
+const MAX_BATCH_ITEMS: usize = 10_000;
+const MAX_BATCH_FOLDERS: usize = 1024;
+const MAX_BATCH_PATH: usize = 4096;
 
 type PendingFile = (String, String, i64);
 type PendingFolder = (String, String);
@@ -106,6 +108,14 @@ impl Receipt {
         })
     }
 
+    /// Only interrupted writes may advance a receipt. Never accept replacement or truncation.
+    #[cfg(any(unix, windows))]
+    pub(crate) fn advanced(&self, current: &Self, segmented: bool) -> bool {
+        self.identity == current.identity
+            && current.modified >= self.modified
+            && (current.len > self.len || (segmented && current.len == self.len))
+    }
+
     /// Size recorded at publish time; used to restore completed snapshots.
     pub(crate) fn len(&self) -> u64 {
         self.len
@@ -161,7 +171,7 @@ impl Scheduler {
         let policy = normalize_conflict_policy(policy);
         let dir = normalize_target_dir(dir);
         let mut outcome = BatchOutcome::default();
-        self.enqueue_files(&dir, items, policy, &mut outcome);
+        self.enqueue_files(&[(dir, items.to_vec())], policy, &mut outcome)?;
         self.schedule();
         Ok(json!({
             "success":true,
@@ -174,20 +184,35 @@ impl Scheduler {
 
     fn enqueue_files(
         &self,
-        dir: &str,
-        files: &[(String, String, i64)],
+        groups: &[(String, Vec<PendingFile>)],
         policy: &str,
         outcome: &mut BatchOutcome,
-    ) {
-        if files.is_empty() {
-            return;
-        }
-        let dir = normalize_target_dir(dir);
+    ) -> Result<(), &'static str> {
         let mut state = self.lock();
-        for (fid, name, size) in files {
-            enqueue_one(&mut state, &dir, fid, name, *size, policy, outcome);
+        let before = state.seq;
+        // No worker can observe reservations until the entire batch is durable.
+        let result = (|| {
+            for (dir, files) in groups {
+                for (fid, name, size) in files {
+                    enqueue_one(&mut state, dir, fid, name, *size, policy, outcome)?;
+                }
+            }
+            if !state.commit() {
+                return Err("下载队列保存失败");
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            state
+                .tasks
+                .retain(|_, t| t["seq"].as_u64().is_none_or(|seq| seq <= before));
+            let QueueState {
+                protected, tasks, ..
+            } = &mut *state;
+            protected.retain(|id| tasks.contains_key(id));
+            state.seq = before;
         }
-        state.commit();
+        result
     }
 
     async fn list_folder(&self, folder_id: &str) -> Result<Vec<Value>, String> {
@@ -198,8 +223,7 @@ impl Scheduler {
     }
 
     /// `/api/batch-download-task`: top-level files plus `resType == 2` folders.
-    /// Up to five folders expand before the response (legacy behaviour); any
-    /// remaining deep tree continues on a background task that only enqueues.
+    /// Enumerate a bounded tree before reserving any tasks. No detached producers.
     pub async fn batch_download(
         &self,
         items: &[BatchItem],
@@ -209,6 +233,10 @@ impl Scheduler {
         // D46/G-03R: unknown policy falls back to `overwrite` (legacy).
         let policy = normalize_conflict_policy(policy);
         let base_dir = normalize_target_dir(dir);
+        let mut count = items.len();
+        if count > MAX_BATCH_ITEMS {
+            return Err("批量下载条目过多");
+        }
         let mut files = Vec::new();
         let mut folders = VecDeque::new();
         let mut visited = HashSet::new();
@@ -216,16 +244,14 @@ impl Scheduler {
             let fid = item.file_id.trim();
             let fname = item.file_name.trim();
             if fid.is_empty() || fname.is_empty() {
-                continue;
+                return Err("下载条目缺少标识或名称");
             }
             match item.res_type {
                 2 => {
                     if fname == "保险箱" {
                         continue;
                     }
-                    let Some(segment) = safe_segment(fname) else {
-                        continue;
-                    };
+                    let segment = safe_segment(fname).ok_or("下载目录名称无效")?;
                     if visited.insert(fid.to_owned()) {
                         folders.push_back((fid.to_owned(), join_child_dir(&base_dir, &segment)));
                     }
@@ -238,34 +264,33 @@ impl Scheduler {
             return Err("云端客户端不可用");
         }
         let mut outcome = BatchOutcome::default();
-        self.enqueue_files(&base_dir, &files, policy, &mut outcome);
-        let mut processed = 0;
-        while processed < SYNC_FOLDER_LIMIT {
-            let Some((folder_id, local_dir)) = folders.pop_front() else {
-                break;
-            };
-            processed += 1;
-            let children = match self.list_folder(&folder_id).await {
-                Ok(children) => children,
-                Err(message) if message == "云端客户端不可用" => {
-                    return Err("云端客户端不可用");
-                }
-                Err(_) => continue,
-            };
+        let mut groups = vec![(base_dir.clone(), files)];
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+        while let Some((folder_id, local_dir)) = folders.pop_front() {
+            if visited.len() > MAX_BATCH_FOLDERS || local_dir.len() > MAX_BATCH_PATH {
+                return Err("批量下载目录过多或路径过长");
+            }
+            let children = tokio::time::timeout_at(deadline, self.list_folder(&folder_id))
+                .await
+                .map_err(|_| "列举下载目录超时")?
+                .map_err(|e| {
+                    if e == "云端客户端不可用" {
+                        "云端客户端不可用"
+                    } else {
+                        "列举下载目录失败，整批未提交"
+                    }
+                })?;
+            count = count.saturating_add(children.len());
+            if count > MAX_BATCH_ITEMS {
+                return Err("批量下载条目过多");
+            }
             let (child_files, child_folders) =
                 collect_children(&children, &local_dir, &mut visited);
-            self.enqueue_files(&local_dir, &child_files, policy, &mut outcome);
+            groups.push((local_dir, child_files));
             folders.extend(child_folders);
         }
+        self.enqueue_files(&groups, policy, &mut outcome)?;
         self.schedule();
-        let expanding = !folders.is_empty();
-        if expanding {
-            let worker = self.clone();
-            let policy = policy.to_owned();
-            tokio::spawn(async move {
-                worker.expand_folders(folders, policy, visited).await;
-            });
-        }
         self.log(
             "INFO",
             "download",
@@ -280,30 +305,8 @@ impl Scheduler {
             "queuedCount":outcome.ids.len(),
             "skippedCount":outcome.skipped,
             "taskIds":outcome.ids,
-            "expandingFolders":expanding
+            "expandingFolders":false
         }))
-    }
-
-    async fn expand_folders(
-        &self,
-        mut folders: VecDeque<(String, String)>,
-        policy: String,
-        mut visited: HashSet<String>,
-    ) {
-        while let Some((folder_id, local_dir)) = folders.pop_front() {
-            let Ok(children) = self.list_folder(&folder_id).await else {
-                continue;
-            };
-            let (files, subfolders) = collect_children(&children, &local_dir, &mut visited);
-            if !files.is_empty() {
-                let mut outcome = BatchOutcome::default();
-                self.enqueue_files(&local_dir, &files, &policy, &mut outcome);
-                if !outcome.ids.is_empty() {
-                    self.schedule();
-                }
-            }
-            folders.extend(subfolders);
-        }
     }
 
     /// D46/G-04/G-07: `None` clears every terminal status (completed, failed,
@@ -339,6 +342,9 @@ impl Scheduler {
             s.publishing.remove(key);
             let receipt = s.delivered.remove(key);
             let status = task["status"].as_str().unwrap_or_default();
+            if managed && status == "completed" {
+                s.detached.insert(key.clone(), false);
+            }
             // D58: deleting a paused task always removes its resumable
             // half-product (`.part` + `.part.segmeta`), independent of the
             // `deleteFile` flag which only governs already-published targets.
@@ -383,6 +389,9 @@ impl Scheduler {
                         && Receipt::capture(path) == receipt
                         && fs::remove_file(path).is_ok()
                     {
+                        if managed {
+                            s.detached.insert(key.clone(), true);
+                        }
                         files += 1;
                     }
                 } else {
@@ -390,7 +399,6 @@ impl Scheduler {
                     // artifacts (staging `.part`, `.aria2` control, `.tmp`),
                     // never the target path itself — a pre-existing file at
                     // that path may still be intact (overwrite never published).
-                    let _ = managed;
                     let file_id = task["fileId"].as_str().unwrap_or_default();
                     let part = part_path(path, key, file_id);
                     let base = path.to_string_lossy().to_string();
@@ -415,10 +423,9 @@ impl Scheduler {
                 }
             }
         }
-        if !keys.is_empty() {
-            s.commit();
+        if !keys.is_empty() && !s.commit() {
+            return json!({"success":false,"error":"下载队列保存失败","cleared":keys.len(),"filesDeleted":files});
         }
-        let _ = removed_names;
         match id {
             Some(_) => self.log(
                 "INFO",
@@ -477,7 +484,7 @@ fn enqueue_one(
     size: i64,
     policy: &str,
     outcome: &mut BatchOutcome,
-) {
+) -> Result<(), &'static str> {
     let original = sanitize_fs_name(name);
     let (stem, suffix) = python_splitext(&original);
     let mut candidate = original.clone();
@@ -494,11 +501,14 @@ fn enqueue_one(
                 .push(task["taskId"].as_str().unwrap_or_default().to_owned());
             break;
         }
-        // Legacy `.aria2` exception: an existing `.aria2` control file marks the
-        // target as an in-progress download, so it may be overwritten even under
-        // `skip`/`rename` policies.
-        let aria2_ctrl = PathBuf::from(format!("{}.aria2", target.to_string_lossy()));
-        let blocking = fs::symlink_metadata(&target).is_ok() && !aria2_ctrl.exists();
+        // A control filename alone cannot prove ownership of an existing file.
+        let blocking = fs::symlink_metadata(&target).is_ok();
+        if blocking
+            && policy != "overwrite"
+            && fs::symlink_metadata(format!("{}.aria2", target.display())).is_ok()
+        {
+            return Err("无法确认 .aria2 文件归属，请先检查本地文件");
+        }
         if reserved.is_none() {
             if policy == "overwrite" || !blocking {
                 let id = TransferQueue::insert(state, fid, &candidate, dir, size);
@@ -520,6 +530,7 @@ fn enqueue_one(
         index += 1;
         candidate = format!("{stem} ({index}){suffix}");
     }
+    Ok(())
 }
 
 fn item_text(value: Option<&Value>) -> Option<String> {

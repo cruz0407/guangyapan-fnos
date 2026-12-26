@@ -1041,6 +1041,98 @@ impl Cloud for D86Cloud {
     }
 }
 
+#[tokio::test]
+async fn d87_clear_delivery() {
+    d87_delivery(false, false, false).await;
+    d87_delivery(false, true, false).await;
+    d87_delivery(false, true, true).await;
+}
+#[tokio::test]
+async fn d87_pause_delivery() {
+    d87_delivery(true, false, false).await;
+}
+async fn d87_delivery(pause: bool, single: bool, delete: bool) {
+    use crate::transfers::{TransferQueue, exec::Scheduler};
+    use std::sync::Arc;
+    let f = Fixture::new();
+    let cloud = D86Cloud::new(d86_one_file_resolve()).with_cloud_task("LAFBD-41.H265", 4);
+    let mut body = f.body.clone();
+    body["auto_download"] = json!(true);
+    body["cloud_parent_id"] = json!("parent-root");
+    body["wrap_folder_name"] = json!("LAFBD-41");
+    let (_, payload) = create(&f.shared, &body, &cloud, &f.client).unwrap();
+    let id = payload["job"]["job_id"].as_str().unwrap();
+    let landing = f.dir.join("LAFBD-41");
+    fs::create_dir(&landing).unwrap();
+    let store = f.dir.join("queue.json");
+    let queue = Arc::new(TransferQueue::open(store.clone()));
+    let scheduler = Scheduler::unavailable(queue.clone(), 1);
+    let task = queue.enqueue("f", "LAFBD-41.H265", landing.to_str().unwrap(), 4);
+    scheduler.d87_managed(&task, false);
+    assert!(scheduler.pause(&task));
+    let attempts = locked(&f.shared, |s| {
+        let mut job = s.find(id)?;
+        job["status"] = json!("downloading");
+        job["files"][0]["transfer_task_id"] = json!(task);
+        let attempts = job["attempts"].clone();
+        s.save(job)?;
+        s.live.insert(id.into());
+        s.transfers = Some(scheduler.clone());
+        Ok(attempts)
+    })
+    .unwrap();
+    let restart = || {
+        let new_queue = Arc::new(TransferQueue::open(store.clone()));
+        let scheduler = Scheduler::unavailable(new_queue, 1);
+        let restarted = JobStore::open_with_queue(
+            &f.dir.join("config.json"),
+            &json!({"enabled":true,"stability_seconds":0}),
+            std::slice::from_ref(&f.dir),
+            &Default::default(),
+            Some(scheduler.clone()),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(restarted.active_jobs().iter().any(|job| job == id));
+        *f.shared.lock().unwrap() = Some(restarted);
+        scheduler
+    };
+    let scheduler = if pause { restart() } else { scheduler };
+    if pause {
+        refresh(&f.shared, id).unwrap();
+        refresh(&f.shared, id).unwrap();
+        assert_eq!(scheduler.managed_status(&task).as_deref(), Some("paused"));
+        assert!(landing.exists());
+        assert_eq!(
+            TransferQueue::open(store.clone()).snapshot()[&task]["status"],
+            "paused"
+        );
+        scheduler.d87_reserve_slot();
+        assert!(scheduler.resume(&task));
+        assert!(scheduler.resume(&task));
+        assert_eq!(scheduler.managed_status(&task).as_deref(), Some("pending"));
+    }
+    scheduler.d87_managed(&task, true);
+    if !pause {
+        assert_eq!(
+            scheduler.remove(single.then_some(task.as_str()), delete)["cleared"],
+            1
+        );
+        assert_eq!(queue.snapshot(), json!({}));
+        restart();
+    }
+    refresh(&f.shared, id).unwrap();
+    let job = locked(&f.shared, |s| s.find(id)).unwrap();
+    assert!(landing.exists());
+    assert_eq!(landing.join("LAFBD-41.H265").exists(), !delete);
+    if delete {
+        assert_eq!(job["status"], "cancelled");
+    } else {
+        assert_eq!(job["status"], "local_done");
+        assert_eq!(job["attempts"], attempts);
+    }
+}
+
 fn d86_one_file_resolve() -> Value {
     json!({"btResInfo":{"fileName":"LAFBD-41.H265","subfiles":[
         {"fileIndex":0,"fileName":"LAFBD-41.H265","fileSize":4}

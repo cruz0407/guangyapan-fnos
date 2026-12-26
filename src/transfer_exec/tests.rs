@@ -1,4 +1,6 @@
 use super::*;
+#[path = "d87_tests.rs"]
+mod d87_tests;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
@@ -696,7 +698,7 @@ async fn batch_folder_conflict_policies_apply_skip_rename_overwrite_and_protecti
 }
 
 #[tokio::test]
-async fn batch_folder_deep_tree_background_expands_one_visit_per_folder() {
+async fn batch_folder_deep_tree_atomic_one_visit_per_folder() {
     let queue = Arc::new(TransferQueue::new());
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().to_str().unwrap().replace('\\', "/");
@@ -727,12 +729,10 @@ async fn batch_folder_deep_tree_background_expands_one_visit_per_folder() {
         .batch_download(&[batch_item("root", "Root", 2)], &base, "overwrite")
         .await
         .unwrap();
-    assert_eq!(result["expandingFolders"], json!(true));
-    assert_eq!(
-        result["queuedCount"],
-        json!(4),
-        "five sync folders: root + four children"
-    );
+    // D87-6: all six are committed before returning, not four plus a detached producer.
+    assert_eq!(result["expandingFolders"], json!(false));
+    assert_eq!(result["queuedCount"], json!(6));
+    assert_eq!(queue.snapshot().as_object().unwrap().len(), 6);
     timeout(Duration::from_secs(3), async {
         loop {
             if queue.snapshot().as_object().unwrap().len() == 6 {
@@ -801,17 +801,15 @@ async fn batch_folder_errors_duplicates_and_missing_lister_are_explicit() {
     assert_eq!(first["taskIds"], second["taskIds"]);
     assert_eq!(queue.snapshot().as_object().unwrap().len(), 1);
 
-    // A listing failure is skipped without failing the whole batch.
+    // D87-6: listing failure must reject the entire batch instead of false success.
+    let valid = exec;
     let queue = Arc::new(TransferQueue::new());
     let exec = Scheduler::unavailable(queue.clone(), 1)
         .with_folder_lister(|_| async { Err("listing failed".to_owned()) });
     let failed = exec
         .batch_download(&[batch_item("bad", "Bad", 2)], &base, "skip")
-        .await
-        .unwrap();
-    assert_eq!(failed["queuedCount"], json!(0));
-    assert_eq!(failed["skippedCount"], json!(0));
-    assert_eq!(failed["expandingFolders"], json!(false));
+        .await;
+    assert_eq!(failed, Err("列举下载目录失败，整批未提交"));
     assert!(queue.snapshot().as_object().unwrap().is_empty());
 
     // Folder items without an authenticated cloud client fail explicitly,
@@ -831,7 +829,8 @@ async fn batch_folder_errors_duplicates_and_missing_lister_are_explicit() {
     assert_eq!(files_only["expandingFolders"], json!(false));
     // D46/G-03R: an unknown conflict policy behaves like `overwrite`.
     assert!(
-        exec.batch_download(&[batch_item("folder", "Pack", 2)], &base, "bogus")
+        valid
+            .batch_download(&[batch_item("folder", "Pack", 2)], &base, "bogus")
             .await
             .is_ok()
     );
@@ -952,7 +951,7 @@ async fn d46_terminal_clear_retry_delete_boundaries_and_aria2_rename() {
 }
 
 #[tokio::test]
-async fn d46_batch_rename_uses_splitext_and_aria2_exception_overrides_conflict() {
+async fn d46_batch_rename_uses_splitext_and_rejects_unverified_aria2() {
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().to_str().unwrap().replace('\\', "/");
     fs::write(dir.path().join("a.tar.gz"), b"x").unwrap();
@@ -970,15 +969,15 @@ async fn d46_batch_rename_uses_splitext_and_aria2_exception_overrides_conflict()
         "python os.path.splitext separates only the last extension"
     );
 
-    // `.aria2` marks an in-progress target as overwritable even under skip.
+    // D87-8: a fake control file cannot grant overwrite permission.
     fs::write(dir.path().join("b.bin"), b"x").unwrap();
     fs::write(dir.path().join("b.bin.aria2"), b"ctrl").unwrap();
     let out = exec
         .batch_download(&[batch_item("id2", "b.bin", 1)], &base, "skip")
-        .await
-        .unwrap();
-    assert_eq!(out["queuedCount"], json!(1), "{out}");
-    assert_eq!(out["skippedCount"], json!(0), "{out}");
+        .await;
+    assert!(out.unwrap_err().contains(".aria2"));
+    assert_eq!(queue.snapshot().as_object().unwrap().len(), 1);
+    assert_eq!(fs::read(dir.path().join("b.bin")).unwrap(), b"x");
 
     // Without the control file the same skip policy skips.
     fs::write(dir.path().join("c.bin"), b"x").unwrap();

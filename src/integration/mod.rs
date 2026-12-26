@@ -73,11 +73,28 @@ impl JobStore {
     /// D84-2: open the store with the revoked-client set already installed so
     /// startup reconcile skips historical revoked jobs before their removed
     /// directories are validated against `roots`.
+    #[allow(dead_code)]
     pub fn open_with_revoked_clients(
         config_path: &Path,
         integration: &Value,
         approved_roots: &[PathBuf],
         revoked_clients: &HashSet<String>,
+    ) -> io::Result<Option<Self>> {
+        Self::open_with_queue(
+            config_path,
+            integration,
+            approved_roots,
+            revoked_clients,
+            None,
+        )
+    }
+
+    pub(crate) fn open_with_queue(
+        config_path: &Path,
+        integration: &Value,
+        approved_roots: &[PathBuf],
+        revoked_clients: &HashSet<String>,
+        transfers: Option<crate::transfers::exec::Scheduler>,
     ) -> io::Result<Option<Self>> {
         if integration["enabled"] != true {
             return Ok(None);
@@ -147,7 +164,7 @@ impl JobStore {
             path,
             data,
             snapshot,
-            transfers: None,
+            transfers,
             live: HashSet::new(),
             revoked_clients: revoked_clients.clone(),
             roots,
@@ -159,6 +176,31 @@ impl JobStore {
                 .unwrap_or(3)
                 .max(1),
         };
+        // Reattach only fully assigned managed jobs; never replay interrupted cloud
+        // submissions or create work merely by opening an old store.
+        if let Some(queue) = &store.transfers {
+            for job in store.data["jobs"]
+                .as_array()
+                .ok_or_else(|| invalid("invalid jobs list"))?
+            {
+                if !matches!(job["status"].as_str(), Some("downloading" | "cloud_done"))
+                    || store.client_revoked(job)
+                {
+                    continue;
+                }
+                if let Some(files) = job["files"].as_array()
+                    && !files.is_empty()
+                    && files.iter().all(|file| {
+                        let status = file["transfer_task_id"]
+                            .as_str()
+                            .and_then(|id| queue.managed_status(id));
+                        matches!(status.as_deref(), Some("paused" | "completed" | "deleted"))
+                    })
+                {
+                    store.live.insert(text(job, "job_id")?.to_owned());
+                }
+            }
+        }
         store.reconcile_all()?;
         Ok(Some(store))
     }

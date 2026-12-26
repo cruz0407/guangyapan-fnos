@@ -282,16 +282,34 @@ impl Scheduler {
         size: i64,
         md5: Option<&str>,
     ) -> String {
-        let id = self.queue.enqueue(file_id, name, dir, size);
-        if let Some(md5) = md5.and_then(normalize_md5) {
-            let mut state = self.lock();
-            if let Some(task) = state.tasks.get_mut(&id) {
-                task["md5"] = json!(md5);
-            }
+        let mut state = self.lock();
+        let seq = state.seq;
+        let id = TransferQueue::insert(&mut state, file_id, name, dir, size);
+        // Deduplication returns the original immutable verification contract.
+        if state.seq != seq {
+            state.tasks[&id]["md5"] = json!(md5.and_then(normalize_md5));
             state.commit();
         }
+        drop(state);
         self.schedule();
         id
+    }
+    pub(crate) fn submission_result(
+        &self,
+        id: &str,
+        md5: Option<&str>,
+    ) -> Result<(), &'static str> {
+        let state = self.lock();
+        let task = state.tasks.get(id).ok_or("下载任务已移除")?;
+        if task["errorCode"] == "QUEUE_PERSIST_FAILED" {
+            return Err("下载队列保存失败，请检查磁盘后重试");
+        }
+        if let Some(requested) = md5.and_then(normalize_md5)
+            && task["md5"] != requested
+        {
+            return Err("已有任务的 MD5 校验条件不同，保留原任务");
+        }
+        Ok(())
     }
     pub(crate) fn enqueue_managed(
         &self,
@@ -318,6 +336,9 @@ impl Scheduler {
     }
     pub(crate) fn managed_status(&self, id: &str) -> Option<String> {
         let s = self.lock();
+        if let Some(deleted) = s.detached.get(id) {
+            return Some(if *deleted { "deleted" } else { "completed" }.into());
+        }
         if !s.managed.contains(id) {
             return None;
         }
@@ -418,6 +439,7 @@ impl Scheduler {
             }) {
                 return false;
             }
+            let previous = task.clone();
             s.seq += 1;
             let seq = s.seq;
             {
@@ -433,7 +455,11 @@ impl Scheduler {
                 t["downloaded"] = json!("--");
                 t["errorCode"] = Value::Null;
             }
-            s.commit();
+            if !s.commit() {
+                s.tasks[id] = previous;
+                s.seq -= 1;
+                return false;
+            }
             file_name
         };
         self.log(
@@ -463,6 +489,7 @@ impl Scheduler {
             match task["status"].as_str().unwrap_or_default() {
                 "paused" => return true,
                 "pending" | "getting_url" | "downloading" => {
+                    let previous = task.clone();
                     let token = state.active.get(id).cloned();
                     {
                         let t = &mut state.tasks[id];
@@ -473,11 +500,14 @@ impl Scheduler {
                         t["error"] = Value::Null;
                         t["errorCode"] = Value::Null;
                     }
+                    if !state.commit() {
+                        state.tasks[id] = previous;
+                        return false;
+                    }
                     if let Some(token) = token {
                         state.pausing.insert(id.to_owned());
                         token.cancel();
                     }
-                    state.commit();
                     (true, name)
                 }
                 _ => return false,
@@ -507,6 +537,7 @@ impl Scheduler {
             match task["status"].as_str().unwrap_or_default() {
                 "pending" | "getting_url" | "downloading" => return true,
                 "paused" => {
+                    let previous = task.clone();
                     let t = &mut state.tasks[id];
                     t["status"] = json!("pending");
                     t["speed"] = json!("排队等待中");
@@ -514,7 +545,10 @@ impl Scheduler {
                     t["eta"] = json!("--");
                     t["error"] = Value::Null;
                     t["errorCode"] = Value::Null;
-                    state.commit();
+                    if !state.commit() {
+                        state.tasks[id] = previous;
+                        return false;
+                    }
                     (true, name)
                 }
                 _ => return false,
@@ -605,7 +639,14 @@ impl Scheduler {
                     t["speed"] = json!("获取直链中...");
                     t.clone()
                 };
-                s.commit();
+                if !s.commit() {
+                    s.active.remove(&id);
+                    let t = &mut s.tasks[&id];
+                    t["status"] = json!("failed");
+                    t["errorCode"] = json!("QUEUE_PERSIST_FAILED");
+                    t["error"] = json!("下载队列保存失败，请检查磁盘后重试");
+                    continue;
+                }
                 (task, token)
             };
             self.log(
@@ -650,6 +691,7 @@ impl Scheduler {
                         Ok(n) => {
                             t["status"] = json!("completed");
                             t["percent"] = json!(100);
+                            t["fileSize"] = json!(n);
                             t["speed"] = json!("完成");
                             t["eta"] = json!("0s");
                             t["downloaded"] = json!(format_size(n as i64));
@@ -687,7 +729,14 @@ impl Scheduler {
                         }
                     }
                 }
-                state.commit();
+                if !state.commit() && state.tasks[id]["status"] == "completed" {
+                    // The durable publish intent is sufficient to recover the file.
+                    completion_log = Some((
+                        "WARN",
+                        "文件已交付，队列完成状态保存失败".into(),
+                        "QUEUE_PERSIST_FAILED".into(),
+                    ));
+                }
             } else {
                 state.publishing.remove(id);
                 drop(result);
@@ -760,7 +809,13 @@ impl Scheduler {
         // publish and completion can then tell a landed payload from a
         // half-finished attempt.
         state.publishing.insert(id.to_owned(), receipt);
-        state.commit();
+        if !state.commit() {
+            state.publishing.remove(id);
+            return Err(Failure::new(
+                "下载队列保存失败，请检查磁盘后重试",
+                "QUEUE_PERSIST_FAILED",
+            ));
+        }
         let protected = state.protected.contains(id);
         let outcome = if protected {
             match fs::hard_link(part, path) {
@@ -841,12 +896,12 @@ impl Scheduler {
             .and_then(|_| Receipt::from_json(&task["partIdentity"]))
         {
             match Receipt::capture(part) {
-                Some(current) if current == receipt => {
-                    let len = current.len();
-                    if expected.is_some_and(|total| len <= total) {
-                        resume_from = len;
-                        owned = true;
-                    }
+                Some(current)
+                    if current == receipt
+                        && expected.is_none_or(|total| current.len() <= total) =>
+                {
+                    resume_from = current.len();
+                    owned = true;
                 }
                 Some(_) => {
                     return Err(Failure::new(
@@ -874,21 +929,23 @@ impl Scheduler {
                 ));
             }
         }
-        if owned && resume_from == 0 {
-            let _ = fs::remove_file(part);
+        use download::segments::SegmentState;
+        let coverage = download::segments::segment_state(part);
+        // A full-length part may be sparse. Only a complete identity-bound map
+        // proves coverage; without one restart even a just-finished single stream.
+        if owned
+            && (resume_from == 0
+                || (expected == Some(resume_from) && coverage == SegmentState::Absent))
+        {
+            fs::remove_file(part)
+                .map_err(|_| Failure::new("无法重置下载临时文件", "LOCAL_TEMP_CONFLICT"))?;
             download::segments::remove_segment_metadata(part);
+            self.clear_part_identity(id);
             owned = false;
+            resume_from = 0;
         }
         let total = expected;
-        // D53: a valid incomplete `.segmeta` keeps `need_fetch` true even though
-        // the preallocated part already reaches `total`; corrupt metadata must
-        // also be re-fetched rather than trusting a sparse file as complete.
-        let segment_pending = matches!(
-            download::segments::segment_state(part),
-            download::segments::SegmentState::Incomplete
-                | download::segments::SegmentState::Invalid
-        );
-        let need_fetch = total.is_none_or(|total| resume_from < total) || segment_pending;
+        let need_fetch = total != Some(resume_from) || coverage != SegmentState::Complete;
         let request_id = if owned {
             task["downloadRequestId"]
                 .as_str()
@@ -1072,7 +1129,7 @@ fn md5_hex(bytes: &[u8]) -> String {
 }
 
 /// Deterministic, non-guessable sibling `.part` name for one queue task.
-fn part_path(target: &Path, task_id: &str, file_id: &str) -> PathBuf {
+pub(super) fn part_path(target: &Path, task_id: &str, file_id: &str) -> PathBuf {
     let hex = md5_hex(format!("{task_id}\0{file_id}").as_bytes());
     let parent = target
         .parent()
@@ -1195,6 +1252,6 @@ fn resumable_failure(error: &download::DownloadError, part: &Path, total: Option
         error,
         download::DownloadError::Length { .. } | download::DownloadError::Transfer
     ) && (fs::symlink_metadata(part)
-        .is_ok_and(|meta| meta.len() > 0 && total.is_some_and(|t| meta.len() < t))
+        .is_ok_and(|meta| meta.len() > 0 && total.is_none_or(|t| meta.len() < t))
         || download::segments::segment_state(part) == download::segments::SegmentState::Incomplete)
 }

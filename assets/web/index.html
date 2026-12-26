@@ -6876,13 +6876,26 @@
     }
 
     async function cancelTransfer(taskId) {
-      await fetch("/api/transfers/cancel", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ taskId })
-      });
-      showToast("任务已取消");
-      loadTransfers();
+      await transferAction("cancel", { taskId, reportResult: true }, d => d.cancelled === 1 && "任务已取消");
+    }
+
+    async function transferAction(action, body, message) {
+      try {
+        const res = await fetch(`/api/transfers/${action}`, {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
+        });
+        if (!res.ok) throw new Error();
+        const d = await res.json();
+        const result = d?.success === true && message(d);
+        if (!result) throw new Error();
+        showToast(result);
+        return true;
+      } catch {
+        showToast("操作失败或没有可处理的任务，请刷新后重试");
+        return false;
+      } finally {
+        loadTransfers();
+      }
     }
 
     async function pauseTransfer(taskId) {
@@ -6893,7 +6906,7 @@
           body: JSON.stringify({ taskId })
         });
         const d = await res.json();
-        if (d && d.success) {
+        if (res.ok && d?.success === true) {
           const t = localDownloadsMap[taskId];
           if (t) {
             t.status = "paused";
@@ -6920,7 +6933,7 @@
           body: JSON.stringify({ taskId })
         });
         const d = await res.json();
-        if (d && d.success) {
+        if (res.ok && d?.success === true) {
           const t = localDownloadsMap[taskId];
           if (t) {
             t.status = "pending";
@@ -6940,20 +6953,11 @@
     }
 
     async function retryTransfer(taskId) {
-      await fetch("/api/transfers/retry", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ taskId })
-      });
-      showToast("已重新加入下载队列");
-      loadTransfers();
+      await transferAction("retry", { taskId }, () => "已重新加入下载队列");
     }
 
     async function cancelAllTransfers() {
-      const res = await fetch("/api/transfers/cancel-all", { method: "POST" });
-      const d = await res.json();
-      showToast(`已取消全部 ${d.cancelled || 0} 个任务`);
-      loadTransfers();
+      await transferAction("cancel-all", {}, d => Number.isInteger(d.cancelled) && d.cancelled > 0 && `已取消 ${d.cancelled} 个任务`);
     }
 
     function syncMaxConcurrentInputs(val) {
@@ -6969,16 +6973,18 @@
       if (isNaN(n)) n = 3;
       if (n < 1) n = 1;
       if (n > 16) n = 16;
-      syncMaxConcurrentInputs(n);
       try {
-        await fetch("/api/settings", {
+        const res = await fetch("/api/settings", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ max_concurrent_downloads: n })
         });
+        if (!res.ok || (await res.json())?.success !== true) throw new Error("设置未生效");
+        syncMaxConcurrentInputs(n);
         showToast(`已将同时下载任务上限设为 ${n} 个`);
         loadTransfers();
       } catch (e) {
+        syncMaxConcurrentInputs(maxConcurrentDownloads);
         alert("保存并发设置失败: " + e.message);
       }
     }
@@ -7026,25 +7032,14 @@
       btn.disabled = true;
       btn.innerText = "正在删除...";
       try {
-        if (pendingDeleteTransferId === "__ALL_DONE__") {
-          await fetch("/api/transfers/clear-completed", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ deleteFile })
-          });
-          showToast("已清空历史记录" + (deleteFile ? "并删除对应 NAS 本地文件" : ""));
-        } else {
-          await fetch("/api/transfers/delete", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ taskId: pendingDeleteTransferId, deleteFile })
-          });
-          showToast("已删除下载任务" + (deleteFile ? "及 NAS 本地文件" : ""));
-        }
-        closeModal("deleteTransferModal");
-        loadTransfers();
-      } catch (e) {
-        alert("删除失败: " + e.message);
+        const clear = pendingDeleteTransferId === "__ALL_DONE__";
+        const ok = clear
+          ? await transferAction("clear-completed", { deleteFile }, d =>
+              Number.isInteger(d.cleared) && d.cleared > 0 && `已清空 ${d.cleared} 条历史记录` +
+              (deleteFile ? `，实际删除 ${Number.isInteger(d.filesDeleted) ? d.filesDeleted : 0} 个本地文件` : ""))
+          : await transferAction("delete", { taskId: pendingDeleteTransferId, deleteFile }, d =>
+              d.deleted === true && "已删除下载任务" + (deleteFile ? (d.fileDeleted === true ? "及 NAS 本地文件" : "，本地文件未删除") : ""));
+        if (ok) closeModal("deleteTransferModal");
       } finally {
         btn.disabled = false;
         btn.innerText = "确定删除";

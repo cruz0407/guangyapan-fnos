@@ -350,12 +350,14 @@ async fn open_integration_resources(
     let revoked_clients = pairing.revoked_client_ids();
     let job_config_path = config_path.to_path_buf();
     let job_integration = integration.clone();
+    let transfers = state.transfers.clone();
     let mut store = match tokio::task::spawn_blocking(move || {
-        JobStore::open_with_revoked_clients(
+        JobStore::open_with_queue(
             &job_config_path,
             &job_integration,
             &approved_roots,
             &revoked_clients,
+            Some(transfers),
         )
     })
     .await
@@ -366,7 +368,6 @@ async fn open_integration_resources(
         Err(err) => return Err(io::Error::other(err.to_string())),
     };
     store.enforce_revoked_clients()?;
-    store.transfers = Some(state.transfers.clone());
     Ok(OpenedIntegration { pairing, store })
 }
 
@@ -2116,6 +2117,9 @@ async fn post_download_task(
         state
             .transfers
             .enqueue_with_md5(&file_id, &file_name, &target_dir, file_size, md5);
+    if let Err(message) = state.transfers.submission_result(&task_id, md5) {
+        return error_json(StatusCode::CONFLICT, message);
+    }
     // D44 P2: download submission event (legacy `start_download_task`).
     state.logs.log(
         "INFO",

@@ -434,6 +434,9 @@ impl Shared {
             .await
             .map_err(|error| std::io::Error::other(error.to_string()))?;
         *self.last_save.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+        if result.is_err() {
+            eprintln!("WARN SEGMENT_SAVE_FAILED: 下载分段记录保存失败");
+        }
         result
     }
 
@@ -483,7 +486,9 @@ impl Drop for PersistGuard {
             part: self.shared.identity.clone(),
             segments: self.shared.snapshot_segments(),
         };
-        let _ = save_meta(&self.part, &meta);
+        if save_meta(&self.part, &meta).is_err() {
+            eprintln!("WARN SEGMENT_SAVE_FAILED: 下载分段记录保存失败");
+        }
     }
 }
 

@@ -145,7 +145,17 @@ pub(super) fn drive(store: &mut JobStore, id: &str) -> Result<()> {
     {
         match queue.managed_status(task).as_deref() {
             Some("completed") => (),
-            Some("pending" | "getting_url" | "downloading") => running = true,
+            Some("pending" | "getting_url" | "downloading" | "paused") => running = true,
+            Some("deleted") => {
+                // Explicit unlink is not a worker failure. Keep sibling deliveries in place.
+                stop(store, &job);
+                job["status"] = json!("cancelled");
+                job["last_error"] = json!("用户已删除下载文件");
+                job["can_retry"] = json!(false);
+                store.save(job)?;
+                store.live.remove(id);
+                return Ok(());
+            }
             _ => {
                 finish(store, job, true)?;
                 return Ok(());

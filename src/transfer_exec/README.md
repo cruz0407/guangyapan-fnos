@@ -97,6 +97,12 @@ Windows 临时导出基线 Cargo.toml、Cargo.lock、assets 和 src，复制本�
 - 取消、超时、大小/MD5 校验失败、非可续失败以及成功发布（硬链接/排他复制/rename）均同时清理 `.part.segmeta`；无身份已有 `.part` 的丢弃分支也清理 sidecar。D37 的 receipt/partIdentity、MD5、大小校验、硬链接原子发布与目标冲突语义保持不变；D52 并发槽、D48/D49 共享限速、D50 缓冲上限逻辑未改动。
 - 单测（`cargo test --offline --locked --bin guangyapan-rs d53_`）：`transfer_host::tests::d53_download_connections_defaults_clamps_and_reads_cheaply`、`web::tests::d53_*`（GET/POST 与持久化归一化）、`d53_scheduler_connections_provider_runs_parallel_range_and_publishes`（4 段并发、区间完整、发布后无残留）、`d53_scheduler_multi_interrupted_retry_resumes_missing_ranges_and_publishes`（截断后保留 `.part`+`.segmeta`，重试仅请求缺失区间并完成）、`d53_scheduler_multi_cancel_cleans_part_and_segmeta`、`d53_scheduler_multi_md5_mismatch_discards_part_and_segmeta`、`d53_scheduler_multi_wrong_content_range_never_publishes`。
 
+## D88 · 1.3.20 传输契约
+
+- 批量下载在目录列举完成后一次性提交，`expandingFolders=false`。目录列举错误、超过限制或受保护目标存在归属不明的 `.aria2` 冲突时整批失败，不再后台补入。限制与错误处置见 [D87 审计](../../docs/audit/d87-download-audit.md)。
+- 重复单文件请求沿用原校验条件；新增或冲突的有效 MD5 返回 409，不更改运行中的任务。队列保存失败记录 `QUEUE_PERSIST_FAILED`；恢复磁盘空间或权限后手动重试，不会自动覆盖损坏或被外部改动的队列。
+- 联动任务暂停时等待用户继续，清空传输历史与实际删除文件分别处理。已清理的联动交付以独立标记供对账使用；`deleteFile=true` 仍要求交付回执与当前文件匹配。前端单项取消携带 `reportResult:true`，按实际取消结果提示。
+
 ## D58 下载任务级暂停/继续（`paused` 状态）
 
 - 新状态 `paused`（非终态，`KNOWN_STATUSES` 加入，重启恢复保持 `paused`、`errorCode` 清空、`speed` 为「已暂停」、`speedBytes=0.0`、`eta="--"`，不会误判为 `failed` 或完成）。

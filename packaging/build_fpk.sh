@@ -18,7 +18,7 @@ rust_manifest_version() {
 
 # D47: packaging builds of the Rust server binary inject the independent Rust
 # profile manifest version so runtime CLI/log/settings/version health all
-# report the packaged version (for example 1.3.19). Extra arguments are
+# report the packaged version (for example 1.3.20). Extra arguments are
 # forwarded to cargo (for example --target or --offline).
 if [ "${1:-}" = "build-rust" ]; then
     shift

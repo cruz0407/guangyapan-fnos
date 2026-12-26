@@ -151,10 +151,11 @@ mod tests {
         // D83 UI audit: error/retry states, accessible dialog/nav/tab/form
         // semantics, 320px settings containment, mobile theme/touch targets,
         // localized upload errors and copy fixes.
-        assert_eq!(INDEX_HTML.len(), 566561);
+        // D87: transfer actions check HTTP status and actual counts.
+        assert_eq!(INDEX_HTML.len(), 566913);
         assert_eq!(
             sha(INDEX_HTML),
-            "0f65ad93bdc647d3fdf86f749b2feaab0577ac572d1943ef9cad56580224df4f"
+            "0595f373439d9b9a7c7467996cc101add5650fffaaa4e851fa888a7da536da0b"
         );
         assert_eq!(QRCODE_JS.len(), 19_927);
         assert_eq!(

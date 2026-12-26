@@ -38,7 +38,7 @@ serde_json = "1" # 仅探针
 | 官方 Skill 行为 | 当前 Rust 处理 | 结论 |
 | --- | --- | --- |
 | `get_res_download_url` 携带 `requestId`（`downloadRequestId`）并在响应中回读 `requestId` | `CloudClient::get_download_url_with_request` 由传输执行器调用；首次 `""`，续传带持久化值；`/api/download-url` 路由保持仅 `fileId`（旧契约） | 采纳 |
-| `Range: bytes=N-` 续传 + `206 Content-Range` 严格校验 | `download::fetch_to_part` 仅在已验证 `.part` 前缀时发 Range；`Content-Range` 必须 `bytes N-end/total`、start==N、total==已知 fileSize、长度一致，否则 `DOWNLOAD_RANGE_MISMATCH` | 采纳 |
+| `Range: bytes=N-` 续传 + `206 Content-Range` 严格校验 | `download::fetch_to_part` 仅在已验证 `.part` 前缀时发 Range；`Content-Range` 必须唯一且为 `bytes N-end/total`、start==N、end+1==total、total 与已知 fileSize 一致或用于学习未知总长，并检查响应长度和正常 EOF | 采纳 |
 | 服务器忽略 Range 返回 `200` 时重置临时文件 | `fetch_to_part` 将自有 `.part` 截断为 0 后全量重写，绝不拼接 | 采纳 |
 | 确定性 `.part` 临时文件与身份校验 | 任务目标同目录 `.guangyapan-<md5(taskId\0fileId)>.part`；身份（len/mtime/dev/ino 或 Windows file id）随任务持久化，替换/缺失/非普通文件报 `LOCAL_TEMP_CONFLICT` | 采纳 |
 | 下载大小与 MD5 校验 | 长度不符 `DOWNLOAD_SIZE_MISMATCH`；云列表提供 32 位 hex MD5 时发布前流式校验，失败丢弃 `.part` 并报 `DOWNLOAD_HASH_MISMATCH`（`/api/download-task` 接受可选 `md5`） | 采纳 |
@@ -81,6 +81,10 @@ serde_json = "1" # 仅探针
 - 限速与内存：所有分段的每个批次都从任务同一个 `Arc<RateLimiter>` 扣令牌，并与 D48/D49 `limit_provider` 的 250ms 刷新及 D50 `buffer_cap_provider` 联动，每连接读取目标 `min(cap/N, max(1, rate/(4N)))`（不限速仍逐 chunk 落盘；cap 先钳制到 64 KiB..=8 MiB），允许每连接各一个 HTTP chunk 的余量；取消令牌在请求、chunk、令牌等待与信号量等待处生效。
 - 进度：按所有分段已写字节数聚合（续传起点为各段 `written` 之和，而非预分配长度），`downloaded` 单调不减、`percent` 基于 `expected`（发布前最多 99%，完成 100%），`SpeedMeter/speedBytes` 反映多连接合计实际吞吐。
 - 单测（`cargo test --offline --locked --lib download`）：计划/自动/手动/`min_segment`/16 上限、每连接批预算、回环真实并发段数与区间完整无重叠、共享限速合计与运行中上调、Range 返回 200 与错误 206 回退/拒绝、截断后续传只补缺失区间、损坏 `.segmeta` 安全重来、小文件/未知大小/`connections=1` 单流、取消及时。真实云（CDN 返回 200 或忽略 Range）与真机 NAS 尚未验证。
+
+## D88 · 恢复完整性（1.3.20）
+
+队列只把通过身份校验且有完整分段覆盖证明的满长暂存文件直接交给发布检查。满长却没有 `.segmeta` 时重新获取，包括单流在发布前暂停的窄窗口。运行中断后，原文件 ID 未变、时间不倒退且未截断/超长的增长前缀可更新回执；暂停态不放宽身份检查。未知总长的前缀同样使用 Range，完整响应结束后写回实际大小，不能把等长 416 当作完成。详见 [D87 审计](../../docs/audit/d87-download-audit.md)。
 
 ## D58 稳定公平的共享下载限速器（`limiter.rs`）与暂停保留断点
 
