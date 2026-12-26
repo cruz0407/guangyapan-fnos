@@ -1,5 +1,17 @@
 # Hash kernel notes (legacy `guangyapan/hash_utils.py` @ a422a06)
 
+## Current full-file scheduling
+
+The upload path keeps one GCID block and never reads ahead. On multicore
+systems a lone file of at least 16 MiB may start one SHA-1 helper after a
+2 MiB serial prefix. The reader owns MD5, CID, the GCID outer hash and all
+callbacks. `overlap.rs` hands the helper a read-only `Arc` for the current
+block and receives its digest before the next read. Competing large files or
+three late replies retire the helper. The registration is released only after
+join, including on cancellation, I/O error and unwinding. Earlier performance
+notes below describe historical implementations. See the
+[measurements and trade-offs](../../docs/reports/hash-throughput-1.3.23.md).
+
 ## Contract
 
 - **MD5**: standard MD5 over all file bytes, lowercase hex (`calculate_file_md5`
@@ -63,7 +75,7 @@ The declared size is fixed before opening, matching legacy `getsize` then
 ## Memory boundary
 
 `calculate_all_hashes_reader` allocates only the selected block-size buffer
-(at most 2 MiB) and hashes streams; `calculate_file_md5` allocates 1 MiB.
+(at most 2 MiB) and hashes streams; `calculate_file_md5` uses up to two 1 MiB buffers.
 Tests include a declared 4 GiB stream that fails after 1.5 MB and asserts the
 first/read request never exceeds the 2 MiB block for that size.
 

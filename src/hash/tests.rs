@@ -287,6 +287,29 @@ fn file_entry_points_use_streaming_md5_gcid_and_cid() {
 }
 
 #[test]
+fn large_short_reads_match_independent_hashlib_vector() {
+    // 64 MiB + 63 bytes of repeating 00..ff, including a partial last block.
+    struct Pattern(usize);
+    impl Read for Pattern {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = buf.len().min(8191);
+            for (i, byte) in buf[..n].iter_mut().enumerate() {
+                *byte = (self.0 + i) as u8;
+            }
+            self.0 += n;
+            Ok(n)
+        }
+    }
+    let size = 64 * 1024 * 1024 + 63;
+    let mut reader = Pattern(0);
+    let hashes = calculate_all_hashes_reader(&mut reader, size).unwrap();
+    assert_eq!(reader.0 as u64, size);
+    assert_eq!(hashes.md5, "bb11ef5c9f917a5abcf986ff56ca7273");
+    assert_eq!(hashes.gcid, "0B01DD9DF525F815F09A2C1CE9FCEDE4941765DA");
+    assert_eq!(hashes.cid, "BB8C2A5C7BB353D4596655699E0D68FDA1337817");
+}
+
+#[test]
 fn streaming_never_requests_more_than_selected_block_for_large_file() {
     struct BoundedReader {
         first_request: Option<usize>,
@@ -326,6 +349,29 @@ fn streaming_never_requests_more_than_selected_block_for_large_file() {
     assert_eq!(reader.first_request, Some(GCID_BLOCK_2M as usize));
     assert!(reader.max_request <= GCID_BLOCK_2M as usize);
     assert_eq!(reader.delivered, 1_500_000);
+}
+
+#[test]
+fn midstream_io_error_stops_after_serial_prefix_without_read_ahead() {
+    struct FailingReader(usize);
+    impl Read for FailingReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.0 += 1;
+            assert_eq!(buf.len(), GCID_BLOCK_256K as usize);
+            if self.0 == 14 {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "stop"));
+            }
+            buf.fill(42);
+            Ok(buf.len())
+        }
+    }
+    let mut reader = FailingReader(0);
+    let err = calculate_all_hashes_reader_with_progress(&mut reader, PROGRESS_INTERVAL, |_, _| {
+        panic!("unexpected progress before first window")
+    })
+    .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(reader.0, 14);
 }
 
 #[test]

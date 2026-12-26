@@ -2,7 +2,7 @@
 
 本目录是 FPK 打包器的独立替代实现，不改动现有 Rust 核心、旧版 `build_fpk.py` / `cli.py` / `cmd/` / `config/`、CI 与 `manifest`。工具本身不依赖 Python 运行时：`packaging/fpk-packager` 是零外部 crate（仅 `std`）的 Rust 二进制，`packaging/build_fpk.sh` 是最小 POSIX 入口。
 
-> 状态：**Rust 版 1.3.22 正式发布打包器；`packaging/rust/manifest` 与 `packaging/rust/ui/config` 定义正式套件身份（`guangyapan-rust` / 1.3.22 / 8999），打包与发布由 `packaging-ci.yml` 与 `release.yml` 门禁覆盖。**
+> 状态：**Rust 版 1.3.23 正式发布打包器；`packaging/rust/manifest` 与 `packaging/rust/ui/config` 定义正式套件身份（`guangyapan-rust` / 1.3.23 / 8999），打包与发布由 `packaging-ci.yml` 与 `release.yml` 门禁覆盖。**
 
 ## 1. 旧版契约核对（基线：`origin/main` = `7e1fa31`，封存 `a422a06`）
 
@@ -30,7 +30,7 @@
 
 - `x86_64`：`platform="x86"`，`arch="x86_64"`，changelog 前缀 `[X86_64 架构] `。
 - `arm`：`platform="arm"`，`arch="arm64 aarch64 arm"`，changelog 前缀 `[ARM 架构] `。
-- 旧版 `legacy-python` profile 字段值取自仓库 `manifest`（`appname=guangyapan`、`version=1.2.19`、`service_port=8998`，旧 Python 包保持不变）；Rust profile 从独立 `packaging/rust/manifest` 读取全部字段（`appname=guangyapan-rust`、`version=1.3.22`、`service_port=8999`、`desktop_applaunchname=guangyapan-rust.Application`），并与旧 Python 包并存互不覆盖。
+- 旧版 `legacy-python` profile 字段值取自仓库 `manifest`（`appname=guangyapan`、`version=1.2.19`、`service_port=8998`，旧 Python 包保持不变）；Rust profile 从独立 `packaging/rust/manifest` 读取全部字段（`appname=guangyapan-rust`、`version=1.3.23`、`service_port=8999`、`desktop_applaunchname=guangyapan-rust.Application`），并与旧 Python 包并存互不覆盖。
 - 文本一律 LF，末尾带换行。
 - 旧版 `build_fpk.py` 的 `desc` 等字段为硬编码模板，新版从仓库 `manifest` 读取；当前仓库两者逐字节一致（差分已验证）。若后续修改 `manifest`，新版会跟随，旧版不会——这是有意的单源化差异，须在发布前确认。
 
@@ -135,12 +135,12 @@ python -m tests.packaging_parity.run_negative_controls
 
 ## 3.1 D25：Rust 正式版独立身份、端口与绑定
 
-- **独立身份**：`packaging/rust/manifest` 使用 `appname="guangyapan-rust"`（3–32 位小写合法 appid，带 `rust` 标识）、`version="1.3.22"`（高于旧版 1.2.19，符合 fnOS `1.0.0` / `2.1.3-beta` 版本格式）、`service_port="8999"`、`desktop_applaunchname="guangyapan-rust.Application"`，`ui/config` 入口与端口同步。安装目录/数据目录解析为 `/var/apps/guangyapan-rust`、`/vol*/@appdata/guangyapan-rust`，用户/组为 `guangyapan-rust`；不触碰旧 Python 包 `guangyapan` 的 `@appdata/@appcenter`、`systemctl stop guangyapan` 或旧 `main.py` 进程。
+- **独立身份**：`packaging/rust/manifest` 使用 `appname="guangyapan-rust"`（3–32 位小写合法 appid，带 `rust` 标识）、`version="1.3.23"`（高于旧版 1.2.19，符合 fnOS `1.0.0` / `2.1.3-beta` 版本格式）、`service_port="8999"`、`desktop_applaunchname="guangyapan-rust.Application"`，`ui/config` 入口与端口同步。安装目录/数据目录解析为 `/var/apps/guangyapan-rust`、`/vol*/@appdata/guangyapan-rust`，用户/组为 `guangyapan-rust`；不触碰旧 Python 包 `guangyapan` 的 `@appdata/@appcenter`、`systemctl stop guangyapan` 或旧 `main.py` 进程。
 - **端口与旧配置兼容**：`packaging/rust/cmd/main` 默认 `APP_PORT=${APP_PORT:-8999}` 并导出 `PORT` 给二进制（二进制 CLI/配置默认端口仍保持 8998 以维持 a422a06 旧版 CLI 契约；Rust 包通过生命周期环境变量使用 8999）。`config.json` 字段结构保持与旧版兼容，旧配置可手动复制到新的 `@appdata/guangyapan-rust/config.json`，不会写回旧目录。`BIND_ADDR` 可覆盖监听地址（见下）。
 - **监听地址**：Rust 服务默认绑定 `0.0.0.0`（与旧 Python `run_server` 一致，飞牛桌面/手机/局域网浏览器可访问），`BIND_ADDR=127.0.0.1` 可显式回环覆盖用于隔离验证；不新增任何关闭鉴权/TLS 的开关，Web 密码/Cookie 会话与 cloud/version 的 rustls 证书校验保持原行为。
 - **构建/CI 门禁**：`package-verify` 保留 Rust 1.97.1 与 arm64 交叉工具链，运行在 `ubuntu-22.04`（glibc 2.35；arm64 交叉 libc 同代）确保产物 `GLIBC<=2.36`；新增 `tests/packaging_ci/check_glibc.py` 通过 `readelf --version-info`/`objdump -T` 检查构建二进制与 FPK 内 `guangyapan-rs` 的最大 GLIBC 版本 <= 2.36；新增 Debian 12 容器冒烟 `tests/packaging_ci/debian12_smoke.sh`（x86_64 原生、arm64 经 QEMU）验证二进制执行、FPK 解包/启动/停止、`0.0.0.0` 监听与容器 LAN IP 可达、`BIND_ADDR=127.0.0.1` 回环覆盖，以及旧 `@appdata/guangyapan` 哨兵不被修改。
 
-## 3.2 D47：Rust 包运行版本统一为 manifest 版本（当前 `1.3.22`）
+## 3.2 D47：Rust 包运行版本统一为 manifest 版本（当前 `1.3.23`）
 
 - **构建注入（优先）**：`packaging/build_fpk.sh build-rust` 从 `packaging/rust/manifest` 读取 `version`，以 `GYP_RUNTIME_VERSION` 编译 `guangyapan-rs`；`.github/workflows/packaging-ci.yml` 的 `package-verify` 构建步骤改用该入口。二进制通过 `option_env!("GYP_RUNTIME_VERSION")` 固化版本，打包产物无需依赖运行环境变量。
 - **运行时回落**：若构建时未注入，二进制首次读取并缓存进程环境 `GYP_RUNTIME_VERSION`（构建注入始终优先）；二者均缺失时保持旧契约默认 `1.2.19`。旧版 Python 归档（`guangyapan/1.2.19/8998`）不受影响。
@@ -155,4 +155,4 @@ python -m tests.packaging_parity.run_negative_controls
 - 生命周期与身份：`packaging/rust/cmd/*` 使用独立 appid `guangyapan-rust`、端口 `8999` 与精确进程匹配，不修改旧 Python 包 `@appdata/@appcenter/guangyapan`；`tests/packaging_ci/test_deploy_compat.py` 与 `tests/packaging_ci/test_verify_fpk.py` 持续回归。
 - Rust Web 前端已内嵌于二进制静态资源（`assets/web/`），构建时由 `cargo test --locked` 与静态资源哈希断言校验；旧版 Python 的 `verify_frontend_javascript()` 仍保留于 legacy-python 发布路径。
 - 正式发布由 `.github/workflows/release.yml` 在合并到 `main` 时自动触发（并保留 `workflow_dispatch` 手动触发），构建 x86_64/arm 两份 FPK、生成 `SHA256SUMS.txt` 并发布到 GitHub Releases；发布前由 `.github/scripts/check_release_version.py` 检查目标 tag/Release 与版本号：push 到 `main` 时，manifest 版本已递增且对应 tag/Release 不存在则自动创建新 tag/Release，该版本 Release 已存在或版本未递增则跳过并成功结束（普通未递增推送不失败），tag 已存在但缺少对应 Release 则明确失败并提示人工处理；手动触发仍严格校验，已有 tag/Release 或未递增直接失败；工作流只创建新版本 Release，绝不覆盖已有版本资产或正文，也不复用/移动已发布 tag。
-- **发布规则**：每次对外发布（含修复与特性交付）必须先在 `packaging/rust/manifest` 递增版本号（如 `1.3.21` → `1.3.22`），同步更新 `packaging/rust/ui/config`、`RELEASE_NOTES.md` 对应版本小节与产物名（`guangyapan-<version>-x86_64.fpk` / `guangyapan-<version>-arm.fpk`），再创建新的 tag/Release；禁止复用或移动已发布 tag，禁止覆盖已有 Release 资产或正文。合并到 `main` 时工作流会自动判定：已递增且 tag/Release 不存在则自动创建新版本 Release，已发布或未递增则跳过并成功结束，tag 已存在但缺少 Release 则失败并提示人工处理。应用内「检查更新」按版本号比较 GitHub `/releases/latest`，因此递增版本号并发布新 Release 是更新提示生效的前提。
+- **发布规则**：每次对外发布（含修复与特性交付）必须先在 `packaging/rust/manifest` 递增版本号（如 `1.3.22` → `1.3.23`），同步更新 `packaging/rust/ui/config`、`RELEASE_NOTES.md` 对应版本小节与产物名（`guangyapan-<version>-x86_64.fpk` / `guangyapan-<version>-arm.fpk`），再创建新的 tag/Release；禁止复用或移动已发布 tag，禁止覆盖已有 Release 资产或正文。合并到 `main` 时工作流会自动判定：已递增且 tag/Release 不存在则自动创建新版本 Release，已发布或未递增则跳过并成功结束，tag 已存在但缺少 Release 则失败并提示人工处理。应用内「检查更新」按版本号比较 GitHub `/releases/latest`，因此递增版本号并发布新 Release 是更新提示生效的前提。

@@ -4,6 +4,21 @@
 - 禁止复用或移动已发布 tag，禁止覆盖/刷新已有 Release 的资产或正文；`.github/workflows/release.yml` 在合并到 `main` 后自动触发发布：manifest 版本已递增且目标 tag/Release 不存在时自动创建新 tag/Release（Latest，含 x86_64 + arm FPK 与 `SHA256SUMS.txt`）；若该版本 Release 已存在或 manifest 版本未高于现有最新发布，则自动跳过并成功结束（普通未递增推送不失败）；若 tag 已存在但缺少对应 Release，则明确失败并提示人工处理。手动 `workflow_dispatch` 仍严格校验新版本，已有 tag/Release 或未递增时直接失败并提示递增版本号。
 - 应用内「检查更新」基于 GitHub `/releases/latest` 与当前版本号比较，只有递增版本号并发布新 Release 才能让已安装旧版发现更新。
 
+## 光鸭网盘 fnOS 原生适配版 v1.3.23（Rust 正式版）
+
+### 大文件上传准备更快
+
+- 在多核设备上，单个大文件可同时计算 MD5 和分块 SHA-1，缩短上传前等待秒传判断的时间。
+- 多个大文件同时计算时，自动让出辅助线程。小文件、单核设备或辅助线程跟不上时使用串行计算。
+- 文件只读取一遍，共用同一块缓冲区。MD5、GCID、CID 结果与原有秒传、进度、取消及校验规则保持一致。
+
+### 安装包
+
+- Intel / AMD x86_64：`guangyapan-1.3.23-x86_64.fpk`
+- ARM64：`guangyapan-1.3.23-arm.fpk`
+
+---
+
 ## 光鸭网盘 fnOS 原生适配版 v1.3.22（Rust 正式版）
 
 ### 传输页下载与上传列表重设计

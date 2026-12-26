@@ -18,6 +18,7 @@ mod md5;
 #[cfg(feature = "hash-accel")]
 #[allow(unsafe_code)]
 mod md5_accel;
+mod overlap;
 // In-tree scalar SHA-1: the dependency-free default when `hash-accel` is off
 // (including the bare `rustc` build of this directory used by
 // `tests/hash_parity`) and the reference implementation for the accelerated
@@ -157,7 +158,8 @@ pub fn calculate_all_hashes_reader_with_control<R: Read, F: FnMut(u64, u64)>(
     let mut md5 = Md5::new();
     let mut gcid_outer = Sha1::new();
     let mut cid = Sha1::new();
-    let mut buffer = vec![0u8; block_size as usize];
+    let mut buffer = Arc::new(vec![0u8; block_size as usize]);
+    let mut overlap = overlap::Overlap::enter(file_size, &overlap::ACTIVE);
     let mut offset = 0u64;
     let mut last_progress = 0u64;
     while offset < file_size {
@@ -165,13 +167,14 @@ pub fn calculate_all_hashes_reader_with_control<R: Read, F: FnMut(u64, u64)>(
             return Err(cancelled_error());
         }
         let chunk_len = block_size.min(file_size - offset) as usize;
-        let read = read_exact_up_to(reader, &mut buffer[..chunk_len])?;
+        // The helper releases its reference before we receive each digest.
+        let exclusive = Arc::get_mut(&mut buffer).expect("previous hash block still shared");
+        let read = read_exact_up_to(reader, &mut exclusive[..chunk_len])?;
         if read == 0 {
             break;
         }
         let chunk = &buffer[..read];
-        md5.update(chunk);
-        let inner = Sha1::digest(chunk);
+        let inner = overlap.update(offset, &mut md5, &buffer, read);
         gcid_outer.update(&inner);
         let chunk_end = offset + read as u64;
         for &(range_start, range_end) in &ranges {
