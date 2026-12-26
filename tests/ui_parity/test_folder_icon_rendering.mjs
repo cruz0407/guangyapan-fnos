@@ -213,6 +213,7 @@ function createRuntime() {
       "renderCloudFolderTree",
       "renderTreeChildrenHtml",
       "renderUploadTransfers",
+      "updateTransferRow",
       "buildUploadCardHtml",
       "updateFolderPickerBreadcrumbs",
       "loadFolderPickerList",

@@ -131,6 +131,7 @@ const FUNCS = [
   "incrementalNodeKey",
   "incrementalRemoveNode",
   "incrementalKeyedPatch",
+  "updateTransferRow",
   "buildTransferCardHtml",
   "renderTransfers",
   "pauseTransfer",
@@ -233,8 +234,8 @@ await check("markup: pause/resume functions and status wiring exist", () => {
     '"/api/transfers/pause"',
     '"/api/transfers/resume"',
     'status === "paused"',
-    "⏸️ 暂停",
-    "▶️ 继续",
+    "#tx-pause",
+    "#tx-resume",
     "已暂停",
   ]) {
     assert.ok(html.includes(needle), `missing ${needle}`);
@@ -254,38 +255,38 @@ await check("card states: pause on downloading/pending/getting_url, resume + 已
   const { sandbox } = createRuntime();
   const htmlOf = (t, pos = "") => sandbox.buildTransferCardHtml(t, pos);
   const downloading = htmlOf(task("a"));
-  assert.ok(downloading.includes("⏸️ 暂停"));
-  assert.ok(downloading.includes("⏹️ 取消"));
-  assert.ok(downloading.includes("🗑️ 删除"));
-  assert.ok(downloading.includes("⚡ 速度"));
-  assert.ok(!downloading.includes("▶️ 继续"));
+  assert.ok(downloading.includes("#tx-pause"));
+  assert.ok(downloading.includes("#tx-cancel"));
+  assert.ok(downloading.includes("#tx-delete"));
+  assert.ok(downloading.includes("transfer-row__speed"));
+  assert.ok(!downloading.includes("#tx-resume"));
   assert.ok(!downloading.includes("已暂停"));
 
   const pending = htmlOf(task("p", { status: "pending", speed: "排队等待中", speedBytes: 0, eta: "--" }), "2");
-  assert.ok(pending.includes("⏸️ 暂停"));
+  assert.ok(pending.includes("#tx-pause"));
   assert.ok(pending.includes("排队中 (#2)"));
 
   const getting = htmlOf(task("g", { status: "getting_url" }));
-  assert.ok(getting.includes("⏸️ 暂停"));
+  assert.ok(getting.includes("#tx-pause"));
 
   const paused = htmlOf(task("q", { status: "paused", speed: "已暂停", speedBytes: 0, eta: "--" }));
   assert.ok(paused.includes("已暂停"));
-  assert.ok(paused.includes("▶️ 继续"));
-  assert.ok(paused.includes("⏹️ 取消"));
-  assert.ok(paused.includes("🗑️ 删除"));
-  assert.ok(!paused.includes("⏸️ 暂停"), "paused card shows continue instead of pause");
-  assert.ok(!paused.includes("⚡ 速度"), "paused card must not show download speed");
+  assert.ok(paused.includes("#tx-resume"));
+  assert.ok(paused.includes("#tx-cancel"));
+  assert.ok(paused.includes("#tx-delete"));
+  assert.ok(!paused.includes("#tx-pause"), "paused card shows continue instead of pause");
+  assert.ok(!paused.includes("transfer-row__speed"), "paused card must not show download speed");
   assert.ok(!paused.includes("剩余:"), "paused card must not show ETA");
   assert.ok(paused.includes("42%"), "paused card keeps progress");
 
   const done = htmlOf(task("d", { status: "completed", speed: "完成", speedBytes: 0, percent: 100 }));
   assert.ok(done.includes("已完成"));
-  assert.ok(done.includes("🗑️ 删除"));
-  assert.ok(!done.includes("⏸️ 暂停") && !done.includes("▶️ 继续"));
+  assert.ok(done.includes("#tx-delete"));
+  assert.ok(!done.includes("#tx-pause") && !done.includes("#tx-resume"));
   const failed = htmlOf(task("f", { status: "failed", error: "boom" }));
-  assert.ok(failed.includes("🔄 重试"));
-  assert.ok(!failed.includes("⏸️ 暂停") && !failed.includes("▶️ 继续"));
-  assert.ok(failed.includes("⏹️ 取消") === false);
+  assert.ok(failed.includes("#tx-retry"));
+  assert.ok(!failed.includes("#tx-pause") && !failed.includes("#tx-resume"));
+  assert.ok(failed.includes("#tx-cancel") === false);
 });
 
 await check("active list/counts/filters treat paused as unfinished but never as downloading speed", () => {
@@ -334,8 +335,8 @@ await check("incremental updates: unchanged cards untouched, paused transition p
   assert.equal(nodeB.innerHTMLWrites, writesB, "untouched card stays untouched");
   assert.equal(c.innerHTMLWrites, containerWrites, "container never rebuilt");
   assert.ok(nodeA.innerHTML.includes("已暂停"));
-  assert.ok(nodeA.innerHTML.includes("▶️ 继续"));
-  assert.ok(!nodeA.innerHTML.includes("⚡ 速度"));
+  assert.ok(nodeA.innerHTML.includes("#tx-resume"));
+  assert.ok(!nodeA.innerHTML.includes("transfer-row__speed"));
 });
 
 await check("pauseTransfer/resumeTransfer POST taskId, patch in place and roll back on failure", async () => {
@@ -358,7 +359,7 @@ await check("pauseTransfer/resumeTransfer POST taskId, patch in place and roll b
   assert.equal(sandbox.localDownloadsMap.a.speedBytes, 0);
   assert.equal(c.innerHTMLWrites, 0, "must not rebuild the list");
   assert.ok(node.innerHTML.includes("已暂停"));
-  assert.ok(node.innerHTML.includes("▶️ 继续"));
+  assert.ok(node.innerHTML.includes("#tx-resume"));
 
   await vm.runInContext("resumeTransfer('a')", sandbox);
   const resumeCall = calls.fetch.find((f) => f.url === "/api/transfers/resume");

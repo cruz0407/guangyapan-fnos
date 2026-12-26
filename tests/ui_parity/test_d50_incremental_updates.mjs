@@ -216,6 +216,7 @@ const TRASH_FUNCS = [
 ];
 
 const TRANSFER_FUNCS = [
+  "updateTransferRow",
   "buildTransferCardHtml",
   "renderTransfers",
   "buildUploadCardHtml",

@@ -158,10 +158,11 @@ mod tests {
         // status color badges, accessible progressbars/actions, wrap+copy path,
         // and load-failure retry states for download and upload queues.
         // Download header and list consume the same ordered snapshot.
-        assert_eq!(INDEX_HTML.len(), 587_284);
+        // Responsive transfer columns, direction switch, limits and SVG actions.
+        assert_eq!(INDEX_HTML.len(), 589_580);
         assert_eq!(
             sha(INDEX_HTML),
-            "2d91cbd8e9030ca78a769e6a27cb2ce8808501cf499b7ee36594bbd92ac9671c"
+            "4f2ebfbcb10691c561bbb751137e83b78ebc1417d069ffb7d6e9d5f0dd0cebee"
         );
         assert_eq!(QRCODE_JS.len(), 19_927);
         assert_eq!(

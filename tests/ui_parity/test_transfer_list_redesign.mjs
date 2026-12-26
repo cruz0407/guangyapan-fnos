@@ -1,4 +1,4 @@
-// Transfer page list redesign regression (v1.3.22):
+// Transfer page list and toolbar regression:
 // compact scannable download/upload rows, clear status hierarchy, accessible
 // actions, path wrap/copy, load-failure retry and responsive/mobile rules.
 //
@@ -130,12 +130,19 @@ const FUNCS = [
   "incrementalNodeKey",
   "incrementalRemoveNode",
   "incrementalKeyedPatch",
+  "updateTransferRow",
   "buildTransferCardHtml",
   "copyTransferPath",
   "renderTransfers",
   "buildUploadCardHtml",
   "localizeUploadStageText",
   "renderUploadTransfers",
+  "switchTransferTab",
+  "switchUploadTransferTab",
+  "switchTransferType",
+  "updateTransferLimitStatus",
+  "formatTransferLimit",
+
   "loadTransfers",
   "renderGlobalSpeed",
   "updateGlobalSpeed",
@@ -242,12 +249,37 @@ const up = (id, extra = {}) => ({
   ...extra,
 });
 
+await check("toolbar selection, direction-specific historical actions and speed units", () => {
+  const { sandbox: s, getEl } = createRuntime();
+  Object.assign(s, { formatDownloadConnections: String, downloadLimitKbps: 50000, uploadLimitKbps: 0, downloadBufferKb: 512, downloadConnections: 4 });
+  s.updateTransferLimitStatus();
+  assert.equal(getEl('transferLimitSummary').innerText, '下载 48.8 MB/s · 上传 不限速');
+  for (const [direction, key, changeTab] of [['download', 'Dl', s.switchTransferTab], ['upload', 'Up', s.switchUploadTransferTab]]) {
+    s.loadTransfers = s.loadUploadTransfers = () => {};
+    s.switchTransferType(direction);
+    assert.equal(getEl(`transferType${key}Btn`).getAttribute('aria-pressed'), 'true');
+    changeTab('done');
+    assert.equal(getEl(`tab${key}DoneBtn`).getAttribute('aria-pressed'), 'true');
+    assert.equal(getEl(`clear${key}History`).hidden, true);
+    s.localDownloadsMap = { a: dl('a'), b: dl('b', { status: 'failed' }) };
+    s.uploadTasksMap = { a: up('a'), b: up('b', { status: 'completed' }) };
+    changeTab('done');
+    assert.equal(getEl(`clear${key}History`).hidden, false);
+    assert.equal(getEl(`cancelAll${key}Btn`).style.display, 'none');
+    changeTab('active');
+    assert.equal(getEl(`clear${key}History`).hidden, true);
+    assert.equal(getEl(`cancelAll${key}Btn`).style.display, 'inline-flex');
+    s.localDownloadsMap = s.uploadTasksMap = {};
+  }
+});
+
 await check("CSS: compact desktop grid rows, status/theme colors, path wrapping and mobile 44px targets", () => {
   const rowCss = cssRuleStartingAt(".transfer-row {");
   assert.ok(rowCss.includes("display: grid;"), rowCss);
-  assert.ok(rowCss.includes("grid-template-columns: minmax(0, 1fr) auto;"), rowCss);
-  assert.ok(rowCss.includes("border-left-width: 3px;"), rowCss);
-  assert.ok(rowCss.includes("padding: 10px 12px;"), "rows must be compact, not full-size cards");
+  assert.ok(rowCss.includes('grid-template-columns: var(--transfer-columns);'), rowCss);
+  assert.match(html, /--transfer-columns: minmax\(0, 1fr\) minmax\(180px, 27%\) 150px 132px;/);
+  assert.ok(rowCss.includes('border-bottom: 1px solid'), rowCss);
+  assert.ok(rowCss.includes('padding: 10px 20px;'), 'rows must be compact, not full-size cards');
 
   const cardCss = cssRuleStartingAt(".task-card.transfer-list-card {");
   assert.ok(cardCss.includes("padding: 0;"), cardCss);
@@ -255,8 +287,8 @@ await check("CSS: compact desktop grid rows, status/theme colors, path wrapping 
   assert.ok(cardCss.includes("background: transparent;"), cardCss);
 
   const listCss = cssRuleStartingAt("#transfersListContainer,\n    #uploadTransfersListContainer {");
-  assert.ok(listCss.includes("padding: 12px 14px;"), listCss);
-  assert.ok(listCss.includes("gap: 8px;"), listCss);
+  assert.ok(listCss.includes('padding: 0;'), listCss);
+  assert.ok(listCss.includes('gap: 0;'), listCss);
 
   const nameCss = cssRuleStartingAt(".transfer-row__name {");
   assert.ok(nameCss.includes("overflow: hidden;"), nameCss);
@@ -272,21 +304,23 @@ await check("CSS: compact desktop grid rows, status/theme colors, path wrapping 
     assert.ok(html.includes(cls), `missing status style ${cls}`);
   }
   assert.ok(html.includes('body[data-theme="dark"] .status-success {'));
-  assert.ok(html.includes('body[data-theme="dark"] .transfer-row--failed .transfer-row__pct'));
+  assert.ok(html.includes('body[data-theme="dark"] #view-transfers { --accent-ink: #ffab70; --danger-ink: #ff939a;'));
   assert.ok(html.includes(".transfer-row--failed,"));
-  assert.ok(html.includes(".transfer-row--completed { border-left-color: #10b981; }"));
-  assert.ok(html.includes(".transfer-row__actions .btn-sm {"));
-  assert.ok(html.includes(".transfer-action-btn--delete {"));
+  assert.ok(html.includes('.transfer-row--completed { --status: #087953; }'));
+  assert.ok(html.includes('#view-transfers :focus-visible'));
+  assert.equal(html.match(/<span>文件与路径<\/span><span>状态与进度<\/span><span>速度与剩余<\/span><span>操作<\/span>/g)?.length, 2);
+  assert.ok(html.includes(".transfer-row__actions .btn-sm,"));
+  assert.ok(html.includes(".transfer-action-btn--delete:hover {"));
   assert.ok(html.includes(".transfer-state--error .transfer-state__title"));
 
   const mobileMarker = "/* Transfer list: stacked compact cards with 44px touch targets */";
   const mobileAt = html.indexOf(mobileMarker);
   assert.notEqual(mobileAt, -1, "missing mobile transfer list block");
   const mobileChunk = html.slice(mobileAt, mobileAt + 1600);
-  assert.ok(mobileChunk.includes("grid-template-columns: minmax(0, 1fr);"), mobileChunk);
-  assert.ok(mobileChunk.includes("height: 44px !important;"), mobileChunk);
-  assert.ok(mobileChunk.includes("min-height: 44px !important;"), mobileChunk);
-  assert.ok(mobileChunk.includes("width: 44px;"), mobileChunk);
+  assert.ok(mobileChunk.includes('grid-template-columns: minmax(0, 1fr) auto;'), mobileChunk);
+  assert.ok(mobileChunk.includes('.transfer-row__main, .transfer-row__progress { grid-column: 1 / -1; }'));
+  assert.ok(cssRuleStartingAt('#view-transfers .transfer-row__actions .btn-sm').includes('width: 44px; height: 44px;'));
+  assert.ok(cssRuleStartingAt('#view-transfers button, #view-transfers input').includes('min-height: 44px;'));
   assert.ok(mobileChunk.includes("-webkit-line-clamp: 2;"), mobileChunk);
 });
 
@@ -327,13 +361,13 @@ await check("download row states: hierarchy, progressbar, status actions, path c
   assert.ok(active.includes('aria-label="下载进度"'));
   assert.ok(active.includes("5.14 GB / 5.14 GB"));
   assert.ok(active.includes("42%"));
-  assert.ok(active.includes("⚡ 速度:"));
+  assert.ok(active.includes("transfer-row__speed"));
   assert.ok(active.includes("剩余: 1 分 20 秒"));
   assert.ok(active.includes("保存路径:"));
   assert.ok(active.includes("copyTransferPath("));
   assert.ok(active.includes('aria-label="复制保存路径"'));
-  assert.ok(active.includes("⏸️ 暂停") && active.includes("⏹️ 取消") && active.includes("🗑️ 删除"));
-  assert.ok(!active.includes("▶️ 继续") && !active.includes("已暂停"));
+  assert.ok(active.includes("#tx-pause") && active.includes("#tx-cancel") && active.includes("#tx-delete"));
+  assert.ok(!active.includes("#tx-resume") && !active.includes("已暂停"));
   for (const label of ["暂停下载", "取消下载", "删除任务"]) {
     assert.ok(active.includes(`aria-label="${label} `), `missing aria-label ${label}`);
   }
@@ -342,44 +376,45 @@ await check("download row states: hierarchy, progressbar, status actions, path c
   const pending = of(dl("p", { status: "pending", speed: "排队等待中", speedBytes: 0, eta: "--" }), "3");
   assert.ok(pending.includes("transfer-row--pending"));
   assert.ok(pending.includes("排队中 (#3)"));
-  assert.ok(pending.includes("⏸️ 暂停"));
-  assert.ok(!pending.includes("⚡ 速度:"), "pending row should not pretend to have speed");
+  assert.ok(pending.includes("#tx-pause"));
+  assert.ok(!pending.includes("transfer-row__speed"), "pending row should not pretend to have speed");
 
   const getting = of(dl("g", { status: "getting_url" }));
   assert.ok(getting.includes("transfer-row--getting"));
   assert.ok(getting.includes("获取直链中"));
-  assert.ok(getting.includes("⏸️ 暂停"));
+  assert.ok(getting.includes("#tx-pause"));
 
   const paused = of(dl("q", { status: "paused", speed: "已暂停", speedBytes: 0, eta: "--" }));
   assert.ok(paused.includes("transfer-row--paused"));
   assert.ok(paused.includes("已暂停"));
-  assert.ok(paused.includes("▶️ 继续") && paused.includes("⏹️ 取消") && paused.includes("🗑️ 删除"));
-  assert.ok(!paused.includes("⏸️ 暂停"));
-  assert.ok(!paused.includes("⚡ 速度") && !paused.includes("剩余:"));
+  assert.ok(paused.includes("#tx-resume") && paused.includes("#tx-cancel") && paused.includes("#tx-delete"));
+  assert.ok(!paused.includes("#tx-pause"));
+  assert.ok(!paused.includes("transfer-row__speed") && !paused.includes("剩余:"));
   assert.ok(paused.includes("42%"));
+  assert.doesNotMatch(paused, /btn-primary/, 'the global white button foreground hides the resume icon on light backgrounds');
   assert.ok(paused.includes('title="继续下载"') && paused.includes('title="取消下载"'));
 
   const done = of(dl("d", { status: "completed", percent: 100, speed: "完成", speedBytes: 0, eta: "--" }));
   assert.ok(done.includes("transfer-row--completed"));
   assert.ok(done.includes("已完成"));
   assert.ok(done.includes("100%"));
-  assert.ok(done.includes("🗑️ 删除"));
-  assert.ok(!done.includes("⏸️ 暂停") && !done.includes("▶️ 继续") && !done.includes("⏹️ 取消") && !done.includes("🔄 重试"));
+  assert.ok(done.includes("#tx-delete"));
+  assert.ok(!done.includes("#tx-pause") && !done.includes("#tx-resume") && !done.includes("#tx-cancel") && !done.includes("#tx-retry"));
   // Completed rows must not show live speed/ETA noise.
-  assert.ok(!done.includes("⚡ 速度") && !done.includes("剩余:"));
+  assert.ok(!done.includes("transfer-row__speed") && !done.includes("剩余:"));
 
   const failed = of(dl("f", { status: "failed", error: "连接被重置" }));
   assert.ok(failed.includes("transfer-row--failed"));
   assert.ok(failed.includes("下载失败"));
   assert.ok(failed.includes("原因: 连接被重置"));
-  assert.ok(failed.includes("🔄 重试") && failed.includes("🗑️ 删除"));
-  assert.ok(!failed.includes("⏸️ 暂停") && !failed.includes("▶️ 继续") && !failed.includes("⏹️ 取消"));
+  assert.ok(failed.includes("#tx-retry") && failed.includes("#tx-delete"));
+  assert.ok(!failed.includes("#tx-pause") && !failed.includes("#tx-resume") && !failed.includes("#tx-cancel"));
 
   const cancelled = of(dl("c", { status: "cancelled" }));
   assert.ok(cancelled.includes("transfer-row--cancelled"));
   assert.ok(cancelled.includes("已取消"));
-  assert.ok(cancelled.includes("🔄 重试") && cancelled.includes("🗑️ 删除"));
-  assert.ok(!cancelled.includes("⏹️ 取消"));
+  assert.ok(cancelled.includes("#tx-retry") && cancelled.includes("#tx-delete"));
+  assert.ok(!cancelled.includes("#tx-cancel"));
 
   // Long names are escaped and keep a readable full title tooltip.
   const tricky = of(dl("x", { fileName: '<script>"long"&name.mkv' }));
@@ -404,7 +439,7 @@ await check("upload rows: consistent compact layout, folder icon and localized f
   assert.ok(folder.includes('aria-label="上传进度"'));
   assert.ok(folder.includes("已同步: <strong>1 / 4</strong> 文件"));
   assert.ok(folder.includes("当前文件: EP01.mkv"));
-  assert.ok(folder.includes("⏹️ 取消") && folder.includes('aria-label="取消上传 剧集目录"'));
+  assert.ok(folder.includes("#tx-cancel") && folder.includes('aria-label="取消上传 剧集目录"'));
   assert.ok(folder.includes("cancelUploadTask('uf')"));
 
   const failed = of(up("bad", {
@@ -416,14 +451,14 @@ await check("upload rows: consistent compact layout, folder icon and localized f
   assert.ok(failed.includes("获取上传凭证失败"), "raw cloud error must stay localized");
   assert.ok(failed.includes(">—<"), "failed upload keeps the dash percentage");
   assert.ok(failed.includes('aria-valuenow="0"'));
-  assert.ok(!failed.includes("⏹️ 取消"), "failed upload has no cancel action");
+  assert.ok(!failed.includes("#tx-cancel"), "failed upload has no cancel action");
   assert.ok(!failed.includes("request rejected") && !failed.includes("Failed to get"));
 
   const done = of(up("ok", { status: "completed", percent: 100 }));
   assert.ok(done.includes("transfer-row--completed"));
   assert.ok(done.includes("已完成"));
   assert.ok(done.includes("100%"));
-  assert.ok(!done.includes("⏹️ 取消"));
+  assert.ok(!done.includes("#tx-cancel"));
 });
 
 await check("one snapshot updates header and card, ignoring delayed responses", async () => {
@@ -502,6 +537,14 @@ await check("empty/error states: retry buttons and loadTransfers/loadUploadTrans
   assert.ok(upContainer.children[0].innerHTML.includes("u1-upload.mp4"));
   assert.ok(calls.fetch.some((f) => f.url === "/api/transfers/summary?downloads=1"));
   assert.ok(calls.fetch.some((f) => f.url === "/api/transfers/uploads"));
+  sandbox.__fetchHandler = () => okJson({}, 401);
+  await sandbox.loadTransfers();
+  await sandbox.loadUploadTransfers();
+  for (const list of [dlContainer, upContainer]) {
+    assert.match(list.innerHTML, /role="alert"/);
+    assert.match(list.innerHTML, /HTTP 401/);
+    assert.match(list.innerHTML, /重试/);
+  }
 });
 
 await check("keyed incremental updates: only the changed row is rewritten; paused filtering kept", () => {
@@ -536,7 +579,7 @@ await check("keyed incremental updates: only the changed row is rewritten; pause
   sandbox.currentTransferTab = "done";
   vm.runInContext("renderTransfers()", sandbox);
   assert.equal(c.children.length, 0);
-  assert.ok(c.innerHTML.includes("暂无已完成任务"));
+  assert.ok(c.innerHTML.includes("暂无下载历史"));
 });
 
 await check("copyTransferPath writes the exact path and confirms with toast", async () => {
