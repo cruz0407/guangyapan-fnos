@@ -2167,6 +2167,155 @@ async fn d58_source(total: usize, chunk_size: usize, delay_ms: u64) -> D58Source
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "manual download snapshot and wall-clock throughput probe"]
+async fn download_snapshot_probe() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    for (connections, delay) in [(1, 0), (0, 0), (4, 0), (16, 0), (1, 8)] {
+        let total = if delay == 0 { 256 << 20 } else { 32 << 20 };
+        let src = d58_source(total, if delay == 0 { 256 << 10 } else { 32 << 10 }, delay).await;
+        let dir = tempfile::tempdir().unwrap();
+        let q = Arc::new(TransferQueue::new());
+        let kbps = Arc::new(AtomicU64::new(0));
+        let read = kbps.clone();
+        let url = src.url.clone();
+        let exec = Scheduler::new(q.clone(), 1, move |_| {
+            let url = url.clone();
+            async move { Some(url) }
+        })
+        .with_download_connections_provider(move || connections)
+        .with_download_limit_provider(move || {
+            Some(read.load(Ordering::Relaxed) * 1024).filter(|v| *v > 0)
+        });
+        let id = exec.enqueue(
+            "probe",
+            "probe.bin",
+            dir.path().to_str().unwrap(),
+            total as i64,
+        );
+        wait(&q, &id, "downloading").await;
+        let start = std::time::Instant::now();
+        timeout(Duration::from_secs(5), async {
+            while q.snapshot()[&id]["downloadedBytes"]
+                .as_u64()
+                .unwrap_or_default()
+                == 0
+            {
+                sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        kbps.store(50_000, Ordering::Relaxed);
+        let mut prev = (
+            start.elapsed().as_secs_f64(),
+            q.snapshot()[&id]["downloadedBytes"].as_u64().unwrap(),
+        );
+        for ms in [1500, 3000, 3300, 4500, 6000] {
+            sleep(Duration::from_millis(ms).saturating_sub(start.elapsed())).await;
+            if ms == 3300 && delay == 0 {
+                kbps.store(5120, Ordering::Relaxed);
+            }
+            let at = start.elapsed().as_secs_f64();
+            let top = exec.download_snapshot(&Map::new(), &Map::new(), 1000.0 + at);
+            let card = &top["downloads"][&id];
+            let done = card["downloadedBytes"].as_u64().unwrap_or_default();
+            if ms % 1500 == 0 {
+                assert_eq!(top["downloadSpeed"], card["speed"]);
+                assert_eq!(top["remainingBytes"], total as u64 - done);
+                assert!(
+                    top["etaText"]
+                        .as_str()
+                        .unwrap()
+                        .contains(card["eta"].as_str().unwrap())
+                );
+                eprintln!(
+                    "conn={connections} delay={delay} t={at:.2} avg={:.2} top={} card={} left={} eta={} cardEta={} pct={}",
+                    done.saturating_sub(prev.1) as f64 / (at - prev.0) / 1048576.0,
+                    top["downloadSpeed"],
+                    card["speed"],
+                    top["remainingBytes"],
+                    top["etaSeconds"],
+                    card["eta"],
+                    card["percent"]
+                );
+            }
+            prev = (at, done);
+        }
+        assert!(exec.pause(&id));
+        d58_wait_inactive(&exec).await;
+        let part = d58_part_in(dir.path()).unwrap();
+        let covered = download::segments::segment_progress(&part)
+            .unwrap_or_else(|| fs::metadata(part).unwrap().len());
+        let paused = exec.download_snapshot(&Map::new(), &Map::new(), 1010.0);
+        assert_eq!(paused["remainingBytes"], 0);
+        assert_eq!(paused["downloadBytes"], 0);
+        eprintln!("paused coverage={covered} last snapshot={}", prev.1);
+        assert!(exec.resume(&id));
+        wait(&q, &id, "downloading").await;
+        sleep(Duration::from_millis(1000)).await;
+        let resumed = exec.download_snapshot(&Map::new(), &Map::new(), 1011.0);
+        assert_eq!(resumed["downloadSpeed"], resumed["downloads"][&id]["speed"]);
+        assert!(
+            resumed["downloads"][&id]["downloadedBytes"]
+                .as_u64()
+                .unwrap()
+                > covered
+        );
+        assert!(exec.cancel(&id));
+        d58_wait_inactive(&exec).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "manual aggregate snapshot and published file throughput probe"]
+async fn download_snapshot_two_tasks_probe() {
+    let total = 64 << 20;
+    let src = d58_source(total, 256 << 10, 0).await;
+    let url = src.url.clone();
+    let dir = tempfile::tempdir().unwrap();
+    let q = Arc::new(TransferQueue::new());
+    let exec = Scheduler::new(q.clone(), 2, move |_| {
+        let url = url.clone();
+        async move { Some(url) }
+    })
+    .with_download_connections_provider(|| 4)
+    .with_download_limit_provider(|| Some(50_000 * 1024));
+    let start = std::time::Instant::now();
+    let [a, b] = ["a.bin", "b.bin"]
+        .map(|name| exec.enqueue(name, name, dir.path().to_str().unwrap(), total as i64));
+    sleep(Duration::from_millis(2000)).await;
+    let top = exec.download_snapshot(&Map::new(), &Map::new(), 1002.0);
+    let cards = &top["downloads"];
+    let sum = cards[&a]["speedBytes"].as_f64().unwrap() + cards[&b]["speedBytes"].as_f64().unwrap();
+    assert_eq!(top["downloadBytes"], sum as u64);
+    assert_eq!(
+        top["remainingBytes"],
+        2 * total as u64
+            - cards[&a]["downloadedBytes"].as_u64().unwrap()
+            - cards[&b]["downloadedBytes"].as_u64().unwrap()
+    );
+    for id in [&a, &b] {
+        wait(&q, id, "completed").await;
+    }
+    let elapsed = start.elapsed().as_secs_f64();
+    let bytes: u64 = ["a.bin", "b.bin"]
+        .iter()
+        .map(|name| fs::metadata(dir.path().join(name)).unwrap().len())
+        .sum();
+    assert_eq!(bytes, 2 * total as u64);
+    let rate = bytes as f64 / elapsed / 1048576.0;
+    eprintln!(
+        "published={bytes} elapsed={elapsed:.3}s avg={rate:.2} top={} a={} b={} eta={}",
+        top["downloadSpeed"], cards[&a]["speed"], cards[&b]["speed"], top["etaText"]
+    );
+    assert!(rate <= 50_000.0 / 1024.0 * 1.05);
+    let finished = exec.download_snapshot(&Map::new(), &Map::new(), 1004.0);
+    assert_eq!(finished["remainingBytes"], 0);
+    assert_eq!(finished["downloadBytes"], 0);
+    assert!(finished["etaSeconds"].is_null());
+}
+
 fn d58_md5(bytes: &[u8]) -> String {
     let mut md5 = guangyapan_hash::Md5::new();
     md5.update(bytes);

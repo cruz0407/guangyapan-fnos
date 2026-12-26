@@ -931,14 +931,67 @@ fn task_status(task: &Value, expected: &[&str]) -> bool {
         .is_some_and(|status| expected.contains(&status))
 }
 
-/// Field-for-field replica of legacy `get_global_speeds` + `get_transfer_eta`
-/// evaluated in one pass (4 s aggregate-speed EMA, shared `ema` state).
+/// Prefer actual bytes (including resumed ranges), never the rounded display string.
+fn download_remaining(task: &Value) -> Option<f64> {
+    let size = task_float(task, "fileSize").filter(|size| *size > 0.0)?;
+    let done = task_float(task, "downloadedBytes")
+        .unwrap_or_else(|| size * task_float(task, "percent").unwrap_or(0.0) / 100.0);
+    Some((size - done).clamp(0.0, size))
+}
+
+fn live_eta(remaining: f64, speed: f64) -> Option<f64> {
+    (remaining > 0.0 && speed > 0.0).then(|| (remaining / speed).max(1.0))
+}
+
+fn eta_label(seconds: f64) -> String {
+    if seconds > 86400.0 * 7.0 {
+        "时间过长".to_owned()
+    } else {
+        format_eta(seconds)
+    }
+}
+
+/// Opt-in response: cards and header are derived from one queue clone. The
+/// legacy EMA remains available as telemetry, not the displayed ETA divisor.
+fn compute_download_snapshot(
+    mut downloads: Map<String, Value>,
+    upload_tasks: &Map<String, Value>,
+    folder_tasks: &Map<String, Value>,
+    ema: &mut EtaState,
+    now: f64,
+) -> Value {
+    for task in downloads.values_mut() {
+        let mut eta = None;
+        if task_status(task, &["downloading"]) {
+            let speed = task_float(task, "speedBytes").unwrap_or_default();
+            task["speed"] = json!(format_speed(speed));
+            eta = download_remaining(task).and_then(|left| live_eta(left, speed));
+        }
+        task["eta"] = json!(eta.map(eta_label).unwrap_or_else(|| "--".to_owned()));
+    }
+    let mut summary = transfer_totals(&downloads, upload_tasks, folder_tasks, ema, now, true);
+    summary["downloads"] = Value::Object(downloads);
+    summary
+}
+
+/// Legacy nine-field summary, including the shared four-second ETA smoother.
 pub fn compute_transfer_summary(
     downloads: &Map<String, Value>,
     upload_tasks: &Map<String, Value>,
     folder_tasks: &Map<String, Value>,
     ema: &mut EtaState,
     now: f64,
+) -> Value {
+    transfer_totals(downloads, upload_tasks, folder_tasks, ema, now, false)
+}
+
+fn transfer_totals(
+    downloads: &Map<String, Value>,
+    upload_tasks: &Map<String, Value>,
+    folder_tasks: &Map<String, Value>,
+    ema: &mut EtaState,
+    now: f64,
+    live: bool,
 ) -> Value {
     let mut down = 0.0_f64;
     for task in downloads.values() {
@@ -967,20 +1020,16 @@ pub fn compute_transfer_summary(
     let up_bps = up.max(0.0);
 
     let mut remaining = 0.0_f64;
+    let mut unknown_size = false;
     for task in downloads.values() {
         let status = task.get("status").and_then(Value::as_str);
         if !matches!(status, Some("downloading" | "pending" | "getting_url")) {
             continue;
         }
-        let size = task_float(task, "fileSize").unwrap_or(0.0);
-        if size <= 0.0 {
-            continue;
-        }
-        if status == Some("downloading") {
-            let pct = task_float(task, "percent").unwrap_or(0.0);
-            remaining += (size * (1.0 - pct / 100.0)).max(0.0);
+        if let Some(left) = download_remaining(task) {
+            remaining += left;
         } else {
-            remaining += size;
+            unknown_size = true;
         }
     }
     for task in upload_tasks.values() {
@@ -1026,7 +1075,13 @@ pub fn compute_transfer_summary(
         smoothed = 0.0;
     }
 
-    let eta_seconds = if remaining > 0.0 && smoothed > 0.0 {
+    let eta_seconds = if live {
+        if unknown_size {
+            None
+        } else {
+            live_eta(remaining, instantaneous)
+        }
+    } else if remaining > 0.0 && smoothed > 0.0 {
         Some(remaining / smoothed)
     } else {
         None
@@ -1036,14 +1091,13 @@ pub fn compute_transfer_summary(
     } else {
         String::new()
     };
-    let eta_text = if remaining <= 0.0 {
+    let eta_text = if live && unknown_size {
+        "剩余大小未知 · 预计计算中…".to_owned()
+    } else if remaining <= 0.0 {
         "当前无进行中的任务".to_owned()
     } else if let Some(eta) = eta_seconds {
-        if eta > 86400.0 * 7.0 {
-            format!("剩余 {remaining_text} · 预计时间过长")
-        } else {
-            format!("剩余 {remaining_text} · 预计 {}", format_eta(eta))
-        }
+        let separator = if eta > 86400.0 * 7.0 { "" } else { " " };
+        format!("剩余 {remaining_text} · 预计{separator}{}", eta_label(eta))
     } else {
         format!("剩余 {remaining_text} · 预计计算中…")
     };
@@ -1299,6 +1353,71 @@ mod tests {
         ] {
             assert_eq!(format_size_f64(bytes), text, "size {bytes}");
         }
+    }
+
+    #[test]
+    fn download_snapshot_uses_exact_bytes_and_one_speed_even_after_rate_change() {
+        let mut ema = EtaState::default();
+        let mut tasks = json!({"a":{"status":"downloading", "fileSize":7634304369_u64, "downloadedBytes":6453188362_u64, "percent":84, "speedBytes":51200000.0}});
+        let mut sample = |tasks: &Value, now| {
+            compute_download_snapshot(
+                tasks.as_object().unwrap().clone(),
+                &Map::new(),
+                &Map::new(),
+                &mut ema,
+                now,
+            )
+        };
+        let first = sample(&tasks, 1000.0);
+        assert_eq!(first["downloadSpeed"], "48.8 MB/s");
+        tasks["a"]["speedBytes"] = json!(18.8 * 1048576.0);
+        let second = sample(&tasks, 1001.5);
+        assert_eq!(second["remainingBytes"], 1181116007);
+        assert_eq!(second["remainingText"], "1.10 GB");
+        assert_eq!(second["downloadSpeed"], "18.8 MB/s");
+        assert_eq!(second["downloads"]["a"]["speed"], second["downloadSpeed"]);
+        assert_ne!(second["smoothedSpeedBytes"], second["downloadBytes"]);
+        assert_eq!(second["etaSeconds"], 59);
+        assert_eq!(second["downloads"]["a"]["eta"], "59 秒");
+        tasks["a"]["downloadedBytes"] = json!(7634304368_u64);
+        let last = sample(&tasks, 1003.0);
+        assert_eq!(last["remainingBytes"], 1);
+        assert_eq!(last["downloads"]["a"]["eta"], "1 秒");
+        tasks["a"]["fileSize"] = json!(0);
+        let unknown = sample(&tasks, 1004.0);
+        assert!(unknown["etaSeconds"].is_null());
+        assert_eq!(unknown["downloads"]["a"]["eta"], "--");
+        assert_ne!(unknown["etaText"], "当前无进行中的任务");
+        for status in ["paused", "failed", "completed", "cancelled"] {
+            tasks["a"]["status"] = json!(status);
+            let inactive = sample(&tasks, 1005.0);
+            assert_eq!(inactive["downloadBytes"], 0);
+            assert_eq!(inactive["downloads"]["a"]["eta"], "--");
+            assert_eq!(inactive["remainingBytes"], 0);
+        }
+    }
+
+    #[test]
+    fn download_snapshot_sums_active_tasks_and_resumed_queue_without_stale_eta() {
+        let tasks = json!({
+            "a": {"status":"downloading", "fileSize":10000, "downloadedBytes":9000, "speedBytes":200.0},
+            "b": {"status":"downloading", "fileSize":8000, "downloadedBytes":4000, "speedBytes":800.0},
+            "c": {"status":"pending", "fileSize":10000, "downloadedBytes":5000, "speedBytes":300.0},
+            "d": {"status":"paused", "fileSize":10000, "speedBytes":200.0}
+        });
+        let snapshot = compute_download_snapshot(
+            tasks.as_object().unwrap().clone(),
+            &Map::new(),
+            &Map::new(),
+            &mut EtaState::default(),
+            1000.0,
+        );
+        assert_eq!(snapshot["downloadBytes"], 1000);
+        assert_eq!(snapshot["remainingBytes"], 10000);
+        assert_eq!(snapshot["etaSeconds"], 10);
+        assert_eq!(snapshot["downloads"]["a"]["eta"], "5 秒");
+        assert_eq!(snapshot["downloads"]["b"]["eta"], "5 秒");
+        assert_eq!(snapshot["downloads"]["c"]["eta"], "--");
     }
 
     #[test]

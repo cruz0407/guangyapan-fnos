@@ -3152,9 +3152,15 @@ async fn get_transfers_summary(
         return response;
     }
     let (upload_tasks, folder_tasks) = runtime.summary_tasks();
-    let summary = state
-        .transfers
-        .transfer_summary(&upload_tasks, &folder_tasks, now_secs());
+    let summary = if query.get("downloads").is_some_and(|flag| flag == "1") {
+        state
+            .transfers
+            .download_snapshot(&upload_tasks, &folder_tasks, now_secs())
+    } else {
+        state
+            .transfers
+            .transfer_summary(&upload_tasks, &folder_tasks, now_secs())
+    };
     json_response(StatusCode::OK, summary, None)
 }
 

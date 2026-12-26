@@ -53,6 +53,13 @@ Windows 临时导出基线 Cargo.toml、Cargo.lock、assets 和 src，复制本�
 
 **未验**：真实断电/掉盘（仅做进程终止与落盘文件模拟）、真实云/CDN/NAS、HTTPS 生产链路、Windows 以外的权限位实测；Rust 目标直跑 `tests/queue_exec_parity` 裁判仍需其隔离云夹具（B11-C13 同款启动器），本模块未内置生产 mock 或后门。
 
+## 下载列表快照 `GET /api/transfers/summary?downloads=1`
+
+- 本地下载页每 1.5 秒请求一次，响应在原九个字段的基础上增加 `downloads` 任务表。顶栏与列表共同使用这份响应；序号较小的迟到响应不会覆盖它。其他视图沿用独立的摘要轮询。
+- `downloadedBytes` 是实际写入的累计字节（包括已恢复的分段），与 `downloaded` 显示文本、`percent` 进度条来自同一事件。旧任务缺少该字段时才按百分比估算；分段预分配长度不计入进度。
+- 下载速度按至少 800 毫秒的字节增量计算，顶栏合计各下载任务的原始字节速率后再格式化。限速值按每秒 1024 字节为一单位，50000 对应界面 48.8 MB/s，是所有下载任务共享的上限。调速期间一个样本可能跨越调整时刻。
+- 快照中的 `eta` 按任务剩余字节与当前速度计算；`etaSeconds`、`etaText` 按所有传输的剩余量和合计速度计算。未知大小或无有效速度时不估算时间。`smoothedSpeedBytes` 保留四秒平滑值，不参与该快照的预计时间计算。无参数的摘要仍按下述平滑规则估算。
+
 ## D29 · `GET /api/transfers/summary`（顶栏速度 / ETA）
 
 - 旧版基线 `a422a06`：`guangyapan/web_server.py::get_global_speeds`（1625-1651）、`_format_eta`（1653-1667）、`get_transfer_eta`（1722-1806）、路由（12241-12250）与 `guangyapan/downloader.py::format_speed/format_size`；前端轮询见 `assets/web/index.html::updateGlobalSpeed`（每 1200ms 读取 `downloadSpeed` / `uploadSpeed` / `etaText`，三字段均由本接口提供）。

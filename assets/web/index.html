@@ -7183,19 +7183,26 @@
 
     let transferPollingTimer = null;
     let localDownloadsMap = {};
+    let transferPollSeq = 0;
     let transferLoadError = "";
     let uploadTransferLoadError = "";
 
     async function loadTransfers() {
+      const seq = ++transferPollSeq;
       try {
-        const res = await fetch("/api/transfers");
+        const res = await fetch("/api/transfers/summary?downloads=1", { cache: "no-store" });
         if (!res.ok) throw new Error(`加载下载任务失败 (HTTP ${res.status})`);
-        localDownloadsMap = await res.json();
+        const snapshot = await res.json();
+        if (seq !== transferPollSeq) return;
+        if (!snapshot.downloads) throw new Error("下载快照缺少任务列表");
+        localDownloadsMap = snapshot.downloads;
+        renderGlobalSpeed(snapshot);
         transferLoadError = "";
         renderTransfers();
         // Also sync upload transfers counts
         loadUploadTransfers();
       } catch (e) {
+        if (seq !== transferPollSeq) return;
         console.error("Failed to load transfers:", e);
         transferLoadError = (e && e.message) ? e.message : "加载下载任务失败";
         renderTransfers();
@@ -7227,7 +7234,7 @@
       const pctWidth = Math.max(0, Math.min(100, Number(t.percent) || 0));
       const pathText = t.path || t.targetDir || "";
       const showSpeed = isRunning && t.speed && t.speed !== "排队等待中" && t.speed !== "已暂停";
-      const showEta = isRunning && t.eta && t.eta !== "--";
+      const showEta = t.status === "downloading";
       const sizeText = `${t.downloaded || '--'} / ${t.total || '--'}`;
 
       return `
@@ -7246,7 +7253,7 @@
                 <div class="transfer-row__meta">
                   <span class="transfer-row__meta-item">${escapeHtml(sizeText)}</span>
                   ${showSpeed ? `<span class="transfer-row__meta-item transfer-row__speed">⚡ 速度: <strong>${escapeHtml(t.speed || '0 KB/s')}</strong></span>` : ''}
-                  ${showEta ? `<span class="transfer-row__meta-item">剩余: ${escapeHtml(t.eta)}</span>` : ''}
+                  ${showEta ? `<span class="transfer-row__meta-item">剩余: ${escapeHtml(t.eta || '--')}</span>` : ''}
                   ${isPaused ? `<span class="transfer-row__meta-item transfer-row__note">已暂停，可点击「继续」断点续传</span>` : ''}
                   ${isFailed && t.error ? `<span class="transfer-row__meta-item transfer-row__error">原因: ${escapeHtml(t.error)}</span>` : ''}
                   ${pathText ? `<span class="transfer-row__path">
@@ -12059,10 +12066,9 @@
               fetch("/api/transfers").then(r => r.ok ? r.json() : {}).catch(() => ({})),
               fetch("/api/transfers/uploads").then(r => r.ok ? r.json() : {}).catch(() => ({}))
             ]);
-            localDownloadsMap = dlTasks || {};
-            uploadTasksMap = upTasks || {};
-            const activeDl = Object.values(localDownloadsMap).filter(t => t.status === "downloading" || t.status === "pending" || t.status === "getting_url").length;
-            const activeUp = Object.values(uploadTasksMap).filter(t => t.status === "running" || t.status === "pending" || t.status === "scanning" || t.status === "uploading").length;
+            if (currentView === 'transfers') return;
+            const activeDl = Object.values(dlTasks || {}).filter(t => t.status === "downloading" || t.status === "pending" || t.status === "getting_url").length;
+            const activeUp = Object.values(upTasks || {}).filter(t => t.status === "running" || t.status === "pending" || t.status === "scanning" || t.status === "uploading").length;
             lastKnownActiveTransfers = activeDl + activeUp;
 
             const badge = document.getElementById("activeDlBadge");
@@ -12097,18 +12103,25 @@
       }
     }, 5000);
 
+    function renderGlobalSpeed(d) {
+      const downEl = document.getElementById("globalDownSpeed");
+      const upEl = document.getElementById("globalUpSpeed");
+      const etaEl = document.getElementById("globalEtaText");
+      if (downEl) downEl.innerText = d.downloadSpeed || "0 KB/s";
+      if (upEl) upEl.innerText = d.uploadSpeed || "0 KB/s";
+      if (etaEl) etaEl.innerText = d.etaText || "当前无进行中的任务";
+    }
+
     async function updateGlobalSpeed() {
       if (isWebAuthLocked || !hasBootstrappedData || document.hidden) return;
+      // The download list renders both the cards and header from one response.
+      if (currentView === 'transfers' && currentTransferType === 'download') return;
+      const seq = ++transferPollSeq;
       try {
         const res = await fetch("/api/transfers/summary", { cache: "no-store" });
         if (!res.ok) return;
         const d = await res.json();
-        const downEl = document.getElementById("globalDownSpeed");
-        const upEl = document.getElementById("globalUpSpeed");
-        const etaEl = document.getElementById("globalEtaText");
-        if (downEl) downEl.innerText = d.downloadSpeed || "0 KB/s";
-        if (upEl) upEl.innerText = d.uploadSpeed || "0 KB/s";
-        if (etaEl) etaEl.innerText = d.etaText || "当前无进行中的任务";
+        if (seq === transferPollSeq) renderGlobalSpeed(d);
       } catch (_e) {
       }
     }

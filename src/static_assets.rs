@@ -157,10 +157,11 @@ mod tests {
         // v1.3.22 transfer list redesign: compact desktop rows / mobile cards,
         // status color badges, accessible progressbars/actions, wrap+copy path,
         // and load-failure retry states for download and upload queues.
-        assert_eq!(INDEX_HTML.len(), 586_672);
+        // Download header and list consume the same ordered snapshot.
+        assert_eq!(INDEX_HTML.len(), 587_284);
         assert_eq!(
             sha(INDEX_HTML),
-            "175af27cf163d41057023993202f38afe3c64d22b6db469c13f29b63c9b9b938"
+            "2d91cbd8e9030ca78a769e6a27cb2ce8808501cf499b7ee36594bbd92ac9671c"
         );
         assert_eq!(QRCODE_JS.len(), 19_927);
         assert_eq!(

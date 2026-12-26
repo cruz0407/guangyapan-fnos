@@ -243,6 +243,19 @@ impl Scheduler {
             .unwrap_or_else(|err| err.into_inner());
         compute_transfer_summary(&downloads, upload_tasks, folder_tasks, &mut ema, now)
     }
+    pub(crate) fn download_snapshot(
+        &self,
+        upload_tasks: &Map<String, Value>,
+        folder_tasks: &Map<String, Value>,
+        now: f64,
+    ) -> Value {
+        let downloads = self.lock().tasks.clone();
+        let mut ema = self
+            .summary_ema
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        compute_download_snapshot(downloads, upload_tasks, folder_tasks, &mut ema, now)
+    }
     fn lock(&self) -> MutexGuard<'_, QueueState> {
         self.queue.state.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -453,6 +466,7 @@ impl Scheduler {
                 t["finishTime"] = Value::Null;
                 t["percent"] = json!(0);
                 t["downloaded"] = json!("--");
+                t["downloadedBytes"] = json!(0);
                 t["errorCode"] = Value::Null;
             }
             if !s.commit() {
@@ -694,6 +708,7 @@ impl Scheduler {
                             t["fileSize"] = json!(n);
                             t["speed"] = json!("完成");
                             t["eta"] = json!("0s");
+                            t["downloadedBytes"] = json!(n);
                             t["downloaded"] = json!(format_size(n as i64));
                             t["total"] = t["downloaded"].clone();
                             t["finishTime"] = json!(
@@ -1040,6 +1055,7 @@ impl Scheduler {
                         t["speedBytes"] = json!(speed);
                         t["speed"] = json!(crate::transfers::format_speed(speed));
                     }
+                    t["downloadedBytes"] = json!(p.downloaded);
                     t["downloaded"] = json!(format_size(p.downloaded as i64));
                 },
             )

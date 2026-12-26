@@ -136,6 +136,7 @@ const FUNCS = [
   "pauseTransfer",
   "resumeTransfer",
   "loadTransfers",
+  "renderGlobalSpeed",
 ];
 
 function createRuntime() {
@@ -184,6 +185,7 @@ function createRuntime() {
   Object.assign(sandbox, {
     currentTransferTab: "active",
     localDownloadsMap: {},
+    transferPollSeq: 0,
     uploadTasksMap: {},
     currentUploadTransferTab: "active",
   });
@@ -345,7 +347,7 @@ await check("pauseTransfer/resumeTransfer POST taskId, patch in place and roll b
   sandbox.__fetchHandler = async (url) => {
     if (url === "/api/transfers/pause") return okJson({ success: true });
     if (url === "/api/transfers/resume") return okJson({ success: true });
-    if (url === "/api/transfers") return okJson(sandbox.localDownloadsMap);
+    if (url === "/api/transfers/summary?downloads=1") return okJson({ downloads: sandbox.localDownloadsMap });
     return okJson({});
   };
   await vm.runInContext("pauseTransfer('a')", sandbox);
@@ -370,7 +372,7 @@ await check("pauseTransfer/resumeTransfer POST taskId, patch in place and roll b
   vm.runInContext("renderTransfers()", sandbox);
   sandbox.__fetchHandler = async (url) => {
     if (url === "/api/transfers/pause") return okJson({ success: false });
-    if (url === "/api/transfers") return okJson(sandbox.localDownloadsMap);
+    if (url === "/api/transfers/summary?downloads=1") return okJson({ downloads: sandbox.localDownloadsMap });
     return okJson({});
   };
   await vm.runInContext("pauseTransfer('a')", sandbox);
@@ -380,7 +382,7 @@ await check("pauseTransfer/resumeTransfer POST taskId, patch in place and roll b
   // Network error is reported without corrupting the card state.
   sandbox.__fetchHandler = async (url) => {
     if (url === "/api/transfers/resume") throw new Error("network down");
-    if (url === "/api/transfers") return okJson(sandbox.localDownloadsMap);
+    if (url === "/api/transfers/summary?downloads=1") return okJson({ downloads: sandbox.localDownloadsMap });
     return okJson({});
   };
   sandbox.localDownloadsMap.a.status = "paused";

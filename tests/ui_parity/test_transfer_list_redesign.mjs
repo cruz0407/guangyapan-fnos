@@ -137,6 +137,8 @@ const FUNCS = [
   "localizeUploadStageText",
   "renderUploadTransfers",
   "loadTransfers",
+  "renderGlobalSpeed",
+  "updateGlobalSpeed",
   "loadUploadTransfers",
 ];
 
@@ -183,6 +185,8 @@ function createRuntime() {
   Object.assign(sandbox, {
     FOLDER_ICON_SVG: (html.match(/const FOLDER_ICON_SVG = '([^']*)';/) || [])[1] || "",
     currentTransferTab: "active",
+    transferPollSeq: 0, currentView: "transfers", currentTransferType: "download",
+    isWebAuthLocked: false, hasBootstrappedData: true,
     localDownloadsMap: {},
     uploadTasksMap: {},
     currentUploadTransferTab: "active",
@@ -422,6 +426,29 @@ await check("upload rows: consistent compact layout, folder icon and localized f
   assert.ok(!done.includes("⏹️ 取消"));
 });
 
+await check("one snapshot updates header and card, ignoring delayed responses", async () => {
+  const { sandbox, getEl, calls } = createRuntime();
+  const pending = [];
+  sandbox.__fetchHandler = url => url.endsWith('/uploads') ? okJson({}) : new Promise(resolve => pending.push(resolve));
+  await sandbox.updateGlobalSpeed();
+  assert.equal(calls.fetch.length, 0);
+  sandbox.currentView = 'files';
+  const header = sandbox.updateGlobalSpeed();
+  sandbox.currentView = 'transfers';
+  const older = sandbox.loadTransfers();
+  const latest = sandbox.loadTransfers();
+  const speed = '18.8 MB/s';
+  pending[2](okJson({ downloadSpeed: speed, etaText: '剩余 1.10 GB · 预计 59 秒', downloads: { a: dl('a', { status:'downloading', speed, eta:'59 秒' }) } }));
+  await latest;
+  pending[1](okJson({ downloadSpeed: '26.4 MB/s', downloads: {} }));
+  pending[0](okJson({ downloadSpeed: '48.8 MB/s' }));
+  await Promise.all([older, header]);
+  assert.equal(getEl('globalDownSpeed').innerText, speed);
+  assert.equal(getEl('globalEtaText').innerText, '剩余 1.10 GB · 预计 59 秒');
+  const card = getEl('transfersListContainer').children[0].innerHTML;
+  assert.ok(card.includes(speed) && card.includes('59 秒'));
+});
+
 await check("empty/error states: retry buttons and loadTransfers/loadUploadTransfers recovery", async () => {
   const { sandbox, getEl, calls } = createRuntime();
   const dlContainer = getEl("transfersListContainer");
@@ -449,7 +476,7 @@ await check("empty/error states: retry buttons and loadTransfers/loadUploadTrans
   sandbox.transferLoadError = "";
   sandbox.uploadTransferLoadError = "";
   sandbox.__fetchHandler = async (url) => {
-    if (url === "/api/transfers") return okJson({ error: "boom" }, 500);
+    if (url === "/api/transfers/summary?downloads=1") return okJson({ error: "boom" }, 500);
     if (url === "/api/transfers/uploads") return okJson({ error: "boom" }, 503);
     return okJson({});
   };
@@ -460,7 +487,7 @@ await check("empty/error states: retry buttons and loadTransfers/loadUploadTrans
 
   // Successful retry clears the error and renders real rows.
   sandbox.__fetchHandler = async (url) => {
-    if (url === "/api/transfers") return okJson({ t1: dl("t1", { seq: 1 }) });
+    if (url === "/api/transfers/summary?downloads=1") return okJson({ downloads: { t1: dl("t1", { seq: 1 }) } });
     if (url === "/api/transfers/uploads") return okJson({ u1: up("u1") });
     return okJson({});
   };
@@ -473,7 +500,7 @@ await check("empty/error states: retry buttons and loadTransfers/loadUploadTrans
   assert.ok(dlContainer.children[0].innerHTML.includes("transfer-row--downloading"));
   assert.equal(upContainer.children.length, 1);
   assert.ok(upContainer.children[0].innerHTML.includes("u1-upload.mp4"));
-  assert.ok(calls.fetch.some((f) => f.url === "/api/transfers"));
+  assert.ok(calls.fetch.some((f) => f.url === "/api/transfers/summary?downloads=1"));
   assert.ok(calls.fetch.some((f) => f.url === "/api/transfers/uploads"));
 });
 

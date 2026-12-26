@@ -2969,6 +2969,31 @@ mod tests {
         assert_eq!(body["etaText"], json!("剩余 4.0 KB · 预计计算中…"));
         assert_eq!(body["smoothedSpeedBytes"], json!(0));
 
+        let snapshot_path = "/api/transfers/summary?downloads=1";
+        assert_eq!(
+            request(addr, "GET", snapshot_path, &[], None).await.status,
+            401
+        );
+        let live = request(
+            addr,
+            "GET",
+            snapshot_path,
+            &[("X-Web-Session", &token)],
+            None,
+        )
+        .await;
+        assert_eq!(live.status, 200);
+        assert_eq!(live.headers["cache-control"], "no-store");
+        let mut snapshot = live.json();
+        let downloads = snapshot
+            .as_object_mut()
+            .unwrap()
+            .remove("downloads")
+            .unwrap();
+        assert_eq!(downloads[&task_id]["status"], "pending");
+        assert_eq!(downloads[&task_id]["eta"], "--");
+        assert_eq!(snapshot, body);
+
         // Cookie auth works too, and cancelling clears the summary.
         let cancel = request(
             addr,
