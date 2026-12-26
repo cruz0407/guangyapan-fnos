@@ -1179,14 +1179,15 @@
     }
 
     /* One scroll surface keeps column headings and rows on the same track. */
-    #view-transfers {
+    #view-trash, #view-transfers {
       --transfer-columns: minmax(0, 1fr) minmax(180px, 27%) 150px 132px;
       --accent-ink: #ad4300;
       --danger-ink: #b42332;
       font-variant-numeric: tabular-nums;
     }
-    body[data-theme="dark"] #view-transfers { --accent-ink: #ffab70; --danger-ink: #ff939a; }
+    body[data-theme="dark"] #view-trash, body[data-theme="dark"] #view-transfers { --accent-ink: #ffab70; --danger-ink: #ff939a; }
     #view-transfers .official-card { overflow: auto; display: block; }
+    #view-trash button, #trashSearchInput,
     #view-transfers button, #view-transfers input {
       min-height: 44px;
       border-radius: 8px;
@@ -1196,7 +1197,7 @@
       font-size: 13px;
       font-weight: 500;
     }
-    #view-transfers button {
+    #view-trash button, #view-transfers button {
       display: inline-flex;
       align-items: center;
       justify-content: center;
@@ -1206,7 +1207,7 @@
     }
     #view-transfers [hidden] { display: none; }
     #view-transfers button:hover { background: var(--bg-hover); color: var(--text-main); }
-    #view-transfers :focus-visible { outline: 2px solid var(--accent-ink); outline-offset: -2px; }
+    #view-trash :focus-visible, #view-transfers :focus-visible { outline: 2px solid var(--accent-ink); outline-offset: -2px; }
     .tx-icon { width: 18px; height: 18px; flex: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; fill: none; }
     .transfer-toolbar, .transfer-filters, .transfer-types, .transfer-controls, .transfer-concurrency {
       display: flex;
@@ -2102,6 +2103,51 @@
     .global-speed-meter .gsm-up b { color: #10b981; }
     .global-speed-meter .gsm-sep { color: var(--border); }
     @media (max-width: 1100px) { .global-speed-meter { display: none; } }
+    /* Recycle bin: separate selection, global actions and list controls. */
+    #view-trash .official-card { overflow: auto; }
+    .trash-toolbar { padding: 16px 20px 12px; border-bottom: 1px solid var(--border-subtle); }
+    .trash-tools, .trash-actions, .trash-query { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .trash-tools { justify-content: space-between; }
+    .trash-query { flex-wrap: nowrap; }
+    #trashSearchInput { min-width: 0; width: 220px; padding: 0 12px; background: var(--bg-input); border-color: var(--border); color: var(--text-main); }
+    .trash-toolbar p { margin: 10px 0 0; font-size: 12px; color: var(--text-secondary); }
+    #view-trash button { min-width: 44px; border-color: var(--border); white-space: nowrap; }
+    #view-trash button:enabled:hover { background: var(--bg-hover); border-color: currentColor; }
+    #view-trash .trash-danger { color: var(--danger-ink); }
+    #view-trash .trash-clear { border-color: transparent; }
+    #view-trash .trash-danger:enabled:hover { background: color-mix(in srgb, var(--danger-ink) 9%, transparent); }
+    #view-trash #trashBatchRestoreBtn:enabled { background: var(--brand-alpha-15); color: var(--accent-ink); border-color: currentColor; font-weight: 600; }
+    #view-trash button:disabled { color: var(--text-muted); background: var(--bg-input); cursor: not-allowed; }
+    .trash-actions button span { font-variant-numeric: tabular-nums; font-weight: 600; }
+    #trashTableWrap table { table-layout: fixed; }
+    #trashTableWrap :is(th, td):first-child:not([colspan]) { padding: 0; }
+    #trashTableWrap label { display: grid; place-items: center; width: 44px; height: 44px; cursor: pointer; }
+    #trashTableWrap td[colspan] { overflow-wrap: anywhere; }
+    #trashTableWrap .row-selected { background: var(--brand-alpha-15); }
+    #trashTableWrap .actions-cell { min-width: 0; }
+    #trashTableWrap .actions-cell button { border-color: transparent; padding: 0 8px; }
+    #trashEmptyContainer { flex: 1; }
+    @media (max-width: 990px) {
+      #view-trash .official-card { display: block; }
+      .trash-toolbar, #trashFooterBar { padding: 12px; }
+      .trash-query { width: 100%; }
+      #trashSearchInput { flex: 1; }
+      #trashTableWrap :is(table, thead, tbody) { display: block; }
+      #trashTableWrap tr { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; align-items: center; padding-right: 12px; }
+      #trashTableWrap :is(th, td) { position: static; padding: 4px 0; border: 0; }
+      #trashTableWrap thead { border-bottom: 1px solid var(--border-subtle); }
+      #trashTableWrap th:nth-child(n+3) { display: none; }
+      #trashTableWrap td:nth-child(2) { grid-column: 2 / -1; }
+      #trashTableWrap td:nth-child(3), #trashTableWrap td:nth-child(4) { grid-column: 2; }
+      #trashTableWrap td:nth-child(5) { grid-column: 3; grid-row: 2; }
+      #trashTableWrap td:nth-child(6), #trashTableWrap td[colspan] { grid-column: 1 / -1; }
+    }
+    @media (max-width: 540px) {
+      .trash-actions { width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      #view-trash .trash-actions button { padding: 0 4px; gap: 4px; }
+      .trash-actions .tx-icon { display: none; }
+      .trash-clear { grid-column: 1 / -1; }
+    }
   </style>
 </head>
 <body data-theme="light">
@@ -2865,34 +2911,27 @@
       <div class="content-view" id="view-trash">
         <div class="official-card">
           <!-- Toolbar -->
-          <div class="toolbar" style="margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
-            <div class="toolbar-left" style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
-              <button class="btn-primary" id="trashBatchRestoreBtn" onclick="batchRestoreTrash()" disabled title="将勾选的文件或文件夹还原恢复至原网盘目录">
-                <span>♻️ 还原选中项 (<span id="trashSelectedRestoreCount">0</span>)</span>
-              </button>
-              <button class="btn-danger" id="trashBatchDeleteBtn" onclick="batchDeleteTrash()" disabled title="彻底删除勾选的项目，无法撤销">
-                <span>🗑️ 彻底删除 (<span id="trashSelectedDeleteCount">0</span>)</span>
-              </button>
-              <button class="btn-secondary" onclick="confirmClearTrash()" title="一键清空回收站内的所有文件与文件夹">
-                <span>🧹 清空回收站</span>
-              </button>
-              <span style="font-size: 12px; color: var(--text-muted); display: inline-flex; align-items: center; gap: 4px;">
-                <span>💡 文件保留约 100 天后自动清理</span>
-              </span>
-            </div>
-
-            <div class="toolbar-right" style="display: flex; align-items: center; gap: 10px;">
-              <div class="search-box">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="color: var(--text-muted);">
-                  <circle cx="11" cy="11" r="8"/>
-                  <line x1="21" y1="21" x2="16.65" y2="16.65"/>
-                </svg>
-                <input type="text" id="trashSearchInput" placeholder="搜索回收站文件..." oninput="handleTrashSearch(this.value)">
+          <div class="trash-toolbar" role="group" aria-label="回收站操作">
+            <div class="trash-tools">
+              <div class="trash-actions">
+                <button id="trashBatchRestoreBtn" onclick="batchRestoreTrash()" disabled title="将勾选的文件或文件夹还原恢复至原网盘目录">
+                  <svg class="tx-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 4 4 9l5 5M4 9h10a6 6 0 0 1 0 12h-3"/></svg>
+                  还原选中项 <span id="trashSelectedRestoreCount">0</span>
+                </button>
+                <button class="trash-danger" id="trashBatchDeleteBtn" onclick="batchDeleteTrash()" disabled title="彻底删除勾选的项目，无法撤销">
+                  <svg class="tx-icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#tx-delete"/></svg>
+                  彻底删除 <span id="trashSelectedDeleteCount">0</span>
+                </button>
+                <button class="trash-danger trash-clear" onclick="confirmClearTrash()" title="一键清空回收站内的所有文件与文件夹">清空回收站</button>
               </div>
-              <button class="btn-secondary" onclick="loadTrashFiles(true)" title="刷新回收站列表">
-                <span>🔄 刷新</span>
-              </button>
+              <div class="trash-query">
+                <input type="search" id="trashSearchInput" aria-label="搜索回收站文件" placeholder="搜索回收站文件" oninput="handleTrashSearch(this.value)">
+                <button onclick="loadTrashFiles(true)" title="刷新回收站列表">
+                  <svg class="tx-icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#tx-retry"/></svg>刷新
+                </button>
+              </div>
             </div>
+            <p>文件保留约 100 天后自动清理</p>
           </div>
 
           <!-- Trash Table Container -->
@@ -2901,7 +2940,7 @@
               <thead>
                 <tr>
                   <th style="width: 44px; text-align: center;">
-                    <input type="checkbox" id="selectAllTrashCheck" onchange="toggleSelectAllTrash(this.checked)" style="cursor: pointer; width: 16px; height: 16px; accent-color: var(--brand);">
+                    <label><input type="checkbox" id="selectAllTrashCheck" aria-label="全选当前回收站列表" onchange="toggleSelectAllTrash(this.checked)" style="cursor: pointer; width: 16px; height: 16px; accent-color: var(--brand);"></label>
                   </th>
                   <th>文件名</th>
                   <th style="width: 130px;">大小</th>
@@ -2927,7 +2966,7 @@
           <div class="file-pagination-bar" id="trashFooterBar">
             <div style="display: flex; align-items: center; gap: 12px;">
               <span id="trashTotalInfo" style="color: var(--text-secondary); font-weight: 500;">共 0 项</span>
-              <span id="trashSelectedInfo" style="color: var(--brand); font-weight: 600; font-size: 12px; display: none;">已选中 0 项</span>
+              <span id="trashSelectedInfo" aria-live="polite" style="color: var(--brand); font-weight: 600; font-size: 12px; display: none;">已选中 0 项</span>
             </div>
             <div style="font-size: 12px; color: var(--text-dim);">
               提示：还原后文件将直接放回其原本所在的网盘文件夹中
@@ -5293,7 +5332,7 @@
       }
       return `
           <td style="text-align: center;">
-            <input type="checkbox" class="trash-item-cb" style="cursor: pointer; width: 16px; height: 16px; accent-color: var(--brand);" ${isSelected ? 'checked' : ''} onclick="event.stopPropagation(); toggleSelectTrashItem('${item.fileId}', this.checked)">
+            <label onclick="event.stopPropagation()"><input type="checkbox" class="trash-item-cb" aria-label="选择 ${escapeHtml(item.fileName)}" style="cursor: pointer; width: 16px; height: 16px; accent-color: var(--brand);" ${isSelected ? 'checked' : ''} onclick="event.stopPropagation(); toggleSelectTrashItem('${item.fileId}', this.checked)"></label>
           </td>
           <td>
             <div class="file-name-cell">
@@ -5308,11 +5347,11 @@
           </td>
           <td>
             <div class="actions-cell" style="justify-content: flex-end; gap: 6px;">
-              <button class="btn-primary btn-sm" onclick="restoreSingleTrash('${item.fileId}', '${escapeJsAttr(item.fileName)}')" title="还原恢复该文件">
-                <span>♻️ 还原</span>
+              <button onclick="restoreSingleTrash('${item.fileId}', '${escapeJsAttr(item.fileName)}')" title="还原恢复该文件">
+                <span>还原</span>
               </button>
-              <button class="btn-danger btn-sm" onclick="deleteSingleTrash('${item.fileId}', '${escapeJsAttr(item.fileName)}')" title="彻底永久删除该文件">
-                <span>🗑️ 彻底删除</span>
+              <button class="trash-danger" onclick="deleteSingleTrash('${item.fileId}', '${escapeJsAttr(item.fileName)}')" title="彻底永久删除该文件">
+                <span>彻底删除</span>
               </button>
             </div>
           </td>
@@ -5377,7 +5416,7 @@
         if (emptyDiv) emptyDiv.style.display = "none";
         if (totalInfo) totalInfo.innerText = "回收站加载失败";
         if (tbody) {
-          tbody.innerHTML = `<tr><td colspan="6" style="text-align: center; padding: 40px;"><div style="color: #ef4444; font-weight: 600; margin-bottom: 10px;">加载回收站失败</div><div style="color: var(--text-muted); font-size: 12px; margin-bottom: 12px;">${escapeHtml(message)}</div><button class="btn-secondary btn-sm" onclick="loadTrashFiles()">重试</button></td></tr>`;
+          tbody.innerHTML = `<tr><td colspan="6" style="text-align: center; padding: 40px;"><div style="color: #ef4444; font-weight: 600; margin-bottom: 10px;">加载回收站失败</div><div style="color: var(--text-muted); font-size: 12px; margin-bottom: 12px;">${escapeHtml(message)}</div><button onclick="loadTrashFiles()">重试</button></td></tr>`;
           if (tbody.dataset) tbody.dataset.incrementalPlaceholder = "";
         }
       }

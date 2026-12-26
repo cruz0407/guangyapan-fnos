@@ -720,6 +720,62 @@ await check("loadFiles same-dir refresh stays silent (no loading row) and keeps 
   assert.ok(!tbody.children.some((c) => c.innerHTML.includes("正在加载目录文件")));
 });
 
+await check("trash: named toolbar, selection counts and disabled states", () => {
+  const { sandbox, getEl } = createRuntime();
+  assert.ok(html.includes('aria-label="回收站操作"'));
+  assert.ok(html.includes('id="trashSearchInput" aria-label="搜索回收站文件"'));
+  // Grouped toolbar reuses the transfer control sizing/focus ring and drops
+  // the old emoji buttons; the retention hint sits on its own line.
+  const toolbar = html.slice(html.indexOf('class="trash-toolbar"'), html.indexOf('id="trashTableWrap"'));
+  assert.ok(toolbar.length > 0, "trash toolbar block must exist");
+  for (const needle of [
+    '<div class="trash-tools">',
+    '<div class="trash-actions">',
+    '<div class="trash-query">',
+    'onclick="batchRestoreTrash()" disabled',
+    'onclick="batchDeleteTrash()" disabled',
+    'onclick="confirmClearTrash()"',
+    'onclick="loadTrashFiles(true)" title="刷新回收站列表"',
+    'oninput="handleTrashSearch(this.value)"',
+    '<p>文件保留约 100 天后自动清理</p>',
+  ]) {
+    assert.ok(toolbar.includes(needle), `trash toolbar missing ${needle}`);
+  }
+  assert.ok(html.includes('aria-label="全选当前回收站列表"'), "select-all checkbox needs an aria label");
+  assert.ok(html.includes('id="trashSelectedInfo" aria-live="polite"'), "selected count lives in an aria-live region");
+  for (const banned of ["♻️", "🗑️", "🧹", "🔄"]) {
+    assert.ok(!toolbar.includes(banned), `trash toolbar still contains ${banned}`);
+  }
+  for (const css of [
+    '#view-trash button, #trashSearchInput,',
+    '#view-trash :focus-visible, #view-transfers :focus-visible { outline: 2px solid var(--accent-ink); outline-offset: -2px; }',
+    '#view-trash .trash-danger { color: var(--danger-ink); }',
+    '#view-trash button:disabled { color: var(--text-muted); background: var(--bg-input); cursor: not-allowed; }',
+    '#trashTableWrap label { display: grid; place-items: center; width: 44px; height: 44px; cursor: pointer; }',
+    '#trashTableWrap tr { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto;',
+  ]) {
+    assert.ok(html.includes(css), `recycle-bin CSS missing ${css}`);
+  }
+  // Rows: labelled checkbox, danger delete, no emoji labels, bindings kept.
+  const rowHtml = vm.runInContext(
+    'buildTrashRowHtml({ fileId: "tr9", fileName: "a<b>.mp4", resType: 1, fileSize: 2048, utime: 1797000000, leftTime: 86400 * 3 }, true)',
+    sandbox
+  );
+  assert.ok(rowHtml.includes('aria-label="选择 a&lt;b&gt;.mp4"'));
+  assert.ok(rowHtml.includes('onclick="restoreSingleTrash(\'tr9\''));
+  assert.ok(rowHtml.includes('<button class="trash-danger" onclick="deleteSingleTrash(\'tr9\''));
+  assert.ok(rowHtml.includes("checked"));
+  assert.ok(!rowHtml.includes("♻️") && !rowHtml.includes("🗑️"));
+  for (const count of [0, 2, 0]) {
+    sandbox.selectedTrashIds = new Set(["a", "b"].slice(0, count));
+    vm.runInContext("updateTrashSelectionUI()", sandbox);
+    for (const action of ["Restore", "Delete"]) {
+      assert.equal(getEl(`trashBatch${action}Btn`).disabled, count === 0);
+      assert.equal(Number(getEl(`trashSelected${action}Count`).innerText), count);
+    }
+  }
+});
+
 await check("trash: identical render no writes; delete/restore update in place with rollback", async () => {
   const { sandbox, getEl, calls } = createRuntime();
   sandbox.currentRawTrash = [

@@ -159,10 +159,14 @@ mod tests {
         // and load-failure retry states for download and upload queues.
         // Download header and list consume the same ordered snapshot.
         // Responsive transfer columns, direction switch, limits and SVG actions.
-        assert_eq!(INDEX_HTML.len(), 589_580);
+        // v1.3.26 recycle-bin toolbar: batch actions + search/refresh grouped
+        // on the reused transfer controls (44px targets, shared focus ring,
+        // danger ink in both themes), retention hint on its own line, mobile
+        // rows reflowed as grid cards; ids/handlers/API/confirm flows unchanged.
+        assert_eq!(INDEX_HTML.len(), 592_635);
         assert_eq!(
             sha(INDEX_HTML),
-            "4f2ebfbcb10691c561bbb751137e83b78ebc1417d069ffb7d6e9d5f0dd0cebee"
+            "a3d726c74acadb15883495acb733ed5e6e145041950203bf51b4b51106d7a528"
         );
         assert_eq!(QRCODE_JS.len(), 19_927);
         assert_eq!(
@@ -1168,6 +1172,97 @@ mod tests {
             "cancelUploadTask(",
             "cancelAllTransfers()",
             "clearCompletedDownloads()",
+        ] {
+            assert!(html.contains(needle), "missing {needle}");
+        }
+    }
+
+    #[test]
+    fn recycle_bin_toolbar_reuses_transfer_controls_and_keeps_actions_named() {
+        let html = std::str::from_utf8(INDEX_HTML).expect("HTML is UTF-8");
+        for needle in [
+            // Toolbar reuses the transfer control sizing and focus ring.
+            "#view-trash button, #trashSearchInput,",
+            "#view-trash :focus-visible, #view-transfers :focus-visible { outline: 2px solid var(--accent-ink); outline-offset: -2px; }",
+            ".trash-toolbar { padding: 16px 20px 12px; border-bottom: 1px solid var(--border-subtle); }",
+            ".trash-tools, .trash-actions, .trash-query { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }",
+            "#view-trash .trash-danger { color: var(--danger-ink); }",
+            "#view-trash #trashBatchRestoreBtn:enabled",
+            "#view-trash button:disabled { color: var(--text-muted); background: var(--bg-input); cursor: not-allowed; }",
+            // Named group, search field, select-all and selected-count live region.
+            "<div class=\"trash-toolbar\" role=\"group\" aria-label=\"回收站操作\">",
+            "id=\"trashBatchRestoreBtn\" onclick=\"batchRestoreTrash()\" disabled title=\"将勾选的文件或文件夹还原恢复至原网盘目录\"",
+            "class=\"trash-danger\" id=\"trashBatchDeleteBtn\" onclick=\"batchDeleteTrash()\" disabled title=\"彻底删除勾选的项目，无法撤销\"",
+            "class=\"trash-danger trash-clear\" onclick=\"confirmClearTrash()\"",
+            "<input type=\"search\" id=\"trashSearchInput\" aria-label=\"搜索回收站文件\" placeholder=\"搜索回收站文件\" oninput=\"handleTrashSearch(this.value)\">",
+            "<button onclick=\"loadTrashFiles(true)\" title=\"刷新回收站列表\">",
+            "<p>文件保留约 100 天后自动清理</p>",
+            "<label><input type=\"checkbox\" id=\"selectAllTrashCheck\" aria-label=\"全选当前回收站列表\"",
+            "<span id=\"trashSelectedInfo\" aria-live=\"polite\"",
+            // Narrow screens: toolbar rows stack and table rows become grid cards.
+            "#trashTableWrap tr { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto;",
+            "#trashTableWrap label { display: grid; place-items: center; width: 44px; height: 44px; cursor: pointer; }",
+            ".trash-actions { width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }",
+        ] {
+            assert!(html.contains(needle), "missing {needle}");
+        }
+        // The toolbar keeps its three groups, the hint line and no emoji icons.
+        let start = html.find("class=\"trash-toolbar\"").expect("trash toolbar");
+        let end = html[start..]
+            .find("id=\"trashTableWrap\"")
+            .map(|offset| start + offset)
+            .expect("trash table wrap");
+        let toolbar = &html[start..end];
+        for needle in [
+            "<div class=\"trash-tools\">",
+            "<div class=\"trash-actions\">",
+            "<div class=\"trash-query\">",
+            "<svg class=\"tx-icon\" aria-hidden=\"true\" viewBox=\"0 0 24 24\"><use href=\"#tx-delete\"/></svg>",
+            "<svg class=\"tx-icon\" aria-hidden=\"true\" viewBox=\"0 0 24 24\"><use href=\"#tx-retry\"/></svg>刷新",
+            "<p>文件保留约 100 天后自动清理</p>",
+        ] {
+            assert!(toolbar.contains(needle), "toolbar missing {needle}");
+        }
+        for banned in ["♻️", "🗑️", "🧹", "🔄"] {
+            assert!(!toolbar.contains(banned), "toolbar still contains {banned}");
+        }
+        // Rows: labelled checkbox, danger delete, no emoji action labels.
+        let row = js_function(html, "buildTrashRowHtml");
+        for needle in [
+            "aria-label=\"选择 ${escapeHtml(item.fileName)}\"",
+            "onclick=\"restoreSingleTrash(",
+            "onclick=\"deleteSingleTrash(",
+            "<button class=\"trash-danger\" onclick=\"deleteSingleTrash(",
+        ] {
+            assert!(row.contains(needle), "row missing {needle}");
+        }
+        for banned in ["♻️", "🗑️"] {
+            assert!(!row.contains(banned), "row still contains {banned}");
+        }
+        // Batch buttons stay disabled until something is selected.
+        let selection = js_function(html, "updateTrashSelectionUI");
+        assert!(
+            selection.contains("restoreBtn.disabled = (count === 0)"),
+            "{selection}"
+        );
+        assert!(
+            selection.contains("deleteBtn.disabled = (count === 0)"),
+            "{selection}"
+        );
+        // Load failure keeps the retry entry inside the table body.
+        let load = js_function(html, "loadTrashFiles");
+        assert!(
+            load.contains("<button onclick=\"loadTrashFiles()\">重试</button>"),
+            "{load}"
+        );
+        // Original business entry points are unchanged.
+        for needle in [
+            "function batchRestoreTrash(",
+            "function batchDeleteTrash(",
+            "function confirmClearTrash(",
+            "function handleTrashSearch(",
+            "/api/trash?page=0&pageSize=200",
+            "/api/trash/restore",
         ] {
             assert!(html.contains(needle), "missing {needle}");
         }
