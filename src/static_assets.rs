@@ -154,10 +154,13 @@ mod tests {
         // D87: transfer actions check HTTP status and actual counts.
         // STRM default-off: initial page shows disabled state, missing
         // `enabled` renders off, explicit true enables, switch errors roll back.
-        assert_eq!(INDEX_HTML.len(), 567469);
+        // v1.3.22 transfer list redesign: compact desktop rows / mobile cards,
+        // status color badges, accessible progressbars/actions, wrap+copy path,
+        // and load-failure retry states for download and upload queues.
+        assert_eq!(INDEX_HTML.len(), 586_672);
         assert_eq!(
             sha(INDEX_HTML),
-            "2d68d18987685bc793dee7051c08f4aec2e00e4d7b9e94581223ff277882b299"
+            "175af27cf163d41057023993202f38afe3c64d22b6db469c13f29b63c9b9b938"
         );
         assert_eq!(QRCODE_JS.len(), 19_927);
         assert_eq!(
@@ -1070,5 +1073,95 @@ mod tests {
         let render = js_function(html, "renderAccountRights");
         assert!(render.contains("未提供"), "{render}");
         assert!(!render.contains("|| 0"), "{render}");
+    }
+
+    #[test]
+    fn transfer_list_redesign_keeps_compact_accessible_rows_and_error_retry() {
+        let html = std::str::from_utf8(INDEX_HTML).unwrap();
+        for needle in [
+            ".task-card.transfer-list-card {",
+            ".transfer-row {",
+            "grid-template-columns: minmax(0, 1fr) auto;",
+            "border-left-width: 3px;",
+            ".transfer-row__name {",
+            "text-overflow: ellipsis;",
+            "overflow-wrap: anywhere;",
+            "/* Transfer list: stacked compact cards with 44px touch targets */",
+            "height: 44px !important;",
+            "min-height: 44px !important;",
+            "id=\"transferDownloadSection\"",
+            "id=\"transferUploadSection\"",
+            "id=\"transfersListContainer\"",
+            "id=\"uploadTransfersListContainer\"",
+            "正在加载下载任务...",
+            "正在加载上传任务...",
+            "function copyTransferPath(",
+            "加载下载任务失败",
+            "加载上传任务失败",
+        ] {
+            assert!(html.contains(needle), "missing {needle}");
+        }
+        let card = js_function(html, "buildTransferCardHtml");
+        for needle in [
+            "transfer-row--${statusKey}",
+            "role=\"progressbar\"",
+            "aria-valuenow=\"${pctWidth}\"",
+            "aria-label=\"暂停下载",
+            "aria-label=\"取消下载",
+            "aria-label=\"删除任务",
+            "aria-label=\"复制保存路径\"",
+            "copyTransferPath(",
+            "status-badge ${badgeClass}",
+            "transfer-action-btn--delete",
+            "保存路径:",
+            "transfer-row__pct",
+        ] {
+            assert!(card.contains(needle), "missing {needle}");
+        }
+        let upload = js_function(html, "buildUploadCardHtml");
+        for needle in [
+            "transfer-row transfer-row--${statusKey} transfer-row--upload",
+            "role=\"progressbar\"",
+            "aria-label=\"上传进度\"",
+            "aria-label=\"取消上传",
+            "transfer-row__pct",
+            "if (isFailed || isCancelled) pct = 0;",
+        ] {
+            assert!(upload.contains(needle), "missing {needle}");
+        }
+        let render = js_function(html, "renderTransfers");
+        assert!(render.contains("incrementalKeyedPatch(c, rows"), "{render}");
+        assert!(render.contains("transfer-state--error"), "{render}");
+        assert!(render.contains("transfer-state--empty"), "{render}");
+        assert!(render.contains("加载下载任务失败"), "{render}");
+        assert!(render.contains("onclick=\"loadTransfers()\""), "{render}");
+        assert!(render.contains("t.status === \"paused\""), "{render}");
+        let render_up = js_function(html, "renderUploadTransfers");
+        assert!(
+            render_up.contains("incrementalKeyedPatch(c, displayList"),
+            "{render_up}"
+        );
+        assert!(render_up.contains("加载上传任务失败"), "{render_up}");
+        let load = js_function(html, "loadTransfers");
+        assert!(load.contains("if (!res.ok) throw new Error"), "{load}");
+        assert!(load.contains("transferLoadError ="), "{load}");
+        let load_up = js_function(html, "loadUploadTransfers");
+        assert!(
+            load_up.contains("if (!res.ok) throw new Error"),
+            "{load_up}"
+        );
+        assert!(load_up.contains("uploadTransferLoadError ="), "{load_up}");
+        for needle in [
+            "pauseTransfer(",
+            "resumeTransfer(",
+            "retryTransfer(",
+            "cancelTransfer(",
+            "deleteTransfer(",
+            "cancelUploadTask(",
+            "cancelAllTransfers()",
+            "clearCompletedDownloads()",
+        ] {
+            assert!(html.contains(needle), "missing {needle}");
+        }
     }
 }

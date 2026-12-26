@@ -873,7 +873,7 @@ mod tests {
                 .get("https://api.github.com/repos/cruz0407/guangyapan-fnos/releases/latest")
                 .send(),
             download_client
-                .get("https://github.com/cruz0407/guangyapan-fnos/releases/download/v1.3.21/guangyapan-1.3.21-x86_64.fpk")
+                .get("https://github.com/cruz0407/guangyapan-fnos/releases/download/v1.3.22/guangyapan-1.3.22-x86_64.fpk")
                 .send(),
         );
         let short_err = short_result.expect_err("version check client must time out within 4s");

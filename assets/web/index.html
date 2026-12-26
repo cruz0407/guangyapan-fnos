@@ -1085,6 +1085,387 @@
       border-color: var(--brand-alpha-25);
     }
 
+    /* Status badges shared by transfer rows, offline tasks and status widgets */
+    .status-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: var(--radius-full);
+      border: 1px solid transparent;
+      font-size: 11.5px;
+      font-weight: 600;
+      line-height: 1.5;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .status-active {
+      background: rgba(59, 130, 246, 0.12);
+      color: #2563eb;
+      border-color: rgba(59, 130, 246, 0.28);
+    }
+    .status-success {
+      background: rgba(16, 185, 129, 0.12);
+      color: #047857;
+      border-color: rgba(16, 185, 129, 0.28);
+    }
+    .status-warning {
+      background: rgba(245, 158, 11, 0.15);
+      color: #b45309;
+      border-color: rgba(245, 158, 11, 0.32);
+    }
+    .status-failed, .status-danger {
+      background: rgba(239, 68, 68, 0.12);
+      color: #b91c1c;
+      border-color: rgba(239, 68, 68, 0.3);
+    }
+    .status-dim {
+      background: var(--bg-input);
+      color: var(--text-muted);
+      border-color: var(--border-subtle);
+    }
+    body[data-theme="dark"] .status-active {
+      background: rgba(59, 130, 246, 0.22);
+      color: #93c5fd;
+      border-color: rgba(96, 165, 250, 0.35);
+    }
+    body[data-theme="dark"] .status-success {
+      background: rgba(16, 185, 129, 0.2);
+      color: #6ee7b7;
+      border-color: rgba(52, 211, 153, 0.35);
+    }
+    body[data-theme="dark"] .status-warning {
+      background: rgba(245, 158, 11, 0.2);
+      color: #fcd34d;
+      border-color: rgba(251, 191, 36, 0.35);
+    }
+    body[data-theme="dark"] .status-failed,
+    body[data-theme="dark"] .status-danger {
+      background: rgba(239, 68, 68, 0.2);
+      color: #fca5a5;
+      border-color: rgba(248, 113, 113, 0.35);
+    }
+
+    /* Offline/legacy task card inner layout */
+    .progress-bar-bg {
+      width: 100%;
+      height: 6px;
+      background: var(--bg-input);
+      border-radius: var(--radius-full);
+      overflow: hidden;
+    }
+    .task-card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .task-details {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px 14px;
+      flex-wrap: wrap;
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+    .task-details-left {
+      display: flex;
+      align-items: center;
+      gap: 6px 12px;
+      flex-wrap: wrap;
+      min-width: 0;
+    }
+
+    /* Transfer list redesign: compact, scannable rows (desktop table-like,
+       mobile stacked cards). Keeps full status/progress/path/action detail. */
+    .task-card.transfer-list-card {
+      padding: 0;
+      border: none;
+      border-radius: 0;
+      background: transparent;
+      gap: 0;
+      transition: none;
+    }
+    .task-card.transfer-list-card:hover {
+      box-shadow: none;
+      border-color: transparent;
+    }
+    #transfersListContainer,
+    #uploadTransfersListContainer {
+      padding: 12px 14px;
+      gap: 8px;
+    }
+    .transfer-list-head {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 16px;
+      padding: 0 18px 6px;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      color: var(--text-muted);
+      user-select: none;
+    }
+    .transfer-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 10px 16px;
+      padding: 10px 12px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-left-width: 3px;
+      border-left-color: var(--border);
+      border-radius: 10px;
+      transition: box-shadow 0.18s, background 0.18s;
+    }
+    .transfer-row:hover {
+      box-shadow: var(--shadow-sm);
+      background: var(--bg-hover);
+    }
+    .transfer-row--downloading,
+    .transfer-row--getting { border-left-color: #3b82f6; }
+    .transfer-row--pending,
+    .transfer-row--paused { border-left-color: #f59e0b; }
+    .transfer-row--uploading,
+    .transfer-row--scanning,
+    .transfer-row--creating_tree { border-left-color: var(--brand); }
+    .transfer-row--completed { border-left-color: #10b981; }
+    .transfer-row--failed,
+    .transfer-row--cancelled,
+    .transfer-row--partially_failed { border-left-color: #ef4444; }
+    .transfer-row--completed .progress-bar-fill { background: #10b981; }
+    .transfer-row--failed .progress-bar-fill,
+    .transfer-row--cancelled .progress-bar-fill,
+    .transfer-row--partially_failed .progress-bar-fill { background: #ef4444; }
+    .transfer-row--paused .progress-bar-fill,
+    .transfer-row--pending .progress-bar-fill { background: #f59e0b; }
+    .transfer-row--downloading .progress-bar-fill,
+    .transfer-row--getting .progress-bar-fill,
+    .transfer-row--uploading .progress-bar-fill,
+    .transfer-row--scanning .progress-bar-fill,
+    .transfer-row--creating_tree .progress-bar-fill { background: var(--brand); }
+    .transfer-row__main {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      min-width: 0;
+    }
+    .transfer-row__icon {
+      width: 36px;
+      height: 36px;
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-subtle);
+      border-radius: 9px;
+      font-size: 19px;
+      line-height: 1;
+      overflow: hidden;
+    }
+    .transfer-row__body {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .transfer-row__top {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .transfer-row__name {
+      flex: 1;
+      min-width: 0;
+      font-size: 13.5px;
+      font-weight: 600;
+      line-height: 1.4;
+      color: var(--text-main);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .transfer-row__source { flex-shrink: 0; }
+    .transfer-row__badge { flex-shrink: 0; }
+    .transfer-row__bar {
+      width: 100%;
+      height: 6px;
+      min-width: 0;
+      background: var(--bg-input);
+      border-radius: var(--radius-full);
+      overflow: hidden;
+    }
+    .transfer-row__bar .progress-bar-fill {
+      height: 100%;
+      border-radius: var(--radius-full);
+      transition: width 0.25s ease;
+    }
+    .transfer-row__pct {
+      flex-shrink: 0;
+      min-width: 34px;
+      text-align: right;
+      font-size: 11.5px;
+      font-weight: 700;
+      line-height: 1.2;
+      font-variant-numeric: tabular-nums;
+      color: var(--brand);
+    }
+    .transfer-row--completed .transfer-row__pct { color: #059669; }
+    .transfer-row--failed .transfer-row__pct { color: #dc2626; }
+    .transfer-row--paused .transfer-row__pct,
+    .transfer-row--pending .transfer-row__pct { color: #b45309; }
+    .transfer-row--cancelled .transfer-row__pct { color: var(--text-muted); }
+    body[data-theme="dark"] .transfer-row--completed .transfer-row__pct { color: #6ee7b7; }
+    body[data-theme="dark"] .transfer-row--failed .transfer-row__pct { color: #fca5a5; }
+    body[data-theme="dark"] .transfer-row--paused .transfer-row__pct,
+    body[data-theme="dark"] .transfer-row--pending .transfer-row__pct { color: #fcd34d; }
+    .transfer-row__meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 3px 12px;
+      min-width: 0;
+      font-size: 11.5px;
+      line-height: 1.45;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .transfer-row__meta-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      min-width: 0;
+      max-width: 100%;
+    }
+    .transfer-row__meta-item--wide {
+      flex: 1 1 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .transfer-row__speed { color: var(--text-secondary); }
+    .transfer-row__speed strong { color: var(--brand); font-weight: 700; }
+    .transfer-row__note { color: var(--text-muted); }
+    .transfer-row__error { color: #dc2626; }
+    body[data-theme="dark"] .transfer-row__error { color: #f87171; }
+    .transfer-row__path {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex: 1 1 260px;
+      min-width: 0;
+      font-size: 11px;
+      line-height: 1.45;
+      color: var(--text-placeholder);
+    }
+    .transfer-row__path-label { flex-shrink: 0; white-space: nowrap; }
+    .transfer-row__path code {
+      flex: 1 1 auto;
+      min-width: 0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace !important;
+      overflow-wrap: anywhere;
+      word-break: break-all;
+      color: var(--text-muted);
+      user-select: text;
+      -webkit-user-select: text;
+    }
+    .transfer-path-copy {
+      flex-shrink: 0;
+      width: 22px;
+      height: 22px;
+      padding: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 11px;
+      line-height: 1;
+      cursor: pointer;
+      opacity: 0.75;
+      transition: opacity 0.15s, background 0.15s, border-color 0.15s;
+    }
+    .transfer-path-copy:hover,
+    .transfer-path-copy:focus-visible {
+      opacity: 1;
+      background: var(--bg-hover);
+      border-color: var(--border-subtle);
+    }
+    .transfer-row__actions {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 6px;
+      flex-wrap: wrap;
+      min-width: 0;
+    }
+    .transfer-row__actions .btn-sm {
+      height: 30px !important;
+      padding: 0 10px !important;
+      font-size: 12px !important;
+      line-height: 28px !important;
+    }
+    .transfer-action-btn--cancel {
+      color: var(--text-muted) !important;
+      border-color: var(--border-subtle);
+    }
+    .transfer-action-btn--cancel:hover {
+      color: #b91c1c !important;
+      border-color: rgba(239, 68, 68, 0.35) !important;
+      background: rgba(239, 68, 68, 0.08) !important;
+    }
+    .transfer-action-btn--delete {
+      color: var(--text-muted) !important;
+      background: transparent;
+      border-color: var(--border-subtle);
+      opacity: 0.8;
+    }
+    .transfer-action-btn--delete:hover {
+      color: #b91c1c !important;
+      border-color: rgba(239, 68, 68, 0.35) !important;
+      background: rgba(239, 68, 68, 0.08) !important;
+      opacity: 1;
+    }
+    body[data-theme="dark"] .transfer-action-btn--cancel:hover,
+    body[data-theme="dark"] .transfer-action-btn--delete:hover {
+      color: #fca5a5 !important;
+      background: rgba(239, 68, 68, 0.16) !important;
+    }
+    .transfer-action-btn:focus-visible,
+    .transfer-path-copy:focus-visible {
+      outline: 2px solid var(--brand);
+      outline-offset: 2px;
+    }
+    .transfer-state {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 44px 16px;
+      text-align: center;
+      color: var(--text-muted);
+    }
+    .transfer-state__icon { font-size: 30px; line-height: 1; }
+    .transfer-state__title { font-size: 14px; font-weight: 600; color: var(--text-main); }
+    .transfer-state--error .transfer-state__title { color: #b91c1c; }
+    body[data-theme="dark"] .transfer-state--error .transfer-state__title { color: #fca5a5; }
+    .transfer-state__desc {
+      font-size: 12px;
+      color: var(--text-muted);
+      max-width: 520px;
+      overflow-wrap: anywhere;
+    }
+    .transfer-state .btn-sm { margin-top: 6px; }
+
     .task-header {
       display: flex;
       align-items: center;
@@ -1635,6 +2016,61 @@
       .desktop-text { display: none !important; }
       .mobile-text { display: inline !important; }
       .desktop-only-btn { display: none !important; }
+
+      /* Transfer list: stacked compact cards with 44px touch targets */
+      .transfer-list-head { display: none; }
+      #transfersListContainer,
+      #uploadTransfersListContainer { padding: 10px; gap: 8px; }
+      .transfer-row {
+        grid-template-columns: minmax(0, 1fr);
+        align-items: stretch;
+        gap: 8px;
+        padding: 10px 12px;
+      }
+      .transfer-row__name {
+        white-space: normal;
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
+        overflow-wrap: anywhere;
+      }
+      .transfer-row__actions { justify-content: flex-start; gap: 6px; }
+      .transfer-row__actions .btn-sm {
+        height: 44px !important;
+        min-height: 44px !important;
+        padding: 0 12px !important;
+        font-size: 12.5px !important;
+        line-height: 42px !important;
+      }
+      .transfer-path-copy {
+        width: 44px;
+        height: 44px;
+        font-size: 14px;
+      }
+      .transfer-row__meta { gap: 2px 8px; }
+      .transfer-row__path {
+        align-items: center;
+        flex-basis: 100%;
+        position: relative;
+        padding-right: 46px;
+        min-height: 24px;
+      }
+      .transfer-row__path code {
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        overflow-wrap: normal;
+        word-break: normal;
+      }
+      .transfer-row__path .transfer-path-copy {
+        position: absolute;
+        right: 0;
+        top: 50%;
+        transform: translateY(-50%);
+      }
+      .transfer-row__top { gap: 6px; }
+      .transfer-action-btn--delete { opacity: 1; }
     }
 
     /* D83 F-07: theme toggle is hidden on desktop (rail-bottom has the main button) */
@@ -2332,8 +2768,12 @@
                 <button class="subtab-btn" id="tabDlDoneBtn" onclick="switchTransferTab('done')">已下载完成 (<span id="countDoneDl">0</span>)</button>
               </div>
             </div>
+            <div class="transfer-list-head" aria-hidden="true"><span>任务与进度</span><span>操作</span></div>
             <div class="task-list-container" id="transfersListContainer">
-              <div style="text-align: center; color: var(--text-muted); padding: 40px;">暂无下载任务</div>
+              <div class="transfer-state transfer-state--loading" role="status" aria-live="polite">
+                <div class="transfer-state__icon">⏳</div>
+                <div class="transfer-state__title">正在加载下载任务...</div>
+              </div>
             </div>
           </div>
 
@@ -2345,8 +2785,12 @@
                 <button class="subtab-btn" id="tabUpDoneBtn" onclick="switchUploadTransferTab('done')">已完成上传 (<span id="countDoneUp">0</span>)</button>
               </div>
             </div>
+            <div class="transfer-list-head" aria-hidden="true"><span>任务与进度</span><span>操作</span></div>
             <div class="task-list-container" id="uploadTransfersListContainer">
-              <div style="text-align: center; color: var(--text-muted); padding: 40px;">暂无上传任务</div>
+              <div class="transfer-state transfer-state--loading" role="status" aria-live="polite">
+                <div class="transfer-state__icon">⏳</div>
+                <div class="transfer-state__title">正在加载上传任务...</div>
+              </div>
             </div>
           </div>
         </div>
@@ -6509,11 +6953,14 @@
     async function loadUploadTransfers() {
       try {
         const res = await fetch("/api/transfers/uploads");
-        if (!res.ok) return;
+        if (!res.ok) throw new Error(`加载上传任务失败 (HTTP ${res.status})`);
         uploadTasksMap = await res.json();
+        uploadTransferLoadError = "";
         renderUploadTransfers();
       } catch (e) {
         console.error("Failed to load upload transfers:", e);
+        uploadTransferLoadError = (e && e.message) ? e.message : "加载上传任务失败";
+        renderUploadTransfers();
       }
     }
 
@@ -6560,7 +7007,20 @@
       }
 
       const displayList = (currentUploadTransferTab === 'active') ? activeList : doneList;
-      const placeholder = `<div style="text-align: center; color: var(--text-muted); padding: 50px;">暂无${currentUploadTransferTab === 'active' ? '正在进行的上传任务' : '已完成上传记录'}</div>`;
+      const uploadError = (typeof uploadTransferLoadError !== "undefined") ? uploadTransferLoadError : "";
+      const emptyTitle = currentUploadTransferTab === 'active' ? '暂无正在进行的上传任务' : '暂无已完成上传记录';
+      const placeholder = uploadError
+        ? `<div class="transfer-state transfer-state--error" role="alert">
+            <div class="transfer-state__icon">⚠️</div>
+            <div class="transfer-state__title">加载上传任务失败</div>
+            <div class="transfer-state__desc">${escapeHtml(uploadError)}</div>
+            <button type="button" class="btn-secondary btn-sm" onclick="loadUploadTransfers()">重试</button>
+          </div>`
+        : `<div class="transfer-state transfer-state--empty" role="status">
+            <div class="transfer-state__icon">${currentUploadTransferTab === 'active' ? '📤' : '☁️'}</div>
+            <div class="transfer-state__title">${emptyTitle}</div>
+            <div class="transfer-state__desc">${currentUploadTransferTab === 'active' ? '新的上传任务会显示在这里' : '已完成的上传任务会保留在这里'}</div>
+          </div>`;
 
       // D50: keyed patch — upload cards keep their nodes while polling and
       // only the changed card is re-rendered.
@@ -6568,8 +7028,7 @@
         keyOf: t => String(t.id || t.taskId || t.uploadId),
         create: t => {
           const div = document.createElement("div");
-          div.className = "transfer-card";
-          div.style.cssText = "padding: 14px 16px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-card); margin-bottom: 10px; display: flex; flex-direction: column; gap: 8px;";
+          div.className = "task-card transfer-list-card";
           div.innerHTML = buildUploadCardHtml(t);
           return div;
         },
@@ -6616,23 +7075,25 @@
       const title = isFolder ? (t.name || "未命名文件夹") : (t.fileName || "未命名文件");
       const icon = isFolder ? getFolderIcon() : getFileIcon(title);
       const sourceBadge = isFolder ? (t.source === "nas" ? "🖥️ NAS 磁盘" : "💻 本机电脑") : "文件";
+      const statusKey = isDone ? "completed" : isPartFailed ? "partially_failed" : isFailed ? "failed" : isCancelled ? "cancelled" : (t.status === "pending" ? "pending" : (t.status === "scanning" || t.status === "creating_tree" ? t.status : "uploading"));
 
       let pct = isFolder ? (t.overallPercent || 0) : (t.percent || 0);
       if (isDone) pct = 100;
       if (isFailed || isCancelled) pct = 0;
       const pctLabel = (isFailed || isCancelled) ? "—" : `${pct}%`;
+      const pctWidth = Math.max(0, Math.min(100, Number(pct) || 0));
 
       let infoLine = "";
       if (isFolder) {
         infoLine = `已同步: <strong>${t.finishedFiles || 0} / ${t.totalFiles || 0}</strong> 文件 (${formatBytes(t.finishedBytes || 0)} / ${formatBytes(t.totalBytes || 0)})`;
         if (isRunning && t.speed && t.speed !== "0 KB/s") {
-          infoLine += ` · <span style="color: var(--primary); font-weight: 600;">⚡ ${t.speed}</span>`;
+          infoLine += ` · <span class="transfer-row__speed">⚡ ${escapeHtml(t.speed)}</span>`;
         }
         if (t.skippedFiles > 0) {
           infoLine += ` · 秒传跳过: ${t.skippedFiles}`;
         }
         if (t.failedFiles > 0) {
-          infoLine += ` · <span style="color: #ef4444;">失败: ${t.failedFiles}</span>`;
+          infoLine += ` · <span class="transfer-row__error">失败: ${t.failedFiles}</span>`;
         }
       } else {
         infoLine = `${formatBytes(t.uploadedBytes || 0)} / ${formatBytes(t.fileSize || 0)}`;
@@ -6643,30 +7104,28 @@
       }
 
       return `
-          <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px;">
-            <div style="display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1;">
-              <span style="font-size: 22px; flex-shrink: 0;">${icon}</span>
-              <div style="min-width: 0; flex: 1;">
-                <div style="display: flex; align-items: center; gap: 6px;">
-                  <span style="font-size: 13.5px; font-weight: 600; color: var(--text-main); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${escapeHtml(title)}">${escapeHtml(title)}</span>
-                  <span class="badge" style="font-size: 10.5px; padding: 1px 6px; border-radius: 4px; background: var(--bg-subtle); color: var(--text-muted);">${sourceBadge}</span>
+          <div class="transfer-row transfer-row--${statusKey} transfer-row--upload" data-status="${statusKey}">
+            <div class="transfer-row__main">
+              <div class="transfer-row__icon" aria-hidden="true"><span style="font-size: 22px; flex-shrink: 0;">${icon}</span></div>
+              <div class="transfer-row__body">
+                <div class="transfer-row__top">
+                  <span class="transfer-row__name" title="${escapeHtml(title)}">${escapeHtml(title)}</span>
+                  <span class="status-badge ${badgeClass} transfer-row__badge">${statusText}</span>
+                  <span class="transfer-row__pct" aria-hidden="true">${pctLabel}</span>
                 </div>
-                <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 3px;">
-                  ${infoLine}
+                <div class="progress-bar-bg transfer-row__bar" role="progressbar" aria-label="上传进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pctWidth}">
+                  <div class="progress-bar-fill" style="width: ${pctWidth}%; height: 100%; background: var(--primary); transition: width 0.3s ease;"></div>
                 </div>
-                ${(isRunning && isFolder && t.currentFile) ? `<div style="font-size: 11px; color: var(--text-dim); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">当前文件: ${escapeHtml(t.currentFile)}</div>` : ''}
+                <div class="transfer-row__meta">
+                  <span class="badge transfer-row__source" style="font-size: 10.5px; padding: 1px 6px; border-radius: 4px; background: var(--bg-subtle); color: var(--text-muted);">${sourceBadge}</span>
+                  <span class="transfer-row__meta-item">${infoLine}</span>
+                  ${(isRunning && isFolder && t.currentFile) ? `<span class="transfer-row__meta-item transfer-row__meta-item--wide" title="当前文件: ${escapeHtml(t.currentFile)}">当前文件: ${escapeHtml(t.currentFile)}</span>` : ''}
+                </div>
               </div>
             </div>
-            <div style="display: flex; align-items: center; gap: 10px; flex-shrink: 0;">
-              <span class="status-badge ${badgeClass}" style="font-size: 11.5px;">${statusText}</span>
-              ${isRunning ? `<button type="button" class="btn-danger btn-sm" onclick="cancelUploadTask('${t.id}')" style="padding: 3px 8px; font-size: 11.5px;">⏹️ 取消</button>` : ''}
+            <div class="transfer-row__actions">
+              ${isRunning ? `<button type="button" class="btn-danger btn-sm transfer-action-btn transfer-action-btn--cancel" onclick="cancelUploadTask('${escapeJsAttr(t.id)}')" title="取消上传" aria-label="取消上传 ${escapeHtml(title)}">⏹️ 取消</button>` : ''}
             </div>
-          </div>
-          <div style="display: flex; align-items: center; gap: 10px;">
-            <div class="progress-bar-bg" style="flex: 1; height: 6px; background: var(--bg-subtle); border-radius: 3px; overflow: hidden;">
-              <div class="progress-bar-fill" style="width: ${pct}%; height: 100%; background: var(--primary); transition: width 0.3s ease;"></div>
-            </div>
-            <span style="font-size: 11.5px; font-weight: 700; color: ${(isFailed || isCancelled) ? 'var(--text-muted)' : 'var(--primary)'}; width: 36px; text-align: right;">${pctLabel}</span>
           </div>
         `;
     }
@@ -6724,16 +7183,22 @@
 
     let transferPollingTimer = null;
     let localDownloadsMap = {};
+    let transferLoadError = "";
+    let uploadTransferLoadError = "";
 
     async function loadTransfers() {
       try {
         const res = await fetch("/api/transfers");
+        if (!res.ok) throw new Error(`加载下载任务失败 (HTTP ${res.status})`);
         localDownloadsMap = await res.json();
+        transferLoadError = "";
         renderTransfers();
         // Also sync upload transfers counts
         loadUploadTransfers();
       } catch (e) {
         console.error("Failed to load transfers:", e);
+        transferLoadError = (e && e.message) ? e.message : "加载下载任务失败";
+        renderTransfers();
       }
     }
 
@@ -6757,39 +7222,75 @@
         statusText = `排队中 (#${queuePos || 1})`;
       }
 
+      const fileName = t.fileName || "未命名文件";
+      const statusKey = isDone ? "completed" : isFailed ? "failed" : isCancelled ? "cancelled" : isPaused ? "paused" : (t.status === "pending" ? "pending" : (t.status === "getting_url" ? "getting" : "downloading"));
+      const pctWidth = Math.max(0, Math.min(100, Number(t.percent) || 0));
+      const pathText = t.path || t.targetDir || "";
+      const showSpeed = isRunning && t.speed && t.speed !== "排队等待中" && t.speed !== "已暂停";
+      const showEta = isRunning && t.eta && t.eta !== "--";
+      const sizeText = `${t.downloaded || '--'} / ${t.total || '--'}`;
+
       return `
-          <div class="task-card-header">
-            <div class="task-title" title="${escapeHtml(t.fileName)}">
-              <span style="margin-right: 6px;">${getFileIcon(t.fileName)}</span>
-              <span>${escapeHtml(t.fileName)}</span>
+          <div class="transfer-row transfer-row--${statusKey}" data-status="${statusKey}">
+            <div class="transfer-row__main">
+              <div class="transfer-row__icon" aria-hidden="true"><span style="font-size: 20px; flex-shrink: 0;">${getFileIcon(fileName)}</span></div>
+              <div class="transfer-row__body">
+                <div class="transfer-row__top">
+                  <span class="transfer-row__name" title="${escapeHtml(fileName)}">${escapeHtml(fileName)}</span>
+                  <span class="status-badge ${badgeClass} transfer-row__badge">${escapeHtml(statusText)}</span>
+                  <span class="transfer-row__pct" aria-hidden="true">${pctWidth}%</span>
+                </div>
+                <div class="progress-bar-bg transfer-row__bar" role="progressbar" aria-label="下载进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pctWidth}">
+                  <div class="progress-bar-fill ${isDone ? 'success' : ''}" style="width: ${pctWidth}%"></div>
+                </div>
+                <div class="transfer-row__meta">
+                  <span class="transfer-row__meta-item">${escapeHtml(sizeText)}</span>
+                  ${showSpeed ? `<span class="transfer-row__meta-item transfer-row__speed">⚡ 速度: <strong>${escapeHtml(t.speed || '0 KB/s')}</strong></span>` : ''}
+                  ${showEta ? `<span class="transfer-row__meta-item">剩余: ${escapeHtml(t.eta)}</span>` : ''}
+                  ${isPaused ? `<span class="transfer-row__meta-item transfer-row__note">已暂停，可点击「继续」断点续传</span>` : ''}
+                  ${isFailed && t.error ? `<span class="transfer-row__meta-item transfer-row__error">原因: ${escapeHtml(t.error)}</span>` : ''}
+                  ${pathText ? `<span class="transfer-row__path">
+                    <span class="transfer-row__path-label">保存路径:</span>
+                    <code title="${escapeHtml(pathText)}">${escapeHtml(pathText)}</code>
+                    <button type="button" class="transfer-path-copy" onclick="copyTransferPath('${escapeJsAttr(pathText)}')" title="复制保存路径" aria-label="复制保存路径">📋</button>
+                  </span>` : ''}
+                </div>
+              </div>
             </div>
-            <div style="display: flex; gap: 8px; align-items: center;">
-              <span class="status-badge ${badgeClass}">${statusText}</span>
-              ${(isFailed || isCancelled) ? `<button class="btn-secondary btn-sm" onclick="retryTransfer('${t.taskId}')">🔄 重试</button>` : ''}
-              ${canPause ? `<button class="btn-secondary btn-sm" onclick="pauseTransfer('${t.taskId}')">⏸️ 暂停</button>` : ''}
-              ${isPaused ? `<button class="btn-primary btn-sm" onclick="resumeTransfer('${t.taskId}')">▶️ 继续</button>` : ''}
-              ${(isRunning || isPaused) ? `<button class="btn-secondary btn-sm" onclick="cancelTransfer('${t.taskId}')">⏹️ 取消</button>` : ''}
-              <button class="btn-outline btn-sm" onclick="deleteTransfer('${t.taskId}')">🗑️ 删除</button>
-            </div>
-          </div>
-
-          <div class="progress-bar-bg">
-            <div class="progress-bar-fill ${isDone ? 'success' : ''}" style="width: ${t.percent || 0}%"></div>
-          </div>
-
-          <div class="task-details">
-            <div class="task-details-left">
-              ${isRunning ? `<span>⚡ 速度: <strong style="color: #60a5fa;">${t.speed || '0 KB/s'}</strong></span>` : ''}
-              <span>进度: ${t.downloaded || '--'} / ${t.total || '--'} (${t.percent || 0}%)</span>
-              ${isRunning && t.eta && t.eta !== '--' ? `<span>剩余: ${t.eta}</span>` : ''}
-              ${isPaused ? `<span style="color: var(--text-muted);">已暂停，可点击「继续」断点续传</span>` : ''}
-              ${isFailed && t.error ? `<span style="color: #f87171;">原因: ${escapeHtml(t.error)}</span>` : ''}
-            </div>
-            <div>
-              <span style="color: var(--text-dim);">保存路径: <code>${escapeHtml(t.path || t.targetDir)}</code></span>
+            <div class="transfer-row__actions">
+              ${(isFailed || isCancelled) ? `<button type="button" class="btn-secondary btn-sm transfer-action-btn" onclick="retryTransfer('${escapeJsAttr(t.taskId)}')" title="重试下载" aria-label="重试下载 ${escapeHtml(fileName)}">🔄 重试</button>` : ''}
+              ${canPause ? `<button type="button" class="btn-secondary btn-sm transfer-action-btn" onclick="pauseTransfer('${escapeJsAttr(t.taskId)}')" title="暂停下载" aria-label="暂停下载 ${escapeHtml(fileName)}">⏸️ 暂停</button>` : ''}
+              ${isPaused ? `<button type="button" class="btn-primary btn-sm transfer-action-btn" onclick="resumeTransfer('${escapeJsAttr(t.taskId)}')" title="继续下载" aria-label="继续下载 ${escapeHtml(fileName)}">▶️ 继续</button>` : ''}
+              ${(isRunning || isPaused) ? `<button type="button" class="btn-outline btn-sm transfer-action-btn transfer-action-btn--cancel" onclick="cancelTransfer('${escapeJsAttr(t.taskId)}')" title="取消下载" aria-label="取消下载 ${escapeHtml(fileName)}">⏹️ 取消</button>` : ''}
+              <button type="button" class="btn-outline btn-sm transfer-action-btn transfer-action-btn--delete" onclick="deleteTransfer('${escapeJsAttr(t.taskId)}')" title="删除任务" aria-label="删除任务 ${escapeHtml(fileName)}">🗑️ 删除</button>
             </div>
           </div>
         `;
+    }
+
+    async function copyTransferPath(pathText) {
+      if (!pathText) return;
+      try {
+        if (navigator.clipboard && window.isSecureContext) {
+          await navigator.clipboard.writeText(pathText);
+          showToast("已复制保存路径");
+          return;
+        }
+      } catch (_e) {}
+      try {
+        const textArea = document.createElement("textarea");
+        textArea.value = pathText;
+        textArea.style.position = "fixed";
+        textArea.style.opacity = "0";
+        textArea.setAttribute("readonly", "");
+        document.body.appendChild(textArea);
+        textArea.select();
+        const ok = document.execCommand("copy");
+        document.body.removeChild(textArea);
+        showToast(ok ? "已复制保存路径" : "复制失败，请手动选择路径复制");
+      } catch (_e) {
+        showToast("复制失败，请手动选择路径复制");
+      }
     }
 
     function renderTransfers() {
@@ -6846,7 +7347,20 @@
       }
 
       const displayList = (currentTransferTab === 'active') ? activeList : doneList;
-      const placeholder = `<div style="text-align: center; color: var(--text-muted); padding: 50px;">暂无${currentTransferTab === 'active' ? '正在进行的下载任务' : '已完成任务'}</div>`;
+      const transferError = (typeof transferLoadError !== "undefined") ? transferLoadError : "";
+      const emptyTitle = currentTransferTab === 'active' ? '暂无正在进行的下载任务' : '暂无已完成任务';
+      const placeholder = transferError
+        ? `<div class="transfer-state transfer-state--error" role="alert">
+            <div class="transfer-state__icon">⚠️</div>
+            <div class="transfer-state__title">加载下载任务失败</div>
+            <div class="transfer-state__desc">${escapeHtml(transferError)}</div>
+            <button type="button" class="btn-secondary btn-sm" onclick="loadTransfers()">重试</button>
+          </div>`
+        : `<div class="transfer-state transfer-state--empty" role="status">
+            <div class="transfer-state__icon">${currentTransferTab === 'active' ? '📥' : '✅'}</div>
+            <div class="transfer-state__title">${emptyTitle}</div>
+            <div class="transfer-state__desc">${currentTransferTab === 'active' ? '新的下载任务会显示在这里' : '已完成的下载任务会保留在这里'}</div>
+          </div>`;
 
       // D50: keyed patch — the 1.5s poll no longer rebuilds unchanged cards;
       // only the changed task card (progress/speed/status) is updated in place.
@@ -6864,7 +7378,7 @@
         signature: row => incrementalSignature(row.task) + "|" + row.queuePos,
         create: row => {
           const div = document.createElement("div");
-          div.className = "task-card";
+          div.className = "task-card transfer-list-card";
           div.innerHTML = buildTransferCardHtml(row.task, row.queuePos);
           return div;
         },

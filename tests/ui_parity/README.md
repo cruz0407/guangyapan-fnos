@@ -591,3 +591,49 @@ cargo test --locked --offline --bin guangyapan-rs static_assets::tests
 ### 未验真机项
 
 - 未在真实 fnOS/浏览器点击验证按钮视觉与滚动位置；未访问真实云/NAS；未推送、未发布。
+
+---
+
+## v1.3.22 · 传输页下载与上传列表重设计（`tests/ui_parity/`）
+
+### 背景
+
+传输页「本地下载 → 已下载完成」原先把每个任务渲染为整张大卡片，图标/文件名/状态/进度/大小/保存路径纵向堆叠，信息层级弱、单屏可见任务少；「正在下载 / 排队中」与「网盘上传」列表同样使用整卡布局。
+
+### 修复（`assets/web/index.html` + 静态资源契约与测试）
+
+- 下载与上传列表统一改为 `.transfer-row` 紧凑行：桌面两列 Grid（左侧任务与进度，右侧操作），移动端自适应单列卡片行；任务卡片外层 `.task-card.transfer-list-card` 去除冗余内边距与边框。
+- 标题行集中文件名（省略 + `title` 完整标题）、状态色徽标与百分比；下方为可访问进度条（`role="progressbar"` + `aria-valuenow`），次级行展示已下载/总大小、速度、剩余时间、暂停说明/失败原因与保存路径；保存路径支持换行、选中与复制按钮（`copyTransferPath`）。
+- 状态色左边框与进度条颜色区分下载中/排队/暂停/失败/取消/已完成/部分成功；已完成任务仅保留弱化的删除按钮，移动端按钮与复制入口 44px，所有操作按钮带 `aria-label`/`title` 与 `:focus-visible`。
+- `renderTransfers` / `renderUploadTransfers` 保留 keyed 增量补丁、计数/角标、排序和活动/已完成过滤；空态改为状态块，`loadTransfers` / `loadUploadTransfers` 检查 HTTP 状态并展示加载失败与重试，成功重试后清除错误。
+- 保留全部既有 id、事件绑定、API 路径、业务结果 toast 校验、暂停/继续/取消/重试/删除/清空/批量与上传取消行为；后端接口与任务结构不变。
+- `src/static_assets.rs`：`INDEX_HTML` 长度/SHA-256 更新为 `586_672` / `175af27c…b9b938`，新增静态契约测试 `transfer_list_redesign_keeps_compact_accessible_rows_and_error_retry`。
+
+### 运行
+
+```bash
+node tests/ui_parity/test_transfer_list_redesign.mjs
+node tests/ui_parity/test_d58_pause_resume.mjs
+node tests/ui_parity/test_d50_incremental_updates.mjs
+node tests/ui_parity/test_folder_icon_rendering.mjs
+node tests/ui_parity/test_d83_ui_audit.mjs
+node tests/ui_parity/test_d87_transfer_results.mjs
+cargo test --locked --offline --bin guangyapan-rs static_assets::tests
+```
+
+### 覆盖（`test_transfer_list_redesign.mjs` 7 项）
+
+| 用例 | 断言 |
+| --- | --- |
+| CSS 契约 | 紧凑行 Grid/边框、列表内边距与间距、文件名省略、路径换行与选中、状态徽标浅深色、错误态样式、移动端单列与 44px 触控 |
+| 标记/绑定保留 | 传输页全部既有 id、切换/清空/取消/并发设置绑定、加载中占位与两个桌面列标题齐全 |
+| 下载状态 | downloading/pending/getting_url/paused/completed/failed/cancelled 的徽标、进度条 aria、按钮分组、速度/ETA/暂停说明/失败原因、路径复制与长名转义 |
+| 上传状态 | 文件夹/文件行、来源标签、进度条 aria、当前文件、取消按钮 aria、失败文案中文化与进度归零「—」 |
+| 空态/错误/重试 | 空状态 `role="status"`、加载失败 `role="alert"` 与重试按钮、HTTP 失败上报、重试成功后恢复真实行并清除错误 |
+| 增量更新 | 相同数据零写入、仅进度变化的行被重写、容器不清空、已暂停任务仍留在活动列表且不进入已完成 |
+| 路径复制 | `copyTransferPath` 写入精确路径并提示「已复制保存路径」 |
+
+### 待实机确认
+
+- 在真实 fnOS 8999 页面确认桌面 1440 与手机 375/320 的视觉观感、浅/深色主题、滚动与触控体验。
+- 结合真实下载/上传任务确认暂停/继续/取消/重试/删除/清空与上传取消的业务提示及轮询表现。
