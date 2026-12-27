@@ -12,7 +12,7 @@
   <link rel="icon" type="image/png" sizes="32x32" href="/icon.png?v=1.1.1">
   <link rel="apple-touch-icon" href="/icon.png?v=1.1.1">
   <script src="/qrcode.min.js"></script>
-  <style>
+  <style id="appStyles">
     :root {
       /* Official Guangyapan Brand Colors */
       --brand: #ff6800;
@@ -2162,6 +2162,21 @@
       #fileTableContainer .actions-cell { flex-wrap: wrap; min-width: 0; }
     }
 
+    /* Only compensate when a host fits a wide CSS viewport onto a phone. */
+    html.wide-phone { zoom: var(--host-scale); }
+    html.wide-phone body, html.wide-phone #app-container {
+      height: calc(100vh / var(--host-scale));
+      height: calc(100dvh / var(--host-scale));
+    }
+    html.wide-phone .user-dropdown-menu {
+      max-width: calc(100vw / var(--host-scale) - 32px);
+      max-height: calc(100dvh / var(--host-scale) - 90px);
+    }
+    html.wide-phone .log-console-wrap { height: calc(55dvh / var(--host-scale)); }
+    html.wide-phone .modal :is(.fs-browser-list, .cloud-tree-container) { height: clamp(160px, 36dvh / var(--host-scale), 340px); }
+
+    .file-more, .file-meta { display: none; }
+
     /* Compact shell: the rail stays outside the scrollport, even with a
        keyboard open. Keep the original controls, badges and focus order. */
     @media (max-width: 1023px) {
@@ -2201,7 +2216,11 @@
       .search-box { min-height: 46px; min-width: 0; }
       #app-container .search-box input { background: transparent; border: none; }
       .btn-icon, .close-btn { flex: none; }
-      .file-toolbar { padding: 10px; }
+      #top-header .btn-icon, #top-header .user-profile-capsule { border-radius: 12px; background: var(--bg-hover); }
+      .file-toolbar { padding: 10px 10px 6px; border-bottom: 0; }
+      .file-toolbar :is(.search-box, button:not(.dropdown-item), #fileSearchTypeSelect) { border-radius: 10px; }
+      .file-toolbar .btn-icon:not(.active) { background: var(--bg-hover); }
+      .file-toolbar .btn-icon.active { background: var(--bg-active); color: var(--brand); border-color: var(--brand-alpha-25); }
       .toolbar-left { display: grid; grid-template-columns: repeat(auto-fit, minmax(114px, 1fr)); gap: 6px; }
       .toolbar-left > button, #uploadDropdownBtn { width: 100%; justify-content: center; padding: 0 4px; gap: 4px; }
       .toolbar-right { gap: 6px; }
@@ -2215,13 +2234,21 @@
       #fileListStatsText { white-space: normal !important; }
       #fileListStatsText a { display: inline-flex; align-items: center; min-height: 44px; }
       #fileTableContainer .actions-cell button { opacity: 1; transform: none; }
-      #fileTableContainer tbody td.col-size { grid-column: 2; display: block !important; font-size: 12px; color: var(--text-secondary); }
-      #fileTableContainer tbody tr { grid-template-columns: 44px minmax(0, 1fr); padding: 6px 8px; }
+      #fileTableContainer tbody tr { grid-template-columns: 44px minmax(0, 1fr) 44px; padding: 5px 4px; gap: 2px; }
+      #fileTableContainer tbody td.col-actions { display: contents; }
+      .file-more { display: block; background: none; border: 0; color: var(--text-secondary); font-size: 18px; border-radius: 12px; }
+      .file-more[aria-expanded=true] { color: var(--brand); background: var(--bg-active); }
+      .file-more[aria-expanded=false] + .actions-cell { display: none; }
+      #fileTableContainer .file-icon { font-size: 20px; grid-row: 1 / 3; }
+      #fileTableContainer .folder-icon { font-size: 24px; }
+      .file-meta { display: block; color: var(--text-secondary); font-size: 12px; }
+      #fileTableContainer .empty-container { padding: 24px 14px; text-align: center; }
+      #fileTableContainer .empty-duck-img { width: 88px; }
       #fileTableContainer tbody td:first-child:not([colspan]) { display: grid; place-items: center; min-height: 44px; }
-      #fileTableContainer td[colspan] { grid-column: 1 / -1; }
-      #fileTableContainer .file-name-cell { min-height: 44px; }
-      #fileTableContainer .file-name-text { font-size: 14px; }
-      #fileTableContainer .actions-cell { gap: 4px; justify-content: flex-end; }
+      #fileTableContainer tbody td[colspan]:first-child { grid-column: 1 / -1; }
+      #fileTableContainer .file-name-cell { min-height: 44px; display: grid; grid-template-columns: 28px minmax(0, 1fr); align-content: center; gap: 2px 8px; }
+      #fileTableContainer .file-name-text { font-size: 14px; line-height: 20px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+      #fileTableContainer .actions-cell { grid-column: 1 / -1; padding: 4px; gap: 4px; justify-content: flex-end; }
       #fileTableContainer .actions-cell .btn-sm { padding: 0 6px !important; font-size: 12px; }
       #fileGridContainer .table-file-cb { width: 44px !important; height: 44px !important; top: 0 !important; left: 0 !important; appearance: none; display: grid; place-items: center; }
       #fileGridContainer .table-file-cb::before { content: ''; width: 16px; height: 16px; border: 1px solid var(--text-muted); border-radius: 4px; }
@@ -2229,6 +2256,23 @@
       #fileGridContainer { grid-template-columns: repeat(auto-fill, minmax(124px, 1fr)) !important; padding: 8px !important; gap: 8px !important; }
       #fileSearchLoadMoreBar { flex-wrap: wrap; }
       .file-pagination-bar { padding: 10px; }
+      #filePaginationBar { padding: 8px; gap: 6px; }
+      #filePaginationBar > div:first-child { width: 100%; justify-content: space-between; gap: 6px !important; }
+      #filePaginationBar > div:first-child > div > span, #filePageNumbersContainer,
+      #filePaginationControls > div:last-child > span:first-child,
+      #filePaginationControls:has(#btnFirstPage:disabled):has(#btnLastPage:disabled),
+      #filePageSizeSelect:not(:has(option[value=custom]:checked)) + #filePageSizeCustomWrap { display: none !important; }
+      #filePaginationControls { width: 100%; justify-content: center; gap: 2px !important; }
+      #filePaginationControls > div:last-child { margin: 0 4px !important; }
+      #btnNextPage, #btnLastPage { order: 1; }
+      #filePaginationControls > button { width: 44px; padding: 0; font-size: 0; }
+      #filePaginationControls > button::before { font-size: 21px; }
+      #btnFirstPage::before { content: '«'; }
+      #btnPrevPage::before { content: '‹'; }
+      #btnNextPage::before { content: '›'; }
+      #btnLastPage::before { content: '»'; }
+      #filePageJumpInput { width: 44px !important; appearance: textfield; }
+      #filePageJumpInput::-webkit-inner-spin-button, #filePageSizeCustomInput::-webkit-inner-spin-button { appearance: none; }
       .subtabs, .subtabs-left, #view-offline .subtabs > div, .task-card-header, .task-details, .task-details-left { flex-wrap: wrap; }
       .subtabs { overflow: visible; padding: 8px !important; }
       .subtabs-left { width: 100%; gap: 4px !important; }
@@ -2288,7 +2332,10 @@
       #cloudAddStep2 .cloud-file-row > :nth-child(2) { text-align: left !important; padding-left: 54px; white-space: normal !important; }
       #loginModal .subtab-btn { padding-inline: 1px; }
       .toolbar-left { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .toolbar-right .search-box { flex-basis: 100%; }
+      .toolbar-right { display: grid; grid-template-columns: minmax(0, 1fr) 44px 44px; }
+      .toolbar-right .search-box { grid-column: 1 / -1; width: 100%; }
+      .toolbar-right #fileSearchTypeSelect { width: 100% !important; }
+      #view-files .cat-bar { padding: 2px 10px 8px; }
       #view-files .cat-tabs { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
       #view-files .cat-tab-item { padding: 0; font-size: 12px; }
       #view-offline .subtabs-left { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -5191,6 +5238,8 @@
       const gc = document.getElementById("fileGridContainer");
       if (tc) tc.scrollTop = 0;
       if (gc) gc.scrollTop = 0;
+      const card = tc?.closest?.('.official-card');
+      if (card) card.scrollTop = 0;
     }
 
     function changeFilePage(delta) {
@@ -5839,11 +5888,13 @@
             <div class="file-name-cell" onclick="${isDir ? `navigateTo('${item.fileId}', '${escapeJsAttr(item.fileName)}')` : `promptStartDownload('${item.fileId}', '${escapeJsAttr(item.fileName)}', 1, ${item.fileSize || 0})`}">
               <span class="file-icon">${icon}</span>
               <span class="file-name-text" title="${escapeHtml(item.fileName)}">${escapeHtml(item.fileName)}</span>
+              <span class="file-meta">${isDir ? '文件夹' : formatBytes(item.fileSize)}</span>
             </div>
           </td>
           <td class="col-size">${isDir ? '--' : formatBytes(item.fileSize)}</td>
           <td class="col-time">${formatDate(item.utime || item.ctime)}</td>
           <td class="col-actions" style="text-align: right; width: 300px; white-space: nowrap;">
+            <button type="button" class="file-more" aria-expanded="false" aria-label="更多操作：${escapeHtml(item.fileName)}" onclick="this.setAttribute('aria-expanded', this.getAttribute('aria-expanded') !== 'true')">•••</button>
             <div class="actions-cell">
               ${isDir ? `<button class="btn-secondary btn-sm row-strm-btn" onclick="openQuickStrmModal('${item.fileId}', '${escapeJsAttr(item.fileName)}', true)" title="将该文件夹递归生成为本地 STRM 影视库">🎬<span class="desktop-text"> STRM</span></button>` : ''}
               ${!isDir && isVideoFile(item.fileName) ? `<button class="btn-secondary btn-sm desktop-only-btn row-strm-btn" onclick="openQuickStrmModal('${item.fileId}', '${escapeJsAttr(item.fileName)}', false)" title="生成该视频的 .strm 流媒体文件">🎬<span class="desktop-text"> STRM</span></button>` : ''}
@@ -5991,7 +6042,11 @@
         // D50: empty state is a keyed placeholder so re-rendering the same
         // empty result does not re-write the table/grid.
         incrementalKeyedPatch(tbody, [], { placeholder: emptyHtml });
-        if (grid) incrementalKeyedPatch(grid, [], { placeholder: emptyHtml });
+        if (tableWrap) tableWrap.style.display = 'block';
+        if (grid) {
+          grid.style.display = 'none';
+          incrementalKeyedPatch(grid, []);
+        }
         return;
       }
 
@@ -12101,6 +12156,44 @@
       await loadInitialAppData();
     }
 
+    // Some embedded browsers fit a desktop layout viewport to a phone screen.
+    // Rebase the existing media queries (including desktop-only rules) together,
+    // then restore the physical size of touch targets. Never use pinch scale.
+    function watchHostViewport() {
+      const root = document.documentElement;
+      const coarse = matchMedia('(pointer: coarse)');
+      const queries = Array.from(document.getElementById('appStyles').sheet.cssRules)
+        .filter(rule => rule instanceof CSSMediaRule && /(?:width|height):/.test(rule.conditionText))
+        .map(rule => [rule.media, rule.media.mediaText]);
+      const noHover = matchMedia('(hover: none)');
+      let previous = 1;
+      function update() {
+        const touch = coarse.matches || (navigator.maxTouchPoints > 0 && noHover.matches);
+        const short = Math.min(screen.width, screen.height);
+        const long = Math.max(screen.width, screen.height);
+        // Usually screen already reports CSS pixels. Only consider physical pixels
+        // for a dense, phone-shaped mobile display, not a tablet or touch laptop.
+        const physical = short >= 1024 && long >= short * 1.9 && devicePixelRatio >= 2 &&
+          (navigator.userAgentData?.mobile || /Mobile|iPhone/i.test(navigator.userAgent));
+        const density = physical ? devicePixelRatio : 1;
+        const width = Math.max(320, screen.width / density);
+        const scale = touch && short > 0 && short / density <= 540 && innerWidth >= 1.25 * width
+          ? innerWidth / width : 1;
+        if (scale === previous) return;
+        previous = scale;
+        for (const [media, original] of queries) {
+          media.mediaText = scale === 1 ? original : original.replace(/(\d+)px/g, (_, n) => `${n * scale}px`);
+        }
+        root.style.setProperty('--host-scale', scale);
+        root.classList.toggle('wide-phone', scale > 1);
+      }
+      update();
+      window.addEventListener('resize', update);
+      screen.orientation?.addEventListener('change', update);
+      coarse.addEventListener?.('change', update);
+      noHover.addEventListener?.('change', update);
+    }
+    if (window.matchMedia) watchHostViewport();
     bootstrapApp();
 
     // Adaptive polling timer for active downloads, uploads, STRM sync & incremental logs

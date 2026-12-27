@@ -164,10 +164,11 @@ mod tests {
         // danger ink in both themes), retention hint on its own line, mobile
         // rows reflowed as grid cards; ids/handlers/API/confirm flows unchanged.
         // Compact navigation, responsive forms and scrollable mobile dialogs.
-        assert_eq!(INDEX_HTML.len(), 606_007);
+        // Phone viewport fallback, compact file actions and page controls.
+        assert_eq!(INDEX_HTML.len(), 612_254);
         assert_eq!(
             sha(INDEX_HTML),
-            "20dc675fd8c1befc7c254d4f276d3d056a4c5de758b9d96a6a9423ac742b7649"
+            "a960e199daddcda95edb98deb54adfda1c014378ed07d90b70a61a60d6fb1899"
         );
         assert_eq!(QRCODE_JS.len(), 19_927);
         assert_eq!(

@@ -49,6 +49,9 @@ try {
     .replace(/src="\/([^"?]+\.(png|svg))(?:\?[^" ]*)?"/g, (_,name,ext)=>`src="data:image/${ext==='svg'?'svg+xml':ext};base64,${readFileSync(new URL(name==='icon.png'?'icon-256.png':name,root)).toString('base64')}"`);
   await send('Network.enable');
   await send('Network.setBlockedURLs',{urls:['http://*','https://*']});
+  // Exercise first paint inside a wide host, not only a later resize.
+  await send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:5});
+  await send('Emulation.setDeviceMetricsOverride',{width:1280,height:2774,screenWidth:427,screenHeight:925,mobile:true,deviceScaleFactor:3});
   await js(`window.fetch=()=>new Promise(()=>{}); window.setInterval=()=>0; document.write(${JSON.stringify(html)}); document.close()`);
   await js(`
     const blockedFetch=window.fetch;
@@ -59,6 +62,10 @@ try {
     const style=document.createElement('style'); style.textContent='*{transition:none!important;animation:none!important}'; document.head.append(style);
     const sample={fileId:'a',fileName:'春日影像集_2026_1080p.mp4',fileSize:123456789,utime:1760000000,resType:1,fileIndex:1};
     currentRawFiles=[{...sample,fileId:'folder',fileName:'旅行相册',resType:2},sample,{...sample,fileId:'b',fileName:'panorama_'.repeat(10)+'.jpg',fileIndex:2}];
+    const sampleFiles=currentRawFiles.slice();
+    const fileCard=document.querySelector('#view-files .official-card');
+    const moreButton=()=>document.querySelector('#fileTableBody .file-more');
+    const visible=e=>!!e?.getClientRects().length;
     quotaText.textContent='18.4 GB / 100 GB';
     currentRawTrash=[sample]; allOfflineTasks=[{...sample,taskId:'1024',totalSize:sample.fileSize,createTime:1760000000,status:2,progress:100}];
     updateOfflineSummary();
@@ -71,8 +78,9 @@ try {
     renderCloudFolderTree();
     const nav=[...document.querySelectorAll('.rail-btn')];
     const modals=[...document.querySelectorAll('.modal-backdrop')];
-    function inspect(root,phone) {
+    function inspect(root,phone,logicalWidth) {
       const problems=[];
+      const minTarget=43.9*innerWidth/logicalWidth;
       for(const e of [root,...root.querySelectorAll('*:not(svg *)')]) {
         const r=e.getBoundingClientRect(); if(!r.width||!r.height) continue;
         const label=e.id||e.className||e.tagName;
@@ -83,25 +91,73 @@ try {
         // Popovers deliberately extend beyond their trigger, but not beyond the viewport.
         if(e.matches('#accountDropdown,#uploadDropdownMenu') && (r.x<0||r.right>innerWidth||r.bottom>innerHeight)) problems.push(label+':popup');
         if(e.clientWidth && e.scrollWidth>e.clientWidth+2 && !['hidden','clip'].includes(css.overflowX) && !e.matches('input,textarea,select,#userCardBox,.dropdown-wrap')) problems.push(label+'+'+(e.scrollWidth-e.clientWidth));
-        if(phone && e.matches('button,select,.rail-btn,[role=tab],.fs-folder-left,.cloud-tree-arrow,.cloud-dest-pill,.cloud-file-row,input:not([type=checkbox],[type=radio],[type=file])') && (r.height<43.9||r.width<43.9)) problems.push(label+':'+Math.round(r.width)+'x'+Math.round(r.height));
+        if(phone && e.matches('button,select,.rail-btn,[role=tab],.fs-folder-left,.cloud-tree-arrow,.cloud-dest-pill,.cloud-file-row,input:not([type=checkbox],[type=radio],[type=file])') && (r.height<minTarget||r.width<minTarget)) problems.push(label+':'+Math.round(r.width)+'x'+Math.round(r.height));
       }
       return [...new Set(problems)];
     }
   `);
-  const layout = [[320,568],[360,740],[375,812],[390,844],[430,932],[768,1024],[844,390],[1024,768],[1440,900]];
-  for (const [width,height] of layout) {
-    await send('Emulation.setDeviceMetricsOverride',{width,height,mobile:width<1024,deviceScaleFactor:1});
+  const viewport = await js(`document.querySelector('meta[name=viewport]').content`);
+  const properties = viewport.split(',').map(s=>s.trim());
+  for (const token of ['width=device-width','viewport-fit=cover','interactive-widget=resizes-content']) assert(properties.includes(token));
+  assert.match(viewport,/initial-scale=1(?:\.0)?(?:,|$)/);
+  assert.equal(await js('modals.length'),16);
+  assert.doesNotMatch(viewport,/maximum-scale|user-scalable/i);
+  const desktopUA = await js('navigator.userAgent');
+  const mobileUA = 'Mozilla/5.0 (Linux; Android 14; wv) AppleWebKit/537.36 Version/4.0 Chrome/130.0 Mobile Safari/537.36';
+  // The host can assign a desktop-sized layout viewport independently of the handset screen.
+  const layout = [[1280,2774,427,925],[980,2120,390,844],[1280,2774,1280,2774,1280/3],
+    [1280,592,844,390],[1280,2774,430,932],[1280,900,390,844,1280],
+    [320,568],[360,740],[375,812],[390,844],[430,932],[768,1024],[844,390],[1024,768],[1440,900]];
+  for (const [width,height,screenWidth=width,screenHeight=height,logicalWidth=screenWidth] of layout) {
+    const phone = logicalWidth<1024;
+    const dpr = width!==logicalWidth || [320,375,430].includes(width) ? 3 : 1;
+    // A handset with a desktop UA must also work when screen metrics are logical.
+    const desktopRequest = width===1280 && screenWidth===430;
+    const userAgent = (phone && !desktopRequest) || screenWidth===390 ? mobileUA : desktopUA;
+    await send('Emulation.setUserAgentOverride',{userAgent});
+    await send('Emulation.setTouchEmulationEnabled',{enabled:phone,maxTouchPoints:5});
+    await send('Emulation.setDeviceMetricsOverride',{width,height,screenWidth,screenHeight,mobile:phone,deviceScaleFactor:dpr});
     await js(`document.body.dataset.theme='${width===430?'dark':'light'}'; new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))`);
+    await js('nav[0].click();renderFileList()');
+    const state = await js(`(()=>{
+      const rail=document.querySelector('#nav-rail').getBoundingClientRect();
+      const css=s=>getComputedStyle(document.querySelector(s));
+      return {width:innerWidth,screenWidth:screen.width,dpr:devicePixelRatio,wide:document.documentElement.classList.contains('wide-phone'),
+        pointer:matchMedia('(pointer:coarse)').matches?'coarse':matchMedia('(pointer:fine)').matches?'fine':'none',
+        touches:navigator.maxTouchPoints,bottom:rail.width>=innerWidth-1 && Math.abs(rail.bottom-innerHeight)<1,
+        logo:css('.rail-top').display,account:css('#mobileAccountToggle').display,
+        cards:css('#fileTableContainer tbody tr').display,columns:css('.toolbar-left').gridTemplateColumns.split(' ').length,
+        buttonHeight:nav[0].getBoundingClientRect().height,
+        overflow:document.documentElement.scrollWidth-innerWidth};
+    })()`);
+    console.log(JSON.stringify(state));
+    async function captureHost(name) {
+      if (!process.argv.includes('--host-screenshots') || screenWidth!==427) return;
+      mkdirSync(report,{recursive:true});
+      const shot=await send('Page.captureScreenshot',{format:'png',clip:{x:0,y:0,width,height,scale:1/dpr}});
+      writeFileSync(`${report}/fnos-1280-${name}.png`,Buffer.from(shot.data,'base64'));
+    }
+    await captureHost('files');
+    assert.deepEqual([state.width,state.screenWidth,state.dpr,state.pointer,state.touches],[width,screenWidth,dpr,phone?'coarse':'fine',phone?5:0]);
+    assert.equal(state.wide, width!==logicalWidth, 'host compensation only on a wide phone');
+    if (state.bottom!==phone || (state.logo==='none')!==phone || (state.account!=='none')!==phone ||
+        (state.cards==='grid')!==phone || state.overflow>1 || (logicalWidth<=540 && state.columns!==2)) {
+      failures.push(`Unexpected shell: ${JSON.stringify(state)}`);
+      continue;
+    }
+    if (phone) assert(Math.abs(state.buttonHeight*logicalWidth/width - (height*logicalWidth/width<=480?44:52))<0.1, 'logical nav size');
     async function check(name,selector) {
-      const issues=await js(`inspect(document.querySelector('${selector}'),${width<1024})`);
+      const issues=await js(`inspect(document.querySelector('${selector}'),${phone},${logicalWidth})`);
       if (issues.length) failures.push(`${width} ${name}: ${issues.join(', ')}`);
-      if (screenshots && ({320:['files','loginModal','cloudParsed'],375:['offline','transfers','upload','logs','trash','strm','settings','cloudAddModal'],430:['files','downloadConfirmModal','transfers'],844:['strm','folderPickerModal'],1440:['transfers']})[width]?.includes(name)) {
+      if (['transfers','trash','loginModal','pagination','expanded'].includes(name)) await captureHost(name);
+      const filesShot = process.argv.includes('--file-screenshots') && ({320:['files','pagination','custom'],375:['files','grid','expanded','selected','empty','failure','pagination'],430:['files','pagination']})[width]?.includes(name);
+      if (filesShot || screenshots && ({320:['files','loginModal','cloudParsed'],375:['offline','transfers','upload','logs','trash','strm','settings','cloudAddModal'],430:['files','downloadConfirmModal','transfers'],844:['strm','folderPickerModal'],1440:['transfers']})[width]?.includes(name)) {
         mkdirSync(report,{recursive:true});
         const shot=await send('Page.captureScreenshot',{format:'png'});
         writeFileSync(`${report}/${width}-${name}.png`,Buffer.from(shot.data,'base64'));
       }
     }
-    if(width<1024) {
+    if(phone) {
       assert(await js(`isLoggedIn=true;mobileAccountToggle.focus();mobileAccountToggle.click();accountDropdown.offsetWidth>0`));
       await check('account','#app-container');
       assert(await js(`mobileAccountToggle.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));isLoggedIn=false;accountDropdown.offsetWidth===0`));
@@ -111,15 +167,56 @@ try {
       if(i===2) await js(`switchTransferType('download');renderTransfers()`);
       await check(name,'#app-container');
       if(i===0) {
+        if(phone) {
+          assert(await js(`visible(moreButton()) && !visible(filePageSizeCustomInput) && !visible(filePaginationControls)
+            && !visible(fileTableBody.querySelector('.col-size')) && !visible(fileTableBody.querySelector('.actions-cell'))
+            && fileTableBody.querySelector('.file-meta').textContent.includes('文件夹')
+            && fileTableBody.rows[1].querySelector('.file-meta').textContent===formatBytes(sample.fileSize)
+            && fileTableBody.rows[0].getBoundingClientRect().height*${logicalWidth}/innerWidth<76`),'compact folder and single-page footer');
+          assert(await js(`moreButton().click();moreButton().getAttribute('aria-expanded')==='true' && visible(fileTableBody.querySelector('.actions-cell'))`));
+          await check('expanded','#app-container');
+          await js(`moreButton().click();fileCard.scrollTop=0`);
+        } else assert(await js(`!visible(moreButton()) && visible(filePageSizeCustomInput) && visible(filePaginationControls)`));
         await js(`uploadDropdownBtn.click()`); await check('upload-menu','#app-container');
         await js(`hideUploadDropdown();applyStrmEnabledState(true);toggleSelectAllTableFiles(true)`); await check('selected','#app-container');
+        if(phone) {
+          await js(`fileTableBody.rows[1].querySelector('.file-more').click()`);
+          assert(await js(`visible(fileTableBody.rows[1].querySelector('.row-strm-btn'))`));
+          await check('strm-actions','#app-container');
+          await js(`fileTableBody.rows[1].querySelector('.file-more').click()`);
+        }
         await js(`applyStrmEnabledState(false)`);
         await js(`toggleSelectAllTableFiles(false);setViewMode('grid')`); await check('grid','#app-container');
-        await js(`setViewMode('list');fileSearchActive=true;renderFileList();fileSearchLoadMoreBar.style.display='flex';fileSearchResultInfo.textContent='已加载 100 个结果'`); await check('search','#app-container');
-        await js(`fileSearchActive=false;fileSearchLoadMoreBar.style.display='none';renderFileList()`);
+        assert(await js(`fileGridContainer.querySelector('input').click();selectedFileIds.size===1`));
+        await js(`toggleSelectAllTableFiles(false);currentRawFiles=[];renderFileList()`);
+        assert(await js(`visible(fileTableContainer.querySelector('.empty-container')) && !visible(fileGridContainer)`),'empty grid uses full-width state');
+        if (phone) assert(await js(`fileTableContainer.querySelector('.empty-container').offsetWidth >= fileTableContainer.offsetWidth - 16`),'placeholder spans card');
+        await check('empty','#app-container');
+        await js(`(async()=>{const saved=window.fetch;window.fetch=async()=>({ok:false,json:async()=>({error:'连接中断'})});
+          try { await loadFiles('',{reset:true}); } finally { window.fetch=saved; }})()`);
+        assert(await js(`visible(fileTableContainer.querySelector('.empty-container button'))`),'retry visible');
+        await check('failure','#app-container');
+        await js(`currentRawFiles=sampleFiles.slice();setViewMode('list');fileSearchActive=true;syncFileSearchUI();renderFileList()`);
+        assert(await js(`!visible(filePaginationBar)`)); await check('search','#app-container');
+        await js(`fileSearchActive=false;syncFileSearchUI();currentRawFiles=Array.from({length:43},(_,i)=>({...sample,fileId:'f'+i}));renderFileList();btnNextPage.click()`);
+        assert(await js(`currentFilePage===2 && filePageJumpInput.value==='2' && visible(btnNextPage)`));
+        await js(`btnLastPage.click();fileCard.scrollTop=fileCard.scrollHeight`);
+        assert(await js(`currentFilePage===3 && btnLastPage.disabled && currentPageFiles.length===3`));
+        if(phone) assert(await js(`!visible(filePageNumbersContainer) && filePaginationControls.offsetHeight<=48`),'one row of pager controls');
+        await check('pagination','#app-container');
+        assert(await js(`filePageJumpInput.value=2;filePageJumpInput.dispatchEvent(new Event('change'));currentFilePage===2 && fileCard.scrollTop===0 && fileTableContainer.scrollTop===0`),'jump reveals new page');
+        await js(`btnPrevPage.click();filePageSizeSelect.value='custom';filePageSizeSelect.dispatchEvent(new Event('change'));fileCard.scrollTop=fileCard.scrollHeight`);
+        assert(await js(`currentFilePage===1 && document.activeElement===filePageSizeCustomInput && visible(filePageSizeCustomInput)`));
+        await check('custom','#app-container');
+        await js(`syncFilePageSizeInputs(37);renderFileList()`);
+        assert(await js(`visible(filePageSizeCustomInput) && filePageSizeCustomInput.value==='37' && getTotalFilePages()===2`));
+        await js(`syncFilePageSizeInputs(0);renderFileList()`);
+        assert(await js(`currentPageFiles.length===43 && getTotalFilePages()===1`));
+        await js(`syncFilePageSizeInputs(20);currentRawFiles=sampleFiles.slice();renderFileList();fileCard.scrollTop=0`);
       }
       if(i===2) {
-        if(width>=1024) assert(await js(`getComputedStyle(document.querySelector('.transfer-list-head')).gridTemplateColumns.split(' ').length===4`),'desktop transfer columns');
+        if(phone) assert(await js(`getComputedStyle(document.querySelector('.transfer-list-head')).display==='none'`),'mobile transfer cards');
+        else assert(await js(`getComputedStyle(document.querySelector('.transfer-list-head')).gridTemplateColumns.split(' ').length===4`),'desktop transfer columns');
         await js(`switchTransferType('upload');renderUploadTransfers()`); await check('upload','#app-container');
       }
       if(i===5) {
