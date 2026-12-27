@@ -1,0 +1,185 @@
+// Node 22+ and a local Chrome. No account, API server or npm packages required.
+import { spawn } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { once } from 'node:events';
+import { setTimeout as wait } from 'node:timers/promises';
+import assert from 'node:assert/strict';
+
+const bin = process.env.CHROME_BIN || ['C:/Program Files/Google/Chrome/Application/chrome.exe', '/usr/bin/google-chrome', '/usr/bin/chromium'].find(p => existsSync(p));
+if (!bin) { console.log('Set CHROME_BIN to run mobile layout checks'); process.exit(0); }
+const profile = mkdtempSync(join(tmpdir(), 'gyp-layout-'));
+const chrome = spawn(bin, ['--headless=new', '--no-first-run', '--disable-background-networking', '--disable-extensions', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], {stdio:'ignore'});
+const screenshots = process.argv.includes('--screenshots');
+const report = 'docs/reports/mobile-layout-astra';
+const failures = [];
+let socket;
+try {
+  const portFile = join(profile, 'DevToolsActivePort');
+  for (let i=0; i<150 && !existsSync(portFile); i++) await wait(100);
+  const port = Number(readFileSync(portFile,'utf8').split('\n')[0]);
+  const tabs = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+  socket = new WebSocket(tabs.find(t=>t.type==='page').webSocketDebuggerUrl);
+  await once(socket, 'open');
+  let seq = 0;
+  const pending = new Map();
+  function send(method, params={}) {
+    return new Promise((resolve,reject) => {
+      const id=++seq;
+      pending.set(id,{resolve,reject});
+      socket.send(JSON.stringify({id, method, params}));
+    });
+  }
+  socket.onmessage = ({data}) => {
+    const {id,result,error} = JSON.parse(data);
+    if (!pending.has(id)) return;
+    if (error) pending.get(id).reject(Error(error.message)); else pending.get(id).resolve(result);
+    pending.delete(id);
+  };
+  async function js(expression) {
+    const r = await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});
+    if (r.exceptionDetails) throw Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
+    return r.result.value;
+  }
+  const root = new URL('../../assets/web/', import.meta.url);
+  const html = readFileSync(new URL('index.html',root),'utf8')
+    .replace('    bootstrapApp();','    ensureAccessibleFormLabels();')
+    .replace(/<script src=.*?<\/script>/,'')
+    .replace(/src="\/([^"?]+\.(png|svg))(?:\?[^" ]*)?"/g, (_,name,ext)=>`src="data:image/${ext==='svg'?'svg+xml':ext};base64,${readFileSync(new URL(name==='icon.png'?'icon-256.png':name,root)).toString('base64')}"`);
+  await send('Network.enable');
+  await send('Network.setBlockedURLs',{urls:['http://*','https://*']});
+  await js(`window.fetch=()=>new Promise(()=>{}); window.setInterval=()=>0; document.write(${JSON.stringify(html)}); document.close()`);
+  await js(`
+    const blockedFetch=window.fetch;
+    window.fetch=async url=>String(url).startsWith('/api/fs/browse?') ? {ok:true,json:async()=>({
+      folders:[{name:'旅行相册',path:'/photos'},{name:'archive_'.repeat(8),path:'/archive'}],
+      files:[{name:'春日影像集.mp4',path:'/movie.mp4',size:123456789}]
+    })} : blockedFetch(url);
+    const style=document.createElement('style'); style.textContent='*{transition:none!important;animation:none!important}'; document.head.append(style);
+    const sample={fileId:'a',fileName:'春日影像集_2026_1080p.mp4',fileSize:123456789,utime:1760000000,resType:1,fileIndex:1};
+    currentRawFiles=[{...sample,fileId:'folder',fileName:'旅行相册',resType:2},sample,{...sample,fileId:'b',fileName:'panorama_'.repeat(10)+'.jpg',fileIndex:2}];
+    quotaText.textContent='18.4 GB / 100 GB';
+    currentRawTrash=[sample]; allOfflineTasks=[{...sample,taskId:'1024',totalSize:sample.fileSize,createTime:1760000000,status:2,progress:100}];
+    updateOfflineSummary();
+    localDownloadsMap.a={...sample,id:'a',status:'downloading',percent:38,speed:'1.2 MB/s',downloaded:'44.74 MB',total:'117.74 MB',eta:'00:01:01'};
+    uploadTasksMap.a={...localDownloadsMap.a,status:'uploading',uploadedBytes:46913580};
+    dlConfirmPathInput.value='/photos';
+    document.querySelector('#dlConfirmItemIcon + div').textContent=sample.fileName;
+    allLoadedLogs=[{id:1,time:'12:15:30',category:'system',level:'INFO',message:'服务就绪',details:'媒体库 / 旅行相册'}];
+    renderFileList(); renderOfflineTasks(); renderTransfers(); renderUploadTransfers(); renderTrashList(); renderLogs();
+    renderCloudFolderTree();
+    const nav=[...document.querySelectorAll('.rail-btn')];
+    const modals=[...document.querySelectorAll('.modal-backdrop')];
+    function inspect(root,phone) {
+      const problems=[];
+      for(const e of [root,...root.querySelectorAll('*:not(svg *)')]) {
+        const r=e.getBoundingClientRect(); if(!r.width||!r.height) continue;
+        const label=e.id||e.className||e.tagName;
+        const css=getComputedStyle(e);
+        if(e.matches('.rail-btn') && (r.bottom>innerHeight || r.right>innerWidth || r.top<0 || r.left<0 || !e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)))) problems.push(label+':outside');
+        if(e.matches('.modal,.official-card,.content-view,#app-container') && (r.left<0||r.right>innerWidth+1||r.bottom>innerHeight+1||r.top<0)) problems.push(label+':bounds');
+        if(phone && e.matches('.modal,.official-card') && e.scrollHeight>e.clientHeight+2 && css.overflowY==='hidden') problems.push(label+':clipped');
+        // Popovers deliberately extend beyond their trigger, but not beyond the viewport.
+        if(e.matches('#accountDropdown,#uploadDropdownMenu') && (r.x<0||r.right>innerWidth||r.bottom>innerHeight)) problems.push(label+':popup');
+        if(e.clientWidth && e.scrollWidth>e.clientWidth+2 && !['hidden','clip'].includes(css.overflowX) && !e.matches('input,textarea,select,#userCardBox,.dropdown-wrap')) problems.push(label+'+'+(e.scrollWidth-e.clientWidth));
+        if(phone && e.matches('button,select,.rail-btn,[role=tab],.fs-folder-left,.cloud-tree-arrow,.cloud-dest-pill,.cloud-file-row,input:not([type=checkbox],[type=radio],[type=file])') && (r.height<43.9||r.width<43.9)) problems.push(label+':'+Math.round(r.width)+'x'+Math.round(r.height));
+      }
+      return [...new Set(problems)];
+    }
+  `);
+  const layout = [[320,568],[360,740],[375,812],[390,844],[430,932],[768,1024],[844,390],[1024,768],[1440,900]];
+  for (const [width,height] of layout) {
+    await send('Emulation.setDeviceMetricsOverride',{width,height,mobile:width<1024,deviceScaleFactor:1});
+    await js(`document.body.dataset.theme='${width===430?'dark':'light'}'; new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))`);
+    async function check(name,selector) {
+      const issues=await js(`inspect(document.querySelector('${selector}'),${width<1024})`);
+      if (issues.length) failures.push(`${width} ${name}: ${issues.join(', ')}`);
+      if (screenshots && ({320:['files','loginModal','cloudParsed'],375:['offline','transfers','upload','logs','trash','strm','settings','cloudAddModal'],430:['files','downloadConfirmModal','transfers'],844:['strm','folderPickerModal'],1440:['transfers']})[width]?.includes(name)) {
+        mkdirSync(report,{recursive:true});
+        const shot=await send('Page.captureScreenshot',{format:'png'});
+        writeFileSync(`${report}/${width}-${name}.png`,Buffer.from(shot.data,'base64'));
+      }
+    }
+    if(width<1024) {
+      assert(await js(`isLoggedIn=true;mobileAccountToggle.focus();mobileAccountToggle.click();accountDropdown.offsetWidth>0`));
+      await check('account','#app-container');
+      assert(await js(`mobileAccountToggle.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));isLoggedIn=false;accountDropdown.offsetWidth===0`));
+    }
+    for (const [i,name] of ['files','offline','transfers','strm','logs','trash','settings'].entries()) {
+      assert(await js(`nav[${i}].click(); nav[${i}].getAttribute('aria-current')==='page' && document.querySelector('.content-view.active').id==='view-${name}'`));
+      if(i===2) await js(`switchTransferType('download');renderTransfers()`);
+      await check(name,'#app-container');
+      if(i===0) {
+        await js(`uploadDropdownBtn.click()`); await check('upload-menu','#app-container');
+        await js(`hideUploadDropdown();applyStrmEnabledState(true);toggleSelectAllTableFiles(true)`); await check('selected','#app-container');
+        await js(`applyStrmEnabledState(false)`);
+        await js(`toggleSelectAllTableFiles(false);setViewMode('grid')`); await check('grid','#app-container');
+        await js(`setViewMode('list');fileSearchActive=true;renderFileList();fileSearchLoadMoreBar.style.display='flex';fileSearchResultInfo.textContent='已加载 100 个结果'`); await check('search','#app-container');
+        await js(`fileSearchActive=false;fileSearchLoadMoreBar.style.display='none';renderFileList()`);
+      }
+      if(i===2) {
+        if(width>=1024) assert(await js(`getComputedStyle(document.querySelector('.transfer-list-head')).gridTemplateColumns.split(' ').length===4`),'desktop transfer columns');
+        await js(`switchTransferType('upload');renderUploadTransfers()`); await check('upload','#app-container');
+      }
+      if(i===5) {
+        assert(await js(`selectAllTrashCheck.click();!trashBatchRestoreBtn.disabled&&!trashBatchDeleteBtn.disabled`));
+        await check('trash-selected','#app-container'); await js(`selectAllTrashCheck.click()`);
+      }
+    }
+    for(const id of await js('modals.map(m=>m.id)')) {
+      await js(`nav[6].focus(); openModal('${id}'); cloudAddStep1.style.display='block'; cloudAddStep2.style.display='none'`);
+      if(id==='folderPickerModal') await js(`loadFolderPickerList('')`);
+      if(id==='nasFilePickerModal') await js(`loadNasFilePickerList('')`);
+      if(id==='loginModal') await js(`switchLoginTab('sms')`);
+      await check(id,`#${id}`);
+      if(id==='uploadModal'||id==='folderUploadModal') {
+        const switchTab=id==='uploadModal'?'switchUploadTab':'switchFolderUploadTab';
+        await js(`${switchTab}('browser')`); await check(id+'-browser',`#${id}`);
+        await js(`${switchTab}('nas')`);
+      }
+      if (id==='loginModal') {
+        for (const tab of ['qr','token']) {
+          await js(`switchLoginTab('${tab}')`); await check(tab,'#loginModal');
+        }
+        assert(await js(`(()=>{
+          const items=modalFocusableElements(loginModal);
+          items.at(-1).focus();
+          window.dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',cancelable:true}));
+          if(document.activeElement!==items[0]) return false;
+          window.dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',shiftKey:true,cancelable:true}));
+          return document.activeElement===items.at(-1);
+        })()`),'modal keyboard trap');
+      }
+      if (id==='cloudAddModal') {
+        await js(`switchCloudTab('torrent')`); await check('torrent','#cloudAddModal');
+        await js(`switchCloudTab('magnet'); showCloudAddStep2({title:'春日影像集',files:currentRawFiles.slice(1),totalSize:123456789});cloudAddSelectAllCb.click()`);
+        await check('cloudParsed','#cloudAddModal');
+      }
+      assert(await js(`closeModal('${id}'); document.activeElement===nav[6]`),`return focus ${id}`);
+    }
+  }
+} finally {
+  // Windows may keep profile files locked while Chrome's child processes exit.
+  // Request a graceful shutdown even when a layout assertion fails.
+  if (socket?.readyState === WebSocket.OPEN) {
+    socket.send(JSON.stringify({id:0, method:'Browser.close'}));
+  }
+  socket?.close();
+  const stopped = () => chrome.exitCode !== null || chrome.signalCode !== null;
+  for (let i=0; i<50 && !stopped(); i++) await wait(100);
+  if (!stopped()) {
+    const exited = once(chrome,'exit');
+    chrome.kill();
+    await exited;
+  }
+  for (let i=0; ; i++) {
+    try { rmSync(profile,{recursive:true,force:true}); break; }
+    catch (error) {
+      if (i>=20 || !['EPERM','EBUSY','ENOTEMPTY','EACCES'].includes(error.code)) throw error;
+      await wait(250);
+    }
+  }
+}
+if(failures.length) { console.error(failures.join('\n')); process.exitCode=1; }
+else console.log('Mobile layout checks passed');

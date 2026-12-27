@@ -4,6 +4,21 @@
 - 禁止复用或移动已发布 tag，禁止覆盖/刷新已有 Release 的资产或正文；`.github/workflows/release.yml` 在合并到 `main` 后自动触发发布：manifest 版本已递增且目标 tag/Release 不存在时自动创建新 tag/Release（Latest，含 x86_64 + arm FPK 与 `SHA256SUMS.txt`）；若该版本 Release 已存在或 manifest 版本未高于现有最新发布，则自动跳过并成功结束（普通未递增推送不失败）；若 tag 已存在但缺少对应 Release，则明确失败并提示人工处理。手动 `workflow_dispatch` 仍严格校验新版本，已有 tag/Release 或未递增时直接失败并提示递增版本号。
 - 应用内「检查更新」基于 GitHub `/releases/latest` 与当前版本号比较，只有递增版本号并发布新 Release 才能让已安装旧版发现更新。
 
+## 光鸭网盘 fnOS 原生适配版 v1.3.27（Rust 正式版）
+
+### 手机横竖屏布局
+
+- 手机上的七个页面入口常驻底部，轻点顶部账号即可打开菜单。文件分类、搜索和批量操作随屏幕宽度分行。
+- 云添加、传输、STRM、日志、回收站和设置适配窄屏。登录、解析结果和目录选择弹窗可上下滚动，横屏时压缩顶栏与导航，为内容留出空间。
+- 放大常用按钮的点按区域，保留键盘焦点提示和桌面传输列表的四列布局。
+
+### 安装包
+
+- Intel / AMD x86_64：`guangyapan-1.3.27-x86_64.fpk`
+- ARM64：`guangyapan-1.3.27-arm.fpk`
+
+---
+
 ## 光鸭网盘 fnOS 原生适配版 v1.3.26（Rust 正式版）
 
 ### 回收站工具栏

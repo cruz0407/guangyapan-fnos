@@ -163,10 +163,11 @@ mod tests {
         // on the reused transfer controls (44px targets, shared focus ring,
         // danger ink in both themes), retention hint on its own line, mobile
         // rows reflowed as grid cards; ids/handlers/API/confirm flows unchanged.
-        assert_eq!(INDEX_HTML.len(), 592_635);
+        // Compact navigation, responsive forms and scrollable mobile dialogs.
+        assert_eq!(INDEX_HTML.len(), 606_007);
         assert_eq!(
             sha(INDEX_HTML),
-            "a3d726c74acadb15883495acb733ed5e6e145041950203bf51b4b51106d7a528"
+            "20dc675fd8c1befc7c254d4f276d3d056a4c5de758b9d96a6a9423ac742b7649"
         );
         assert_eq!(QRCODE_JS.len(), 19_927);
         assert_eq!(

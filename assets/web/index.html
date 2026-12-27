@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
   <meta http-equiv="Pragma" content="no-cache">
   <meta http-equiv="Expires" content="0">
@@ -549,8 +549,9 @@
       gap: 4px;
       z-index: 1000;
     }
-    .user-profile-capsule:hover .user-dropdown-menu {
-      display: flex;
+    #mobileAccountToggle { display: none; }
+    @media (min-width: 1024px) {
+      .user-profile-capsule:hover .user-dropdown-menu { display: flex; }
     }
 
     .user-dropdown-item {
@@ -1763,7 +1764,7 @@
     }
 
     /* Mobile Responsive Adaptation */
-    @media (max-width: 768px) {
+    @media (max-width: 1023px) {
       #app-container {
         flex-direction: column;
       }
@@ -1889,7 +1890,7 @@
       /* Responsive text / desktop-only helpers */
       .desktop-text { display: none !important; }
       .mobile-text { display: inline !important; }
-      .desktop-only-btn { display: none !important; }
+      .actions-cell .desktop-only-btn { display: inline-flex; }
 
     }
 
@@ -1902,7 +1903,7 @@
     }
 
     /* D83 F-06/F-08: 320px settings containment and mobile touch targets */
-    @media (max-width: 768px) {
+    @media (max-width: 1023px) {
       .mobile-theme-toggle {
         display: inline-flex;
         align-items: center;
@@ -2148,6 +2149,169 @@
       .trash-actions .tx-icon { display: none; }
       .trash-clear { grid-column: 1 / -1; }
     }
+
+    /* Let long names yield space to the existing desktop actions. */
+    .file-toolbar, .toolbar-left { flex-wrap: wrap; }
+    .file-icon { width: 28px; }
+    @media (min-width: 1024px) {
+      #fileTableContainer .file-name-cell { width: 0; min-width: 100%; }
+    }
+    @media (min-width: 1024px) and (max-width: 1320px) {
+      #fileTableContainer table { table-layout: fixed; }
+      #fileTableContainer .col-actions { width: 330px !important; }
+      #fileTableContainer .actions-cell { flex-wrap: wrap; min-width: 0; }
+    }
+
+    /* Compact shell: the rail stays outside the scrollport, even with a
+       keyboard open. Keep the original controls, badges and focus order. */
+    @media (max-width: 1023px) {
+      #app-container {
+        width: 100%; height: 100vh; height: 100dvh;
+        padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+      }
+      #main-wrapper { height: auto; min-height: 0; }
+      #nav-rail {
+        width: 100%; flex: none; height: calc(60px + env(safe-area-inset-bottom));
+        padding: 2px 4px calc(2px + env(safe-area-inset-bottom));
+      }
+      .rail-menu { margin-top: 0; display: grid; grid-template-columns: repeat(7, minmax(44px, 1fr)); }
+      .rail-btn { width: 100%; height: 52px; padding: 0; gap: 3px; }
+      .rail-btn-label { font-size: 11px; white-space: nowrap; }
+      #top-header { position: relative; padding: 0 10px; }
+      .header-right { gap: 4px; }
+      .header-left .fnos-badge, .storage-bar-wrap, .storage-capsule svg { display: none; }
+      .storage-capsule { display: flex; position: absolute; left: 10px; bottom: 3px; padding: 0; background: none; border: 0; font-size: 11px; max-width: calc(100% - 172px); }
+      #quotaText { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .brand-full-logo { padding-bottom: 16px; min-height: 44px; }
+      .user-profile-capsule, .user-dropdown-item { min-height: 44px; min-width: 44px; justify-content: center; }
+      #mobileAccountToggle { display: block; position: absolute; inset: -1px; background: transparent; border: none; border-radius: 50%; }
+      #mobileAccountToggle[aria-expanded=true] ~ .user-dropdown-menu { display: flex; }
+      .user-dropdown-menu { right: -50px; max-width: calc(100vw - 32px); max-height: calc(100dvh - 90px); overflow-y: auto; }
+      #userActionBtn { min-height: 44px; }
+      #toast { bottom: calc(68px + env(safe-area-inset-bottom)); width: max-content; max-width: 90%; border-radius: var(--radius-md); overflow-wrap: anywhere; }
+      #view-container { padding: 8px; }
+      .content-view, .official-card, .modal { overflow-wrap: anywhere; }
+      #view-files .official-card, #view-offline .official-card, #view-logs .official-card { display: block; overflow-y: auto; }
+      #view-files .table-container, #view-offline .task-list-container { overflow: visible; }
+      #app-container :is(button, select, .cat-tab-item), .modal :is(button, select) { min-width: 44px; min-height: 44px; }
+      :is(#app-container, .modal) :is(input:not([type=checkbox],[type=radio],[type=file]), textarea) { min-height: 44px; min-width: 0; max-width: 100%; font-size: 16px !important; }
+      :is(.modal, .setting-card, #view-strm, #view-logs) label:has(input[type=checkbox]) { display: flex; align-items: center; min-height: 44px; }
+      .switch { min-width: 44px; }
+      .switch .slider { inset: 10px 1px; }
+      .search-box { min-height: 46px; min-width: 0; }
+      #app-container .search-box input { background: transparent; border: none; }
+      .btn-icon, .close-btn { flex: none; }
+      .file-toolbar { padding: 10px; }
+      .toolbar-left { display: grid; grid-template-columns: repeat(auto-fit, minmax(114px, 1fr)); gap: 6px; }
+      .toolbar-left > button, #uploadDropdownBtn { width: 100%; justify-content: center; padding: 0 4px; gap: 4px; }
+      .toolbar-right { gap: 6px; }
+      .toolbar-right .search-box { flex: 1 1 200px; }
+      .toolbar-right #fileSearchTypeSelect { flex: 1 1 104px; }
+      .cat-bar { padding: 4px 8px; }
+      .cat-bar .cat-tabs { gap: 2px; }
+      .cat-bar .cat-tab-item { padding: 0 8px; flex: 1 0 auto; }
+      .file-breadcrumbs { flex-wrap: wrap; white-space: normal; height: auto; padding: 4px 12px; }
+      .crumb-item { display: inline-flex; align-items: center; min-height: 44px; }
+      #fileListStatsText { white-space: normal !important; }
+      #fileListStatsText a { display: inline-flex; align-items: center; min-height: 44px; }
+      #fileTableContainer .actions-cell button { opacity: 1; transform: none; }
+      #fileTableContainer tbody td.col-size { grid-column: 2; display: block !important; font-size: 12px; color: var(--text-secondary); }
+      #fileTableContainer tbody tr { grid-template-columns: 44px minmax(0, 1fr); padding: 6px 8px; }
+      #fileTableContainer tbody td:first-child:not([colspan]) { display: grid; place-items: center; min-height: 44px; }
+      #fileTableContainer td[colspan] { grid-column: 1 / -1; }
+      #fileTableContainer .file-name-cell { min-height: 44px; }
+      #fileTableContainer .file-name-text { font-size: 14px; }
+      #fileTableContainer .actions-cell { gap: 4px; justify-content: flex-end; }
+      #fileTableContainer .actions-cell .btn-sm { padding: 0 6px !important; font-size: 12px; }
+      #fileGridContainer .table-file-cb { width: 44px !important; height: 44px !important; top: 0 !important; left: 0 !important; appearance: none; display: grid; place-items: center; }
+      #fileGridContainer .table-file-cb::before { content: ''; width: 16px; height: 16px; border: 1px solid var(--text-muted); border-radius: 4px; }
+      #fileGridContainer .table-file-cb:checked::before { content: '✓'; color: white; background: var(--brand); text-align: center; }
+      #fileGridContainer { grid-template-columns: repeat(auto-fill, minmax(124px, 1fr)) !important; padding: 8px !important; gap: 8px !important; }
+      #fileSearchLoadMoreBar { flex-wrap: wrap; }
+      .file-pagination-bar { padding: 10px; }
+      .subtabs, .subtabs-left, #view-offline .subtabs > div, .task-card-header, .task-details, .task-details-left { flex-wrap: wrap; }
+      .subtabs { overflow: visible; padding: 8px !important; }
+      .subtabs-left { width: 100%; gap: 4px !important; }
+      .subtab-btn { flex: 1 0 auto; padding: 4px 8px; white-space: normal; }
+      #view-offline .task-list-container { padding: 10px; }
+      #view-offline .task-card { padding: 12px; }
+      #view-offline .task-title { min-width: 0; white-space: normal; }
+      #view-strm > div > * { flex: none; }
+      .strm-columns > *, .strm-page-header { min-width: 0; padding: 14px !important; }
+      .strm-page-header > div { min-width: 0; flex-wrap: wrap; }
+      .strm-columns .setting-card { height: auto !important; }
+      .strm-columns input.form-input { flex-basis: 160px !important; }
+      .strm-stats { grid-template-columns: repeat(auto-fit, minmax(104px, 1fr)) !important; }
+      #view-logs .subtabs + div { padding: 8px !important; }
+      #view-logs .search-box { flex: 1 1 150px; }
+      .log-console-wrap { height: 55vh; height: 55dvh; min-height: 240px; padding: 8px; }
+      .log-entry { flex-wrap: wrap; gap: 4px 8px; }
+      .log-entry-msg { flex-basis: 100%; }
+      .setting-card div { min-width: 0; flex-wrap: wrap; }
+      .setting-card .switch, #view-strm .switch { height: 44px; }
+      .setting-card input.form-input { max-width: 100%; }
+
+      /* One outer scrollport: tall forms and footers must never be clipped
+         when the landscape keyboard consumes most of the screen. */
+      .modal-backdrop { padding: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left)) !important; }
+      .modal-backdrop .modal { max-width: 100% !important; max-height: 100% !important; min-height: 0 !important; overflow-y: auto; overscroll-behavior: contain; }
+      .modal > * { flex-shrink: 0 !important; min-width: 0; }
+      .modal-header, .modal-body, .modal-footer { padding: 10px 12px !important; }
+      .modal .modal-body { overflow: visible; flex: 1 0 auto !important; }
+      .modal-footer, .modal-footer > div, .modal-body > div, #cloudAddStep2 > div { flex-wrap: wrap; }
+      .modal-footer > div, .modal div:has(> input) { min-width: 0; max-width: 100% !important; }
+      #nasFilePickerModal .modal-body > div > div { flex-wrap: wrap; }
+      .modal .subtabs { padding: 0 !important; }
+      .modal .subtab-btn { padding: 4px; font-size: 12px; }
+      #cloudAddStep2 label, .modal label:has(input[type=radio]) { display: inline-flex; min-height: 44px; align-items: center; }
+      .modal-body > div:has(> input[type=text]) { gap: 6px !important; }
+      .modal-title { min-width: 0; }
+      .modal .fs-browser-list, .modal .cloud-tree-container { flex: none !important; height: clamp(160px, 36dvh, 340px); }
+      .fs-folder-left, .fs-folder-item > div[onclick], .cloud-tree-node, .cloud-tree-arrow, .cloud-dest-pill { min-height: 44px; display: flex; align-items: center; }
+      .fs-folder-item { padding-block: 4px; }
+      .cloud-file-row { min-height: 44px; }
+      .fs-folder-item > div[onclick] { min-width: 44px; }
+      :is(#folderPickerBreadcrumbs, #nasFilePickerBreadcrumbs) [onclick] { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; }
+      #cloudAddStep2 .cloud-file-row, #cloudAddStep2 div:has(+ #cloudAddFileListContainer) { grid-template-columns: minmax(0, 1fr) 48px 76px !important; padding-inline: 4px !important; }
+      .cloud-tree-arrow { min-width: 44px; }
+      #cloudAddStep2 > div { gap: 6px; }
+      #cloudAddStep2 label { min-width: 44px; }
+      #cloudAddStep2 .cloud-file-row [title] { white-space: normal !important; overflow-wrap: anywhere; }
+      #cloudAddStep2 .cloud-add-actions { flex-wrap: wrap; }
+      #cloudAddStep2 .cloud-add-actions button { flex: 1 0 auto; }
+    }
+    @media (max-width: 540px) {
+      .modal-backdrop .modal:not(:has(> .modal-body)) { padding: 14px !important; }
+      #cloudAddStep2 div:has(+ #cloudAddFileListContainer) { display: none !important; }
+      #cloudAddStep2 .cloud-file-row { grid-template-columns: minmax(0, 1fr) auto !important; row-gap: 4px; }
+      #cloudAddStep2 .cloud-file-row > :first-child { grid-column: 1 / -1; }
+      #cloudAddStep2 .cloud-file-row > :nth-child(2) { text-align: left !important; padding-left: 54px; white-space: normal !important; }
+      #loginModal .subtab-btn { padding-inline: 1px; }
+      .toolbar-left { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .toolbar-right .search-box { flex-basis: 100%; }
+      #view-files .cat-tabs { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
+      #view-files .cat-tab-item { padding: 0; font-size: 12px; }
+      #view-offline .subtabs-left { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      #view-logs .subtab-btn { padding-inline: 2px; }
+      #downloadConfirmModal .modal-body > div { grid-template-columns: minmax(0, 1fr) !important; }
+    }
+    @media (max-width: 365px) {
+      #view-files .cat-tabs { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+      #view-files .cat-tab-item:last-child { grid-column: span 2; }
+      #view-container { padding: 4px; }
+      #nav-rail { padding-inline: 0; }
+      .rail-btn-label { font-size: 10px; }
+      #view-files .toolbar-left button { font-size: 12px; }
+    }
+    @media (min-width: 560px) and (max-width: 1023px) and (max-height: 480px) {
+      .rail-btn { flex-direction: row; }
+    }
+    @media (max-width: 1023px) and (max-height: 480px) {
+      #nav-rail { height: calc(48px + env(safe-area-inset-bottom)); }
+      .rail-btn { height: 44px; }
+      #top-header { height: 48px; }
+      #view-container { padding-block: 4px; }
+    }
   </style>
 </head>
 <body data-theme="light">
@@ -2340,20 +2504,21 @@
         </div>
 
         <!-- User Capsule -->
-        <div class="user-profile-capsule" id="userCardBox" onclick="handleUserAction()">
+        <div class="user-profile-capsule" id="userCardBox" onclick="handleUserAction()" onfocusout="if(!this.contains(event.relatedTarget)) closeMobileAccount()" onkeydown="if(event.key==='Escape') closeMobileAccount(true)">
+          <button type="button" id="mobileAccountToggle" aria-label="账号操作" aria-controls="accountDropdown" aria-expanded="false" onclick="toggleMobileAccount(event)"></button>
           <div class="user-avatar-circle" id="userAvatarText">🦆</div>
           <span class="user-name-label" id="userNameText">连接中...</span>
           <span class="vip-tag" id="userVipText">SVIP</span>
 
           <!-- User Dropdown Menu -->
-          <div class="user-dropdown-menu" onclick="event.stopPropagation()">
+          <div class="user-dropdown-menu" id="accountDropdown" onclick="event.stopPropagation();closeMobileAccount()">
             <div class="user-dropdown-item" style="font-weight: 600; border-bottom: 1px solid var(--border-subtle); margin-bottom: 4px;">
               <span>🦆 个人空间</span>
             </div>
-            <div class="user-dropdown-item" onclick="openLoginModal()">
+            <div class="user-dropdown-item" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}" onclick="closeMobileAccount(true);openLoginModal()">
               <span>🔄 切换/重新登录</span>
             </div>
-            <div class="user-dropdown-item danger" id="userActionBtn" onclick="handleUserAction()">
+            <div class="user-dropdown-item danger" id="userActionBtn" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}" onclick="handleUserAction()">
               <span>🚪 退出登录</span>
             </div>
           </div>
@@ -2409,7 +2574,7 @@
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
                 </svg>
-                <span>云添加 (磁链/BT)</span>
+                <span>云添加<span class="desktop-text"> (磁链/BT)</span></span>
               </button>
               <button class="btn-secondary" id="toolbarQuickStrmBtn" onclick="openQuickStrmModalForCurrentDir()" title="将当前网盘目录一键生成为本地 STRM 影视库文件" style="display: none;">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color: var(--brand);">
@@ -2498,7 +2663,7 @@
             <table>
               <thead>
                 <tr>
-                  <th style="width: 40px;"><input type="checkbox" id="tableSelectAllCb" onchange="toggleSelectAllTableFiles(this.checked)"></th>
+                  <th style="width: 40px;"><input type="checkbox" id="tableSelectAllCb" aria-label="全选当前页" onchange="toggleSelectAllTableFiles(this.checked)"></th>
                   <th>名称</th>
                   <th style="width: 130px;" class="col-size">大小</th>
                   <th style="width: 170px;" class="col-time">修改时间</th>
@@ -2701,7 +2866,7 @@
           </div>
 
           <!-- Two-Column Grid: Config (Left) + Status/Logs (Right) -->
-          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 18px; align-items: start;">
+          <div class="strm-columns" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); gap: 18px; align-items: start;">
 
             <!-- Left Card: STRM Mapping & Gateway Configuration -->
             <div class="setting-card" style="gap: 14px;">
@@ -2793,7 +2958,7 @@
               </div>
 
               <!-- Stats Grid -->
-              <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px;">
+              <div class="strm-stats" style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px;">
                 <div style="background: var(--bg-input); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); padding: 10px; text-align: center;">
                   <div style="font-size: 18px; font-weight: 700; color: var(--brand);" id="statStrmCreated">0</div>
                   <div style="font-size: 11px; color: var(--text-muted); margin-top: 2px;">生成/更新 STRM</div>
@@ -3588,7 +3753,7 @@
 
         <!-- Bottom Bar: Destination Picker & Action Button -->
         <div class="cloud-add-footer" style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
-          <div class="cloud-dest-pill" id="cloudAddTargetFolderBtn" onclick="openCloudFolderPickerModal()" title="点击更改保存到网盘的具体文件夹位置">
+          <div class="cloud-dest-pill" id="cloudAddTargetFolderBtn" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}" onclick="openCloudFolderPickerModal()" title="点击更改保存到网盘的具体文件夹位置">
             <span style="color: var(--text-dim); flex-shrink: 0;">添加到:</span>
             <span id="cloudAddTargetFolderDisplay" style="font-weight: 500; color: var(--text); flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">全部文件/来自: 云添加</span>
             <span style="color: var(--text-dim); flex-shrink: 0;">剩余: <span id="cloudAddQuotaDisplay">--</span></span>
@@ -10510,7 +10675,23 @@
       if (m) m.style.display = "none";
     }
 
+    function toggleMobileAccount(event) {
+      event.stopPropagation();
+      hideUploadDropdown();
+      if (!isLoggedIn) return handleUserAction();
+      const button = event.currentTarget;
+      button.setAttribute('aria-expanded', String(button.getAttribute('aria-expanded') !== 'true'));
+    }
+
+    function closeMobileAccount(restoreFocus = false) {
+      const button = document.getElementById('mobileAccountToggle');
+      if (!button || button.getAttribute('aria-expanded') !== 'true') return;
+      button.setAttribute('aria-expanded', 'false');
+      if (restoreFocus) button.focus();
+    }
+
     window.addEventListener("click", () => {
+      closeMobileAccount();
       hideUploadDropdown();
     });
 
