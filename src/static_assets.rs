@@ -165,10 +165,13 @@ mod tests {
         // rows reflowed as grid cards; ids/handlers/API/confirm flows unchanged.
         // Compact navigation, responsive forms and scrollable mobile dialogs.
         // Phone viewport fallback, compact file actions and page controls.
-        assert_eq!(INDEX_HTML.len(), 612_254);
+        // v1.3.29 about page: removed the trailing author credit sentence
+        // (` · 由 <strong>chaos</strong> 专为飞牛 fnOS 深度适配打造。`, -70 bytes);
+        // the version line keeps only "当前运行版本" and its version slot.
+        assert_eq!(INDEX_HTML.len(), 612_184);
         assert_eq!(
             sha(INDEX_HTML),
-            "a960e199daddcda95edb98deb54adfda1c014378ed07d90b70a61a60d6fb1899"
+            "c42038b63ae89b7f1612cfc872353dab371ba08899dce5936b976aed047ebbfe"
         );
         assert_eq!(QRCODE_JS.len(), 19_927);
         assert_eq!(
@@ -1268,5 +1271,49 @@ mod tests {
         ] {
             assert!(html.contains(needle), "missing {needle}");
         }
+    }
+
+    #[test]
+    fn about_version_line_drops_author_credit_and_keeps_version_display() {
+        let html = std::str::from_utf8(INDEX_HTML).expect("HTML is UTF-8");
+        // The removed author credit sentence must not survive anywhere in the
+        // active embedded page, and no dangling separator/punctuation remains.
+        assert!(
+            !html.contains("深度适配打造"),
+            "author credit still present"
+        );
+        assert!(
+            !html.contains("由 <strong>chaos</strong>"),
+            "author credit still present"
+        );
+        assert!(
+            !html.contains("</strong> · 由"),
+            "dangling separator after the removed sentence"
+        );
+        assert!(
+            !html.contains("当前运行版本: <strong id=\"aboutCurrentVersion\" style=\"color: var(--brand);\">v1.2.8</strong> ·"),
+            "about version line still carries a trailing separator"
+        );
+
+        // The about row keeps its label and version slot, ending right after the
+        // closing </strong> with no extra text or punctuation.
+        let line = html
+            .lines()
+            .find(|line| line.contains(r#"id="aboutCurrentVersion""#))
+            .expect("missing aboutCurrentVersion line");
+        let trimmed = line.trim();
+        assert_eq!(
+            trimmed,
+            "当前运行版本: <strong id=\"aboutCurrentVersion\" style=\"color: var(--brand);\">v1.2.8</strong>"
+        );
+        assert!(trimmed.starts_with("当前运行版本:"));
+        assert!(trimmed.ends_with("</strong>"));
+        assert_eq!(html.matches(r#"id="aboutCurrentVersion""#).count(), 1);
+
+        // loadSettings still fills the embedded version from /api/settings, so
+        // desktop and mobile about pages show the running version.
+        let loader = js_function(html, "loadSettings");
+        assert!(loader.contains(r#"const vEl = document.getElementById("aboutCurrentVersion");"#));
+        assert!(loader.contains(r#"vEl.innerText = "v" + d.version;"#));
     }
 }
