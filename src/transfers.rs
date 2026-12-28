@@ -771,6 +771,11 @@ fn replace_file(temp: &Path, dest: &Path) -> io::Result<()> {
     fs::rename(temp, dest)
 }
 
+#[cfg(test)]
+thread_local! {
+    static SYNC_DELAY: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+}
+
 /// Atomic replace: unique sibling temp file, mode 0600, fsync, rename, fsync dir.
 fn atomic_save(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = path
@@ -790,6 +795,12 @@ fn atomic_save(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = options.open(&temp)?;
     let result = (|| -> io::Result<()> {
         file.write_all(bytes)?;
+        #[cfg(test)]
+        SYNC_DELAY.with(|delay| {
+            if !delay.get().is_zero() {
+                std::thread::sleep(delay.get());
+            }
+        });
         file.sync_all()?;
         drop(file);
         replace_file(&temp, path)?;

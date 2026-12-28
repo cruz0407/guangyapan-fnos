@@ -587,7 +587,8 @@ fn measure_batch_index_and_store() {
 #[test]
 #[ignore = "isolated concurrent durable queue latency probe"]
 fn measure_concurrent_cancel_and_summary() {
-    for n in [100, 1000, 10000] {
+    for (n, delay_ms) in [(100, 0), (1000, 0), (10000, 0), (10000, 20)] {
+        crate::transfers::SYNC_DELAY.with(|v| v.set(Duration::from_millis(delay_ms)));
         let dir = tempfile::tempdir().unwrap();
         let store = dir.path().join("queue.json");
         let q = Arc::new(TransferQueue::open(store.clone()));
@@ -628,13 +629,14 @@ fn measure_concurrent_cancel_and_summary() {
         let summary = handle.join().unwrap();
         latency.sort_unstable();
         eprintln!(
-            "n={n} cancel_p99={:?} summary_p99={summary:?} commits_per_s={:.2} mean_bytes={} pretty={pretty}",
+            "n={n} delay_ms={delay_ms} cancel_p99={:?} summary_p99={summary:?} commits_per_s={:.2} mean_bytes={} pretty={pretty}",
             latency[98],
             100.0 / seconds,
             written / 100
         );
         let restored = TransferQueue::open(store).snapshot();
         assert!(ids.iter().all(|id| restored[id]["status"] == "cancelled"));
+        crate::transfers::SYNC_DELAY.with(|v| v.set(Duration::ZERO));
     }
 }
 
