@@ -60,6 +60,7 @@ pub const CANCELLED_MESSAGE: &str = "上传任务已取消";
 #[derive(Debug, Clone, Default)]
 pub struct CancelToken {
     cancelled: Arc<AtomicBool>,
+    waiters: Arc<std::sync::Mutex<Vec<std::sync::Weak<std::task::Waker>>>>,
 }
 
 impl CancelToken {
@@ -69,6 +70,33 @@ impl CancelToken {
 
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
+        let waiters = std::mem::take(&mut *self.waiters.lock().unwrap_or_else(|e| e.into_inner()));
+        for waiter in waiters.into_iter().filter_map(|w| w.upgrade()) {
+            waiter.wake_by_ref();
+        }
+    }
+
+    /// Also works in the dependency-free hash harness. Weak references keep
+    /// dropped futures from holding tasks alive until a later cancellation.
+    pub async fn cancelled(&self) {
+        let mut registration: Option<Arc<std::task::Waker>> = None;
+        std::future::poll_fn(|cx| {
+            let mut waiters = self.waiters.lock().unwrap_or_else(|e| e.into_inner());
+            if self.is_cancelled() {
+                return std::task::Poll::Ready(());
+            }
+            if registration
+                .as_ref()
+                .is_none_or(|w| !w.will_wake(cx.waker()))
+            {
+                let waker = Arc::new(cx.waker().clone());
+                waiters.retain(|w| w.strong_count() > 0);
+                waiters.push(Arc::downgrade(&waker));
+                registration = Some(waker);
+            }
+            std::task::Poll::Pending
+        })
+        .await;
     }
 
     pub fn is_cancelled(&self) -> bool {

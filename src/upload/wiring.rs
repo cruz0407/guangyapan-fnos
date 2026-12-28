@@ -22,8 +22,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// Build the opt-in physical upload port from a config snapshot.
 pub fn physical_from_config(config: &Map<String, Value>) -> Physical {
     let provider = Arc::new(ConfiguredOss::from_config(config));
-    let limiter = upload_rate_bps(config)
-        .map(|rate| Arc::new(TokenBucket::new(rate)) as Arc<dyn RateLimiter>);
+    let limiter = upload_rate_bps(config).map(|rate| shared_rate_limiter(Arc::new(move || rate)));
     Physical { provider, limiter }
 }
 
@@ -49,6 +48,7 @@ pub fn upload_rate_bps_from_config(config: &Map<String, Value>) -> Option<u64> {
 /// aggregate upload rate never exceeds `upload_limit_kbps`, and changing the
 /// setting takes effect within their next 50 ms poll slice.
 pub struct SharedTokenBucket {
+    wire: crate::download::RateLimiter,
     rate_bps: Arc<dyn Fn() -> u64 + Send + Sync>,
     state: Mutex<BucketState>,
 }
@@ -56,6 +56,7 @@ pub struct SharedTokenBucket {
 impl SharedTokenBucket {
     pub fn new(rate_bps: Arc<dyn Fn() -> u64 + Send + Sync>) -> Self {
         Self {
+            wire: crate::download::RateLimiter::new(None),
             rate_bps,
             state: Mutex::new(BucketState {
                 tokens: 0.0,
@@ -70,6 +71,31 @@ impl SharedTokenBucket {
 }
 
 impl RateLimiter for SharedTokenBucket {
+    fn grant<'a>(
+        &'a self,
+        bytes: usize,
+        cancel: &'a CancelToken,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = usize> + Send + 'a>> {
+        Box::pin(async move {
+            let refresh = || {
+                self.wire
+                    .refresh_limit(|| Some(self.rate()).filter(|n| *n > 0))
+            };
+            refresh();
+            let requested = bytes.min(64 * 1024);
+            let acquire = self.wire.acquire_prefix(requested as u64, 1);
+            tokio::pin!(acquire);
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return 0,
+                    paid = &mut acquire => return paid as usize,
+                    _ = tokio::time::sleep(Duration::from_millis(250)) => refresh(),
+                }
+            }
+        })
+    }
+
     fn active(&self) -> bool {
         self.rate() > 0
     }

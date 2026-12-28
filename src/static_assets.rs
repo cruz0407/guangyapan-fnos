@@ -168,10 +168,11 @@ mod tests {
         // v1.3.29 about page: removed the trailing author credit sentence
         // (` · 由 <strong>chaos</strong> 专为飞牛 fnOS 深度适配打造。`, -70 bytes);
         // the version line keeps only "当前运行版本" and its version slot.
-        assert_eq!(INDEX_HTML.len(), 612_184);
+        // Upload limits explain accounting, short bursts and live changes.
+        assert_eq!(INDEX_HTML.len(), 612_355);
         assert_eq!(
             sha(INDEX_HTML),
-            "c42038b63ae89b7f1612cfc872353dab371ba08899dce5936b976aed047ebbfe"
+            "74dc275c5289ae91e3bd1ee3662a6fea6969e058f2a5c6d54ba6af6cca95c8b8"
         );
         assert_eq!(QRCODE_JS.len(), 19_927);
         assert_eq!(

@@ -686,6 +686,126 @@ async fn config_and_endpoint_failures_are_explicit_without_requests() {
 }
 
 #[test]
+fn wire_grants_share_aggregate_and_exclude_quota_from_request_timeout() {
+    for slots in [2, 8] {
+        let rate = slots * 100 * 1024;
+        let limiter = crate::upload::wiring::shared_rate_limiter(Arc::new(move || rate));
+        let start = std::time::Instant::now();
+        let workers: Vec<_> = (0..slots)
+            .map(|i| {
+                let limiter = limiter.clone();
+                std::thread::spawn(move || {
+                    let mock = MockOss::start();
+                    let cloud = TestCloud::new(&mock);
+                    let config = OssConfig::new(["127.0.0.1"])
+                        .unwrap()
+                        .with_timeout(Duration::from_millis(450))
+                        .with_attempts(1);
+                    let physical = Physical {
+                        provider: Arc::new(OssHttpProvider::new(config)),
+                        limiter: Some(limiter),
+                    };
+                    let file = tempfile::NamedTempFile::new().unwrap();
+                    let size = (99 + i % 3) * 1024;
+                    let bytes = write_file(file.path(), size as usize);
+                    physical
+                        .send(
+                            &cloud.token["data"],
+                            file.path(),
+                            size,
+                            &CancelToken::new(),
+                            &mut |_| {},
+                        )
+                        .unwrap();
+                    assert_eq!(
+                        mock.with_state(|s| s.objects.get(OBJECT).cloned()).unwrap(),
+                        bytes
+                    );
+                    (size, start.elapsed())
+                })
+            })
+            .collect();
+        let results: Vec<_> = workers.into_iter().map(|w| w.join().unwrap()).collect();
+        let elapsed = start.elapsed().as_secs_f64();
+        let bytes: u64 = results.iter().map(|r| r.0).sum();
+        eprintln!("slots={slots} bytes={bytes} rate={rate} elapsed={elapsed} results={results:?}");
+        assert!(bytes as f64 <= rate as f64 * (elapsed + 0.25));
+        assert!(elapsed < 5.0);
+    }
+}
+
+#[test]
+fn each_attempt_including_small_put_spends_upload_credit() {
+    for kib in [99, 100, 101] {
+        let mock = MockOss::start();
+        if kib == 99 {
+            mock.with_state(|s| s.delay_first_put = Some(Duration::from_millis(900)));
+        }
+        let cloud = TestCloud::new(&mock);
+        let config = OssConfig::new(["127.0.0.1"])
+            .unwrap()
+            .with_timeout(Duration::from_millis(300))
+            .with_attempts(2);
+        let limiter = Arc::new(ScriptedLimiter::new(None));
+        let physical = Physical {
+            provider: Arc::new(OssHttpProvider::new(config)),
+            limiter: Some(limiter.clone()),
+        };
+        let file = tempfile::NamedTempFile::new().unwrap();
+        write_file(file.path(), kib * 1024);
+        physical
+            .send(
+                &cloud.token["data"],
+                file.path(),
+                (kib * 1024) as u64,
+                &CancelToken::new(),
+                &mut |_| {},
+            )
+            .unwrap();
+        let charged: usize = limiter.calls.lock().unwrap().iter().sum();
+        assert_eq!(charged, kib * 1024 * if kib == 99 { 2 } else { 1 });
+    }
+}
+
+#[test]
+fn unlimited_put_rechecks_rate_inside_body_and_releases_on_zero() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let mock = MockOss::start();
+    let cloud = TestCloud::new(&mock);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let read = calls.clone();
+    let limiter = crate::upload::wiring::shared_rate_limiter(Arc::new(move || {
+        match read.fetch_add(1, Ordering::SeqCst) {
+            0..=1 => 0,
+            2..=7 => 1024,
+            _ => 0,
+        }
+    }));
+    let physical = Physical {
+        provider: Arc::new(make_provider()),
+        limiter: Some(limiter),
+    };
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let body = write_file(file.path(), 1 << 20);
+    let start = std::time::Instant::now();
+    physical
+        .send(
+            &cloud.token["data"],
+            file.path(),
+            body.len() as u64,
+            &CancelToken::new(),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert!(calls.load(Ordering::SeqCst) > 8);
+    assert!(start.elapsed() < Duration::from_secs(4));
+    assert_eq!(
+        mock.with_state(|s| s.objects.get(OBJECT).cloned()).unwrap(),
+        body
+    );
+}
+
+#[test]
 fn direct_put_timeout_retries_bounded_and_requires_etag() {
     let mock = MockOss::start();
     mock.with_state(|state| state.delay_first_put = Some(Duration::from_millis(1000)));

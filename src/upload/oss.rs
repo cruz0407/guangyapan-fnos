@@ -58,6 +58,21 @@ pub trait StsProvider: Send + Sync {
 pub trait RateLimiter: Send + Sync {
     fn active(&self) -> bool;
     fn consume(&self, bytes: usize, cancel: &CancelToken) -> bool;
+    /// HTTP adapters request a fresh paid prefix for each body poll and retry.
+    /// Legacy providers retain their synchronous, whole-part contract.
+    fn grant<'a>(
+        &'a self,
+        bytes: usize,
+        cancel: &'a CancelToken,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = usize> + Send + 'a>> {
+        Box::pin(async move {
+            if self.consume(bytes, cancel) {
+                bytes
+            } else {
+                0
+            }
+        })
+    }
 }
 pub struct Part {
     pub number: u32,
@@ -69,6 +84,13 @@ pub struct Part {
 /// `resumable` failures never fall back to a whole-file PUT. Interrupts
 /// and integrity errors must be distinguished and never retried.
 pub trait OssSession {
+    fn meter_attempts(
+        &mut self,
+        _limiter: Option<Arc<dyn RateLimiter>>,
+        _cancel: CancelToken,
+    ) -> bool {
+        false
+    }
     fn put(&mut self, path: &Path, report: &mut Report<'_>) -> Result<u64>;
     fn resumable(&mut self, path: &Path, threads: usize, report: &mut Report<'_>) -> Result<u64>;
     fn initiate(&mut self) -> Result<String>;
@@ -95,6 +117,7 @@ impl Physical {
         let target = Target::parse(data)?;
         let mut session = self.provider.session(target)?;
         check(cancel)?;
+        let metered = session.meter_attempts(self.limiter.clone(), cancel.clone());
         let mut report = |uploaded: u64, total: u64| {
             check(cancel)?;
             if total != size || uploaded > total {
@@ -114,7 +137,14 @@ impl Physical {
             .as_deref()
             .filter(|l| size >= 100 * 1024 && l.active())
         {
-            multipart(session.as_mut(), path, size, cancel, limiter, &mut report)?
+            multipart(
+                session.as_mut(),
+                path,
+                size,
+                cancel,
+                (!metered).then_some(limiter),
+                &mut report,
+            )?
         } else if size > 50 * 1024 * 1024 {
             session.resumable(path, 2, &mut report)?
         } else {
@@ -132,7 +162,7 @@ fn multipart(
     path: &Path,
     size: u64,
     cancel: &CancelToken,
-    limiter: &dyn RateLimiter,
+    limiter: Option<&dyn RateLimiter>,
     report: &mut Report<'_>,
 ) -> Result<u64> {
     let mut file = File::open(path).map_err(Error::Local)?;
@@ -152,7 +182,7 @@ fn multipart(
             check(cancel)?;
             let chunk = &mut buf[..part_size.min(size - sent) as usize];
             file.read_exact(chunk).map_err(Error::Local)?;
-            if !limiter.consume(chunk.len(), cancel) {
+            if limiter.is_some_and(|l| !l.consume(chunk.len(), cancel)) {
                 return Err(Error::Cancelled);
             }
             check(cancel)?;

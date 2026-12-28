@@ -452,6 +452,9 @@ pub fn routes(state: Arc<AppState>) -> Router {
     let strm_runtime = Arc::new(strm_routes::StrmRuntime::new(admin.logs.clone()));
     strm_routes::spawn_scheduler(&state, &strm_runtime);
     let shared_logs = admin.logs.clone();
+    let uploads = Arc::new(cloud_routes::UploadRuntime::with_config(
+        state.config.clone(),
+    ));
     let router = Router::<Arc<AppState>>::new()
         .route("/", get(index).head(index_head))
         .route("/index.html", get(index).head(index_head))
@@ -476,12 +479,17 @@ pub fn routes(state: Arc<AppState>) -> Router {
         .route("/api/web-auth/login", post(web_auth_login))
         .route("/api/web-auth/logout", post(web_auth_logout))
         .route("/api/web-auth/password", post(web_auth_password))
-        .route("/api/settings", get(get_settings).post(post_settings))
+        .route(
+            "/api/settings",
+            get(get_settings)
+                .post(post_settings)
+                .layer(axum::Extension(uploads.clone())),
+        )
         .merge(transfer_routes::routes())
         .merge(strm_routes::routes(strm_runtime.clone()))
         .merge(version_routes::routes())
         .merge(update_routes::routes())
-        .merge(cloud_routes::routes(strm_runtime, state.clone()))
+        .merge(cloud_routes::routes(strm_runtime, uploads))
         .merge(auth_routes::routes())
         .route("/api/transfers", get(get_transfers))
         .route("/api/download-task", post(post_download_task))
@@ -1956,6 +1964,7 @@ async fn get_settings(
 
 async fn post_settings(
     State(state): State<Arc<AppState>>,
+    axum::Extension(uploads): axum::Extension<Arc<cloud_routes::UploadRuntime>>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
     body: Bytes,
@@ -2016,6 +2025,9 @@ async fn post_settings(
         state
             .transfers
             .set_max_concurrent(after["max_concurrent_downloads"].as_u64().unwrap_or(3) as usize);
+    }
+    if before["max_concurrent_uploads"] != after["max_concurrent_uploads"] {
+        uploads.settings_changed();
     }
     if before["file_page_size"] != after["file_page_size"] {
         logs.log(

@@ -5,7 +5,10 @@
 //! runtime for the async `reqwest` client. TLS verification and redirect
 //! rejection are always enabled; loopback HTTP is accepted in unit tests only.
 use super::UploadError as Error;
-use super::oss::{OssSession, Part, Report, StsProvider, Target};
+use super::oss::{OssSession, Part, RateLimiter, Report, StsProvider, Target};
+use crate::hash::CancelToken;
+use std::sync::Arc;
+mod pacing;
 use aws_lc_rs::hmac;
 use base64::Engine as _;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, DATE, ETAG, HeaderValue};
@@ -154,7 +157,6 @@ impl StsProvider for OssHttpProvider {
             .redirect(Policy::none())
             .retry(reqwest::retry::never())
             .connect_timeout(self.config.connect_timeout)
-            .timeout(self.config.timeout)
             .https_only(!cfg!(test))
             .build()
             .map_err(|_| Error::Config("http client"))?;
@@ -168,6 +170,9 @@ impl StsProvider for OssHttpProvider {
             secret: target.secret.to_owned(),
             session_token: target.session_token.to_owned(),
             attempts: self.config.attempts,
+            timeout: self.config.timeout,
+            limiter: None,
+            cancel: CancelToken::new(),
             #[cfg(test)]
             fixed_time: self.config.fixed_time,
         }))
@@ -176,6 +181,9 @@ impl StsProvider for OssHttpProvider {
 
 /// Never derive Debug or log this value: it holds temporary STS credentials.
 struct OssHttpSession {
+    timeout: Duration,
+    limiter: Option<Arc<dyn RateLimiter>>,
+    cancel: CancelToken,
     runtime: tokio::runtime::Runtime,
     client: Client,
     endpoint: Url,
@@ -240,8 +248,39 @@ impl OssHttpSession {
             url.set_query(Some(&query));
         }
         let canonical = canonical_resource(&self.bucket, &self.object, subresources);
-        let attempts = if idempotent { self.attempts } else { 1 };
+        let attempts = if idempotent && method != Method::DELETE {
+            self.attempts.min(2)
+        } else {
+            1
+        };
+        let cancel = if method == Method::DELETE {
+            CancelToken::new()
+        } else {
+            self.cancel.clone()
+        };
+        let body = axum::body::Bytes::from(body);
+        // At most two full network timeout windows per operation. Quota
+        // waits are independent, but each retry pays for its own body.
+        let mut budget = self.timeout.saturating_mul(2);
         for attempt_index in 0..attempts {
+            if attempt_index > 0 {
+                let jitter = SystemTime::now()
+                    .duration_since(SystemTime::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .subsec_nanos()
+                    % 51;
+                let delay = Duration::from_millis((50 << (attempt_index - 1)) + u64::from(jitter));
+                if delay >= budget {
+                    return Err(Error::Storage(op));
+                }
+                self.runtime.block_on(async {
+                    tokio::select! {
+                        _ = cancel.cancelled() => Err(Error::Cancelled),
+                        _ = tokio::time::sleep(delay) => Ok(()),
+                    }
+                })?;
+                budget -= delay;
+            }
             let date = self.date();
             let canonical_headers =
                 canonical_oss_headers(&[("x-oss-security-token", self.session_token.as_str())])?;
@@ -264,9 +303,16 @@ impl OssHttpSession {
                 .header(AUTHORIZATION, auth)
                 .header(CONTENT_TYPE, content_type)
                 .header(DATE, date)
-                .header("x-oss-security-token", token)
-                .body(body.clone());
-            let outcome = self.runtime.block_on(async {
+                .header("x-oss-security-token", token);
+            let clock = pacing::Clock::new();
+            let request = match &self.limiter {
+                Some(limiter) if method == Method::PUT && !body.is_empty() => request
+                    .header(reqwest::header::CONTENT_LENGTH, body.len())
+                    .body(clock.body(body.clone(), limiter.clone(), cancel.clone())),
+                _ => request.body(body.clone()),
+            };
+            let timeout = budget.min(self.timeout);
+            let outcome = self.runtime.block_on(clock.run(timeout, &cancel, async {
                 let response = match request.send().await {
                     Ok(response) => response,
                     Err(error) => {
@@ -289,7 +335,8 @@ impl OssHttpSession {
                     Ok(body) => Attempt::Ok(HttpReply { etag, body }),
                     Err(error) => Attempt::Fail(error),
                 }
-            });
+            }));
+            budget = budget.saturating_sub(timeout);
             match outcome {
                 Attempt::Ok(reply) => return Ok(reply),
                 Attempt::Fail(error) => return Err(error),
@@ -319,16 +366,32 @@ async fn read_limited(mut response: reqwest::Response, op: &'static str) -> Resu
 }
 
 impl OssSession for OssHttpSession {
+    fn meter_attempts(
+        &mut self,
+        limiter: Option<Arc<dyn RateLimiter>>,
+        cancel: CancelToken,
+    ) -> bool {
+        self.limiter = limiter;
+        self.cancel = cancel;
+        true
+    }
+
     fn put(&mut self, path: &Path, report: &mut Report<'_>) -> Result<u64, Error> {
         let mut file = File::open(path).map_err(Error::Local)?;
         let total = file.metadata().map_err(Error::Local)?.len();
-        let mut body = Vec::new();
+        if total > 50 << 20 {
+            return Err(Error::Invalid("put size"));
+        }
+        let mut body = Vec::with_capacity(total as usize);
         let mut buffer = vec![0u8; READ_CHUNK];
         let mut uploaded = 0u64;
         loop {
             let read = file.read(&mut buffer).map_err(Error::Local)?;
             if read == 0 {
                 break;
+            }
+            if uploaded + read as u64 > total {
+                return Err(Error::Integrity);
             }
             body.extend_from_slice(&buffer[..read]);
             uploaded += read as u64;

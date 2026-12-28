@@ -412,7 +412,7 @@ impl RateLimiter {
 
     /// Return exactly the number of bytes paid for. A nonzero stream count
     /// opts into adaptive writes. The caller still owns the untouched suffix.
-    pub(super) async fn acquire_prefix(&self, bytes: u64, streams: u64) -> u64 {
+    pub(crate) async fn acquire_prefix(&self, bytes: u64, streams: u64) -> u64 {
         if bytes == 0 {
             return 0;
         }
