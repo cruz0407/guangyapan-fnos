@@ -1562,6 +1562,33 @@ async fn d50_cancel_while_waiting_with_buffer_cap_provider_is_prompt() {
 
 /// D52 helper: a resolver that only hands out a signed URL after one permit
 /// from `gate`, so tests can hold tasks in `getting_url` deterministically.
+#[tokio::test]
+async fn mixed_batch_short_lane_is_bounded_and_keeps_long_work_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let q = Arc::new(TransferQueue::new());
+    let (exec, _gate, _) = d52_gated_scheduler(q.clone(), 3, source().await);
+    let mut items: Vec<_> = (0..3)
+        .map(|i| (format!("large{i}"), format!("large{i}"), 1 << 30))
+        .collect();
+    items.extend((0..150).map(|i| (format!("small{i}"), format!("small{i}"), 1024)));
+    let batch = exec
+        .batch(&items, dir.path().to_str().unwrap(), "overwrite")
+        .unwrap();
+    let ids = batch["taskIds"].as_array().unwrap();
+    let snap = q.snapshot();
+    let started = |i: usize| snap[ids[i].as_str().unwrap()]["status"] != "pending";
+    assert!(started(0) && started(1) && !started(2) && started(3));
+    // Model a saturated short lane by retiring one reservation at a time.
+    for id in ids.iter().take(131).skip(3) {
+        exec.lock().active.remove(id.as_str().unwrap());
+        exec.schedule();
+    }
+    assert_eq!(
+        exec.lock().tasks[ids[2].as_str().unwrap()]["status"],
+        "getting_url"
+    );
+}
+
 fn d52_gated_scheduler(
     q: Arc<TransferQueue>,
     slots: usize,

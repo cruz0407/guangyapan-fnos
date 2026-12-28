@@ -211,6 +211,7 @@ impl Scheduler {
                 protected, tasks, ..
             } = &mut *state;
             protected.retain(|id| tasks.contains_key(id));
+            state.rollback_ready(before);
             state.seq = before;
         }
         result

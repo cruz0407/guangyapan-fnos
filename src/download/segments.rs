@@ -571,6 +571,9 @@ async fn run_segment(job: SegmentJob) -> Result<(), WorkerFailure> {
     refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     refresh.tick().await;
 
+    let _http = http_slot(&RANGE_HTTP, &token)
+        .await
+        .map_err(WorkerFailure::error)?;
     let request_start = start + written;
     let remaining = segment_len - written;
     let request = client

@@ -14,6 +14,7 @@ const MIB: f64 = 1024.0 * 1024.0;
 
 struct FastRangeSource {
     url: String,
+    peak: Arc<AtomicU64>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -26,6 +27,13 @@ impl Drop for FastRangeSource {
 /// Loopback HTTP source supporting GET (200) and Range (206), streaming a
 /// constant 256 KiB block at full loopback speed (no artificial delay).
 async fn fast_source(total: u64) -> FastRangeSource {
+    timed_source(total, Duration::ZERO).await
+}
+
+async fn timed_source(total: u64, lag: Duration) -> FastRangeSource {
+    let active = Arc::new(AtomicU64::new(0));
+    let peak = Arc::new(AtomicU64::new(0));
+    let high = peak.clone();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/fast", listener.local_addr().unwrap());
     let task = tokio::spawn(async move {
@@ -35,7 +43,23 @@ async fn fast_source(total: u64) -> FastRangeSource {
                 break;
             };
             let block = block.clone();
+            let active = active.clone();
+            let high = high.clone();
             tokio::spawn(async move {
+                struct Guard(Arc<AtomicU64>);
+                impl Drop for Guard {
+                    fn drop(&mut self) {
+                        self.0.fetch_sub(1, Ordering::Relaxed);
+                    }
+                }
+                high.fetch_max(
+                    active.fetch_add(1, Ordering::Relaxed) + 1,
+                    Ordering::Relaxed,
+                );
+                let _guard = Guard(active);
+                if !lag.is_zero() {
+                    tokio::time::sleep(lag).await;
+                }
                 let mut head = Vec::new();
                 let mut buf = [0u8; 2048];
                 while !head.ends_with(b"\r\n\r\n") && head.len() < 16384 {
@@ -86,7 +110,69 @@ async fn fast_source(total: u64) -> FastRangeSource {
             });
         }
     });
-    FastRangeSource { url, task }
+    FastRangeSource { url, task, peak }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "isolated transfer concurrency matrix"]
+async fn range_pressure_matrix() {
+    let total = 16 << 20;
+    for slots in [1, 3, 4, 8, 16] {
+        for connections in [1, 4, 16] {
+            let source = timed_source(total, Duration::from_millis(40)).await;
+            let dir = tempfile::tempdir().unwrap();
+            let start = std::time::Instant::now();
+            let mut tasks = tokio::task::JoinSet::new();
+            for i in 0..slots {
+                let url = source.url.clone();
+                let path = dir.path().join(i.to_string());
+                tasks.spawn(async move {
+                    let mut first = None;
+                    let mut last = 0;
+                    let mut events = 0;
+                    let n = fetch_to_part(
+                        &url,
+                        &path,
+                        0,
+                        PartOptions {
+                            expected: Some(total),
+                            connections: Some(connections),
+                            ..Default::default()
+                        },
+                        CancellationToken::new(),
+                        Duration::from_secs(40),
+                        |p| {
+                            first.get_or_insert_with(|| start.elapsed().as_secs_f64());
+                            assert!(p.downloaded >= last);
+                            last = p.downloaded;
+                            events += 1;
+                        },
+                    )
+                    .await
+                    .unwrap();
+                    assert_eq!((n, last), (total, total));
+                    (first.unwrap(), start.elapsed().as_secs_f64(), events)
+                });
+            }
+            let mut samples = Vec::new();
+            while let Some(result) = tasks.join_next().await {
+                samples.push(result.unwrap());
+            }
+            let elapsed = start.elapsed().as_secs_f64();
+            samples.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let rates: Vec<_> = samples.iter().map(|s| 16.0 / s.1).collect();
+            let jain = rates.iter().sum::<f64>().powi(2)
+                / (slots as f64 * rates.iter().map(|r| r * r).sum::<f64>());
+            let peak = source.peak.load(Ordering::Relaxed);
+            eprintln!(
+                "slots={slots} n={connections} mibps={:.2} peak_http={peak} first_write_p95={:.4} jain={jain:.4} messages={}",
+                16.0 * slots as f64 / elapsed,
+                samples.last().unwrap().0,
+                samples.iter().map(|s| s.2).sum::<usize>()
+            );
+            assert!(peak <= 64, "unbounded range fanout: {peak}");
+        }
+    }
 }
 
 /// Large buffered reads must not turn into large atomic writes at 1 KiB/s.

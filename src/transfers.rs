@@ -35,6 +35,7 @@ pub struct TransferQueue {
 
 struct QueueState {
     seq: u64,
+    ready: exec::Ready,
     // Completed managed transfers removed from history. True means explicitly unlinked.
     detached: HashMap<String, bool>,
     protected: HashSet<String>,
@@ -234,6 +235,7 @@ impl TransferQueue {
             "partIdentity": null
         });
         state.tasks.insert(task_id.clone(), task);
+        state.mark_ready(&task_id);
         task_id
     }
 
@@ -250,6 +252,7 @@ impl QueueState {
     fn empty(store: Option<QueueStore>) -> Self {
         Self {
             seq: 0,
+            ready: Default::default(),
             detached: HashMap::new(),
             protected: HashSet::new(),
             managed: HashSet::new(),

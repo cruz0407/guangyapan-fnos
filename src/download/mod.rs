@@ -304,6 +304,23 @@ async fn network<T>(
     }
 }
 
+// Bound live HTTP bodies process-wide, independently of configured file
+// slots. Keep capacity for single-stream files and Range fallback even when
+// many segmented files start together. Pool idle sockets are not counted.
+static SINGLE_HTTP: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
+static RANGE_HTTP: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(48);
+
+async fn http_slot(
+    pool: &'static tokio::sync::Semaphore,
+    token: &CancellationToken,
+) -> Result<tokio::sync::SemaphorePermit<'static>, DownloadError> {
+    tokio::select! {
+        biased;
+        _ = token.cancelled() => Err(DownloadError::Cancelled),
+        permit = pool.acquire() => permit.map_err(|_|DownloadError::Transfer),
+    }
+}
+
 async fn fetch_body(
     url: &str,
     part: &Path,
@@ -339,6 +356,7 @@ async fn fetch_body(
     if resume_from > 0 {
         request = request.header("Range", format!("bytes={resume_from}-"));
     }
+    let _http = http_slot(&SINGLE_HTTP, &token).await?;
     let mut response = network(&token, request.send()).await?;
     let mut expected = opt.expected;
     // Pause may win after the last write but before EOF. Even a matching 416

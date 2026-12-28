@@ -12,9 +12,12 @@ use std::{
     time::Instant,
 };
 use tokio_util::sync::CancellationToken;
+mod adaptive;
 mod operations;
+mod ready;
 pub use operations::BatchItem;
 pub(super) use operations::Receipt;
+pub(super) use ready::Ready;
 #[cfg(test)]
 mod persistence_tests;
 #[cfg(test)]
@@ -147,6 +150,7 @@ pub struct Scheduler {
     /// D53: live `download_connections` reader (0 auto, 1 single, 2..=16 manual).
     download_connections_provider: Option<download::ConnectionProvider>,
     fetch_budget: Duration,
+    sources: Arc<Mutex<adaptive::Sources>>,
 }
 impl Scheduler {
     /// Resolver receives fileId and returns signedURL, never exposed in snapshots.
@@ -189,6 +193,7 @@ impl Scheduler {
             download_buffer_cap_provider: None,
             download_connections_provider: None,
             fetch_budget: Duration::from_secs(86400),
+            sources: Default::default(),
         }
     }
     /// Install the shared `LogStore` so download/transfer actions appear in
@@ -227,6 +232,7 @@ impl Scheduler {
             download_buffer_cap_provider: None,
             download_connections_provider: None,
             fetch_budget: Duration::from_secs(86400),
+            sources: Default::default(),
         }
     }
     /// D48: read the current configured download limit (bytes/second) so the
@@ -474,6 +480,11 @@ impl Scheduler {
             }
         }
         if count > 0 {
+            if let Some(id) = id {
+                state.forget_ready(id);
+            } else {
+                state.ready = Ready::default();
+            }
             state.commit();
         }
         match id {
@@ -537,6 +548,7 @@ impl Scheduler {
                 s.seq -= 1;
                 return false;
             }
+            s.mark_ready(id);
             file_name
         };
         self.log(
@@ -581,6 +593,7 @@ impl Scheduler {
                         state.tasks[id] = previous;
                         return false;
                     }
+                    state.forget_ready(id);
                     if let Some(token) = token {
                         state.pausing.insert(id.to_owned());
                         token.cancel();
@@ -626,6 +639,7 @@ impl Scheduler {
                         state.tasks[id] = previous;
                         return false;
                     }
+                    state.mark_ready(id);
                     (true, name)
                 }
                 _ => return false,
@@ -688,24 +702,7 @@ impl Scheduler {
                 // Keep the old slot reserved until a cancelled attempt has dropped its
                 // staging file. D80 L-3: skip a colliding head so unrelated pending
                 // tasks can still use free slots (no head-of-line blocking).
-                let active_paths: std::collections::HashSet<&str> = s
-                    .active
-                    .keys()
-                    .filter_map(|k| s.tasks.get(k))
-                    .filter_map(|t| t["path"].as_str())
-                    .collect();
-                let Some(id) = s
-                    .tasks
-                    .iter()
-                    .filter(|(_, t)| t["status"] == "pending")
-                    .filter(|(_, t)| {
-                        !t["path"]
-                            .as_str()
-                            .is_some_and(|path| active_paths.contains(path))
-                    })
-                    .min_by_key(|(_, t)| t["seq"].as_u64())
-                    .map(|(id, _)| id.clone())
-                else {
+                let Some(id) = s.next_ready(limit) else {
                     return;
                 };
                 let token = CancellationToken::new();
@@ -1091,6 +1088,30 @@ impl Scheduler {
             }
             let mut speed = SpeedMeter::new(downloaded);
             let mut checkpoint = owned.then(|| Receipt::capture(part)).flatten();
+            let configured = self
+                .download_connections_provider
+                .as_ref()
+                .map_or(0, |read| read());
+            let mut shaped = limiter.limit().is_some();
+            let origin = if configured == 0
+                && !owned
+                && !shaped
+                && total.is_some_and(|n| n >= download::segments::MIN_MULTI_TOTAL)
+            {
+                reqwest::Url::parse(url)
+                    .ok()
+                    .map(|u| u.origin().ascii_serialization())
+            } else {
+                None
+            };
+            let started = Instant::now();
+            let mut first = None;
+            let lanes = origin.as_ref().map_or(configured, |o| {
+                self.sources
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .plan(o, started)
+            });
             let result = download::fetch_to_part(
                 url,
                 part,
@@ -1101,12 +1122,16 @@ impl Scheduler {
                     limiter: Some(limiter),
                     limit_provider: self.download_limit_provider.clone(),
                     buffer_cap_provider: self.download_buffer_cap_provider.clone(),
-                    connections: None,
-                    connections_provider: self.download_connections_provider.clone(),
+                    connections: Some(lanes),
+                    connections_provider: None,
                 },
                 token.clone(),
                 self.fetch_budget,
                 |p| {
+                    if origin.is_some() {
+                        first.get_or_insert_with(|| started.elapsed());
+                        shaped |= self.download_limiter.limit().is_some();
+                    }
                     if checkpoint.is_none() && p.downloaded > 0 {
                         checkpoint = Receipt::capture(part);
                     }
@@ -1128,7 +1153,15 @@ impl Scheduler {
             )
             .await;
             match result {
-                Ok(n) => downloaded = n,
+                Ok(n) => {
+                    if !shaped && let (Some(origin), Some(first)) = (origin, first) {
+                        self.sources
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .observe(origin, lanes, n, first, started.elapsed());
+                    }
+                    downloaded = n;
+                }
                 Err(error) => {
                     let failure = download_failure(&error);
                     let pausing = token.is_cancelled() && self.lock().pausing.contains(id);
