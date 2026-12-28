@@ -2,7 +2,7 @@
     ".url": {
         "guangyapan-rust.Application": {
             "title": "光鸭网盘 (Rust 版)",
-            "desc": "光鸭网盘 Rust 版 Web 管理端，支持手机与桌面布局、断点续传与双向限速 (端口: 8999 | 网页直连: http://<NAS_IP>:8999)",
+            "desc": "光鸭网盘 Rust 版 Web 管理端，支持手机与桌面布局、断点续传、双向限速与联动任务 (端口: 8999 | 网页直连: http://<NAS_IP>:8999)",
             "icon": "images/icon_{0}.png",
             "type": "iframe",
             "protocol": "http",
