@@ -32,6 +32,27 @@ pub(super) fn poll_pending(
     attempts: &Value,
     cloud: &impl Cloud,
 ) -> Result<()> {
+    scan_pending(shared, id, task_id, attempts, cloud, false)
+}
+
+pub(super) fn poll_submitted(
+    shared: &Shared,
+    id: &str,
+    task_id: &str,
+    attempts: &Value,
+    cloud: &impl Cloud,
+) -> Result<()> {
+    scan_pending(shared, id, task_id, attempts, cloud, true)
+}
+
+fn scan_pending(
+    shared: &Shared,
+    id: &str,
+    task_id: &str,
+    attempts: &Value,
+    cloud: &impl Cloud,
+    after_submit: bool,
+) -> Result<()> {
     let Some((domain, gate)) = locked(shared, |s| {
         let job = s.find(id)?;
         if !pending(&job, task_id, attempts) || s.client_revoked(&job) {
@@ -133,13 +154,17 @@ pub(super) fn poll_pending(
                 continue;
             }
             let before = job.clone();
+            // Earlier snapshots placed transient notices in the terminal field.
+            if job["last_error"]
+                .as_str()
+                .is_some_and(|v| v.starts_with("云任务查询："))
+            {
+                job["last_error"] = json!("");
+            }
             if let Some(item) = found.get(task) {
-                if job["last_error"]
-                    .as_str()
-                    .is_some_and(|v| v.starts_with("云任务查询："))
-                {
-                    job["last_error"] = json!("");
-                }
+                job.as_object_mut()
+                    .ok_or_else(invalid)?
+                    .remove("poll_notice");
                 cloud::apply_task(job, item);
                 if job["status"] == "cloud_pending"
                     && let Some(files) = expansions.remove(&key)
@@ -151,7 +176,7 @@ pub(super) fn poll_pending(
             } else {
                 let age = stamp.as_f64().unwrap_or_default()
                     - job["created_at"].as_f64().unwrap_or_default();
-                job["last_error"] = json!(match end {
+                job["poll_notice"] = json!(match end {
                     cloud::ScanEnd::Upstream => "云任务查询：上游暂时不可用，稍后重查",
                     cloud::ScanEnd::Window => "云任务查询：前 2000 项内未找到任务，请检查云端记录",
                     _ if age >= 86400.0 => "云任务查询：超过一天未找到任务，请检查云端记录",
@@ -176,6 +201,14 @@ pub(super) fn poll_pending(
     };
     let delay = Duration::from_millis((1000 << window.failures) + random().unwrap_or(0) % 500);
     window.next = Some(Instant::now() + delay);
+    let allow_refresh =
+        after_submit && end == cloud::ScanEnd::Upstream && !found.contains_key(task_id);
     window.generations = jobs;
+    // The first GET after a disconnected create/retry must be able to recover
+    // immediately. Exempt only this generation; the GET itself still joins a
+    // concurrent leader and its result consumes the usual backoff window.
+    if allow_refresh {
+        window.generations.remove(id);
+    }
     Ok(())
 }

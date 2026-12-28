@@ -672,6 +672,11 @@ async fn d76_two_tasks_share_one_aggregate_limit_at_high_rate() {
     let slowest = finishes.iter().copied().fold(0.0f64, f64::max);
     let fastest = finishes.iter().copied().fold(f64::INFINITY, f64::min);
     let aggregate = (2.0 * PER_TASK as f64) / slowest.max(0.001);
+    eprintln!(
+        "shared aggregate {:.3} MiB/s, target {:.3} MiB/s, finishes (s) {finishes:?}",
+        aggregate / MIB,
+        limit / MIB
+    );
     // The bounded start burst (<= 1 MiB) is allowed up front; excluding it the
     // shared aggregate may not exceed 1.05x of the configured limit.
     let burst = super::limiter::burst_for(LIMIT_KBPS * 1024) as f64;

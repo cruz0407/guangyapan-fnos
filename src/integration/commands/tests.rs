@@ -907,6 +907,67 @@ fn poll_merges_concurrent_get_and_rechecks_revocation_after_slow_page() {
 }
 
 #[test]
+fn pending_legacy_notice_migrates_and_clears_after_a_successful_poll() {
+    struct Found;
+    impl Cloud for Found {
+        fn post(&self, op: &str, _: Value) -> std::result::Result<Value, String> {
+            assert_eq!(op, "v1/list_task");
+            Ok(json!({"list":[{"taskId":"same","status":1}]}))
+        }
+    }
+    let f = Fixture::new();
+    let mut job = prepare(&f.body, &f.client).unwrap();
+    job["cloud_task_id"] = json!("same");
+    job["last_error"] = json!("云任务查询：上游暂时不可用，稍后重查");
+    let id = text(&job, "job_id").unwrap();
+    locked(&f.shared, |s| s.save(job.clone())).unwrap();
+    let legacy = crate::integration::public_job(&job);
+    assert_eq!(legacy["last_error"], "");
+    assert_eq!(legacy["poll_notice"], job["last_error"]);
+    poll_pending(&f.shared, id, "same", &job["attempts"], &Found).unwrap();
+    let refreshed = locked(&f.shared, |s| s.find(id)).unwrap();
+    assert_eq!(refreshed["last_error"], "");
+    assert_eq!(refreshed["cloud_status"], 1);
+    assert!(
+        crate::integration::public_job(&refreshed)
+            .get("poll_notice")
+            .is_none()
+    );
+}
+
+#[test]
+fn initial_disconnect_leaves_one_immediate_refresh_before_backoff() {
+    struct Disconnect(std::cell::Cell<usize>);
+    impl Cloud for Disconnect {
+        fn post(&self, op: &str, _: Value) -> std::result::Result<Value, String> {
+            assert_eq!(op, "v1/list_task");
+            self.0.set(self.0.get() + 1);
+            Err("private detail".into())
+        }
+    }
+    let f = Fixture::new();
+    let mut job = prepare(&f.body, &f.client).unwrap();
+    job["cloud_task_id"] = json!("same");
+    let id = text(&job, "job_id").unwrap();
+    locked(&f.shared, |s| s.save(job.clone())).unwrap();
+    let cloud = Disconnect(Default::default());
+    polling::poll_submitted(&f.shared, id, "same", &job["attempts"], &cloud).unwrap();
+    let after = locked(&f.shared, |s| s.find(id)).unwrap();
+    assert_eq!(after["last_error"], "");
+    let public = crate::integration::public_job(&after);
+    assert_eq!(public["last_error"], "");
+    assert!(public["poll_notice"].as_str().unwrap().contains("上游"));
+    for _ in 0..3 {
+        poll_pending(&f.shared, id, "same", &job["attempts"], &cloud).unwrap();
+    }
+    assert_eq!(cloud.0.get(), 2);
+    let after = locked(&f.shared, |s| s.find(id)).unwrap();
+    assert_eq!(after["attempts"], job["attempts"]);
+    assert_eq!(after["last_error"], "");
+    assert!(!after.to_string().contains("private detail"));
+}
+
+#[test]
 fn missing_window_and_upstream_are_distinct_and_back_off_without_resubmit() {
     struct Missing(&'static str, std::cell::Cell<usize>);
     impl Cloud for Missing {
@@ -935,7 +996,8 @@ fn missing_window_and_upstream_are_distinct_and_back_off_without_resubmit() {
         let after = locked(&f.shared, |s| s.find(id)).unwrap();
         assert_eq!(after["attempts"], job["attempts"]);
         assert_eq!(after["status"], "cloud_pending");
-        assert!(text(&after, "last_error").unwrap().contains(diagnostic));
+        assert_eq!(after["last_error"], "");
+        assert!(text(&after, "poll_notice").unwrap().contains(diagnostic));
         assert!(!after.to_string().contains("private upstream detail"));
     }
 }

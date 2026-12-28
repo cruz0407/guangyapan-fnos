@@ -614,7 +614,7 @@ fn submit(shared: &Shared, job: &Value, cloud: &impl Cloud) -> Result<Value> {
             }
         }
     })?;
-    poll_pending(shared, id, &task_id, &job["attempts"], cloud)?;
+    polling::poll_submitted(shared, id, &task_id, &job["attempts"], cloud)?;
     locked(shared, |s| {
         delivery::drive(s, id)?;
         s.get_job(id)?.ok_or_else(invalid)
@@ -723,6 +723,9 @@ fn retry(shared: &Shared, id: &str, cloud: &impl Cloud, client_id: &str) -> Resu
         verify::landing(&job, &s.roots).map_err(|_| forbidden())?;
         job["attempts"] = json!(attempts + 1);
         job["last_error"] = json!("");
+        job.as_object_mut()
+            .ok_or_else(invalid)?
+            .remove("poll_notice");
         job["can_retry"] = json!(false);
         job["files"] = json!([]);
         if job["cloud_done"] == true {

@@ -404,6 +404,23 @@ fn public_job(job: &Value) -> Value {
     ] {
         result[key] = json!(job[key].as_str().unwrap_or_default());
     }
+    // A pending scan is not a terminal error. Also present older persisted
+    // notices under the non-terminal key until the next successful refresh.
+    if job["status"] == "cloud_pending" {
+        let legacy_notice = job["last_error"]
+            .as_str()
+            .filter(|s| s.starts_with("云任务查询："));
+        if legacy_notice.is_some() {
+            result["last_error"] = json!("");
+        }
+        if let Some(notice) = job["poll_notice"]
+            .as_str()
+            .or(legacy_notice)
+            .filter(|s| s.starts_with("云任务查询："))
+        {
+            result["poll_notice"] = json!(notice);
+        }
+    }
     for key in ["attempts", "created_at", "updated_at"] {
         result[key] = job[key].as_number().map_or(json!(0), |n| json!(n));
     }

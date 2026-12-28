@@ -54,7 +54,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.1
+      # Do not overlap independent network/disk throughput probes on shared
+      # runners. Each test retains its own concurrent Tokio workers and limits.
       - run: cargo test --locked
+        env:
+          RUST_TEST_THREADS: '1'
+      - name: Record isolated aggregate throughput and fairness
+        run: >-
+          cargo test --locked --lib
+          d76_two_tasks_share_one_aggregate_limit_at_high_rate -- --nocapture
 
   release-build:
     name: cargo build --release (locked)
