@@ -870,6 +870,128 @@ fn d80_revoke_client_stops_live_job_and_blocks_background_refresh() {
 }
 
 #[test]
+fn poll_merges_concurrent_get_and_rechecks_revocation_after_slow_page() {
+    struct Slow<'a>(&'a Shared, &'a Value, std::cell::Cell<usize>);
+    impl Cloud for Slow<'_> {
+        fn post(&self, _: &str, _: Value) -> std::result::Result<Value, String> {
+            assert_eq!(self.2.replace(1), 0, "concurrent GET launched another scan");
+            poll_pending(
+                self.0,
+                text(self.1, "job_id").unwrap(),
+                "same",
+                &self.1["attempts"],
+                self,
+            )
+            .unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            locked(self.0, |s| {
+                s.revoked_clients.insert("client-test".into());
+                Ok(())
+            })
+            .unwrap();
+            Ok(json!({"list":[{"taskId":"same","status":3}]}))
+        }
+    }
+    let f = Fixture::new();
+    let mut job = prepare(&f.body, &f.client).unwrap();
+    job["cloud_task_id"] = json!("same");
+    let id = text(&job, "job_id").unwrap();
+    locked(&f.shared, |s| s.save(job.clone())).unwrap();
+    let slow = Slow(&f.shared, &job, Default::default());
+    poll_pending(&f.shared, id, "same", &job["attempts"], &slow).unwrap();
+    assert_eq!(slow.2.get(), 1);
+    assert_eq!(
+        locked(&f.shared, |s| s.find(id)).unwrap()["status"],
+        "cloud_pending"
+    );
+}
+
+#[test]
+fn missing_window_and_upstream_are_distinct_and_back_off_without_resubmit() {
+    struct Missing(&'static str, std::cell::Cell<usize>);
+    impl Cloud for Missing {
+        fn post(&self, op: &str, _: Value) -> std::result::Result<Value, String> {
+            assert_eq!(op, "v1/list_task");
+            self.1.set(self.1.get() + 1);
+            match self.0 {
+                "上游" => Err("private upstream detail".into()),
+                "2000" => Ok(json!({"list":vec![json!({"taskId":"other"});100],"total":5000})),
+                _ => Ok(json!({"list":[]})),
+            }
+        }
+    }
+    for diagnostic in ["上游", "2000", "超过一天"] {
+        let f = Fixture::new();
+        let mut job = prepare(&f.body, &f.client).unwrap();
+        job["cloud_task_id"] = json!("same");
+        job["created_at"] = json!(1);
+        let id = text(&job, "job_id").unwrap();
+        locked(&f.shared, |s| s.save(job.clone())).unwrap();
+        let missing = Missing(diagnostic, Default::default());
+        for _ in 0..2 {
+            poll_pending(&f.shared, id, "same", &job["attempts"], &missing).unwrap();
+        }
+        assert_eq!(missing.1.get(), if diagnostic == "2000" { 20 } else { 1 });
+        let after = locked(&f.shared, |s| s.find(id)).unwrap();
+        assert_eq!(after["attempts"], job["attempts"]);
+        assert_eq!(after["status"], "cloud_pending");
+        assert!(text(&after, "last_error").unwrap().contains(diagnostic));
+        assert!(!after.to_string().contains("private upstream detail"));
+    }
+}
+
+#[test]
+fn one_scan_per_permission_domain_finds_item_1001() {
+    struct Pages(std::cell::RefCell<Vec<u64>>);
+    impl Cloud for Pages {
+        fn post(&self, endpoint: &str, body: Value) -> std::result::Result<Value, String> {
+            assert_eq!(endpoint, "v1/list_task");
+            let p = body["page"].as_u64().unwrap();
+            self.0.borrow_mut().push(p);
+            let list: Vec<_> = (p * 100..((p + 1) * 100).min(1001))
+                .map(|i| json!({"taskId":format!("task-{i}"),"status":1}))
+                .collect();
+            Ok(json!({"list":list,"total":1001}))
+        }
+    }
+    for n in [1, 20, 100] {
+        let f = Fixture::new();
+        let cloud = Pages(Default::default());
+        let mut jobs = Vec::new();
+        for i in 0..n {
+            let mut job = prepare(&f.body, &f.client).unwrap();
+            job["status"] = json!("cloud_pending");
+            job["cloud_task_id"] = json!(format!("task-{}", 1000 - i));
+            jobs.push(job);
+        }
+        locked(&f.shared, |s| {
+            for job in &jobs {
+                s.live.insert(text(job, "job_id")?.to_owned());
+            }
+            s.data["jobs"] = json!(jobs);
+            Ok(())
+        })
+        .unwrap();
+        for j in &jobs {
+            poll_pending(
+                &f.shared,
+                text(j, "job_id").unwrap(),
+                text(j, "cloud_task_id").unwrap(),
+                &j["attempts"],
+                &cloud,
+            )
+            .unwrap();
+        }
+        assert_eq!(*cloud.0.borrow(), (0..=10).collect::<Vec<_>>());
+        locked(&f.shared, |s| {
+            assert!(s.jobs().iter().all(|j| j["cloud_status"] == 1));
+            Ok(())
+        })
+        .unwrap();
+    }
+}
+
+#[test]
 fn d80_poll_walks_pages_beyond_first_100_cloud_tasks() {
     struct Paged {
         calls: std::cell::RefCell<Vec<u64>>,

@@ -295,16 +295,7 @@ impl IntegrationRuntime {
     }
 
     fn reconcile_once(&self) {
-        let ids = self
-            .store
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .map(JobStore::active_jobs)
-            .unwrap_or_default();
-        for id in ids {
-            let _ = crate::integration::refresh(&self.store, &id);
-        }
+        crate::integration::refresh_live(&self.store);
         let mut store = self
             .store
             .lock()

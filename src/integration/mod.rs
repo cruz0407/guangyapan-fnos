@@ -24,7 +24,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod cloud;
 mod commands;
 mod pairing;
-pub use commands::{Action, execute, refresh, refresh_for_client, revoke_client_jobs};
+pub use commands::{Action, execute, refresh_for_client, refresh_live, revoke_client_jobs};
 pub use pairing::{AuthClient, PairFailure, PairManager};
 #[cfg(test)]
 mod tests;
@@ -51,6 +51,8 @@ pub struct JobStore {
     max_attempts: u64,
     pub(crate) transfers: Option<crate::transfers::exec::Scheduler>,
     live: HashSet<String>,
+    // Ephemeral only: never share scan state between stores or paired clients.
+    polls: commands::PollDomains,
     /// D80 M2 / D81 F2: revoked paired-client ids. Jobs owned by these clients
     /// are refused by reconcile/refresh/drive even before the next restart.
     revoked_clients: HashSet<String>,
@@ -166,6 +168,7 @@ impl JobStore {
             snapshot,
             transfers,
             live: HashSet::new(),
+            polls: Default::default(),
             revoked_clients: revoked_clients.clone(),
             roots,
             legacy_roots,

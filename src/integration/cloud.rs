@@ -540,27 +540,53 @@ pub(super) fn submit(cloud: &impl Cloud, job: &mut Value) -> Result<String, Stri
         .ok_or_else(|| "未返回任务ID".into())
 }
 
-pub(super) fn poll(cloud: &impl Cloud, id: &str) -> Option<Value> {
-    // D80 lead: a user with more than 100 cloud tasks can have the new task on
-    // a later page. Walk bounded pages (max 1000 tasks) instead of only page 0.
-    let mut page = 0u64;
-    loop {
-        let data = cloud
-            .post(
-                "v1/list_task",
-                json!({"page": page, "pageSize": 100, "type": 0}),
-            )
-            .ok()?;
-        let list = data["list"].as_array()?;
-        if let Some(task) = list.iter().find(|t| t["taskId"] == id) {
-            return Some(task.clone());
+#[derive(Debug, PartialEq)]
+pub(super) enum ScanEnd {
+    Complete,
+    Upstream,
+    Window,
+    Stopped,
+}
+
+/// Retain matching tasks only; unrelated account entries never enter a cache.
+pub(super) fn scan(
+    cloud: &impl Cloud,
+    wanted: &std::collections::HashSet<&str>,
+    mut live: impl FnMut() -> bool,
+) -> (std::collections::HashMap<String, Value>, ScanEnd) {
+    let mut found = std::collections::HashMap::new();
+    for page in 0..20u64 {
+        if !live() {
+            return (found, ScanEnd::Stopped);
+        }
+        let Ok(data) = cloud.post("v1/list_task", json!({"page":page,"pageSize":100,"type":0}))
+        else {
+            return (found, ScanEnd::Upstream);
+        };
+        let Some(list) = data["list"].as_array() else {
+            return (found, ScanEnd::Upstream);
+        };
+        for task in list {
+            if let Some(id) = task["taskId"].as_str().filter(|id| wanted.contains(id)) {
+                found.entry(id.to_owned()).or_insert_with(|| task.clone());
+            }
         }
         let total = data["total"].as_u64().unwrap_or(0);
-        if list.len() < 100 || page >= 9 || (total > 0 && (page + 1).saturating_mul(100) >= total) {
-            return None;
+        if found.len() == wanted.len()
+            || list.len() < 100
+            || (total > 0 && (page + 1) * 100 >= total)
+        {
+            return (found, ScanEnd::Complete);
         }
-        page += 1;
     }
+    (found, ScanEnd::Window)
+}
+
+#[cfg(test)]
+pub(super) fn poll(cloud: &impl Cloud, id: &str) -> Option<Value> {
+    scan(cloud, &[id].into_iter().collect(), || true)
+        .0
+        .remove(id)
 }
 
 pub(super) fn apply_task(job: &mut Value, task: &Value) {

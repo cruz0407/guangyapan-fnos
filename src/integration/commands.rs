@@ -16,6 +16,9 @@ use std::{
 };
 
 mod delivery;
+mod polling;
+pub(super) use polling::PollDomains;
+use polling::poll_pending;
 #[cfg(test)]
 mod tests;
 
@@ -618,43 +621,24 @@ fn submit(shared: &Shared, job: &Value, cloud: &impl Cloud) -> Result<Value> {
     })
 }
 
-fn poll_pending(
-    shared: &Shared,
-    id: &str,
-    task_id: &str,
-    attempts: &Value,
-    cloud: &impl Cloud,
-) -> Result<()> {
-    let Some(task) = cloud::poll(cloud, task_id) else {
-        return Ok(());
-    };
-    let expanded = delivery::expand(shared, id, &task)?;
-    locked(shared, |s| {
-        let mut current = s.find(id)?;
-        if current["status"] == "cloud_pending"
-            && current["cloud_task_id"] == task_id
-            && current["attempts"] == *attempts
-        {
-            let before = current.clone();
-            cloud::apply_task(&mut current, &task);
-            if current["status"] == "cloud_pending"
-                && let Some(files) = expanded
-            {
-                current["delivered_files"] = Value::Array(files);
-                current["cloud_done"] = json!(true);
-                current["status"] = json!("cloud_done");
-            }
-            if current != before {
-                s.save(current)?;
-            }
-        }
-        Ok(())
-    })
+/// One network leader per domain for the entire round, even if local
+/// deliveries take longer than the short GET coalescing window.
+pub fn refresh_live(shared: &Shared) {
+    let ids = shared
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(JobStore::active_jobs)
+        .unwrap_or_default();
+    let mut scanned = std::collections::HashSet::new();
+    for id in ids {
+        let _ = refresh_inner(shared, &id, None, &mut scanned);
+    }
 }
 
-/// GET may refresh a submitted task, but never resubmits a pending reservation.
-pub fn refresh(shared: &Mutex<Option<JobStore>>, id: &str) -> io::Result<()> {
-    refresh_inner(shared, id, None)
+#[cfg(test)]
+fn refresh(shared: &Shared, id: &str) -> io::Result<()> {
+    refresh_inner(shared, id, None, &mut Default::default())
 }
 
 pub fn refresh_for_client(
@@ -662,13 +646,14 @@ pub fn refresh_for_client(
     id: &str,
     client_id: &str,
 ) -> io::Result<()> {
-    refresh_inner(shared, id, Some(client_id))
+    refresh_inner(shared, id, Some(client_id), &mut Default::default())
 }
 
 fn refresh_inner(
     shared: &Mutex<Option<JobStore>>,
     id: &str,
     client_id: Option<&str>,
+    scanned: &mut std::collections::HashSet<String>,
 ) -> io::Result<()> {
     let pending = {
         let guard = shared
@@ -692,6 +677,9 @@ fn refresh_inner(
                 j["cloud_task_id"]
                     .as_str()
                     .filter(|s| !s.is_empty())
+                    .filter(|_| {
+                        scanned.insert(j["client_id"].as_str().unwrap_or_default().to_owned())
+                    })
                     .map(|task| (task.to_owned(), j["attempts"].clone()))
             })
     };
