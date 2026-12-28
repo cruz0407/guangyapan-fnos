@@ -4582,6 +4582,7 @@
 
     function showWebAuthLockScreen(errMsg = "") {
       isWebAuthLocked = true;
+      globalThis.resetTransferPolling?.();
       const modal = document.getElementById("webAuthModal");
       const input = document.getElementById("webAuthPasswordInput");
       const errEl = document.getElementById("webAuthErrorMsg");
@@ -5468,6 +5469,7 @@
     function switchView(viewName, options) {
       const viewOpts = options || {};
       currentView = viewName;
+      globalThis.resetTransferPolling?.();
       document.querySelectorAll(".rail-btn").forEach(el => el.classList.remove("active"));
       document.querySelectorAll(".content-view").forEach(el => el.classList.remove("active"));
 
@@ -6999,6 +7001,7 @@
 
     function switchTransferType(type) {
       currentTransferType = type;
+      globalThis.resetTransferPolling?.();
       const dlBtn = document.getElementById("transferTypeDlBtn");
       const upBtn = document.getElementById("transferTypeUpBtn");
       const dlSection = document.getElementById("transferDownloadSection");
@@ -7709,9 +7712,16 @@
 
     async function loadCloudTasks(options) {
       const opts = options || {};
+      const poll = loadCloudTasks.poll;
+      if (loadCloudTasks.busy || (poll && !poll.enabled())) return;
+      const generation = poll?.generation;
+      const local = allOfflineTasks;
+      loadCloudTasks.busy = true;
       try {
-        const res = await fetch("/api/cloud-add/tasks");
+        const res = await fetch("/api/cloud-add/tasks", poll?.request());
+        if (res.ok === false) throw new Error(`HTTP ${res.status}`);
         const json = await res.json();
+        if (generation !== poll?.generation || local !== allOfflineTasks || !Array.isArray(json.list)) return;
         const incoming = Array.isArray(json.list) ? json.list : [];
         // D50: keep a just-submitted optimistic task until the server list
         // confirms it (or 20s pass), so the immediate insert never flickers.
@@ -7724,8 +7734,12 @@
         updateOfflineSummary();
         renderOfflineTasks();
       } catch (e) {
+        if (generation !== poll?.generation || e.name === 'AbortError') return;
         console.error("Failed to load cloud tasks:", e);
         if (opts.showToastOnError) showToast("加载离线任务失败: " + e.message);
+      } finally {
+        loadCloudTasks.busy = false;
+        poll?.finish();
       }
     }
 
@@ -7740,6 +7754,7 @@
       const key = String(task.taskId);
       const idx = allOfflineTasks.findIndex(t => String(t.taskId) === key);
       if (idx >= 0) {
+        allOfflineTasks = allOfflineTasks.slice();
         allOfflineTasks[idx] = Object.assign({}, allOfflineTasks[idx], task);
       } else {
         const next = Object.assign({ status: 0 }, task);
@@ -12129,6 +12144,7 @@
 
     async function loadInitialAppData() {
       hasBootstrappedData = true;
+      globalThis.resetTransferPolling?.();
       await initUser();
       loadFiles(currentParentId || "");
       loadSettings();
@@ -12198,8 +12214,6 @@
 
     // Adaptive polling timer for active downloads, uploads, STRM sync & incremental logs
     let isPollInFlight = false;
-    let idleTransferPollTick = 0;
-    let lastKnownActiveTransfers = 0;
 
     setInterval(async () => {
       if (isWebAuthLocked || !hasBootstrappedData || document.hidden || isPollInFlight) return;
@@ -12210,28 +12224,6 @@
             await loadTransfers();
           } else {
             await loadUploadTransfers();
-          }
-        } else {
-          idleTransferPollTick = (idleTransferPollTick + 1) % 4;
-          if (lastKnownActiveTransfers > 0 || idleTransferPollTick === 0) {
-            const [dlTasks, upTasks] = await Promise.all([
-              fetch("/api/transfers").then(r => r.ok ? r.json() : {}).catch(() => ({})),
-              fetch("/api/transfers/uploads").then(r => r.ok ? r.json() : {}).catch(() => ({}))
-            ]);
-            if (currentView === 'transfers') return;
-            const activeDl = Object.values(dlTasks || {}).filter(t => t.status === "downloading" || t.status === "pending" || t.status === "getting_url").length;
-            const activeUp = Object.values(upTasks || {}).filter(t => t.status === "running" || t.status === "pending" || t.status === "scanning" || t.status === "uploading").length;
-            lastKnownActiveTransfers = activeDl + activeUp;
-
-            const badge = document.getElementById("activeDlBadge");
-            if (badge) {
-              if (lastKnownActiveTransfers > 0) {
-                badge.style.display = "inline-flex";
-                badge.innerText = lastKnownActiveTransfers;
-              } else {
-                badge.style.display = "none";
-              }
-            }
           }
         }
 
@@ -12248,12 +12240,43 @@
       }
     }, 1500);
 
-    setInterval(() => {
-      if (isWebAuthLocked || !hasBootstrappedData || document.hidden) return;
-      if (currentView === 'offline') {
-        loadCloudTasks();
-      }
-    }, 5000);
+    function installTransferPolling() {
+      const enabled = () => !isWebAuthLocked && hasBootstrappedData && !document.hidden;
+      const install = (run, period, visible) => {
+        let timer, controller, watchdog;
+        const poll = run.poll = {
+          enabled, generation: 0,
+          request() {
+            clearTimeout(timer);
+            controller = new AbortController();
+            watchdog = setTimeout(() => controller.abort(), 35000);
+            return { signal: controller.signal, cache: 'no-store' };
+          },
+          finish() {
+            clearTimeout(watchdog);
+            clearTimeout(timer);
+            controller = null;
+            if (enabled() && visible() && !run.busy) {
+              timer = setTimeout(run, period + Math.floor(Math.random() * period / 5));
+            }
+          },
+          reset() {
+            poll.generation++;
+            controller?.abort();
+            poll.finish();
+          }
+        };
+        return poll;
+      };
+      const speed = install(updateGlobalSpeed, 1200, () => currentView !== 'transfers' || currentTransferType !== 'download');
+      const cloud = install(loadCloudTasks, 5000, () => currentView === 'offline');
+      globalThis.resetTransferPolling = () => {
+        transferPollSeq++;
+        speed.reset();
+        cloud.reset();
+      };
+      globalThis.resetTransferPolling();
+    }
 
     function renderGlobalSpeed(d) {
       const downEl = document.getElementById("globalDownSpeed");
@@ -12268,18 +12291,32 @@
       if (isWebAuthLocked || !hasBootstrappedData || document.hidden) return;
       // The download list renders both the cards and header from one response.
       if (currentView === 'transfers' && currentTransferType === 'download') return;
-      const seq = ++transferPollSeq;
+      if (updateGlobalSpeed.busy) return;
+      const poll = updateGlobalSpeed.poll;
+      const generation = poll?.generation;
+      const seq = transferPollSeq;
+      updateGlobalSpeed.busy = true;
       try {
-        const res = await fetch("/api/transfers/summary", { cache: "no-store" });
+        const res = await fetch("/api/transfers/summary?badge=1", poll?.request() || { cache: "no-store" });
         if (!res.ok) return;
         const d = await res.json();
-        if (seq === transferPollSeq) renderGlobalSpeed(d);
+        if (seq !== transferPollSeq || generation !== poll?.generation || document.hidden || isWebAuthLocked) return;
+        renderGlobalSpeed(d);
+        const badge = document.getElementById('activeDlBadge');
+        if (badge && currentView !== 'transfers' && Number.isInteger(d.activeCount)) {
+          badge.style.display = d.activeCount ? 'inline-flex' : 'none';
+          badge.innerText = d.activeCount;
+        }
       } catch (_e) {
+      } finally {
+        updateGlobalSpeed.busy = false;
+        poll?.finish();
       }
     }
-    setInterval(updateGlobalSpeed, 1200);
+    installTransferPolling();
 
     document.addEventListener("visibilitychange", () => {
+      globalThis.resetTransferPolling();
       if (!document.hidden && !isWebAuthLocked && hasBootstrappedData) {
         if (currentView === 'transfers') {
           if (currentTransferType === 'download') loadTransfers();

@@ -3003,6 +3003,17 @@ mod tests {
         assert_eq!(body["etaText"], json!("剩余 4.0 KB · 预计计算中…"));
         assert_eq!(body["smoothedSpeedBytes"], json!(0));
 
+        let badge_path = "/api/transfers/summary?badge=1";
+        assert_eq!(
+            request(addr, "GET", badge_path, &[], None).await.status,
+            401
+        );
+        let badge = request(addr, "GET", badge_path, &[("X-Web-Session", &token)], None)
+            .await
+            .json();
+        assert_eq!(badge["activeCount"], 1);
+        assert!(badge.get("downloads").is_none());
+        assert_eq!(badge["remainingBytes"], body["remainingBytes"]);
         let snapshot_path = "/api/transfers/summary?downloads=1";
         assert_eq!(
             request(addr, "GET", snapshot_path, &[], None).await.status,

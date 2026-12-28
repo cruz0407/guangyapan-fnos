@@ -169,10 +169,11 @@ mod tests {
         // (` · 由 <strong>chaos</strong> 专为飞牛 fnOS 深度适配打造。`, -70 bytes);
         // the version line keeps only "当前运行版本" and its version slot.
         // Upload limits explain accounting, short bursts and live changes.
-        assert_eq!(INDEX_HTML.len(), 612_355);
+        // Header and cloud tasks schedule from completion, not fixed ticks.
+        assert_eq!(INDEX_HTML.len(), 613_701);
         assert_eq!(
             sha(INDEX_HTML),
-            "74dc275c5289ae91e3bd1ee3662a6fea6969e058f2a5c6d54ba6af6cca95c8b8"
+            "d0631b6b71f7e9cfd08f50fc790b9aae70eb97e7384b7939fb9ac8847c38e07d"
         );
         assert_eq!(QRCODE_JS.len(), 19_927);
         assert_eq!(

@@ -2040,6 +2040,7 @@ impl UploadGate {
 }
 
 pub(super) struct UploadRuntime {
+    badge_cache: Mutex<Option<(std::time::Instant, Value)>>,
     body_budget: Arc<tokio::sync::Semaphore>,
     file_tasks: Mutex<HashMap<String, Value>>,
     folder_tasks: Mutex<HashMap<String, Value>>,
@@ -2083,6 +2084,7 @@ impl UploadRuntime {
         limiter: Arc<dyn upload::oss::RateLimiter>,
     ) -> Self {
         Self {
+            badge_cache: Mutex::new(None),
             body_budget: Arc::new(tokio::sync::Semaphore::new(BROWSER_BUDGET)),
             file_tasks: Mutex::new(HashMap::new()),
             folder_tasks: Mutex::new(HashMap::new()),
@@ -2180,6 +2182,55 @@ impl UploadRuntime {
 
     /// Unfiltered clones for the summary aggregator (internal speed-check keys
     /// are ignored by the field reads and never serialized).
+    fn badge_summary(&self, state: &AppState) -> Value {
+        let mut cache = self.badge_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, value)) = cache.as_ref()
+            && at.elapsed() < Duration::from_millis(400)
+        {
+            return value.clone();
+        }
+        let active = |tasks: &Mutex<HashMap<String, Value>>| -> Map<String, Value> {
+            tasks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .filter(|(_, t)| {
+                    matches!(
+                        t["status"].as_str(),
+                        Some("running" | "pending" | "scanning" | "uploading")
+                    )
+                })
+                .map(|(id, t)| {
+                    let fields = [
+                        "status",
+                        "speedBytes",
+                        "fileSize",
+                        "totalBytes",
+                        "uploadedBytes",
+                        "finishedBytes",
+                        "currentFileUploaded",
+                    ];
+                    (
+                        id.clone(),
+                        Value::Object(
+                            fields
+                                .into_iter()
+                                .map(|key| (key.to_owned(), t[key].clone()))
+                                .collect(),
+                        ),
+                    )
+                })
+                .collect()
+        };
+        let value = state.transfers.badge_summary(
+            &active(&self.file_tasks),
+            &active(&self.folder_tasks),
+            now_secs(),
+        );
+        *cache = Some((std::time::Instant::now(), value.clone()));
+        value
+    }
+
     fn summary_tasks(&self) -> (Map<String, Value>, Map<String, Value>) {
         let files = self
             .file_tasks
@@ -3210,8 +3261,12 @@ async fn get_transfers_summary(
     if let Some(response) = unauthorized(&state, &headers, &query) {
         return response;
     }
+    let downloads = query.get("downloads").is_some_and(|flag| flag == "1");
+    if !downloads && query.get("badge").is_some_and(|flag| flag == "1") {
+        return json_response(StatusCode::OK, runtime.badge_summary(&state), None);
+    }
     let (upload_tasks, folder_tasks) = runtime.summary_tasks();
-    let summary = if query.get("downloads").is_some_and(|flag| flag == "1") {
+    let summary = if downloads {
         state
             .transfers
             .download_snapshot(&upload_tasks, &folder_tasks, now_secs())

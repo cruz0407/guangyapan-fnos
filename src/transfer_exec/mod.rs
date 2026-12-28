@@ -276,6 +276,29 @@ impl Scheduler {
             .unwrap_or_else(|err| err.into_inner());
         compute_transfer_summary(&downloads, upload_tasks, folder_tasks, &mut ema, now)
     }
+    /// Compact header endpoint only. Unlike the legacy snapshots, no task
+    /// records (including terminal history) leave the queue lock.
+    pub(crate) fn badge_summary(
+        &self,
+        uploads: &Map<String, Value>,
+        folders: &Map<String, Value>,
+        now: f64,
+    ) -> Value {
+        let state = self.lock();
+        let active = state
+            .tasks
+            .values()
+            .filter(|t| task_status(t, &["downloading", "pending", "getting_url"]))
+            .count();
+        let mut ema = self
+            .summary_ema
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let mut summary = compute_transfer_summary(&state.tasks, uploads, folders, &mut ema, now);
+        summary["activeCount"] = json!(active + uploads.len() + folders.len());
+        summary
+    }
+
     pub(crate) fn download_snapshot(
         &self,
         upload_tasks: &Map<String, Value>,
