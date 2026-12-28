@@ -3879,6 +3879,22 @@ async fn folder_children(client: &CloudClient, parent: &str) -> FolderChildren {
     (folders, files)
 }
 
+// Upload moves this callback into each blocking hash/send worker. A dropped
+// HTTP request cannot release the byte and concurrency budgets out from under
+// a worker that still has the file open. Drop the spool before the permits.
+fn browser_progress(
+    temp: tempfile::TempPath,
+    permit: BodyPermit,
+    slot: UploadSlot,
+    mut callback: impl FnMut(Progress) + Send + 'static,
+) -> impl FnMut(Progress) + Send + 'static {
+    let lease = (temp, permit, slot);
+    move |event| {
+        let _keep_alive = &lease;
+        callback(event);
+    }
+}
+
 async fn post_upload_browser_file(
     State(state): State<Arc<AppState>>,
     Extension(runtime): Extension<Arc<UploadRuntime>>,
@@ -4041,17 +4057,17 @@ async fn post_upload_browser_file(
             }
         });
     };
+    let source = temp_path.to_path_buf();
     let result = upload::upload_file(
         &client,
-        &temp_path,
+        &source,
         &parent,
         Some(&filename),
         &cancel,
         Some(physical),
-        callback,
+        browser_progress(temp_path, _permit, _upload_slot, callback),
     )
     .await;
-    drop(temp_path);
     match result {
         Ok(_) => {
             runtime.update_folder(&upload_id, |task| {
@@ -4603,6 +4619,57 @@ mod d69_tests {
             assert_eq!(payload[key], Value::Null, "{key}");
         }
     }
+    #[tokio::test]
+    async fn disconnected_browser_keeps_resources_until_blocking_sender_exits() {
+        let dir = tempfile::tempdir().unwrap();
+        let temp = spool_upload(dir.path().to_str().unwrap(), b"file").unwrap();
+        let path = temp.to_path_buf();
+        let budget = Arc::new(tokio::sync::Semaphore::new(4));
+        let permit = budget.clone().try_acquire_many_owned(4).unwrap();
+        let gate = Arc::new(UploadGate::new(Arc::new(|| 1)));
+        let slot = gate.acquire(&CancelToken::new()).await.unwrap();
+        let callback = browser_progress(temp, permit, slot, |_| {});
+        let (release, done) = std::sync::mpsc::channel();
+        let worker = tokio::task::spawn_blocking(move || {
+            done.recv_timeout(Duration::from_secs(5)).unwrap();
+            drop(callback);
+        });
+        drop(worker);
+        assert_eq!(budget.available_permits(), 0);
+        assert!(path.exists());
+        assert_eq!(*gate.active.lock().unwrap(), 1);
+        release.send(()).unwrap();
+        let _next = gate.acquire(&CancelToken::new()).await.unwrap();
+        assert_eq!(budget.available_permits(), 4);
+        assert!(!path.exists());
+    }
+
+    #[tokio::test]
+    async fn two_folder_rotations_do_not_starve_a_single_upload() {
+        let gate = Arc::new(UploadGate::new(Arc::new(|| 1)));
+        let scan = gate.acquire(&CancelToken::new()).await.unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        for (task, files) in [(0, 3), (1, 3), (2, 1)] {
+            let gate = gate.clone();
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                for _ in 0..files {
+                    let _slot = gate.acquire(&CancelToken::new()).await.unwrap();
+                    tx.send(task).unwrap();
+                }
+            });
+            tokio::task::yield_now().await;
+        }
+        drop(tx);
+        drop(scan);
+        let mut order = Vec::new();
+        while let Some(id) = rx.recv().await {
+            order.push(id);
+        }
+        assert_eq!(order, [0, 1, 2, 0, 1, 0, 1]);
+        assert_eq!(*gate.active.lock().unwrap(), 0);
+    }
+
     #[tokio::test]
     async fn upload_gate_fifo_cancellation_and_bounded_config_reads() {
         let reads = Arc::new(AtomicU64::new(0));

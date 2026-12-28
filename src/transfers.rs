@@ -36,6 +36,7 @@ pub struct TransferQueue {
 struct QueueState {
     seq: u64,
     ready: exec::Ready,
+    rows: SnapshotRows,
     // Completed managed transfers removed from history. True means explicitly unlinked.
     detached: HashMap<String, bool>,
     protected: HashSet<String>,
@@ -58,6 +59,35 @@ struct QueueStore {
     path: PathBuf,
     last: Option<Vec<u8>>,
     read_only: bool,
+}
+
+// Only allowlisted data produced here is cached, never raw on-disk JSON.
+// Cold/bulk writes regenerate the cache. Single-job transitions also refresh
+// every active row (progress may have changed without its own commit).
+#[derive(Default, serde::Serialize)]
+struct SnapshotRows {
+    tasks: std::collections::BTreeMap<String, Box<serde_json::value::RawValue>>,
+    delivered: std::collections::BTreeMap<String, Value>,
+}
+
+impl SnapshotRows {
+    fn update(
+        &mut self,
+        id: &str,
+        task: &Value,
+        delivery: Option<&exec::Receipt>,
+    ) -> io::Result<()> {
+        self.tasks.insert(
+            id.to_owned(),
+            serde_json::value::to_raw_value(&persist_task(task))?,
+        );
+        if let Some(receipt) = delivery.and_then(exec::Receipt::to_json) {
+            self.delivered.insert(id.to_owned(), receipt);
+        } else {
+            self.delivered.remove(id);
+        }
+        Ok(())
+    }
 }
 
 struct Restored {
@@ -253,6 +283,7 @@ impl QueueState {
         Self {
             seq: 0,
             ready: Default::default(),
+            rows: Default::default(),
             detached: HashMap::new(),
             protected: HashSet::new(),
             managed: HashSet::new(),
@@ -268,19 +299,23 @@ impl QueueState {
     /// Durably commit the whole queue as one atomic replace. Never rewrites a
     /// damaged store and stops writing if another process edited it in between.
     fn commit(&mut self) -> bool {
-        if self.store.is_none() {
+        self.commit_change(None)
+    }
+
+    fn commit_change(&mut self, changed: Option<&str>) -> bool {
+        if self.store.is_none() || self.save(changed).is_ok() {
             return true;
         }
-        if self.save().is_ok() {
-            return true;
-        }
+        // Callers can roll back in memory after failure. Never reuse a
+        // speculative buffer from before that rollback.
+        self.rows = SnapshotRows::default();
         eprintln!("WARN QUEUE_PERSIST_FAILED: 下载队列保存失败，检查磁盘空间、权限及队列文件");
         false
     }
 
-    fn save(&mut self) -> io::Result<()> {
+    fn save(&mut self, changed: Option<&str>) -> io::Result<()> {
         let started = std::time::Instant::now();
-        let bytes = serde_json::to_vec(&self.persisted())?;
+        let bytes = self.encode_snapshot(changed)?;
         let store = self.store.as_mut().expect("durable queue");
         if store.read_only || read_store_bytes(&store.path)? != store.last {
             store.read_only = true;
@@ -299,41 +334,57 @@ impl QueueState {
         Ok(())
     }
 
-    fn persisted(&self) -> Value {
-        let tasks: Map<String, Value> = self
-            .tasks
-            .iter()
-            .map(|(id, task)| (id.clone(), persist_task(task)))
-            .collect();
-        let receipts = |map: &HashMap<String, exec::Receipt>| {
-            let mut out = Map::new();
-            for (id, receipt) in map {
-                // An identity that cannot be encoded for this platform is simply
-                // omitted: the task then recovers as an unverified, retryable
-                // failure instead of poisoning the whole store on load.
-                if tasks.contains_key(id)
-                    && let Some(value) = receipt.to_json()
-                {
-                    out.insert(id.clone(), value);
+    fn encode_snapshot(&mut self, changed: Option<&str>) -> io::Result<Vec<u8>> {
+        if let Some(id) = changed
+            .filter(|id| self.rows.tasks.len() == self.tasks.len() && self.tasks.contains_key(*id))
+        {
+            for key in std::iter::once(id).chain(
+                self.active
+                    .keys()
+                    .map(String::as_str)
+                    .filter(|key| *key != id),
+            ) {
+                if let Some(task) = self.tasks.get(key) {
+                    self.rows.update(key, task, self.delivered.get(key))?;
                 }
             }
-            Value::Object(out)
+        } else {
+            self.rows = SnapshotRows::default();
+            for (id, task) in &self.tasks {
+                self.rows.update(id, task, self.delivered.get(id))?;
+            }
+        }
+        #[derive(serde::Serialize)]
+        struct Snapshot<'a> {
+            version: u64,
+            seq: u64,
+            detached: &'a HashMap<String, bool>,
+            protected: Vec<&'a String>,
+            managed: Vec<&'a String>,
+            publishing: Map<String, Value>,
+            #[serde(flatten)]
+            rows: &'a SnapshotRows,
+        }
+        fn names<'a>(set: &'a HashSet<String>, tasks: &Map<String, Value>) -> Vec<&'a String> {
+            let mut items: Vec<_> = set.iter().filter(|id| tasks.contains_key(*id)).collect();
+            items.sort_unstable();
+            items
+        }
+        let snapshot = Snapshot {
+            version: QUEUE_STORE_VERSION,
+            seq: self.seq,
+            detached: &self.detached,
+            protected: names(&self.protected, &self.tasks),
+            managed: names(&self.managed, &self.tasks),
+            publishing: self
+                .publishing
+                .iter()
+                .filter(|(id, _)| self.tasks.contains_key(*id))
+                .filter_map(|(id, receipt)| Some((id.clone(), receipt.to_json()?)))
+                .collect(),
+            rows: &self.rows,
         };
-        let names = |set: &HashSet<String>| {
-            let mut items: Vec<&String> = set.iter().filter(|id| tasks.contains_key(*id)).collect();
-            items.sort();
-            json!(items)
-        };
-        json!({
-            "version": QUEUE_STORE_VERSION,
-            "seq": self.seq,
-            "detached":self.detached,
-            "protected": names(&self.protected),
-            "managed": names(&self.managed),
-            "delivered": receipts(&self.delivered),
-            "publishing": receipts(&self.publishing),
-            "tasks": Value::Object(tasks),
-        })
+        Ok(serde_json::to_vec(&snapshot)?)
     }
 }
 
@@ -349,9 +400,14 @@ fn delivered_verified(id: &str, task: &Value, delivered: &HashMap<String, exec::
         .is_some_and(|path| receipt.matches(Path::new(path)))
 }
 
+#[cfg(test)]
+thread_local! { static ENCODED_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 /// Only an allowlist reaches disk: no signed URLs, access tokens or raw
 /// downloader errors, and no transient speed strings.
 fn persist_task(task: &Value) -> Value {
+    #[cfg(test)]
+    ENCODED_ROWS.with(|n| n.set(n.get() + 1));
     let mut out = Map::new();
     for key in [
         "taskId",

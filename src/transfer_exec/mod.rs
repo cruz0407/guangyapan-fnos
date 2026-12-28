@@ -485,7 +485,7 @@ impl Scheduler {
             } else {
                 state.ready = Ready::default();
             }
-            state.commit();
+            state.commit_change(id);
         }
         match id {
             Some(_) => {
@@ -589,7 +589,7 @@ impl Scheduler {
                         t["error"] = Value::Null;
                         t["errorCode"] = Value::Null;
                     }
-                    if !state.commit() {
+                    if !state.commit_change(Some(id)) {
                         state.tasks[id] = previous;
                         return false;
                     }
@@ -635,7 +635,7 @@ impl Scheduler {
                     t["eta"] = json!("--");
                     t["error"] = Value::Null;
                     t["errorCode"] = Value::Null;
-                    if !state.commit() {
+                    if !state.commit_change(Some(id)) {
                         state.tasks[id] = previous;
                         return false;
                     }
@@ -713,7 +713,7 @@ impl Scheduler {
                     t["speed"] = json!("获取直链中...");
                     t.clone()
                 };
-                if !s.commit() {
+                if !s.commit_change(Some(&id)) {
                     s.active.remove(&id);
                     let t = &mut s.tasks[&id];
                     t["status"] = json!("failed");
@@ -804,7 +804,7 @@ impl Scheduler {
                         }
                     }
                 }
-                if !state.commit() && state.tasks[id]["status"] == "completed" {
+                if !state.commit_change(Some(id)) && state.tasks[id]["status"] == "completed" {
                     // The durable publish intent is sufficient to recover the file.
                     completion_log = Some((
                         "WARN",
@@ -849,7 +849,7 @@ impl Scheduler {
                     let _ = fs::remove_file(&part);
                     download::segments::remove_segment_metadata(&part);
                 }
-                state.commit();
+                state.commit_change(Some(id));
             }
         }
         if let Some((level, message, details)) = completion_log {
@@ -884,7 +884,7 @@ impl Scheduler {
         // publish and completion can then tell a landed payload from a
         // half-finished attempt.
         state.publishing.insert(id.to_owned(), receipt);
-        if !state.commit() {
+        if !state.commit_change(Some(id)) {
             state.publishing.remove(id);
             return Err(Failure::new(
                 "下载队列保存失败，请检查磁盘后重试",
@@ -1054,13 +1054,6 @@ impl Scheduler {
                     "DOWNLOAD_URL_MISSING",
                 ));
             };
-            if let Some(rid) = source.request_id.as_deref().filter(|rid| !rid.is_empty()) {
-                let mut state = self.lock();
-                if let Some(task) = state.tasks.get_mut(id) {
-                    task["downloadRequestId"] = json!(rid);
-                }
-                state.commit();
-            }
             resolved = Some(source);
         }
         {
@@ -1071,8 +1064,19 @@ impl Scheduler {
             if let Some(t) = state.tasks.get_mut(id) {
                 t["status"] = json!("downloading");
                 t["speed"] = json!("连接中...");
+                let request = resolved
+                    .as_ref()
+                    .and_then(|s| s.request_id.as_deref())
+                    .filter(|rid| !rid.is_empty());
+                if let Some(rid) = request {
+                    t["downloadRequestId"] = json!(rid);
+                }
+                // Recovery can advance a previous receipt only from downloading.
+                // A fresh attempt without a request ID has no such receipt.
+                if owned || request.is_some() {
+                    state.commit_change(Some(id));
+                }
             }
-            state.commit();
         }
         // D53: resume the speed meter from bytes actually written across
         // segments instead of the preallocated part length.
@@ -1112,6 +1116,10 @@ impl Scheduler {
                     .unwrap_or_else(|e| e.into_inner())
                     .plan(o, started)
             });
+            let buffer_cap_provider = self
+                .lock()
+                .ready
+                .batch_cap(total, self.download_buffer_cap_provider.clone());
             let result = download::fetch_to_part(
                 url,
                 part,
@@ -1121,7 +1129,7 @@ impl Scheduler {
                     rate_bps: None,
                     limiter: Some(limiter),
                     limit_provider: self.download_limit_provider.clone(),
-                    buffer_cap_provider: self.download_buffer_cap_provider.clone(),
+                    buffer_cap_provider,
                     connections: Some(lanes),
                     connections_provider: None,
                 },
@@ -1204,7 +1212,7 @@ impl Scheduler {
                                 if let Some(t) = state.tasks.get_mut(id) {
                                     t["partIdentity"] = current.to_json().unwrap_or(Value::Null);
                                 }
-                                state.commit();
+                                state.commit_change(Some(id));
                             }
                         }
                     } else if resumable_failure(&error, part, total) {
@@ -1212,7 +1220,7 @@ impl Scheduler {
                         if let Some(t) = state.tasks.get_mut(id) {
                             t["partIdentity"] = receipt_json(part);
                         }
-                        state.commit();
+                        state.commit_change(Some(id));
                     } else {
                         let _ = fs::remove_file(part);
                         download::segments::remove_segment_metadata(part);
@@ -1263,7 +1271,7 @@ impl Scheduler {
             if let Some(t) = state.tasks.get_mut(id) {
                 t["partIdentity"] = receipt_json(part);
             }
-            state.commit();
+            state.commit_change(Some(id));
         }
         Ok((part.to_path_buf(), downloaded))
     }
@@ -1378,7 +1386,7 @@ impl Scheduler {
         if let Some(task) = state.tasks.get_mut(id) {
             task["partIdentity"] = Value::Null;
         }
-        state.commit();
+        state.commit_change(Some(id));
     }
 }
 

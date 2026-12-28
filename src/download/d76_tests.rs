@@ -31,6 +31,10 @@ async fn fast_source(total: u64) -> FastRangeSource {
 }
 
 async fn timed_source(total: u64, lag: Duration) -> FastRangeSource {
+    skewed_source(total, lag, Duration::ZERO).await
+}
+
+async fn skewed_source(total: u64, lag: Duration, tail_lag: Duration) -> FastRangeSource {
     let active = Arc::new(AtomicU64::new(0));
     let peak = Arc::new(AtomicU64::new(0));
     let high = peak.clone();
@@ -86,6 +90,9 @@ async fn timed_source(total: u64, lag: Duration) -> FastRangeSource {
                     Some((start, end)) if start <= end && end < total => (start, end),
                     _ => (0, total - 1),
                 };
+                if start > 0 && end == total - 1 && !tail_lag.is_zero() {
+                    tokio::time::sleep(tail_lag).await;
+                }
                 let header = if start == 0 && end == total - 1 {
                     format!(
                         "HTTP/1.1 200 OK\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n"
@@ -111,6 +118,40 @@ async fn timed_source(total: u64, lag: Duration) -> FastRangeSource {
         }
     });
     FastRangeSource { url, task, peak }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn delayed_tail_and_slow_receiver_keep_final_progress_and_coverage() {
+    let total = 16 << 20;
+    let source = skewed_source(total, Duration::ZERO, Duration::from_millis(250)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("slow");
+    let mut last = 0;
+    let mut finals = 0;
+    let start = std::time::Instant::now();
+    let n = fetch_to_part(
+        &source.url,
+        &path,
+        0,
+        PartOptions {
+            expected: Some(total),
+            connections: Some(4),
+            ..Default::default()
+        },
+        CancellationToken::new(),
+        Duration::from_secs(10),
+        |p| {
+            assert!(p.downloaded >= last);
+            last = p.downloaded;
+            finals += usize::from(p.percent == Some(100));
+            std::thread::sleep(Duration::from_millis(10));
+        },
+    )
+    .await
+    .unwrap();
+    assert!(start.elapsed() >= Duration::from_millis(250));
+    assert_eq!((n, last, finals), (total, total, 1));
+    assert!(std::fs::read(path).unwrap().iter().all(|b| *b == 7));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

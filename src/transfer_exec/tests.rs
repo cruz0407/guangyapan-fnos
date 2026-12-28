@@ -512,6 +512,36 @@ fn no_link_publication_preserves_intent_identity_without_overwrite() {
 }
 
 #[test]
+fn cancel_serializes_only_changed_queue_rows_and_restores_exact_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("queue.json");
+    let q = Arc::new(TransferQueue::open(store.clone()));
+    let exec = Scheduler::unavailable(q.clone(), 1);
+    exec.lock()
+        .active
+        .insert("occupied".into(), CancellationToken::new());
+    let items: Vec<_> = (0..100)
+        .map(|i| (i.to_string(), format!("{i}.bin"), 1))
+        .collect();
+    exec.batch(&items, dir.path().to_str().unwrap(), "rename")
+        .unwrap();
+    let id = exec.lock().tasks.keys().next().unwrap().clone();
+    crate::transfers::ENCODED_ROWS.with(|n| n.set(0));
+    assert!(exec.cancel(&id));
+    assert_eq!(crate::transfers::ENCODED_ROWS.with(|n| n.get()), 1);
+    let cached: Value = serde_json::from_slice(&fs::read(&store).unwrap()).unwrap();
+    assert!(exec.lock().commit());
+    assert_eq!(
+        cached,
+        serde_json::from_slice::<Value>(&fs::read(&store).unwrap()).unwrap()
+    );
+    assert_eq!(
+        TransferQueue::open(store).snapshot()[&id]["status"],
+        "cancelled"
+    );
+}
+
+#[test]
 #[ignore = "isolated durable batch timing"]
 fn measure_batch_index_and_store() {
     for n in [100, 1000, 10000] {
@@ -551,6 +581,60 @@ fn measure_batch_index_and_store() {
                 "pretty snapshot amplifies commits"
             );
         }
+    }
+}
+
+#[test]
+#[ignore = "isolated concurrent durable queue latency probe"]
+fn measure_concurrent_cancel_and_summary() {
+    for n in [100, 1000, 10000] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("queue.json");
+        let q = Arc::new(TransferQueue::open(store.clone()));
+        let exec = Scheduler::unavailable(q, 1);
+        exec.lock()
+            .active
+            .insert("occupied".into(), CancellationToken::new());
+        let items: Vec<_> = (0..n)
+            .map(|i| (i.to_string(), format!("{i}.bin"), 1))
+            .collect();
+        exec.batch(&items, dir.path().to_str().unwrap(), "rename")
+            .unwrap();
+        let raw: Value = serde_json::from_slice(&fs::read(&store).unwrap()).unwrap();
+        let pretty = serde_json::to_vec_pretty(&raw).unwrap().len();
+        let ids: Vec<_> = exec.lock().tasks.keys().take(100).cloned().collect();
+        let reader = exec.clone();
+        let handle = std::thread::spawn(move || {
+            let mut latencies = Vec::new();
+            for _ in 0..100 {
+                let start = Instant::now();
+                let _ = reader.badge_summary(&Map::new(), &Map::new(), 1.0);
+                latencies.push(start.elapsed());
+                std::thread::yield_now();
+            }
+            latencies.sort_unstable();
+            latencies[98]
+        });
+        let mut latency = Vec::new();
+        let mut written = 0;
+        let start = Instant::now();
+        for id in &ids {
+            let at = Instant::now();
+            assert!(exec.cancel(id));
+            latency.push(at.elapsed());
+            written += fs::metadata(&store).unwrap().len();
+        }
+        let seconds = start.elapsed().as_secs_f64();
+        let summary = handle.join().unwrap();
+        latency.sort_unstable();
+        eprintln!(
+            "n={n} cancel_p99={:?} summary_p99={summary:?} commits_per_s={:.2} mean_bytes={} pretty={pretty}",
+            latency[98],
+            100.0 / seconds,
+            written / 100
+        );
+        let restored = TransferQueue::open(store).snapshot();
+        assert!(ids.iter().all(|id| restored[id]["status"] == "cancelled"));
     }
 }
 
@@ -2257,6 +2341,91 @@ async fn d58_source(total: usize, chunk_size: usize, delay_ms: u64) -> D58Source
         body,
         task,
     }
+}
+
+#[test]
+fn pending_short_work_bounds_only_large_read_quanta_until_cancellation() {
+    let queue = Arc::new(TransferQueue::new());
+    let exec = Scheduler::unavailable(queue.clone(), 3);
+    let custom: download::LimitProvider = Arc::new(|| Some(64 << 10));
+    let cap = exec.lock().ready.batch_cap(Some(8 << 20), None).unwrap();
+    let low = exec
+        .lock()
+        .ready
+        .batch_cap(Some(8 << 20), Some(custom))
+        .unwrap();
+    assert!(cap().is_none());
+    let dir = tempfile::tempdir().unwrap();
+    let id = queue.enqueue(
+        "small",
+        "short.bin",
+        dir.path().to_str().unwrap(),
+        128 << 10,
+    );
+    assert_eq!(cap(), Some(128 << 10));
+    assert_eq!(low(), Some(64 << 10));
+    assert!(exec.cancel(&id));
+    assert!(cap().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "isolated mixed queue service probe"]
+async fn mixed_service_probe() {
+    const LARGE: usize = 8 << 20;
+    const SMALL: usize = 128 << 10;
+    const COUNT: usize = 24;
+    let large = d58_source(LARGE, 128 << 10, 0).await;
+    let small = d58_source(SMALL, SMALL, 0).await;
+    let dir = tempfile::tempdir().unwrap();
+    let q = Arc::new(TransferQueue::new());
+    let urls = [large.url.clone(), small.url.clone()];
+    let exec = Scheduler::new(q.clone(), 3, move |id| {
+        let url = urls[usize::from(id.starts_with('s'))].clone();
+        async move { Some(url) }
+    })
+    .with_download_connections_provider(|| 1)
+    .with_download_limit_provider(|| Some(8 << 20));
+    let mut items: Vec<_> = (0..3)
+        .map(|i| (format!("l{i}"), format!("l{i}"), LARGE as i64))
+        .collect();
+    items.extend((0..COUNT).map(|i| (format!("s{i}"), format!("s{i}"), SMALL as i64)));
+    let start = Instant::now();
+    exec.batch(&items, dir.path().to_str().unwrap(), "rename")
+        .unwrap();
+    let mut service = Vec::new();
+    let mut published = Vec::new();
+    timeout(Duration::from_secs(30), async {
+        loop {
+            service.resize(small.log.lock().unwrap().len(), start.elapsed());
+            let snapshot = q.snapshot();
+            let done: Vec<_> = snapshot
+                .as_object()
+                .unwrap()
+                .values()
+                .filter(|t| t["status"] == "completed")
+                .collect();
+            published.resize(
+                done.iter().filter(|t| t["fileSize"] == SMALL).count(),
+                start.elapsed(),
+            );
+            if done.len() == items.len() {
+                break;
+            }
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let elapsed = start.elapsed().as_secs_f64();
+    assert_eq!(service.len(), COUNT);
+    assert_eq!(published.len(), COUNT);
+    eprintln!(
+        "small_request_p95={:?} small_publish_p95={:?} files_s={:.2} useful_mib_s={:.3}",
+        service[22],
+        published[22],
+        items.len() as f64 / elapsed,
+        27.0 / elapsed
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

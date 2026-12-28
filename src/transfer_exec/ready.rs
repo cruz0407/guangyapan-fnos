@@ -12,6 +12,31 @@ pub(in crate::transfers) struct Ready {
     all: BTreeSet<Key>,
     short: BTreeSet<Key>,
     bypasses: usize,
+    short_waiting: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Ready {
+    // A short job cannot use the reserved slot promptly if each long stream
+    // keeps an entire large read batch ahead of it on the shared calendar.
+    // Reduce only the upper bound, never the configured rate or credit.
+    pub(super) fn batch_cap(
+        &self,
+        total: Option<u64>,
+        configured: Option<download::LimitProvider>,
+    ) -> Option<download::LimitProvider> {
+        if !total.is_some_and(|n| n >= download::segments::MIN_MULTI_TOTAL) {
+            return configured;
+        }
+        let waiting = self.short_waiting.clone();
+        Some(Arc::new(move || {
+            let cap = configured.as_ref().and_then(|read| read());
+            if waiting.load(Ordering::Relaxed) {
+                Some(cap.unwrap_or(u64::MAX).min(128 << 10))
+            } else {
+                cap
+            }
+        }))
+    }
 }
 
 impl QueueState {
@@ -23,6 +48,7 @@ impl QueueState {
             .is_some_and(|n| (1..=SMALL).contains(&n))
         {
             self.ready.short.insert(key.clone());
+            self.ready.short_waiting.store(true, Ordering::Relaxed);
         }
         self.ready.all.insert(key);
     }
@@ -34,11 +60,17 @@ impl QueueState {
         let key = (seq, id.to_owned());
         self.ready.all.remove(&key);
         self.ready.short.remove(&key);
+        self.ready
+            .short_waiting
+            .store(!self.ready.short.is_empty(), Ordering::Relaxed);
     }
 
     pub(super) fn rollback_ready(&mut self, seq: u64) {
         self.ready.all.retain(|(n, _)| *n <= seq);
         self.ready.short.retain(|(n, _)| *n <= seq);
+        self.ready
+            .short_waiting
+            .store(!self.ready.short.is_empty(), Ordering::Relaxed);
     }
 
     pub(super) fn next_ready(&mut self, limit: usize) -> Option<String> {

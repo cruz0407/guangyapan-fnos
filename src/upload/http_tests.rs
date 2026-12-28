@@ -735,6 +735,71 @@ fn wire_grants_share_aggregate_and_exclude_quota_from_request_timeout() {
 }
 
 #[test]
+#[ignore = "one-minute shared wire and useful upload rate probe"]
+fn sustained_wire_rate_with_timeout_and_mixed_sizes() {
+    const RATE: u64 = 200 * 1024;
+    let limiter = crate::upload::wiring::shared_rate_limiter(Arc::new(|| RATE));
+    let start = Instant::now();
+    let workers: Vec<_> = (0..8)
+        .map(|i| {
+            let limiter = limiter.clone();
+            std::thread::spawn(move || {
+                let mock = MockOss::start();
+                if i == 0 {
+                    mock.with_state(|s| s.delay_first_put = Some(Duration::from_secs(2)));
+                }
+                let cloud = TestCloud::new(&mock);
+                let config = OssConfig::new(["127.0.0.1"])
+                    .unwrap()
+                    .with_timeout(Duration::from_millis(600))
+                    .with_attempts(2);
+                let physical = Physical {
+                    provider: Arc::new(OssHttpProvider::new(config)),
+                    limiter: Some(limiter),
+                };
+                let file = tempfile::NamedTempFile::new().unwrap();
+                let mut useful = 0;
+                let mut max_gap = Duration::ZERO;
+                let mut last = start;
+                for round in 0..16 {
+                    let size = (99 + (i + round) % 3) * 1024;
+                    write_file(file.path(), size);
+                    physical
+                        .send(
+                            &cloud.token["data"],
+                            file.path(),
+                            size as u64,
+                            &CancelToken::new(),
+                            &mut |_| {},
+                        )
+                        .unwrap();
+                    max_gap = max_gap.max(last.elapsed());
+                    last = Instant::now();
+                    useful += size;
+                }
+                let wire = mock.with_state(|s| {
+                    s.requests
+                        .iter()
+                        .filter(|r| r.method == "PUT")
+                        .map(|r| r.body.len())
+                        .sum::<usize>()
+                });
+                (wire, useful, max_gap)
+            })
+        })
+        .collect();
+    let results: Vec<_> = workers.into_iter().map(|w| w.join().unwrap()).collect();
+    let elapsed = start.elapsed().as_secs_f64();
+    let wire: usize = results.iter().map(|r| r.0).sum();
+    let useful: usize = results.iter().map(|r| r.1).sum();
+    let gap = results.iter().map(|r| r.2).max().unwrap();
+    eprintln!("elapsed={elapsed:.3} wire={wire} useful={useful} max_completion_gap={gap:?}");
+    assert_eq!(wire - useful, 99 * 1024);
+    assert!(wire as f64 <= RATE as f64 * (elapsed + 0.25));
+    assert!(gap < Duration::from_secs(15));
+}
+
+#[test]
 fn each_attempt_including_small_put_spends_upload_credit() {
     for kib in [99, 100, 101] {
         let mock = MockOss::start();
@@ -1232,6 +1297,48 @@ async fn instant_156_never_touches_oss_and_poll_timeout_never_fakes_completion()
             .any(|event| matches!(event, Progress::FlashHit))
     );
     assert!(!mock_timeout.with_state(|state| state.objects.is_empty()));
+}
+
+fn failed_large_body(size: u64) {
+    let mock = MockOss::start();
+    mock.with_state(|s| s.fail_part = Some(2));
+    let cloud = TestCloud::new(&mock);
+    let physical = Physical {
+        provider: Arc::new(make_provider()),
+        limiter: None,
+    };
+    let file = tempfile::NamedTempFile::new().unwrap();
+    file.as_file().set_len(size).unwrap();
+    let error = physical
+        .send(
+            &cloud.token["data"],
+            file.path(),
+            size,
+            &CancelToken::new(),
+            &mut |_| {},
+        )
+        .unwrap_err();
+    assert!(matches!(error, UploadError::Storage("part")));
+    mock.with_state(|s| {
+        assert_eq!(s.aborted.len(), 1);
+        assert!(s.objects.is_empty());
+        let puts: Vec<_> = s.requests.iter().filter(|r| r.method == "PUT").collect();
+        assert_eq!(puts.len(), 2);
+        assert!(
+            puts.iter()
+                .all(|r| !r.query.is_empty() && r.body.len() == 1 << 20)
+        );
+    });
+}
+
+#[test]
+fn failed_body_64_mib_stays_multipart() {
+    failed_large_body(64 << 20);
+}
+
+#[test]
+fn failed_body_128_mib_stays_multipart() {
+    failed_large_body(128 << 20);
 }
 
 #[test]
