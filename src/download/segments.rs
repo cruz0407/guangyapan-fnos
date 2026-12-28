@@ -16,7 +16,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncSeekExt, AsyncWriteExt},
-    sync::mpsc::UnboundedSender,
+    sync::watch::Sender,
     task::JoinSet,
 };
 
@@ -531,7 +531,7 @@ struct SegmentJob {
     file: Arc<tokio::sync::Mutex<tokio::fs::File>>,
     semaphore: Arc<tokio::sync::Semaphore>,
     token: CancellationToken,
-    tx: UnboundedSender<(u64, Option<u64>)>,
+    tx: Sender<(u64, Option<u64>)>,
 }
 
 async fn run_segment(job: SegmentJob) -> Result<(), WorkerFailure> {
@@ -578,10 +578,9 @@ async fn run_segment(job: SegmentJob) -> Result<(), WorkerFailure> {
         .header("User-Agent", "GuangShanYun/1.0.0")
         .header("Accept-Encoding", "identity")
         .header("Range", format!("bytes={request_start}-{end}"));
-    let mut response = request
-        .send()
+    let mut response = network(&token, request.send())
         .await
-        .map_err(|_| WorkerFailure::error(DownloadError::Transfer))?;
+        .map_err(WorkerFailure::error)?;
     let status = response.status().as_u16();
     if status == 200 {
         // The server ignored Range: never splice a full body into one segment.
@@ -612,7 +611,7 @@ async fn run_segment(job: SegmentJob) -> Result<(), WorkerFailure> {
         let cap = current_buffer_cap(opt.buffer_cap_provider.as_ref());
         let mut budget = segment_batch_budget(limiter.limit(), cap, connections);
         while !eof && pending.len() < budget {
-            match response.chunk().await {
+            match network(&token, response.chunk()).await {
                 Ok(Some(chunk)) => {
                     if token.is_cancelled() {
                         let _ = shared.persist(&part).await;
@@ -633,6 +632,9 @@ async fn run_segment(job: SegmentJob) -> Result<(), WorkerFailure> {
                 Ok(None) => {
                     eof = true;
                     break;
+                }
+                Err(e @ (DownloadError::Cancelled | DownloadError::IdleTimeout)) => {
+                    return Err(WorkerFailure::error(e));
                 }
                 Err(_) => {
                     read_error = true;
@@ -733,7 +735,7 @@ struct Coordinator {
     shared: Arc<Shared>,
     file: Arc<tokio::sync::Mutex<tokio::fs::File>>,
     token: CancellationToken,
-    tx: UnboundedSender<(u64, Option<u64>)>,
+    tx: Sender<(u64, Option<u64>)>,
 }
 
 impl Coordinator {
@@ -842,10 +844,10 @@ impl Coordinator {
                 // fsync is harmless.
                 {
                     let mut handle = file.lock().await;
-                    let _ = handle.flush().await;
-                    let _ = handle.sync_data().await;
+                    handle.flush().await?;
+                    handle.sync_data().await?;
                 }
-                let _ = shared.persist(&part).await;
+                shared.persist(&part).await?;
                 persist_guard.disarm();
                 Err(error)
             }
@@ -985,7 +987,8 @@ pub async fn fetch_segmented<F: FnMut(Progress)>(
         last_save: Mutex::new(Instant::now()),
     });
     let file = Arc::new(tokio::sync::Mutex::new(file));
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = tokio::sync::watch::channel((initially_done, expected_total));
+    let attempt = token.child_token();
     let transfer = Coordinator {
         url: url.to_owned(),
         part: part.to_path_buf(),
@@ -996,7 +999,7 @@ pub async fn fetch_segmented<F: FnMut(Progress)>(
         client,
         shared,
         file,
-        token: token.clone(),
+        token: attempt.clone(),
         tx,
     }
     .run();
@@ -1006,9 +1009,13 @@ pub async fn fetch_segmented<F: FnMut(Progress)>(
     let mut last_reported = 0u64;
     let result = loop {
         tokio::select! {biased;
-        _=token.cancelled()=>break Err(DownloadError::Cancelled),
-        _=&mut deadline=>break Err(DownloadError::Timeout),
-        Some((n,size))=rx.recv()=>{
+        _=token.cancelled()=>break transfer.await,
+        _=&mut deadline=>{
+            attempt.cancel();
+            break budget_result(transfer.await);
+        },
+        Ok(())=rx.changed()=>{
+            let (n,size) = *rx.borrow_and_update();
             let shown = n.max(last_reported);
             last_reported = shown;
             notify(Progress{

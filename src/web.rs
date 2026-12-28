@@ -2413,6 +2413,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn browser_upload_rejects_excess_before_body_or_temp_file() {
+        for count in [2, 8, 20] {
+            let (dir, store) = temp_config("body-budget", None);
+            let addr = spawn_routes(test_state(store)).await;
+            let mut held = Vec::new();
+            for i in 0..count {
+                let path = if i % 2 == 0 {
+                    "/api/upload"
+                } else {
+                    "/api/upload/folder/browser-file"
+                };
+                let mut stream = TcpStream::connect(addr).await.unwrap();
+                stream.write_all(format!("POST {path} HTTP/1.1\r\nHost: {addr}\r\nExpect: 100-continue\r\nContent-Type: multipart/form-data; boundary=test\r\nContent-Length: 52428800\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+                let mut head = [0; 12];
+                tokio::time::timeout(Duration::from_secs(2), stream.read_exact(&mut head))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                if i < 2 {
+                    assert_eq!(&head, b"HTTP/1.1 100");
+                    held.push(stream);
+                } else {
+                    assert_eq!(&head, b"HTTP/1.1 429");
+                }
+            }
+            drop(held);
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn d69_search_and_rights_routes_require_web_auth_and_validate_params() {
         let (dir, store) = temp_config(
             "d69-routes",

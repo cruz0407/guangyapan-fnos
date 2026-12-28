@@ -96,6 +96,36 @@ fn clamp_concurrent(slots: usize) -> usize {
     slots.clamp(MIN_CONCURRENT_DOWNLOADS, MAX_CONCURRENT_DOWNLOADS)
 }
 
+struct QueueGuard<'a> {
+    inner: MutexGuard<'a, QueueState>,
+    acquired: Instant,
+    waited: Duration,
+}
+impl std::ops::Deref for QueueGuard<'_> {
+    type Target = QueueState;
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+impl std::ops::DerefMut for QueueGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.inner
+    }
+}
+impl Drop for QueueGuard<'_> {
+    fn drop(&mut self) {
+        let held = self.acquired.elapsed();
+        if self.waited.max(held) >= Duration::from_millis(100) {
+            eprintln!(
+                "QUEUE_LOCK wait_us={} held_us={} tasks={}",
+                self.waited.as_micros(),
+                held.as_micros(),
+                self.inner.tasks.len()
+            );
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Scheduler {
     queue: Arc<TransferQueue>,
@@ -116,6 +146,7 @@ pub struct Scheduler {
     download_buffer_cap_provider: Option<download::LimitProvider>,
     /// D53: live `download_connections` reader (0 auto, 1 single, 2..=16 manual).
     download_connections_provider: Option<download::ConnectionProvider>,
+    fetch_budget: Duration,
 }
 impl Scheduler {
     /// Resolver receives fileId and returns signedURL, never exposed in snapshots.
@@ -157,6 +188,7 @@ impl Scheduler {
             download_limit_provider: None,
             download_buffer_cap_provider: None,
             download_connections_provider: None,
+            fetch_budget: Duration::from_secs(86400),
         }
     }
     /// Install the shared `LogStore` so download/transfer actions appear in
@@ -194,6 +226,7 @@ impl Scheduler {
             download_limit_provider: None,
             download_buffer_cap_provider: None,
             download_connections_provider: None,
+            fetch_budget: Duration::from_secs(86400),
         }
     }
     /// D48: read the current configured download limit (bytes/second) so the
@@ -256,8 +289,15 @@ impl Scheduler {
             .unwrap_or_else(|err| err.into_inner());
         compute_download_snapshot(downloads, upload_tasks, folder_tasks, &mut ema, now)
     }
-    fn lock(&self) -> MutexGuard<'_, QueueState> {
-        self.queue.state.lock().unwrap_or_else(|e| e.into_inner())
+    fn lock(&self) -> QueueGuard<'_> {
+        let start = Instant::now();
+        let inner = self.queue.state.lock().unwrap_or_else(|e| e.into_inner());
+        let acquired = Instant::now();
+        QueueGuard {
+            inner,
+            acquired,
+            waited: acquired.duration_since(start),
+        }
     }
     /// D52: current download slot limit (shared by every Scheduler clone).
     pub fn max_concurrent(&self) -> usize {
@@ -799,7 +839,7 @@ impl Scheduler {
     }
 
     /// Publish the verified `.part` at the target path. Non-managed/protected
-    /// targets use an exclusive hard link (with exclusive-copy fallback on
+    /// targets use an exclusive hard link (with no-clobber move fallback on
     /// volumes without link support); overwrite-policy targets rename atomically.
     /// A target conflict is reported as LOCAL_TARGET_CONFLICT and never replaces
     /// the existing file.
@@ -840,7 +880,7 @@ impl Scheduler {
                     "LOCAL_TARGET_CONFLICT",
                 )),
                 Err(error) if hard_link_unavailable(&error) => {
-                    copy_exclusive(part, path).map_err(|error| {
+                    move_exclusive(part, path).map_err(|error| {
                         if error.kind() == io::ErrorKind::AlreadyExists {
                             Failure::new("目标文件已存在，未覆盖现有文件", "LOCAL_TARGET_CONFLICT")
                         } else {
@@ -1027,6 +1067,7 @@ impl Scheduler {
                 limiter.refresh_limit(provider.as_ref());
             }
             let mut speed = SpeedMeter::new(downloaded);
+            let mut checkpoint = owned.then(|| Receipt::capture(part)).flatten();
             let result = download::fetch_to_part(
                 url,
                 part,
@@ -1041,8 +1082,11 @@ impl Scheduler {
                     connections_provider: self.download_connections_provider.clone(),
                 },
                 token.clone(),
-                Duration::from_secs(86400),
+                self.fetch_budget,
                 |p| {
+                    if checkpoint.is_none() && p.downloaded > 0 {
+                        checkpoint = Receipt::capture(part);
+                    }
                     let mut state = self.lock();
                     if token.is_cancelled() {
                         return;
@@ -1071,16 +1115,42 @@ impl Scheduler {
                         // exact part identity and `paused` state.
                         sync_part_file(part);
                     } else if token.is_cancelled()
-                        || matches!(
-                            error,
-                            download::DownloadError::Cancelled | download::DownloadError::Timeout
-                        )
+                        || matches!(error, download::DownloadError::Cancelled)
                     {
                         let _ = fs::remove_file(part);
                         download::segments::remove_segment_metadata(part);
                         self.clear_part_identity(id);
                     } else if matches!(error, download::DownloadError::Range) {
                         // Retryable range mismatch: keep the verified prefix untouched.
+                    } else if matches!(
+                        error,
+                        download::DownloadError::Timeout | download::DownloadError::IdleTimeout
+                    ) {
+                        // A deadline is not a user cancellation. Never adopt an
+                        // unrelated path if the timer fired before the first write.
+                        let coverage = download::segments::segment_state(part);
+                        if let Some(current) = Receipt::capture(part) {
+                            let verified = match coverage {
+                                SegmentState::Incomplete | SegmentState::Complete => {
+                                    total == Some(current.len())
+                                }
+                                SegmentState::Absent => {
+                                    current.len() > 0
+                                        && total.is_none_or(|n| current.len() < n)
+                                        && checkpoint.as_ref().is_some_and(|old| {
+                                            old == &current || old.advanced(&current, false)
+                                        })
+                                }
+                                SegmentState::Invalid => false,
+                            };
+                            if verified {
+                                let mut state = self.lock();
+                                if let Some(t) = state.tasks.get_mut(id) {
+                                    t["partIdentity"] = current.to_json().unwrap_or(Value::Null);
+                                }
+                                state.commit();
+                            }
+                        }
                     } else if resumable_failure(&error, part, total) {
                         let mut state = self.lock();
                         if let Some(t) = state.tasks.get_mut(id) {
@@ -1109,7 +1179,17 @@ impl Scheduler {
             ));
         }
         if let Some(expected_md5) = md5 {
-            match md5_file(part) {
+            // The active slot is retained until the blocking reader exits (at
+            // most MAX_CONCURRENT_DOWNLOADS readers, including cancelled ones).
+            let input = part.to_path_buf();
+            let stop = token.clone();
+            let digest = tokio::task::spawn_blocking(move || md5_file(&input, &stop))
+                .await
+                .map_err(|_| Failure::new("读取下载文件失败", "DOWNLOAD_FAILED"))?;
+            if token.is_cancelled() {
+                return Err(Failure::new("已取消", "USER_STOPPED"));
+            }
+            match digest {
                 Ok(actual_md5) if actual_md5 == expected_md5 => (),
                 _ => {
                     let _ = fs::remove_file(part);
@@ -1160,12 +1240,15 @@ fn receipt_json(path: &Path) -> Value {
         .unwrap_or(Value::Null)
 }
 
-fn md5_file(path: &Path) -> std::io::Result<String> {
+fn md5_file(path: &Path, token: &CancellationToken) -> std::io::Result<String> {
     use std::io::Read;
     let mut file = fs::File::open(path)?;
     let mut md5 = guangyapan_hash::Md5::new();
     let mut buf = vec![0u8; 1024 * 1024];
     loop {
+        if token.is_cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         let n = file.read(&mut buf)?;
         if n == 0 {
             break;
@@ -1189,40 +1272,24 @@ fn hard_link_unavailable(error: &io::Error) -> bool {
     )
 }
 
-/// Exclusive copy publication used when hard links are unavailable.
-fn copy_exclusive(source: &Path, target: &Path) -> io::Result<()> {
-    use std::io::{Read, Write};
-    let mut input = fs::File::open(source)?;
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut output = options.open(target)?;
-    let mut buf = vec![0u8; 256 * 1024];
-    let result = (|| {
-        loop {
-            let n = input.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            output.write_all(&buf[..n])?;
-        }
-        output.sync_all()
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(target);
-    }
-    result
+/// Both names are siblings. On Linux tempfile uses RENAME_NOREPLACE;
+/// if the volume supports neither primitive, keep the verified source and
+/// fail closed. Copying would break the durable intent's inode identity.
+fn move_exclusive(source: &Path, target: &Path) -> io::Result<()> {
+    let mut temp = tempfile::TempPath::try_from_path(source)?;
+    temp.disable_cleanup(true);
+    temp.persist_noclobber(target).map_err(|e| e.error)
 }
 
 fn download_failure(error: &download::DownloadError) -> Failure {
     use download::DownloadError as E;
     let (message, code) = match error {
         E::Cancelled => ("已取消".to_owned(), "USER_STOPPED"),
-        E::Timeout => ("下载超时".to_owned(), "DOWNLOAD_FAILED"),
+        E::Timeout => ("本次下载已达时限，可重试续传".to_owned(), "DOWNLOAD_FAILED"),
+        E::IdleTimeout => (
+            "下载连接长时间无响应，可重试续传".to_owned(),
+            "DOWNLOAD_FAILED",
+        ),
         E::Exists => (
             "目标文件已存在，未覆盖现有文件".to_owned(),
             "LOCAL_TARGET_CONFLICT",

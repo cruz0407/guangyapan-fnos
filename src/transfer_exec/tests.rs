@@ -489,6 +489,71 @@ async fn protected_publish_conflict_keeps_existing_and_temp_identity_is_checked(
     assert!(!target.exists());
 }
 
+#[test]
+fn no_link_publication_preserves_intent_identity_without_overwrite() {
+    let dir = tempfile::tempdir().unwrap();
+    let part = dir.path().join("part");
+    let target = dir.path().join("target");
+    fs::write(&part, b"verified").unwrap();
+    let receipt = Receipt::capture(&part).unwrap();
+    fs::write(&target, b"competitor").unwrap();
+    assert_eq!(
+        move_exclusive(&part, &target).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(fs::read(&target).unwrap(), b"competitor");
+    assert!(receipt.matches(&part));
+    fs::remove_file(&target).unwrap();
+    move_exclusive(&part, &target).unwrap();
+    assert!(
+        receipt.matches(&target),
+        "publish intent must identify the delivered inode"
+    );
+}
+
+#[test]
+#[ignore = "isolated durable batch timing"]
+fn measure_batch_index_and_store() {
+    for n in [100, 1000, 10000] {
+        for same in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = dir.path().join("queue.json");
+            let q = Arc::new(TransferQueue::open(store.clone()));
+            let exec = Scheduler::unavailable(q.clone(), 1);
+            // Keep all dispatch slots busy to isolate reservations and one durable commit.
+            exec.lock()
+                .active
+                .insert("occupied".into(), CancellationToken::new());
+            let items: Vec<_> = (0..n)
+                .map(|i| {
+                    (
+                        i.to_string(),
+                        if same {
+                            "same.bin".into()
+                        } else {
+                            format!("{i}.bin")
+                        },
+                        1,
+                    )
+                })
+                .collect();
+            let start = std::time::Instant::now();
+            let out = exec
+                .batch(&items, dir.path().to_str().unwrap(), "rename")
+                .unwrap();
+            let elapsed = start.elapsed();
+            let bytes = fs::metadata(&store).unwrap().len();
+            eprintln!("n={n} same={same} elapsed={elapsed:?} store_bytes={bytes}");
+            assert_eq!(out["queuedCount"], n);
+            assert_eq!(q.snapshot().as_object().unwrap().len(), n as usize);
+            assert!(
+                !fs::read(&store).unwrap().contains(&b'\n'),
+                "pretty snapshot amplifies commits"
+            );
+        }
+    }
+}
+
 fn batch_item(fid: &str, name: &str, res_type: i64) -> BatchItem {
     BatchItem {
         file_id: fid.into(),
@@ -2341,6 +2406,70 @@ async fn d58_wait_inactive(exec: &Scheduler) {
     })
     .await
     .expect("worker did not unwind promptly");
+}
+
+#[tokio::test]
+async fn budget_expiry_retains_verified_ranges_and_retry_only_fetches_gaps() {
+    for connections in [1, 4] {
+        let total = if connections == 1 { 2 << 20 } else { 9 << 20 };
+        let source = d58_source(total, 65536, 25).await;
+        let url = source.url.clone();
+        let q = Arc::new(TransferQueue::new());
+        let dir = tempfile::tempdir().unwrap();
+        let mut exec = Scheduler::new(q.clone(), 1, move |_| {
+            let url = url.clone();
+            async move { Some(url) }
+        })
+        .with_download_connections_provider(move || connections);
+        let start = std::time::Instant::now();
+        exec = exec.with_download_limit_provider(move || {
+            (start.elapsed() > Duration::from_millis(235)).then_some(256 << 10)
+        });
+        exec.fetch_budget = Duration::from_millis(470);
+        let id = exec.enqueue_with_md5(
+            "budget",
+            "out",
+            dir.path().to_str().unwrap(),
+            total as i64,
+            Some(&d58_md5(&source.body)),
+        );
+        let failed = wait(&q, &id, "failed").await;
+        d58_wait_inactive(&exec).await;
+        let part = d58_part_in(dir.path()).expect("deadline deleted prefix");
+        assert_eq!(
+            failed["partIdentity"],
+            Receipt::capture(&part).unwrap().to_json().unwrap()
+        );
+        let mut starts = if connections == 1 {
+            vec![fs::metadata(&part).unwrap().len()]
+        } else {
+            let meta: Value = serde_json::from_slice(&fs::read(meta_path(&part)).unwrap()).unwrap();
+            meta["segments"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| {
+                    assert!(s["written"].as_u64().unwrap() > 0);
+                    s["start"].as_u64().unwrap() + s["written"].as_u64().unwrap()
+                })
+                .collect()
+        };
+        assert!(starts[0] > 0);
+        starts.sort();
+        source.clear_log();
+        exec = exec.with_download_limit_provider(|| None);
+        exec.fetch_budget = Duration::from_secs(10);
+        assert!(exec.retry(&id));
+        wait(&q, &id, "completed").await;
+        let mut actual: Vec<_> = source
+            .requests()
+            .iter()
+            .map(|r| d58_range(&r.to_lowercase()).unwrap().0)
+            .collect();
+        actual.sort();
+        assert_eq!(actual, starts);
+        assert_eq!(fs::read(dir.path().join("out")).unwrap(), *source.body);
+    }
 }
 
 #[tokio::test]

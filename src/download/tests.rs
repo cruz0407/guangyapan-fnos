@@ -369,6 +369,31 @@ async fn cancel_before_network_and_during_transfer() {
     clean(path.parent().unwrap());
 }
 #[tokio::test]
+async fn idle_timeout_is_not_a_total_deadline_or_cancellation() {
+    let src = source(Reply::Stall).await;
+    let client = reqwest::Client::builder()
+        .read_timeout(Duration::from_millis(200))
+        .build()
+        .unwrap();
+    let token = CancellationToken::new();
+    let mut response = network(&token, client.get(&src.url).send()).await.unwrap();
+    let mut received = 0;
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            match network(&token, response.chunk()).await {
+                Ok(Some(bytes)) => received += bytes.len(),
+                Err(DownloadError::IdleTimeout) => break,
+                other => panic!("unexpected read: {other:?}"),
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(received, 65536);
+    assert!(!token.is_cancelled());
+}
+
+#[tokio::test]
 async fn timeout_cleans_partial() {
     let tmp = tempfile::tempdir().unwrap();
     let src = source(Reply::Stall).await;

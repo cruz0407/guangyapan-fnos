@@ -66,7 +66,7 @@ pub struct Part {
 }
 
 /// Return confirmed byte counts, never inferred from input size or progress.
-/// `resumable` may request one whole-file retry via Storage only. Interrupts
+/// `resumable` failures never fall back to a whole-file PUT. Interrupts
 /// and integrity errors must be distinguished and never retried.
 pub trait OssSession {
     fn put(&mut self, path: &Path, report: &mut Report<'_>) -> Result<u64>;
@@ -116,13 +116,7 @@ impl Physical {
         {
             multipart(session.as_mut(), path, size, cancel, limiter, &mut report)?
         } else if size > 50 * 1024 * 1024 {
-            match session.resumable(path, 2, &mut report) {
-                Err(Error::Storage(_)) => {
-                    check(cancel)?;
-                    session.put(path, &mut report)?
-                }
-                result => result?,
-            }
+            session.resumable(path, 2, &mut report)?
         } else {
             session.put(path, &mut report)?
         };

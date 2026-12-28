@@ -46,7 +46,8 @@ impl OssSession for Sink {
         Ok(size - 1)
     }
     fn resumable(&mut self, _: &Path, _: usize, _: &mut Report<'_>) -> Result<u64, UploadError> {
-        panic!("unexpected large file")
+        self.record("resumable");
+        Err(UploadError::Storage("injected"))
     }
     fn initiate(&mut self) -> Result<String, UploadError> {
         self.record("init");
@@ -75,6 +76,32 @@ impl OssSession for Sink {
         assert_eq!(id, "id");
         self.record("abort");
         Err(UploadError::Storage("abort"))
+    }
+}
+#[tokio::test]
+async fn multipart_failure_never_replays_large_file_as_put() {
+    let sink = Arc::new(Sink {
+        fault: Fault::ShortPut,
+        calls: Default::default(),
+    });
+    let physical = Physical {
+        provider: sink.clone(),
+        limiter: None,
+    };
+    let token = Cloud.upload_token("", "", 0, "").await.unwrap();
+    let file = tempfile::NamedTempFile::new().unwrap();
+    for size in [64 << 20, 128 << 20] {
+        file.as_file().set_len(size).unwrap();
+        let result = physical.send(
+            &token["data"],
+            file.path(),
+            size,
+            &CancelToken::new(),
+            &mut |_| {},
+        );
+        assert_eq!(sink.calls.lock().unwrap().as_slice(), &["resumable"]);
+        assert!(matches!(result, Err(UploadError::Storage("injected"))));
+        sink.calls.lock().unwrap().clear();
     }
 }
 struct Cloud;

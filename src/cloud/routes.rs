@@ -146,13 +146,26 @@ fn take_json_body(
     }
 }
 
-fn take_multipart_body(
-    body: Result<Bytes, BytesRejection>,
+// One budget for both browser routes, charged before polling the body and
+// retained through temporary-file deletion. Unknown lengths pay the ceiling.
+const BROWSER_BUDGET: usize = 2 * MULTIPART_BODY_LIMIT;
+type BodyPermit = tokio::sync::OwnedSemaphorePermit;
+
+async fn take_multipart_body(
+    body: axum::body::Body,
     headers: &HeaderMap,
-) -> Result<Bytes, Response> {
-    match body {
-        Ok(bytes) => Ok(bytes),
-        Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+    budget: &Arc<tokio::sync::Semaphore>,
+) -> Result<(Bytes, BodyPermit), Response> {
+    let length = declared_length(headers).unwrap_or(MULTIPART_BODY_LIMIT as u64);
+    let limit = length.min(MULTIPART_BODY_LIMIT as u64) as usize;
+    let permit = budget
+        .clone()
+        .try_acquire_many_owned(limit.max(64 * 1024) as u32)
+        .map_err(|_| error_json(StatusCode::TOO_MANY_REQUESTS, "上传缓冲区已满，请稍后重试"))?;
+    match tokio::time::timeout(Duration::from_secs(300), axum::body::to_bytes(body, limit)).await {
+        Ok(Ok(bytes)) if length <= MULTIPART_BODY_LIMIT as u64 => Ok((bytes, permit)),
+        Err(_) => Err(error_json(StatusCode::REQUEST_TIMEOUT, "接收上传文件超时")),
+        _ => {
             if content_type(headers)
                 .to_ascii_lowercase()
                 .contains("application/json")
@@ -166,8 +179,16 @@ fn take_multipart_body(
                 ))
             }
         }
-        Err(rejection) => Err(rejection_body(rejection)),
     }
+}
+
+fn spool_upload(dir: &str, data: &[u8]) -> std::io::Result<tempfile::TempPath> {
+    use std::io::Write;
+    let mut file = tempfile::Builder::new()
+        .prefix(crate::transfers::UPLOAD_TMP_PREFIX)
+        .tempfile_in(dir)?;
+    file.write_all(data)?;
+    Ok(file.into_temp_path())
 }
 
 fn take_resolve_body(
@@ -2007,6 +2028,7 @@ impl UploadGate {
 }
 
 struct UploadRuntime {
+    body_budget: Arc<tokio::sync::Semaphore>,
     file_tasks: Mutex<HashMap<String, Value>>,
     folder_tasks: Mutex<HashMap<String, Value>>,
     cancels: Mutex<HashMap<String, CancelToken>>,
@@ -2043,6 +2065,7 @@ impl UploadRuntime {
         limiter: Arc<dyn upload::oss::RateLimiter>,
     ) -> Self {
         Self {
+            body_budget: Arc::new(tokio::sync::Semaphore::new(BROWSER_BUDGET)),
             file_tasks: Mutex::new(HashMap::new()),
             folder_tasks: Mutex::new(HashMap::new()),
             cancels: Mutex::new(HashMap::new()),
@@ -2321,7 +2344,7 @@ fn start_file_upload(
     path: std::path::PathBuf,
     parent: String,
     file_name: String,
-    is_temp: bool,
+    spool: Option<(tempfile::TempPath, BodyPermit)>,
 ) -> String {
     let file_size = fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
     let id = runtime.new_id("up");
@@ -2359,10 +2382,10 @@ fn start_file_upload(
             parent,
             file_name,
             file_size,
-            is_temp,
             worker_cancel,
         )
         .await;
+        drop(spool);
     });
     id
 }
@@ -2377,13 +2400,9 @@ async fn run_file_upload(
     parent: String,
     file_name: String,
     file_size: u64,
-    is_temp: bool,
     cancel: CancelToken,
 ) {
     let Some(_slot) = runtime.gate.acquire(&cancel).await else {
-        if is_temp {
-            let _ = fs::remove_file(&path);
-        }
         runtime.update_file(&id, |task| {
             task["status"] = json!("cancelled");
             task["stage"] = json!("cancelled");
@@ -2407,9 +2426,6 @@ async fn run_file_upload(
     let client = match cloud_client(&state) {
         Ok(client) => client,
         Err(err) => {
-            if is_temp {
-                let _ = fs::remove_file(&path);
-            }
             if !cancel.is_cancelled() {
                 logging::system(
                     &logs,
@@ -2510,9 +2526,6 @@ async fn run_file_upload(
         callback,
     )
     .await;
-    if is_temp {
-        let _ = fs::remove_file(&path);
-    }
     match result {
         Ok(value) => {
             let mut completed = false;
@@ -3251,12 +3264,12 @@ async fn post_upload(
     Extension(logs): Extension<LogStore>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
-    body: Result<Bytes, BytesRejection>,
+    body: axum::body::Body,
 ) -> Response {
     if let Some(response) = unauthorized(&state, &headers, &query) {
         return response;
     }
-    let bytes = match take_multipart_body(body, &headers) {
+    let (bytes, permit) = match take_multipart_body(body, &headers, &runtime.body_budget).await {
         Ok(bytes) => bytes,
         Err(response) => return response,
     };
@@ -3335,7 +3348,7 @@ async fn post_upload(
                         path,
                         parent.clone(),
                         name,
-                        false,
+                        None,
                     );
                     upload_ids.push(id);
                 }
@@ -3394,24 +3407,18 @@ async fn post_upload(
                 &format!("创建临时目录失败: {err}"),
             );
         }
-        let millis = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_millis() as u64)
-            .unwrap_or(0);
-        let temp_name = format!(
-            ".upload_tmp_{millis}_{}",
-            crate::crypto::hex_encode(&crate::crypto::random_bytes::<3>())
-        );
-        let temp_path = std::path::Path::new(&dest_dir).join(temp_name);
-        if let Err(err) = fs::write(&temp_path, &data) {
-            logging::system(
-                &logs,
-                "ERROR",
-                "❌ 接收上传文件流失败",
-                &format!("错误: {}", logging::error_details(&err.to_string())),
-            );
-            return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string());
-        }
+        let temp_path = match spool_upload(&dest_dir, &data) {
+            Ok(path) => path,
+            Err(err) => {
+                logging::system(
+                    &logs,
+                    "ERROR",
+                    "❌ 接收上传文件流失败",
+                    &format!("错误: {}", logging::error_details(&err.to_string())),
+                );
+                return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string());
+            }
+        };
         logging::system(
             &logs,
             "INFO",
@@ -3426,10 +3433,10 @@ async fn post_upload(
             &runtime,
             &state,
             &logs,
-            temp_path,
+            temp_path.to_path_buf(),
             parent,
             filename.clone(),
-            true,
+            Some((temp_path, permit)),
         );
         return json_response(
             StatusCode::OK,
@@ -3777,12 +3784,12 @@ async fn post_upload_browser_file(
     Extension(logs): Extension<LogStore>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
-    body: Result<Bytes, BytesRejection>,
+    body: axum::body::Body,
 ) -> Response {
     if let Some(response) = unauthorized(&state, &headers, &query) {
         return response;
     }
-    let bytes = match take_multipart_body(body, &headers) {
+    let (bytes, _permit) = match take_multipart_body(body, &headers, &runtime.body_budget).await {
         Ok(bytes) => bytes,
         Err(response) => return response,
     };
@@ -3884,23 +3891,16 @@ async fn post_upload_browser_file(
             &format!("创建临时目录失败: {err}"),
         );
     }
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as u64)
-        .unwrap_or(0);
-    let temp_name = format!(
-        ".upload_tmp_{millis}_{}",
-        crate::crypto::hex_encode(&crate::crypto::random_bytes::<3>())
-    );
-    let temp_path = std::path::Path::new(&dest_dir).join(temp_name);
-    if let Err(err) = fs::write(&temp_path, &data) {
-        return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string());
-    }
+    let temp_path = match spool_upload(&dest_dir, &data) {
+        Ok(path) => path,
+        Err(err) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    };
     let file_size = data.len() as u64;
+    drop(data);
+    drop(bytes);
     let client = match cloud_client(&state) {
         Ok(client) => client,
         Err(err) => {
-            let _ = fs::remove_file(&temp_path);
             return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string());
         }
     };
@@ -3947,7 +3947,7 @@ async fn post_upload_browser_file(
         callback,
     )
     .await;
-    let _ = fs::remove_file(&temp_path);
+    drop(temp_path);
     match result {
         Ok(_) => {
             runtime.update_folder(&upload_id, |task| {
@@ -4182,6 +4182,53 @@ mod tests {
         ] {
             let err = download_url_payload(json!({"signedURL": bad})).unwrap_err();
             assert_eq!(err, "下载地址未通过来源校验");
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "isolated upload memory and spool measurement"]
+    async fn measure_browser_spool_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = UploadRuntime::new();
+        let mut headers = HeaderMap::new();
+        headers.insert(header::CONTENT_LENGTH, "52428800".parse().unwrap());
+        let mut payload =
+            b"--test\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.bin\"\r\n\r\n"
+                .to_vec();
+        payload.resize((50 << 20) - 12, 7);
+        payload.extend_from_slice(b"\r\n--test--\r\n");
+        let payload = Bytes::from(payload);
+        for count in [2, 8, 20] {
+            let mut held = Vec::new();
+            for _ in 0..count {
+                match take_multipart_body(
+                    axum::body::Body::from(payload.clone()),
+                    &headers,
+                    &runtime.body_budget,
+                )
+                .await
+                {
+                    Ok((bytes, permit)) => {
+                        let parts = parse_multipart(&bytes, "test");
+                        assert_eq!(parts.len(), 1);
+                        let path =
+                            spool_upload(dir.path().to_str().unwrap(), &parts[0].body).unwrap();
+                        held.push((path, permit));
+                    }
+                    Err(response) => assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS),
+                }
+            }
+            let reserved = BROWSER_BUDGET - runtime.body_budget.available_permits();
+            eprintln!(
+                "requests={count} admitted={} rejected={} reserved={reserved}",
+                held.len(),
+                count - held.len()
+            );
+            assert_eq!(held.len(), 2);
+            assert_eq!(reserved, 100 << 20);
+            drop(held);
+            assert_eq!(runtime.body_budget.available_permits(), BROWSER_BUDGET);
+            assert_eq!(dir.path().read_dir().unwrap().count(), 0);
         }
     }
 

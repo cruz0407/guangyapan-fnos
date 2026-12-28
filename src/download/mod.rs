@@ -20,6 +20,8 @@ pub enum DownloadError {
     Cancelled,
     #[error("deadline exceeded")]
     Timeout,
+    #[error("network progress timed out")]
+    IdleTimeout,
     #[error("destination exists")]
     Exists,
     #[error("length mismatch: expected {expected}, got {actual}")]
@@ -163,7 +165,7 @@ fn discard_part(part: &Path) -> Result<(), DownloadError> {
 /// Content-Range starts at `N` and matches the known total; a full 200 answer
 /// resets the owned part to zero before writing. No publication happens here.
 /// Interrupted bodies keep the part for a later verified resume; callers clear
-/// it on cancel/timeout/hash failure.
+/// it on explicit cancellation or hash failure, not on budget expiry.
 pub async fn fetch_to_part(
     url: &str,
     part: &Path,
@@ -248,16 +250,23 @@ pub async fn fetch_to_part(
         return Err(DownloadError::Range);
     }
     let resume_from = effective_resume;
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let transfer = fetch_body(url, part, resume_from, opt, token.clone(), tx);
+    let (tx, mut rx) = tokio::sync::watch::channel((resume_from, expected));
+    let attempt = token.child_token();
+    let transfer = fetch_body(url, part, resume_from, opt, attempt.clone(), tx);
     tokio::pin!(transfer);
     let deadline = tokio::time::sleep(limit);
     tokio::pin!(deadline);
     let result = loop {
         tokio::select! {biased;
-        _=token.cancelled()=>break Err(DownloadError::Cancelled),
-        _=&mut deadline=>break Err(DownloadError::Timeout),
-        Some((n,size))=rx.recv()=>notify(Progress{downloaded:n,percent:size.filter(|s|*s>0).map(|s|((n as u128*100/s as u128).min(99)) as u8)}),
+        _=token.cancelled()=>break transfer.await,
+        _=&mut deadline=>{
+            attempt.cancel();
+            break budget_result(transfer.await);
+        },
+        Ok(())=rx.changed()=> {
+            let (n,size) = *rx.borrow_and_update();
+            notify(Progress{downloaded:n,percent:size.filter(|s|*s>0).map(|s|((n as u128*100/s as u128).min(99)) as u8)});
+        },
         r=&mut transfer=>break r,
         }
     };
@@ -274,13 +283,34 @@ pub async fn fetch_to_part(
     }
 }
 
+// Drain pending writes before the scheduler captures a receipt. A genuine
+// integrity or I/O error always wins over the deadline.
+fn budget_result(result: Result<u64, DownloadError>) -> Result<u64, DownloadError> {
+    match result {
+        Err(DownloadError::Cancelled) => Err(DownloadError::Timeout),
+        other => other,
+    }
+}
+
+async fn network<T>(
+    token: &CancellationToken,
+    operation: impl std::future::Future<Output = Result<T, reqwest::Error>>,
+) -> Result<T, DownloadError> {
+    // The pool's per-read timeout excludes throttling, disk and queue waits.
+    tokio::select! {
+        biased;
+        _ = token.cancelled() => Err(DownloadError::Cancelled),
+        result = operation => result.map_err(|e| if e.is_timeout() { DownloadError::IdleTimeout } else { DownloadError::Transfer }),
+    }
+}
+
 async fn fetch_body(
     url: &str,
     part: &Path,
     resume_from: u64,
     opt: PartOptions,
     token: CancellationToken,
-    tx: tokio::sync::mpsc::UnboundedSender<(u64, Option<u64>)>,
+    tx: tokio::sync::watch::Sender<(u64, Option<u64>)>,
 ) -> Result<u64, DownloadError> {
     let mut config = EngineConfig::default();
     config.http.max_retries = 0;
@@ -309,7 +339,7 @@ async fn fetch_body(
     if resume_from > 0 {
         request = request.header("Range", format!("bytes={resume_from}-"));
     }
-    let mut response = request.send().await.map_err(|_| DownloadError::Transfer)?;
+    let mut response = network(&token, request.send()).await?;
     let mut expected = opt.expected;
     // Pause may win after the last write but before EOF. Even a matching 416
     // only proves length, not coverage: obtain a full representation instead.
@@ -323,7 +353,7 @@ async fn fetch_body(
         if total != Some(resume_from) {
             return Err(DownloadError::Range);
         }
-        response = get().send().await.map_err(|_| DownloadError::Transfer)?;
+        response = network(&token, get().send()).await?;
         if response.status().as_u16() != 200 {
             return Err(DownloadError::Range);
         }
@@ -424,98 +454,99 @@ async fn fetch_body(
     let mut received = 0u64;
     let mut pending: Vec<u8> = Vec::new();
     let mut eof = false;
-    loop {
-        // Whole HTTP chunks can overshoot the read target. It is independent
-        // of the (possibly much smaller) credit and write quantum.
-        let cap = current_buffer_cap(opt.buffer_cap_provider.as_ref());
-        let mut read_budget = batch_budget(limiter.limit(), cap);
-        while !eof && pending.len() < read_budget {
-            let Some(chunk) = response
-                .chunk()
-                .await
-                .map_err(|_| DownloadError::Transfer)?
-            else {
-                eof = true;
-                break;
-            };
-            if token.is_cancelled() {
-                return Err(DownloadError::Cancelled);
-            }
-            let next = offset + received + pending.len() as u64 + chunk.len() as u64;
-            if let Some(expected) = expected
-                && next > expected
-            {
-                return Err(DownloadError::Length {
-                    expected,
-                    actual: next,
-                });
-            }
-            pending.extend_from_slice(&chunk);
-            if let Some(provider) = &opt.limit_provider {
-                limiter.refresh_limit(provider.as_ref());
-                read_budget = read_budget.min(batch_budget(limiter.limit(), cap));
-            }
-        }
-        if pending.is_empty() {
-            if eof {
-                break;
-            }
-            continue;
-        }
-        if token.is_cancelled() {
-            return Err(DownloadError::Cancelled);
-        }
-        let mut consumed = 0usize;
-        while consumed < pending.len() {
-            if token.is_cancelled() {
-                return Err(DownloadError::Cancelled);
-            }
-            if let Some(provider) = &opt.limit_provider {
-                limiter.refresh_limit(provider.as_ref());
-            }
-            let limit_now = limiter.limit();
-            let remaining = pending.len() - consumed;
-            let take = match limit_now {
-                Some(_) => {
-                    let budget = batch_budget(
-                        limit_now,
-                        current_buffer_cap(opt.buffer_cap_provider.as_ref()),
-                    )
-                    .max(1);
-                    if eof || limit_now.is_some_and(|rate| rate / 4 < MIN_BATCH as u64) {
-                        remaining.min(budget)
-                    } else if remaining >= budget {
-                        budget
-                    } else {
-                        // Keep the tail for the next read so slices stay uniform.
-                        break;
-                    }
+    let result = async {
+        loop {
+            // Whole HTTP chunks can overshoot the read target. It is independent
+            // of the (possibly much smaller) credit and write quantum.
+            let cap = current_buffer_cap(opt.buffer_cap_provider.as_ref());
+            let mut read_budget = batch_budget(limiter.limit(), cap);
+            while !eof && pending.len() < read_budget {
+                let Some(chunk) = network(&token, response.chunk()).await? else {
+                    eof = true;
+                    break;
+                };
+                if token.is_cancelled() {
+                    return Err(DownloadError::Cancelled);
                 }
-                None => remaining,
-            };
-            let take = acquire_with_limit(
-                &limiter,
-                take,
-                1,
-                &token,
-                &mut refresh,
-                opt.limit_provider.as_ref(),
-            )
-            .await?;
-            file.write_all(&pending[consumed..consumed + take]).await?;
-            consumed += take;
-            received += take as u64;
-            let _ = tx.send((offset + received, expected));
+                let next = offset + received + pending.len() as u64 + chunk.len() as u64;
+                if let Some(expected) = expected
+                    && next > expected
+                {
+                    return Err(DownloadError::Length {
+                        expected,
+                        actual: next,
+                    });
+                }
+                pending.extend_from_slice(&chunk);
+                if let Some(provider) = &opt.limit_provider {
+                    limiter.refresh_limit(provider.as_ref());
+                    read_budget = read_budget.min(batch_budget(limiter.limit(), cap));
+                }
+            }
+            if pending.is_empty() {
+                if eof {
+                    break;
+                }
+                continue;
+            }
+            if token.is_cancelled() {
+                return Err(DownloadError::Cancelled);
+            }
+            let mut consumed = 0usize;
+            while consumed < pending.len() {
+                if token.is_cancelled() {
+                    return Err(DownloadError::Cancelled);
+                }
+                if let Some(provider) = &opt.limit_provider {
+                    limiter.refresh_limit(provider.as_ref());
+                }
+                let limit_now = limiter.limit();
+                let remaining = pending.len() - consumed;
+                let take = match limit_now {
+                    Some(_) => {
+                        let budget = batch_budget(
+                            limit_now,
+                            current_buffer_cap(opt.buffer_cap_provider.as_ref()),
+                        )
+                        .max(1);
+                        if eof || limit_now.is_some_and(|rate| rate / 4 < MIN_BATCH as u64) {
+                            remaining.min(budget)
+                        } else if remaining >= budget {
+                            budget
+                        } else {
+                            // Keep the tail for the next read so slices stay uniform.
+                            break;
+                        }
+                    }
+                    None => remaining,
+                };
+                let take = acquire_with_limit(
+                    &limiter,
+                    take,
+                    1,
+                    &token,
+                    &mut refresh,
+                    opt.limit_provider.as_ref(),
+                )
+                .await?;
+                file.write_all(&pending[consumed..consumed + take]).await?;
+                consumed += take;
+                received += take as u64;
+                let _ = tx.send((offset + received, expected));
+            }
+            if consumed > 0 {
+                pending.drain(..consumed);
+            }
+            if eof && pending.is_empty() {
+                break;
+            }
         }
-        if consumed > 0 {
-            pending.drain(..consumed);
-        }
-        if eof && pending.is_empty() {
-            break;
-        }
+        Ok::<(), DownloadError>(())
     }
+    .await;
     file.flush().await?;
     file.sync_data().await?;
+    result?;
     let actual = offset + received;
     if let Some(expected) = expected
         && actual != expected

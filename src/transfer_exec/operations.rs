@@ -192,9 +192,10 @@ impl Scheduler {
         let before = state.seq;
         // No worker can observe reservations until the entire batch is durable.
         let result = (|| {
+            let mut index = Reservations::new(&state);
             for (dir, files) in groups {
-                for (fid, name, size) in files {
-                    enqueue_one(&mut state, dir, fid, name, *size, policy, outcome)?;
+                for file in files {
+                    index.enqueue_one(&mut state, dir, file, policy, outcome)?;
                 }
             }
             if !state.commit() {
@@ -476,61 +477,128 @@ fn python_splitext(file_name: &str) -> (&str, &str) {
     (file_name, "")
 }
 
-fn enqueue_one(
-    state: &mut QueueState,
-    dir: &str,
-    fid: &str,
-    name: &str,
-    size: i64,
-    policy: &str,
-    outcome: &mut BatchOutcome,
-) -> Result<(), &'static str> {
-    let original = sanitize_fs_name(name);
-    let (stem, suffix) = python_splitext(&original);
-    let mut candidate = original.clone();
-    let mut index = 0;
-    loop {
-        let target = Path::new(dir).join(&candidate);
-        let reserved = state
-            .tasks
-            .values()
-            .find(|t| live(t) && Path::new(t["path"].as_str().unwrap_or_default()) == target);
-        if let Some(task) = reserved.filter(|t| t["fileId"] == fid) {
-            outcome
-                .ids
-                .push(task["taskId"].as_str().unwrap_or_default().to_owned());
-            break;
-        }
-        // A control filename alone cannot prove ownership of an existing file.
-        let blocking = fs::symlink_metadata(&target).is_ok();
-        if blocking
-            && policy != "overwrite"
-            && fs::symlink_metadata(format!("{}.aria2", target.display())).is_ok()
-        {
-            return Err("无法确认 .aria2 文件归属，请先检查本地文件");
-        }
-        if reserved.is_none() {
-            if policy == "overwrite" || !blocking {
-                let id = TransferQueue::insert(state, fid, &candidate, dir, size);
-                if policy != "overwrite" {
-                    state.protected.insert(id.clone());
-                }
-                outcome.ids.push(id);
-                break;
+// Scoped to one locked batch: rollback drops all derived data. Completed
+// entries are candidates only; the on-disk receipt is still checked on use.
+#[derive(Default)]
+struct Reservations {
+    live: HashMap<PathBuf, String>,
+    delivered: HashMap<(PathBuf, String), Vec<String>>,
+    rename: HashMap<PathBuf, RenameCursor>,
+}
+
+#[derive(Default)]
+struct RenameCursor {
+    next: usize,
+    seen: HashMap<String, String>,
+}
+
+impl Reservations {
+    fn new(state: &QueueState) -> Self {
+        let mut out = Self::default();
+        for (id, task) in &state.tasks {
+            let path = PathBuf::from(task["path"].as_str().unwrap_or_default());
+            if live(task) {
+                out.live.entry(path).or_insert_with(|| id.clone());
+            } else if state.delivered.contains_key(id) {
+                out.delivered
+                    .entry((path, task["fileId"].as_str().unwrap_or_default().to_owned()))
+                    .or_default()
+                    .push(id.clone());
             }
-            if policy == "skip" || index >= 10000 {
+        }
+        out
+    }
+
+    fn enqueue_one(
+        &mut self,
+        state: &mut QueueState,
+        dir: &str,
+        file: &PendingFile,
+        policy: &str,
+        outcome: &mut BatchOutcome,
+    ) -> Result<(), &'static str> {
+        let (fid, name, size) = file;
+        let original = sanitize_fs_name(name);
+        let (stem, suffix) = python_splitext(&original);
+        let cursor = self
+            .rename
+            .entry(Path::new(dir).join(&original))
+            .or_default();
+        if let Some(id) = cursor.seen.get(fid) {
+            outcome.ids.push(id.clone());
+            return Ok(());
+        }
+        let mut index = cursor.next;
+        loop {
+            let candidate = if index == 0 {
+                original.clone()
+            } else {
+                format!("{stem} ({index}){suffix}")
+            };
+            let target = Path::new(dir).join(&candidate);
+            let reserved = self.live.get(&target);
+            if let Some(id) = reserved {
+                let owner = state.tasks[id]["fileId"].as_str().unwrap_or_default();
+                cursor
+                    .seen
+                    .entry(owner.to_owned())
+                    .or_insert_with(|| id.clone());
+                if owner == fid {
+                    outcome.ids.push(id.clone());
+                    break;
+                }
+            }
+            // A control filename alone cannot prove ownership of an existing file.
+            let blocking = fs::symlink_metadata(&target).is_ok();
+            if blocking
+                && policy != "overwrite"
+                && fs::symlink_metadata(format!("{}.aria2", target.display())).is_ok()
+            {
+                return Err("无法确认 .aria2 文件归属，请先检查本地文件");
+            }
+            if reserved.is_none() {
+                if policy == "overwrite" || !blocking {
+                    let existing =
+                        self.delivered
+                            .get(&(target.clone(), fid.clone()))
+                            .and_then(|ids| {
+                                ids.iter().find(|id| {
+                                    let task = &state.tasks[*id];
+                                    task["fileName"] == candidate
+                                        && task["targetDir"] == dir
+                                        && delivered_verified(id, task, &state.delivered)
+                                })
+                            });
+                    let id = if let Some(id) = existing {
+                        id.clone()
+                    } else {
+                        let id = TransferQueue::insert_new(state, fid, &candidate, dir, *size);
+                        self.live.insert(target, id.clone());
+                        cursor.seen.insert(fid.clone(), id.clone());
+                        if policy == "rename" {
+                            cursor.next = (index + 1).min(10000);
+                        }
+                        id
+                    };
+                    if policy != "overwrite" {
+                        state.protected.insert(id.clone());
+                    }
+                    outcome.ids.push(id);
+                    break;
+                }
+                if policy == "skip" || index >= 10000 {
+                    outcome.skipped += 1;
+                    break;
+                }
+            } else if policy == "overwrite" || policy == "skip" || index >= 10000 {
+                // Another live task already owns this path: never overwrite it.
                 outcome.skipped += 1;
                 break;
             }
-        } else if policy == "overwrite" || policy == "skip" || index >= 10000 {
-            // Another live task already owns this path: never overwrite it.
-            outcome.skipped += 1;
-            break;
+            index += 1;
         }
-        index += 1;
-        candidate = format!("{stem} ({index}){suffix}");
+        Ok(())
     }
-    Ok(())
 }
 
 fn item_text(value: Option<&Value>) -> Option<String> {

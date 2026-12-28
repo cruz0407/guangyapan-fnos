@@ -157,7 +157,6 @@ impl TransferQueue {
     ) -> String {
         let safe_name = sanitize_fs_name(file_name);
         let target_dir = normalize_target_dir(target_dir);
-        let out_path = join_path(&target_dir, &safe_name);
         // Terminal reuse is limited to a verified completed delivery: the same
         // key never downloads twice while the receipt still matches the file.
         let existing = {
@@ -181,6 +180,18 @@ impl TransferQueue {
         if let Some(existing) = existing {
             return existing;
         }
+        Self::insert_new(state, file_id, &safe_name, &target_dir, file_size)
+    }
+
+    // Caller has checked both live reservations and matching delivery receipts.
+    fn insert_new(
+        state: &mut QueueState,
+        file_id: &str,
+        safe_name: &str,
+        target_dir: &str,
+        file_size: i64,
+    ) -> String {
+        let out_path = join_path(target_dir, safe_name);
         let millis = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|duration| duration.as_millis() as u64)
@@ -265,13 +276,22 @@ impl QueueState {
     }
 
     fn save(&mut self) -> io::Result<()> {
-        let bytes = serde_json::to_vec_pretty(&self.persisted())?;
+        let started = std::time::Instant::now();
+        let bytes = serde_json::to_vec(&self.persisted())?;
         let store = self.store.as_mut().expect("durable queue");
         if store.read_only || read_store_bytes(&store.path)? != store.last {
             store.read_only = true;
             return Err(io::Error::other("queue store read only"));
         }
         atomic_save(&store.path, &bytes)?;
+        if started.elapsed() >= Duration::from_millis(100) {
+            eprintln!(
+                "QUEUE_COMMIT tasks={} bytes={} elapsed_ms={}",
+                self.tasks.len(),
+                bytes.len(),
+                started.elapsed().as_millis()
+            );
+        }
         store.last = Some(bytes);
         Ok(())
     }
