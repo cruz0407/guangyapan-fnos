@@ -917,6 +917,25 @@ async fn d69_search_files_errors_are_sanitized_and_do_not_leak() {
     assert!(!text.contains("evil.example"), "{text}");
 }
 
+#[tokio::test]
+async fn share_status_rejects_non_json_without_exposing_upstream_text() {
+    let (observed, result) = capture_client_route_result("not-json-private", |client| {
+        Box::pin(async move {
+            let error = client
+                .share("status", json!({"task_id":"receipt"}), "")
+                .await
+                .expect_err("non-JSON is not a task result");
+            Ok(json!(error))
+        })
+    })
+    .await;
+    assert!(observed.starts_with("POST /userres/v1/get_task_status HTTP/1.1"));
+    assert_eq!(request_body(&observed), json!({"taskId":"receipt"}));
+    let error = result.expect("captured error");
+    assert_eq!(error["code"], "INVALID_API_RESPONSE");
+    assert!(!error.to_string().contains("not-json-private"));
+}
+
 async fn capture_account_rights(responses: Vec<RouteResponse>) -> (Vec<String>, Value) {
     let (addr, handle) = spawn_route_capture_server(responses);
     let ca = Certificate::from_pem(TEST_CA_PEM).expect("test root");

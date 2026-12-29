@@ -16,6 +16,7 @@ use tokio::sync::Mutex;
 pub use upload::{PendingUpload, UploadPlan};
 pub mod contracts;
 pub mod logging;
+pub mod share;
 #[cfg(test)]
 mod tests;
 

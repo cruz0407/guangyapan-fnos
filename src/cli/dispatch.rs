@@ -231,6 +231,12 @@ pub async fn run(command: Command, store: ConfigStore) -> CliResult {
         None
     };
     let client = CloudClient::from_env(&Value::Object(store.data().clone()))?;
+    let account_id = store
+        .data()
+        .get("sub")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
     let store = Mutex::new(store);
     let client = client.with_persistence(move |patch| {
         let updates = patch.as_object().ok_or(CloudError::Persistence)?;
@@ -250,6 +256,17 @@ pub async fn run(command: Command, store: ConfigStore) -> CliResult {
                 .await?,
             false,
         )?,
+        Command::Share { action } => {
+            use std::io::Read;
+            let mut input = Vec::new();
+            io::stdin().lock().take(65537).read_to_end(&mut input)?;
+            if input.len() > 65536 {
+                return Err("分享参数过长".into());
+            }
+            let body = serde_json::from_slice(&input).map_err(|_| "需要从标准输入读取分享 JSON")?;
+            let result = client.share(&action, body, &account_id).await?;
+            println!("{result}");
+        }
         Command::Tasks => table(&client.list_cloud_tasks(0, 20, 0).await?, true)?,
         Command::Magnet { url, dir, name } => task_result(
             client

@@ -1,5 +1,7 @@
 # Rust CLI 宿主（C14）
 
+分享命令 `guangyapan-rs share <create|roots|search|save|status>` 只从标准输入接收 JSON。参数、回执查询和敏感信息注意事项见[分享协议与操作指南](shares.md)。
+
 `cargo build --locked` 后运行 `target/debug/guangyapan-rs --help`（Windows 加 `.exe`）。`cli.py` 是帮助中的兼容名称，不会启动 Python。解析沿用 C12 `6f040a1`：帮助退出 0，参数错误退出 2，均不初始化配置；执行错误退出 1。命令和参数以 `a422a06:cli.py` 为基线。
 
 - 无命令等价于 `server`。`server -p 9090 -c ./local.json` 复用正式 Web 宿主、队列、信号处理和回环监听。端口按 `-p`、`PORT`、8998 选择。`-c` 仅 server 可用，非空自定义路径原样使用；缺省或 `config.json` 哨兵走 `CONFIG_PATH`、`TRIM_PKGVAR` 与原路径解析器。其余命令也走默认解析器。

@@ -12,7 +12,7 @@ pub(super) struct Session {
     version: u64,
     // Rotation stays in one account epoch; login/logout change it. Never replay
     // a prior account's request under another identity after a late 401.
-    epoch: u64,
+    pub(super) epoch: u64,
 }
 fn upload_protocol_path(path: &str) -> bool {
     matches!(
@@ -241,7 +241,22 @@ impl CloudClient {
         content_type: &str,
         body: Vec<u8>,
     ) -> Result<(Value, Arc<Session>)> {
+        self.authorized_in_epoch(path, content_type, body, None)
+            .await
+    }
+
+    // Multi-step operations must never submit a preflight from a different login.
+    pub(super) async fn authorized_in_epoch(
+        &self,
+        path: &'static str,
+        content_type: &str,
+        body: Vec<u8>,
+        epoch: Option<u64>,
+    ) -> Result<(Value, Arc<Session>)> {
         let mut slot = self.session.lock().await;
+        if epoch.is_some_and(|expected| expected != slot.epoch) {
+            return Err(CloudError::Unauthorized);
+        }
         if slot.expired() && !slot.refresh.is_empty() {
             // Like the legacy client, a failed proactive refresh still tries the current bearer.
             if let Err(CloudError::Persistence) = self.rotate(&mut slot).await {

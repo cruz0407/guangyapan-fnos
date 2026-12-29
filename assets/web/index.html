@@ -2359,6 +2359,18 @@
       #top-header { height: 48px; }
       #view-container { padding-block: 4px; }
     }
+    #shareModal .modal { width: 520px; max-width: 95vw; max-height: 90dvh; overflow-y: auto; }
+    #shareModal .modal-body { padding: 16px 22px; overflow-y: auto; gap: 12px; }
+    #shareModal [hidden] { display: none !important; }
+    #shareModal fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+    #shareModal .share-fields { display: grid; gap: 12px; min-width: 0; }
+    #shareModal .form-input { width: 100%; box-sizing: border-box; margin-top: 4px; }
+    #shareModal .share-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    #shareModal .share-row > label { flex: 1 1 160px; min-width: 0; }
+    #shareModal button { white-space: normal; overflow-wrap: anywhere; }
+    #shareItems { max-height: min(28dvh, 240px); overflow: auto; }
+    #shareItems label { display: flex; align-items: center; gap: 8px; padding: 7px 2px; overflow-wrap: anywhere; }
+    #shareNotice { color: var(--text-secondary); font-size: 13px; overflow-wrap: anywhere; }
   </style>
 </head>
 <body data-theme="light">
@@ -2638,6 +2650,8 @@
                 </svg>
                 <span id="batchDownloadBtnText">批量下载</span>
               </button>
+              <button type="button" class="btn-secondary" onclick="sharePanel.open(false)">转存分享</button>
+              <button type="button" class="btn-secondary" id="createShareBtn" style="display:none" hidden onclick="sharePanel.open(true)">创建分享</button>
               <button class="btn-secondary" id="batchMoveBtn" onclick="promptBatchMove()" style="display: none;" title="批量移动所选文件或文件夹">
                 <span>📦 批量移动 (<span id="batchMoveCountText">0</span>)</span>
               </button>
@@ -3425,6 +3439,55 @@
   </div>
 
 </div>
+
+<template id="shareTemplate">
+<div class="modal-backdrop" id="shareModal" aria-hidden="true">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="shareHeading" tabindex="-1">
+    <div class="modal-header">
+      <div class="modal-title" id="shareHeading">转存分享</div>
+      <button type="button" class="close-btn" aria-label="关闭分享窗口" onclick="closeModal('shareModal')">&times;</button>
+    </div>
+    <div class="modal-body">
+      <fieldset id="shareInputs">
+        <div class="share-fields" id="shareCreate">
+          <label>分享标题<input id="shareTitle" class="form-input" maxlength="255" autocomplete="off" placeholder="留空使用首个文件名自动生成"></label>
+          <div class="share-row">
+            <label>提取方式<select id="shareKind" class="form-input" onchange="sharePanel.kind()">
+              <option value="1">随机提取码</option><option value="0">无需提取码</option><option value="2">自定义提取码</option>
+            </select></label>
+            <label id="shareCustomLabel" hidden>4 位字母或数字<input id="shareCustom" class="form-input" autocomplete="off" maxlength="4"></label>
+          </div>
+          <label>有效期（秒，0 为永久）<input type="number" id="shareDuration" class="form-input" min="0" max="31536000" step="1" value="0"></label>
+          <label><input type="checkbox" id="shareGuest"> 允许免登录下载（默认使用普通流量）</label>
+          <button type="button" class="btn-primary" onclick="sharePanel.create()">生成分享链接</button>
+        </div>
+        <div class="share-fields" id="shareReceive" hidden>
+          <label>光鸭分享链接<input id="shareUrlInput" class="form-input" autocomplete="off" spellcheck="false" maxlength="2048" oninput="sharePanel.reset()" placeholder="粘贴 HTTPS 分享链接"></label>
+          <label>提取码（可选）<input id="shareCodeInput" class="form-input" maxlength="64" autocomplete="off" oninput="sharePanel.reset()"></label>
+          <div class="share-row">
+            <label>分享内搜索<input id="shareKeyword" class="form-input" maxlength="512" autocomplete="off" placeholder="留空查看根目录" oninput="sharePanel.reset()" onkeydown="if(event.key==='Enter' && !event.isComposing)sharePanel.list(false)"></label>
+            <button type="button" class="btn-secondary" onclick="sharePanel.list(false)">查看 / 搜索</button>
+          </div>
+          <div id="shareItems"></div>
+          <div class="share-row">
+            <button type="button" id="shareAll" class="btn-secondary btn-sm" hidden onclick="sharePanel.selectAll()">全选 / 取消全选</button>
+            <button type="button" id="shareMore" class="btn-secondary btn-sm" hidden onclick="sharePanel.list(true)">加载更多</button>
+          </div>
+          <button type="button" id="shareDestination" class="btn-secondary" onclick="sharePanel.pick()">选择转存目录</button>
+          <button type="button" id="shareSave" class="btn-primary" disabled onclick="sharePanel.save()">转存所选</button>
+        </div>
+      </fieldset>
+      <div id="shareResult" class="share-fields" hidden>
+        <label>分享信息<textarea id="shareOutput" class="form-input" rows="4" readonly autocomplete="off"></textarea></label>
+        <button type="button" class="btn-secondary" onclick="sharePanel.copy()">复制分享信息</button>
+      </div>
+      <div id="shareNotice" role="status" aria-live="polite"></div>
+      <button type="button" id="shareResume" class="btn-secondary" hidden onclick="sharePanel.poll()">继续查询原任务</button>
+    </div>
+    <div class="modal-footer"><button type="button" class="btn-secondary" onclick="closeModal('shareModal')">关闭</button></div>
+  </div>
+</div>
+</template>
 
 <div class="modal-backdrop" id="updateConfirmModal" style="z-index: 1080;">
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="updateConfirmModalTitle" tabindex="-1" style="width: 560px; max-width: 95vw;">
@@ -4582,6 +4645,7 @@
 
     function showWebAuthLockScreen(errMsg = "") {
       isWebAuthLocked = true;
+      if (document.getElementById('shareModal')) closeModal('shareModal');
       globalThis.resetTransferPolling?.();
       const modal = document.getElementById("webAuthModal");
       const input = document.getElementById("webAuthPasswordInput");
@@ -5346,6 +5410,9 @@
       }
 
       const selectedCount = selectedFileIds.size;
+      const createShare = document.getElementById('createShareBtn');
+      if (createShare) createShare.style.display = selectedCount ? 'inline-flex' : 'none';
+      if (createShare) createShare.hidden = !selectedCount;
       const batchDlBtn = document.getElementById("batchDownloadBtn");
       const batchDlText = document.getElementById("batchDownloadBtnText");
       const batchDlIcon = document.getElementById("batchDownloadBtnIcon");
@@ -6403,6 +6470,175 @@
     function promptMoveItem(fileId, fileName) {
       openMovePicker([fileId], [fileName]);
     }
+
+    // Share capabilities live only in this dialog. Never put them in a URL,
+    // toast, client error report, or persistent browser storage.
+    const sharePanel = (() => {
+      const el = key => document.getElementById('share' + key);
+      const notice = message => { el('Notice').textContent = message; };
+      let controller, timer, task, ids, target, path, page, writing, locked;
+      const selected = new Set();
+      const rows = new Map();
+      function count() {
+        el('Save').disabled = !selected.size;
+        el('Save').textContent = `转存所选（${selected.size}/100）`;
+      }
+      function reset() {
+        rows.clear(); selected.clear(); count(); page = 0;
+        el('Items').replaceChildren();
+        el('All').hidden = el('More').hidden = true;
+        notice('');
+      }
+      function close() {
+        if (task || writing) showToast('已停止本地等待，云端可能继续执行。请先核对结果，勿重复提交。');
+        if (controller) controller.abort();
+        clearTimeout(timer);
+        task = controller = null;
+        ids = []; writing = locked = false;
+        for (const key of ['Title','Custom','UrlInput','CodeInput','Keyword','Output']) el(key).value = '';
+        reset();
+      }
+      function kind() {
+        el('CustomLabel').hidden = el('Kind').value !== '2';
+        if (el('CustomLabel').hidden) el('Custom').value = '';
+      }
+      function destination(id, name) {
+        target = id; path = name;
+        el('Destination').textContent = '转存到：' + path + '（更改）';
+      }
+      function open(create) {
+        if (el('Modal')) return;
+        ids = Array.from(selectedFileIds, String);
+        if (create && (!ids.length || ids.length > 100)) return showToast('请选择 1 至 100 个文件或文件夹');
+        const template = el('Template');
+        template.after(template.content.cloneNode(true));
+        reset();
+        el('Heading').textContent = create ? `创建分享（${ids.length} 项）` : '转存分享';
+        el('Create').hidden = !create; el('Receive').hidden = create;
+        el('Inputs').hidden = el('Inputs').disabled = false;
+        el('Result').hidden = el('Resume').hidden = true;
+        el('Kind').value = '1'; kind();
+        el('Guest').checked = false; el('Duration').value = '0';
+        destination(currentParentId || '', breadcrumbStack.map(p => p.name).join(' / '));
+        notice(create ? '转存次数不限。生成链接不代表内容已可见。' : '查看根目录或搜索后勾选文件，最多 100 项。');
+        openModal('shareModal');
+      }
+      async function request(action, body, done) {
+        if (controller || (locked && action !== 'status')) return;
+        const active = controller = new AbortController();
+        writing = action === 'save' || action === 'create';
+        el('Inputs').disabled = true; el('Resume').hidden = true;
+        notice(task ? `正在查询转存任务 ${task}…` : '正在处理…');
+        try {
+          const response = await fetch('/api/share/' + action, {
+            method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body),
+            cache: 'no-store', redirect: 'error', signal: active.signal
+          });
+          const data = await response.json();
+          if (active.signal.aborted) return;
+          if (!response.ok || data.error) {
+            if (data.code === 'REMOTE_RESULT_UNKNOWN') locked = true;
+            if (task && data.code === 'REMOTE_OPERATION_FAILED') task = null;
+            el('Resume').hidden = !task;
+            notice((data.error || '分享操作失败') + (task ? `（任务 ${task}，请勿重复转存）` : ''));
+            return;
+          }
+          done(data);
+        } catch (_) {
+          if (active.signal.aborted) return;
+          if (writing) locked = true;
+          el('Resume').hidden = !task;
+          notice(writing ? '提交结果未确认，请先核对，勿重复提交。' : task ? `任务 ${task} 暂时无法查询。` : '读取失败，请重试。');
+        } finally {
+          if (controller === active) {
+            controller = null; writing = false; el('Inputs').disabled = !!locked;
+          }
+        }
+      }
+      function create() {
+        const body = { remote_ids:ids, share_type:Number(el('Kind').value), download_type:el('Guest').checked ? 0 : 1,
+          validity_seconds:el('Duration').valueAsNumber };
+        if (!Number.isInteger(body.validity_seconds) || body.validity_seconds < 0 || body.validity_seconds > 31536000) return notice('有效期须为 0 至 31536000 的整数。');
+        if (el('Title').value.trim()) body.title = el('Title').value.trim();
+        if (body.share_type === 2) {
+          body.code = el('Custom').value;
+          if (!/^[a-zA-Z0-9]{4}$/.test(body.code)) return notice('自定义提取码应为 4 位英文字母或数字。');
+        }
+        return request('create', body, data => {
+          locked = true; el('Inputs').hidden = true; el('Result').hidden = false;
+          el('Output').value = `${data.title}\n${data.shareUrl}` + (data.code ? `\n提取码：${data.code}` : '');
+          notice('分享链接已创建，内容需经分享审核，审核通过前文件可能暂不可见。请妥善保管分享信息。'); el('Output').focus();
+        });
+      }
+      async function copy() {
+        const output = el('Output');
+        try { await navigator.clipboard.writeText(output.value); if (output.isConnected) notice('已复制分享信息。'); }
+        catch (_) { if (output.isConnected) { output.focus(); output.select(); notice('已选中，请手动复制。'); } }
+      }
+      function ref() {
+        const body = { share_url:el('UrlInput').value.trim() };
+        if (el('CodeInput').value.trim()) body.code = el('CodeInput').value.trim();
+        return body;
+      }
+      function append(item) {
+        if (rows.has(item.id)) return;
+        const label = document.createElement('label'), box = document.createElement('input');
+        box.type = 'checkbox';
+        box.onchange = () => {
+          if (box.checked && selected.size >= 100) { box.checked = false; return notice('一次最多转存 100 项。'); }
+          if (box.checked) selected.add(item.id); else selected.delete(item.id);
+          count();
+        };
+        rows.set(item.id, box);
+        label.append(box, (item.type === 'directory' ? '文件夹 · ' : '') + (item.name || item.id));
+        el('Items').append(label);
+      }
+      function selectAll() {
+        const clear = selected.size === rows.size || selected.size === 100;
+        selected.clear();
+        for (const [id, box] of rows) {
+          box.checked = !clear && selected.size < 100;
+          if (box.checked) selected.add(id);
+        }
+        count();
+        if (!clear && rows.size > 100) notice('已选择前 100 项，请确认勾选范围。');
+      }
+      function list(more) {
+        if (controller) return;
+        if (!more) reset();
+        const body = ref(), keyword = el('Keyword').value.trim();
+        if (!body.share_url) return notice('请粘贴光鸭分享链接。');
+        if (keyword) Object.assign(body, {keyword, page, page_size:100});
+        return request(keyword ? 'search' : 'roots', body, data => {
+          const before = rows.size;
+          data.items.forEach(append);
+          page = data.page + 1;
+          el('More').hidden = !keyword || !data.has_more || rows.size === before;
+          el('All').hidden = !rows.size;
+          notice(rows.size ? `已显示 ${rows.size} 项，请勾选要转存的内容。` : '暂未找到可见内容，可换关键词或稍后重试。');
+        });
+      }
+      function pick() { openCloudFolderPickerModal(destination, target, path); }
+      function schedule() {
+        notice(`云端正在转存（任务 ${task}）。关闭仅停止本地查询。`);
+        timer = setTimeout(poll, 1000);
+      }
+      function poll() {
+        if (!task) return;
+        return request('status', {task_id:task}, data => {
+          if (data.state !== 'COMPLETED') return schedule();
+          task = null; notice('转存完成，已保存到：' + path);
+          if (currentView === 'files' && currentParentId === target && !document.getElementById('fileSearchInput')?.value) loadFiles(target, {silent:true});
+        });
+      }
+      function save() {
+        if (!selected.size || locked || controller) return;
+        return request('save', {...ref(), remote_ids:[...selected], target_parent_id:target}, data => {
+          task = data.task_id; locked = true; schedule();
+        });
+      }
+      return {open, close, reset, kind, create, copy, list, pick, selectAll, save, poll};
+    })();
 
     function promptBatchMove() {
       const ids = Array.from(selectedFileIds);
@@ -11221,6 +11457,7 @@
     function closeModal(id) {
       const modal = document.getElementById(id);
       if (!modal) return;
+      if (id === 'shareModal') { sharePanel.close(); modal.remove(); }
       modal.style.display = "none";
       if (modal.setAttribute) modal.setAttribute('aria-hidden', 'true');
       const remaining = getOpenModalBackdrops().filter(m => m !== modal);

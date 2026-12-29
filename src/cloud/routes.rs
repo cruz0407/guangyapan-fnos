@@ -95,6 +95,10 @@ pub(super) fn routes(
         )
         .layer(DefaultBodyLimit::max(MULTIPART_BODY_LIMIT));
     Router::new()
+        .route(
+            "/api/share/{action}",
+            post(post_share).layer(DefaultBodyLimit::max(65536)),
+        )
         .merge(json_routes)
         .merge(resolve_routes)
         .merge(torrent_routes)
@@ -280,6 +284,76 @@ pub(super) fn has_account(state: &Arc<AppState>) -> bool {
             .and_then(Value::as_str)
             .is_some_and(|value| !value.trim().is_empty())
     })
+}
+
+async fn post_share(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Path(action): axum::extract::Path<String>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    if !is_authenticated(&state, &headers, None) {
+        return unauthorized_response();
+    }
+    if !headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.split(';')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .eq_ignore_ascii_case("application/json")
+        })
+    {
+        return json_response(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            json!({"error":"请提交 JSON"}),
+            None,
+        );
+    }
+    let Ok(bytes) = body else {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({"code":"INVALID_REQUEST","retryable":false,"error":"请求体无效或超过 64 KiB"}),
+            None,
+        );
+    };
+    let Ok(body) = serde_json::from_slice(&bytes) else {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({"code":"INVALID_REQUEST","retryable":false,"error":"分享参数格式错误"}),
+            None,
+        );
+    };
+    let Ok(client) = cloud_client(&state) else {
+        return json_response(
+            StatusCode::BAD_GATEWAY,
+            json!({"error":"云端连接不可用"}),
+            None,
+        );
+    };
+    let account_id = lock_config(&state)
+        .data()
+        .get("sub")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    match client.share(&action, body, &account_id).await {
+        Ok(data) => json_response(StatusCode::OK, data, None),
+        Err(e) => {
+            let status = match e.code.as_str() {
+                "LOGIN_REQUIRED" => StatusCode::UNAUTHORIZED,
+                "REMOTE_API_ERROR_127" | "REMOTE_API_ERROR_429" => StatusCode::TOO_MANY_REQUESTS,
+                "REMOTE_UNAVAILABLE"
+                | "INVALID_API_RESPONSE"
+                | "REMOTE_RESULT_UNKNOWN"
+                | "REMOTE_TASK_STATUS_UNAVAILABLE" => StatusCode::BAD_GATEWAY,
+                _ => StatusCode::BAD_REQUEST,
+            };
+            json_response(status, json!(e), None)
+        }
+    }
 }
 
 async fn get_user(

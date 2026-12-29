@@ -170,10 +170,11 @@ mod tests {
         // the version line keeps only "当前运行版本" and its version slot.
         // Upload limits explain accounting, short bursts and live changes.
         // Header and cloud tasks schedule from completion, not fixed ticks.
-        assert_eq!(INDEX_HTML.len(), 613_701);
+        // Share creation, root selection, share search and restore task UI (+14,154 bytes).
+        assert_eq!(INDEX_HTML.len(), 627_855);
         assert_eq!(
             sha(INDEX_HTML),
-            "d0631b6b71f7e9cfd08f50fc790b9aae70eb97e7384b7939fb9ac8847c38e07d"
+            "4c1f9fb8d34b876ab3bb7d828ee6d2859309e2440024775bd6dd4ba3b6c153f5"
         );
         assert_eq!(QRCODE_JS.len(), 19_927);
         assert_eq!(
