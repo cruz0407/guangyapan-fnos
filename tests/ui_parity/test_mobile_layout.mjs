@@ -13,7 +13,9 @@ const profile = mkdtempSync(join(tmpdir(), 'gyp-layout-'));
 const chrome = spawn(bin, ['--headless=new', '--no-first-run', '--disable-background-networking', '--disable-extensions', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], {stdio:'ignore'});
 const screenshots = process.argv.includes('--screenshots');
 const report = 'docs/reports/mobile-layout-astra';
-const quality = process.argv.find(arg=>/^--quality=(before|after)$/.test(arg))?.split('=')[1];
+const apple = process.argv.find(arg=>/^--apple=(before|after)$/.test(arg))?.split('=')[1];
+const quality = apple || process.argv.find(arg=>/^--quality=(before|after)$/.test(arg))?.split('=')[1];
+const reviewDir = `docs/reports/${apple ? 'apple-design' : 'ui-quality'}-astra/${quality}`;
 const failures = [];
 let socket;
 try {
@@ -144,7 +146,7 @@ try {
     assert.deepEqual([state.width,state.screenWidth,state.dpr,state.pointer,state.touches],[width,screenWidth,dpr,phone?'coarse':'fine',phone?5:0]);
     assert.equal(state.wide, width!==logicalWidth, 'host compensation only on a wide phone');
     if (state.bottom!==phone || (state.logo==='none')!==phone || (state.account!=='none')!==phone ||
-        (state.cards==='grid')!==phone || state.overflow>1 || (logicalWidth<=540 && state.columns!==(quality==='before'?2:3))) {
+        (state.cards==='grid')!==phone || state.overflow>1 || (logicalWidth<=540 && state.columns!==(quality==='before'&&!apple?2:3))) {
       failures.push(`Unexpected shell: ${JSON.stringify(state)}`);
       continue;
     }
@@ -154,14 +156,14 @@ try {
       const issues=await js(`inspect(document.querySelector('${selector}'),${phone},${logicalWidth})`);
       if (issues.length) failures.push(`${width} ${name}: ${issues.join(', ')}`);
       if (['transfers','trash','loginModal','pagination','expanded'].includes(name)) await captureHost(name);
-      if (review && (['files','transfers'].includes(name) ||
+      if (review && (apple && [375,1440].includes(width) || ['files','transfers'].includes(name) ||
           [375,430,1440].includes(width) && ['expanded','grid','category','search','upload-menu','account','selected','offline','upload','history','no-tasks','upload-history','upload-empty','strm','logs','trash','settings','loginModal','cloudParsed','cloudAddModal','rename','details','copy','share','receive'].includes(name) ||
           [320,768,844,1024].includes(width) && ['selected','settings','cloudParsed','receive'].includes(name))) {
-        const dir=`docs/reports/ui-quality-astra/${quality}`;
+        const dir=reviewDir;
         mkdirSync(dir,{recursive:true});
         const shot=await send('Page.captureScreenshot',{format:'png',clip:{x:0,y:0,width,height,scale:1/dpr}});
         writeFileSync(`${dir}/${width}-${name}.png`,Buffer.from(shot.data,'base64'));
-        if (name==='files' || name==='transfers') {
+        if (name==='files' || name==='transfers' || apple && [375,1440].includes(width) && ['grid','settings','share','loginModal','failure','cloudParsed','details'].includes(name)) {
           const theme=await js('document.body.dataset.theme');
           const alternate=theme==='dark'?'light':'dark';
           await js(`document.body.dataset.theme='${alternate}'`);
@@ -176,6 +178,31 @@ try {
         const shot=await send('Page.captureScreenshot',{format:'png'});
         writeFileSync(`${report}/${width}-${name}.png`,Buffer.from(shot.data,'base64'));
       }
+    }
+    if (quality!=='before') {
+      assert(await js(`getComputedStyle(document.querySelector('.cat-tab-item.active')).backgroundColor !== getComputedStyle(categoryTabsNav).backgroundColor && getComputedStyle(document.querySelector('.cat-tab-item.active')).boxShadow !== 'none' && getComputedStyle(categoryTabsNav).backgroundColor !== 'rgba(0, 0, 0, 0)'`),'classification segment has a distinct surface');
+      if (!phone) assert(await js(`categoryTabsNav.clientWidth <= categoryTabsNav.lastElementChild.getBoundingClientRect().right-categoryTabsNav.getBoundingClientRect().left+6`),'desktop segment hugs its labels');
+      if ([320,768,1440].includes(width)) {
+        await send('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-transparency',value:'reduce'},{name:'prefers-reduced-motion',value:'reduce'}]});
+        assert(await js(`getComputedStyle(document.querySelector('#nav-rail')).backdropFilter==='none' && getComputedStyle(document.querySelector('#webAuthModal')).backdropFilter==='none' && getComputedStyle(uploadDropdownBtn).transitionDuration==='0s'`),'reduced effects');
+        await send('Emulation.setEmulatedMedia',{features:[]});
+        assert(await js(`(()=>{
+          const root=document.documentElement, old=root.style.fontSize;
+          const name=fileTableBody.rows[2].querySelector('.file-name-text');
+          const initial=parseFloat(getComputedStyle(name).fontSize);
+          root.style.fontSize='200%';
+          const fits=parseFloat(getComputedStyle(name).fontSize)>=initial*1.99 && root.scrollWidth<=innerWidth+1 && name.lastElementChild.getBoundingClientRect().right<=name.getBoundingClientRect().right+1;
+          root.style.fontSize=old;
+          return fits;
+        })()`),'200% file text retains suffix');
+      }
+      await js(`fileTableBody.querySelector('input').focus({preventScroll:true})`);
+      for (const type of ['keyDown','keyUp']) await send('Input.dispatchKeyEvent',{type,key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
+      assert(await js(`document.activeElement.matches('button.file-name-cell:focus-visible') && getComputedStyle(document.activeElement).outlineStyle!=='none'`),'visible file focus');
+      await js(`document.activeElement.blur();fileCard.scrollTop=fileTableContainer.scrollTop=0`);
+      assert(await js(`viewModeListBtn.ariaPressed==='true' && viewModeGridBtn.ariaPressed==='false'`),'list mode announced');
+      assert(await js(`Array.from(fileTableBody.rows).every((row,i)=>row.querySelector('input').ariaLabel?.includes(sampleFiles[i].fileName) && row.querySelector('button.file-name-cell')?.ariaLabel?.includes(sampleFiles[i].fileName))`),'named selection and keyboard file actions');
+      assert(await js(`fileTableBody.rows[2].querySelector('.file-extension')?.textContent==='.jpg'`),'long file retains extension');
     }
     if (!quality || quality==='after') {
       assert(await js(`getComputedStyle(uploadDropdownBtn).boxShadow==='none' &&
@@ -235,6 +262,10 @@ try {
         await js(`applyStrmEnabledState(false)`);
         await js(`toggleSelectAllTableFiles(false);setViewMode('grid')`); await check('grid','#app-container');
         if (!quality || quality==='after') assert(await js(`Math.abs(fileGridContainer.children[0].querySelector('[title]').offsetTop-fileGridContainer.children[1].querySelector('[title]').offsetTop)<2`),'grid names share a baseline');
+        if (quality!=='before') {
+          assert(await js(`viewModeListBtn.ariaPressed==='false' && viewModeGridBtn.ariaPressed==='true'`),'grid mode announced');
+          assert(await js(`Array.from(fileGridContainer.children).every((card,i)=>card.querySelector('input').ariaLabel?.includes(sampleFiles[i].fileName) && card.querySelector('button.file-open')?.ariaLabel?.includes(sampleFiles[i].fileName))`),'named grid selection and keyboard actions');
+        }
         assert(await js(`fileGridContainer.querySelector('input').click();selectedFileIds.size===1`));
         await js(`toggleSelectAllTableFiles(false);currentRawFiles=[];renderFileList()`);
         assert(await js(`visible(fileTableContainer.querySelector('.empty-container')) && !visible(fileGridContainer)`),'empty grid uses full-width state');
@@ -338,7 +369,7 @@ try {
         try {await previewText('txt')} finally {window.fetch=saved}})()`);
       assert(await js('textPreviewDialog.open'));
       const shot=await send('Page.captureScreenshot',{format:'png'});
-      writeFileSync(`docs/reports/ui-quality-astra/${quality}/${width}-preview.png`,Buffer.from(shot.data,'base64'));
+      writeFileSync(`${reviewDir}/${width}-preview.png`,Buffer.from(shot.data,'base64'));
       await js(`textPreviewDialog.close()`); await wait(50);
     }
     for (const mode of ['list','grid']) {

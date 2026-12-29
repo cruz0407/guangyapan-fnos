@@ -214,6 +214,7 @@ function createRuntime() {
     "syncCategoryBarUI",
     "switchCategory",
     "isFileSelected",
+    "fileDisplayNameHtml",
     "buildFileRowHtml",
     "syncFileRowSelection",
     "buildFileGridCardHtml",
@@ -251,7 +252,7 @@ async function flush() {
 function runPendingTimers(timers) {
   const pending = Array.from(timers.values());
   timers.clear();
-  pending.forEach(({ fn }) => fn());
+  for (const { fn } of pending) fn();
 }
 
 function jsonResponse(payload, status = 200) {

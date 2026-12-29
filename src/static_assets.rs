@@ -174,10 +174,11 @@ mod tests {
         // Read-only UTF-8 text preview: list/grid/selection actions + dialog.
         // Sharing, search and restore controls.
         // Shared control styling, responsive toolbar and grid alignment.
-        assert_eq!(INDEX_HTML.len(), 652_531);
+        // Segmented filters, keyboard file actions and preserved file extensions.
+        assert_eq!(INDEX_HTML.len(), 659_562);
         assert_eq!(
             sha(INDEX_HTML),
-            "e59b86eff6c2615c800287855a916aa322ac0be9646d1aadf27d4f60d23f9d17"
+            "2758bd89324b73a417ac43b5333f53aa47db4e345426ce3816e984a9b41ef38a"
         );
         assert_eq!(QRCODE_JS.len(), 19_927);
         assert_eq!(

@@ -188,6 +188,7 @@ const CATEGORY_FUNCS = [
 
 const FILE_FUNCS = [
   "isFileSelected",
+  "fileDisplayNameHtml",
   "buildFileRowHtml",
   "syncFileRowSelection",
   "buildFileGridCardHtml",

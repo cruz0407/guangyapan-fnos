@@ -199,6 +199,7 @@ function createRuntime() {
       "incrementalRemoveNode",
       "incrementalKeyedPatch",
       "isFileSelected",
+      "fileDisplayNameHtml",
       "buildFileRowHtml",
       "syncFileRowSelection",
       "buildFileGridCardHtml",

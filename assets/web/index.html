@@ -28,7 +28,12 @@
       --vip-gradient: linear-gradient(135deg, #ffd043 0%, #ff6800 100%);
 
       /* Light Theme (Official Default) */
-      --bg-body: #f6f6f6;
+      --bg-body: #f2f2f7;
+      --chrome: rgb(255 255 255 / 76%);
+      --highlight: rgb(255 255 255 / 90%);
+      --elevated: #fff;
+      --success-ink: #087044;
+      --segment-shadow: 0 1px 4px rgb(25 28 36 / 15%), 0 0 0 1px rgb(25 28 36 / 4%);
       --bg-header: #ffffff;
       --bg-rail: #ffffff;
       --bg-card: #ffffff;
@@ -58,8 +63,8 @@
 
       --radius-xs: 4px;
       --radius-sm: 8px;
-      --radius-md: 12px;
-      --radius-lg: 16px;
+      --radius-md: 14px;
+      --radius-lg: 22px;
       --radius-full: 9999px;
 
       /* Variable Aliases */
@@ -69,7 +74,12 @@
     }
 
     body[data-theme="dark"] {
-      --bg-body: #141414;
+      --bg-body: #101012;
+      --chrome: rgb(33 33 36 / 88%);
+      --highlight: rgb(255 255 255 / 10%);
+      --elevated: #303034;
+      --success-ink: #70dda7;
+      --segment-shadow: 0 1px 5px rgb(0 0 0 / 36%), inset 0 1px rgb(255 255 255 / 12%);
       --bg-header: #1c1c1c;
       --bg-rail: #1c1c1c;
       --bg-card: #202020;
@@ -241,7 +251,7 @@
       position: absolute;
       top: 5px;
       right: 7px;
-      background: var(--brand);
+      background: var(--action);
       color: #fff;
       font-size: 11px;
       font-weight: 700;
@@ -680,7 +690,7 @@
     }
     .btn-secondary:hover {
       background: var(--btn-secondary-hover);
-      color: var(--brand) !important;
+      color: var(--accent-ink) !important;
       border-color: var(--brand-alpha-25);
     }
 
@@ -702,7 +712,7 @@
     }
     .btn-outline:hover {
       background: var(--bg-hover);
-      color: var(--brand) !important;
+      color: var(--accent-ink) !important;
       border-color: var(--brand-alpha-25);
     }
 
@@ -871,14 +881,14 @@
       justify-content: center;
       transition: all 0.15s;
     }
-    .page-btn:hover:not(:disabled) {
+    .page-btn:hover:not(:disabled):not(.active) {
       border-color: var(--brand);
-      color: var(--brand);
+      color: var(--accent-ink);
       background: var(--bg-hover);
     }
     .page-btn.active {
-      background: var(--brand);
-      border-color: var(--brand);
+      background: var(--action);
+      border-color: var(--action);
       color: #fff;
       font-weight: 600;
     }
@@ -958,9 +968,16 @@
       white-space: nowrap;
       transition: color 0.15s;
     }
-    .file-name-cell:hover .file-name-text {
-      color: var(--brand);
+    .file-name-cell:hover .file-name-text, .file-open:hover .file-name-text {
+      color: var(--accent-ink);
     }
+    button.file-name-cell, button.file-open {
+      width: 100%; padding: 0; border: 0; background: none; color: inherit;
+      font-size: .875rem; line-height: 1.4; text-align: start; cursor: pointer;
+    }
+    button.file-name-cell .file-name-text, .file-open .file-name-text { display: flex; min-width: 0; align-items: end; }
+    .file-stem { overflow: hidden; text-overflow: ellipsis; }
+    .file-extension { flex: none; white-space: nowrap; direction: ltr; unicode-bidi: isolate; }
 
     .mobile-text { display: none; }
 
@@ -1305,7 +1322,8 @@
     .transfer-state__desc { font-size: 13px; }
     #view-transfers .transfer-state button { border-color: var(--border); margin-top: 6px; }
     @media (prefers-reduced-motion: reduce) {
-      #view-transfers * { transition: none; }
+      *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+      button:hover, button:active, .rail-brand-logo:hover { transform: none !important; }
     }
     @media (max-width: 990px) {
       /* Transfer list: stacked compact cards with 44px touch targets */
@@ -2092,8 +2110,8 @@
     .global-speed-meter .gsm-row { display: flex; align-items: center; gap: 8px; }
     .global-speed-meter .gsm-eta { font-size: 10.5px; color: var(--text-muted); line-height: 1.2; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
     .global-speed-meter b { font-weight: 700; color: var(--text-main); }
-    .global-speed-meter .gsm-down b { color: var(--brand); }
-    .global-speed-meter .gsm-up b { color: #10b981; }
+    .global-speed-meter .gsm-down b { color: var(--accent-ink); }
+    .global-speed-meter .gsm-up b { color: var(--success-ink); }
     .global-speed-meter .gsm-sep { color: var(--border); }
     @media (max-width: 1100px) { .global-speed-meter { display: none; } }
     /* Recycle bin: separate selection, global actions and list controls. */
@@ -2238,12 +2256,15 @@
       #fileTableContainer tbody td:first-child:not([colspan]) { display: grid; place-items: center; min-height: 44px; }
       #fileTableContainer tbody td[colspan]:first-child { grid-column: 1 / -1; }
       #fileTableContainer .file-name-cell { min-height: 44px; display: grid; grid-template-columns: 28px minmax(0, 1fr); align-content: center; gap: 2px 8px; }
-      #fileTableContainer .file-name-text { font-size: 14px; line-height: 20px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+      #fileTableContainer .file-name-text { font-size: .9375rem; line-height: 1.35; display: flex; }
+      #fileTableContainer .file-stem { white-space: nowrap; }
+      #fileTableContainer .file-stem:only-child { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+      #fileTableContainer .file-meta { font-size: .8125rem; line-height: 1.35; white-space: normal; }
       #fileTableContainer .actions-cell { grid-column: 1 / -1; padding: 4px; gap: 4px; justify-content: flex-end; }
       #fileTableContainer .actions-cell .btn-sm { padding: 0 6px !important; font-size: 12px; }
       #fileGridContainer .table-file-cb { width: 44px !important; height: 44px !important; top: 0 !important; left: 0 !important; appearance: none; display: grid; place-items: center; }
       #fileGridContainer .table-file-cb::before { content: ''; width: 16px; height: 16px; border: 1px solid var(--text-muted); border-radius: 4px; }
-      #fileGridContainer .table-file-cb:checked::before { content: '✓'; color: white; background: var(--brand); text-align: center; }
+      #fileGridContainer .table-file-cb:checked::before { content: '✓'; color: white; background: var(--action); text-align: center; }
       #fileGridContainer { grid-template-columns: repeat(auto-fill, minmax(124px, 1fr)) !important; padding: 8px !important; gap: 8px !important; }
       #fileSearchLoadMoreBar { flex-wrap: wrap; }
       .file-pagination-bar { padding: 10px; }
@@ -2341,7 +2362,7 @@
       #view-files .cat-tab-item:last-child { grid-column: span 2; }
       #view-container { padding: 4px; }
       #nav-rail { padding-inline: 0; }
-      .rail-btn-label { font-size: 10px; }
+      .rail-btn-label { font-size: 11px; }
       #view-files .toolbar-left button { font-size: 12px; }
     }
     @media (min-width: 560px) and (max-width: 1023px) and (max-height: 480px) {
@@ -2398,7 +2419,6 @@
     body { font-variant-numeric: tabular-nums; }
     .modal, #textPreviewDialog { border-radius: var(--radius-lg) !important; }
     .modal-backdrop { background: rgb(0 0 0 / 42%); backdrop-filter: blur(2px); }
-    .modal-title, #fileOrganizer header, #textPreviewTitle { font-size: 16px; font-weight: 600; }
     #textPreviewStatus, #organizeItems section > div { color: var(--text-secondary); }
     #textPreviewBody pre { background: var(--bg-subtle); border: 0; padding: 12px; border-radius: var(--radius-sm); }
     :is(.btn-primary,.btn-secondary,.btn-danger,.btn-outline,.btn-icon,.form-input,.search-box,.subtab-btn,.file-more) { border-radius: var(--radius-sm) !important; }
@@ -2410,16 +2430,78 @@
     #uploadDropdownMenu { border-radius: var(--radius-md) !important; box-shadow: var(--shadow-md) !important; }
     :is(.rail-btn,.btn-icon,.cat-tab-item,.subtab-btn).active, #fileListStatsText a, .setting-card input[type=number] { color: var(--accent-ink) !important; }
     .rail-btn.active .rail-btn-label, .cat-tab-item.active { font-weight: 600; }
-    .cat-tab-item.active { box-shadow: inset 0 -2px var(--brand); }
-    .cat-bar .cat-tabs { background: transparent; padding: 0; }
-    .cat-bar .cat-tab-item.active { background: var(--bg-active); }
+    /* Segmented controls: keep the raised selection independent of tint. */
+    .cat-bar .cat-tabs, .transfer-types { background: var(--bg-input); padding: 3px; gap: 2px; border-radius: 13px; }
+    .cat-bar .cat-tab-item, #view-transfers .transfer-types button { border-radius: 10px; }
+    .cat-bar .cat-tab-item.active, #view-transfers .transfer-types [aria-pressed=true] {
+      background: var(--elevated); box-shadow: var(--segment-shadow); font-weight: 600;
+    }
+    .file-toolbar, .cat-bar { border-bottom: none; }
+    .file-toolbar .toolbar-left .btn-secondary:not(:hover) { border-color: transparent !important; background: var(--bg-input); }
+    .file-toolbar .search-box { padding-inline: 14px; }
+    .cat-bar .cat-tab-item.active { box-shadow: var(--segment-shadow), inset 0 -2px var(--brand); }
+    .file-breadcrumbs { background: var(--bg-card); }
+    .file-breadcrumbs .crumb-item.current { font-size: 1.125rem; letter-spacing: -.02em; white-space: normal; overflow-wrap: anywhere; }
+    #fileListStatsText, #fileTableContainer td { font-variant-numeric: tabular-nums; }
+    .modal :is(input,textarea)::placeholder { color: var(--text-muted); opacity: 1; }
+    :is(input,textarea,select):focus-visible { outline: 2px solid var(--accent-ink) !important; outline-offset: -2px; }
+    .search-box:focus-within { outline: 2px solid var(--accent-ink); outline-offset: -2px; }
+    .search-box input:focus-visible { outline: none !important; }
+    #fileTableContainer .file-name-cell, .file-open { border-radius: 8px; min-height: 36px; }
+    :is(.file-name-cell,.file-open,.rail-btn,.cat-tab-item,.btn-icon):focus-visible { outline: 2px solid var(--accent-ink); outline-offset: -2px; }
+    .official-card, .setting-card { border-color: transparent; box-shadow: var(--shadow-sm); }
+    .setting-card-title, .modal-title, #textPreviewTitle, #fileOrganizer header { font-size: 1.125rem; font-weight: 600; letter-spacing: -.015em; }
+    .setting-card-desc, .modal-body, .user-dropdown-menu { line-height: 1.5; }
+    #fileOrganizer, .modal-backdrop .modal, #textPreviewDialog, .user-dropdown-menu {
+      background: var(--bg-card); border: 1px solid var(--highlight); box-shadow: 0 16px 48px rgb(0 0 0 / 18%);
+    }
+    #fileOrganizer { border-radius: var(--radius-lg); }
+    .modal-header, .modal-footer { border-color: var(--border-subtle); }
+    #fileOrganizer footer button { border-radius: var(--radius-sm); }
+    .transfer-row__speed { font-size: 1rem; }
+    .transfer-list-head { letter-spacing: .02em; }
+    /* The shell is separate from scrollable content. Opaque surfaces are the fallback. */
+    #top-header { background: transparent; border-bottom: 0; }
+    #nav-rail { background: var(--bg-card); border: 1px solid var(--highlight); box-shadow: 0 3px 16px rgb(0 0 0 / 7%); }
+    @supports (backdrop-filter: blur(1px)) {
+      #nav-rail { background: var(--chrome); backdrop-filter: saturate(140%) blur(18px); }
+    }
+    @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+      #nav-rail { background: var(--bg-card); backdrop-filter: none; }
+      .modal-backdrop { backdrop-filter: none !important; background: rgb(0 0 0 / 68%) !important; }
+      :is(.cat-tab-item,.rail-btn,.btn-icon).active, [aria-pressed=true] { outline: 2px solid currentColor; outline-offset: -3px; }
+    }
+    @media (min-width: 1024px) {
+      #nav-rail { margin: 12px 0 12px 12px; height: calc(100% - 24px); border-radius: 24px; }
+      #nav-rail .rail-btn { border-radius: 16px; }
+      #top-header { padding-top: 8px; }
+      /* The rail already carries the mark; keep just the wordmark here. */
+      #top-header .brand-full-logo { width: 70px; overflow: hidden; }
+      #top-header .brand-txt-svg { flex: none; margin-inline-start: -29px; }
+      .cat-bar .cat-tabs { width: fit-content; max-width: 100%; }
+      #fileTableContainer tbody td { padding-block: 8px; }
+      .file-toolbar { padding-block: 16px 4px; }
+      .file-breadcrumbs { padding-block: 10px 14px; }
+      .file-breadcrumbs .crumb-item.current { font-size: 1.375rem; }
+    }
+    @media (max-width: 1023px) {
+      #nav-rail { border-radius: 20px 20px 0 0; }
+      #nav-rail .rail-btn { border-radius: 16px; }
+      .rail-btn.active { background: var(--bg-active); }
+      .rail-btn .rail-badge { right: max(1px, calc(50% - 24px)); top: 2px; }
+      .modal-backdrop { align-items: end; }
+      .modal-backdrop .modal { margin-block: 0; }
+      #fileTableContainer .file-name-cell { min-height: 44px; }
+    }
     #fileGridContainer { align-content: start; }
     #fileGridContainer > div { justify-content: flex-start !important; gap: 4px; padding: 12px !important; }
-    #fileGridContainer > div > div:first-of-type { height: 48px; display: grid; place-items: center; margin-bottom: 0 !important; }
-    #fileGridContainer > div > div[title] { font-size: 13px !important; }
-    #fileGridContainer > div > button { width: 100%; border-color: transparent; margin-top: 0 !important; }
+    #fileGridContainer .file-open { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; text-align: center; border-radius: var(--radius-sm); }
+    .file-open .file-name-text { justify-content: center; }
+    .file-open .grid-icon { height: 48px; display: grid; place-items: center; font-size: 38px; }
+    .grid-meta { color: var(--text-secondary); font-size: .8125rem; }
+    #fileGridContainer > div > .btn-secondary { width: 100%; border-color: transparent; margin-top: 0 !important; }
     #fileGridContainer > div > button:last-child { margin-top: auto !important; }
-    #fileGridContainer > div > button:not(:hover) { background: var(--bg-subtle); color: var(--text-secondary) !important; }
+    #fileGridContainer > div > .btn-secondary:not(:hover) { background: var(--bg-subtle); color: var(--text-secondary) !important; }
     .transfer-row__icon, .transfer-state__icon { background: transparent; }
     .transfer-row__top strong, .transfer-row__speed { font-variant-numeric: tabular-nums; font-weight: 600; }
     .transfer-row__meta { gap: 4px; }
@@ -2474,7 +2556,7 @@
   <!-- Left Navigation Rail (72px official dock) -->
   <aside id="nav-rail">
     <div class="rail-top">
-      <div class="rail-brand-logo" onclick="switchView('files')" title="光鸭网盘">
+      <div class="rail-brand-logo" role="button" tabindex="0" aria-label="光鸭网盘首页" onkeydown="railBtnKeydown(event, 'files')" onclick="switchView('files')" title="光鸭网盘">
         <svg width="34" height="34" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
           <g clip-path="url(#duck_clip)">
             <path d="M0 7.125C0 3.18997 3.18997 0 7.125 0H24.875C28.81 0 32 3.18997 32 7.125V24.875C32 28.81 28.81 32 24.875 32H7.125C3.18997 32 0 28.81 0 24.875V7.125Z" fill="#FF6800"/>
@@ -2594,7 +2676,7 @@
     <!-- Top Header (56px) -->
     <header id="top-header">
       <div class="header-left">
-        <div class="brand-full-logo" onclick="switchView('files')">
+        <div class="brand-full-logo" role="button" tabindex="0" aria-label="光鸭网盘首页" onkeydown="railBtnKeydown(event, 'files')" onclick="switchView('files')">
           <svg width="99" height="24" viewBox="0 0 99 24" fill="none" class="brand-txt-svg" xmlns="http://www.w3.org/2000/svg">
             <g clip-path="url(#clip0_1034_332)">
               <g clip-path="url(#clip1_1034_332)">
@@ -2780,13 +2862,13 @@
               </select>
 
               <!-- View Switcher -->
-              <button class="btn-icon active" id="viewModeListBtn" onclick="setViewMode('list')" title="列表视图">
+              <button class="btn-icon active" id="viewModeListBtn" aria-pressed="true" aria-label="列表视图" onclick="setViewMode('list')" title="列表视图">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/>
                   <line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/>
                 </svg>
               </button>
-              <button class="btn-icon" id="viewModeGridBtn" onclick="setViewMode('grid')" title="缩略图视图">
+              <button class="btn-icon" id="viewModeGridBtn" aria-pressed="false" aria-label="缩略图视图" onclick="setViewMode('grid')" title="缩略图视图">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/>
                   <rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/>
@@ -3335,7 +3417,7 @@
                 <button class="btn-primary btn-sm" onclick="saveDownloadDirSetting()">保存配置</button>
               </div>
               <div style="margin-top: 10px; padding: 8px 10px; background: rgba(16, 185, 129, 0.08); border-radius: 6px; border: 1px solid rgba(16, 185, 129, 0.25); display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; flex-wrap: wrap; gap: 6px;">
-                <div style="display: flex; align-items: center; gap: 6px; color: #10b981; font-weight: 500;">
+                <div style="display: flex; align-items: center; gap: 6px; color: var(--success-ink); font-weight: 500;">
                   <span>🛡️ 永久保留保护已开启</span>
                   <span style="color: var(--text-muted); font-size: 11px;">(版本更新将自动保留下载与STRM配置)</span>
                 </div>
@@ -5318,8 +5400,11 @@
 
     function setViewMode(mode) {
       currentViewMode = mode;
-      document.getElementById('viewModeListBtn')?.classList.toggle('active', mode === 'list');
-      document.getElementById('viewModeGridBtn')?.classList.toggle('active', mode === 'grid');
+      for (const [id, value] of [['viewModeListBtn', 'list'], ['viewModeGridBtn', 'grid']]) {
+        const control = document.getElementById(id);
+        control?.classList.toggle('active', mode === value);
+        control?.setAttribute('aria-pressed', String(mode === value));
+      }
       renderFileList();
     }
 
@@ -5469,6 +5554,7 @@
           const btn = document.createElement("button");
           btn.className = "page-btn" + (p === currentFilePage ? " active" : "");
           btn.innerText = p;
+          if (p === currentFilePage) btn.setAttribute('aria-current', 'page');
           btn.onclick = () => goToFilePage(p);
           numContainer.appendChild(btn);
         }
@@ -6112,21 +6198,31 @@
       }
     }
 
+    // Truncate the stem, never the common file suffix that distinguishes similar NAS files.
+    function fileDisplayNameHtml(item) {
+      const name = String(item.fileName || '');
+      const dot = name.lastIndexOf('.');
+      const split = item.resType !== 2 && dot > 0 && /^[a-z0-9]{1,8}$/i.test(name.slice(dot + 1));
+      const stem = split ? name.slice(0, dot) : name;
+      const ext = split ? `<span class="file-extension">${escapeHtml(name.slice(dot))}</span>` : '';
+      return `<span class="file-name-text" title="${escapeHtml(name)}"><bdi class="file-stem">${escapeHtml(stem)}</bdi>${ext}</span>`;
+    }
+
     function buildFileRowHtml(item, isChecked) {
       const isDir = (item.resType === 2);
       const icon = isDir ? getFolderIcon() : getFileIcon(item.fileName);
       return `
           <td onclick="if(event.target.tagName!=='INPUT'){const cb=this.querySelector('input');cb.checked=!cb.checked;cb.dispatchEvent(new Event('change'));}" style="cursor: pointer;">
             <input type="checkbox" class="table-file-cb" data-fileid="${item.fileId}" ${isChecked ? 'checked' : ''}
-              style="width: 15px; height: 15px; accent-color: var(--brand); cursor: pointer;"
+              aria-label="选择 ${escapeHtml(item.fileName)}" style="width: 15px; height: 15px; accent-color: var(--action); cursor: pointer;"
               onchange="onFileCheckboxChange('${item.fileId}', this.checked); this.closest('tr').style.background = this.checked ? 'var(--bg-active)' : '';">
           </td>
           <td>
-            <div class="file-name-cell" onclick="${isDir ? `navigateTo('${item.fileId}', '${escapeJsAttr(item.fileName)}')` : `promptStartDownload('${item.fileId}', '${escapeJsAttr(item.fileName)}', 1, ${item.fileSize || 0})`}">
+            <button type="button" class="file-name-cell" aria-label="${isDir ? '打开文件夹' : '下载到 NAS'}：${escapeHtml(item.fileName)}" onclick="${isDir ? `navigateTo('${item.fileId}', '${escapeJsAttr(item.fileName)}')` : `promptStartDownload('${item.fileId}', '${escapeJsAttr(item.fileName)}', 1, ${item.fileSize || 0})`}">
               <span class="file-icon">${icon}</span>
-              <span class="file-name-text" title="${escapeHtml(item.fileName)}">${escapeHtml(item.fileName)}</span>
+              ${fileDisplayNameHtml(item)}
               <span class="file-meta">${isDir ? '文件夹' : formatBytes(item.fileSize)}</span>
-            </div>
+            </button>
           </td>
           <td class="col-size">${isDir ? '--' : formatBytes(item.fileSize)}</td>
           <td class="col-time">${formatDate(item.utime || item.ctime)}</td>
@@ -6160,11 +6256,13 @@
       const icon = isDir ? getFolderIcon() : getFileIcon(item.fileName);
       return `
               <input type="checkbox" class="table-file-cb" data-fileid="${item.fileId}" ${isChecked ? 'checked' : ''}
-                style="position: absolute; top: 10px; left: 10px; width: 16px; height: 16px; accent-color: var(--brand); cursor: pointer;"
+                aria-label="选择 ${escapeHtml(item.fileName)}" style="position: absolute; top: 10px; left: 10px; width: 16px; height: 16px; accent-color: var(--action); cursor: pointer;"
                 onclick="event.stopPropagation();" onchange="onFileCheckboxChange('${item.fileId}', this.checked); renderFileList();">
-              <div style="font-size: 38px; margin-bottom: 8px;">${icon}</div>
-              <div style="font-size: 12px; font-weight: 500; color: var(--text-main); width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(item.fileName)}">${escapeHtml(item.fileName)}</div>
-              <div style="font-size: 11px; color: var(--text-muted); margin-top: 4px;">${isDir ? '文件夹' : formatBytes(item.fileSize)}</div>
+              <button type="button" class="file-open" aria-label="${isDir ? '打开文件夹' : '下载到 NAS'}：${escapeHtml(item.fileName)}">
+                <span class="grid-icon" aria-hidden="true">${icon}</span>
+                ${fileDisplayNameHtml(item)}
+              </button>
+              <div class="grid-meta">${isDir ? '文件夹' : formatBytes(item.fileSize)}</div>
               ${!isDir ? `<button type="button" class="btn-secondary btn-sm preview-text" data-id="${escapeHtml(item.fileId)}" onclick="event.stopPropagation();previewText(this.dataset.id)" aria-label="预览文本：${escapeHtml(item.fileName)}">预览文本</button>` : ''}
               <button type="button" class="btn-secondary btn-sm" style="margin-top: 6px; min-height: 44px;" data-fileid="${escapeHtml(item.fileId)}" onclick="event.stopPropagation(); openFileOrganizer(this.dataset.fileid)">整理与详情</button>
             `;
