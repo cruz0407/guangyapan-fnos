@@ -9,6 +9,7 @@
 mod account;
 mod auth_flows;
 mod business;
+pub mod organize;
 mod upload;
 use account::{Persistence, Session};
 pub use business::DeleteFileError;

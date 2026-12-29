@@ -186,6 +186,7 @@ impl CloudClient {
         path: &'static str,
         content_type: &str,
         body: Vec<u8>,
+        skill_headers: bool,
     ) -> Result<reqwest::RequestBuilder> {
         let url = if path == PROFILE {
             format!("{ACCOUNT}{PROFILE}")
@@ -195,7 +196,7 @@ impl CloudClient {
         validate_official_url(&url)?;
         let mut req = if path == PROFILE {
             self.http.get(url)
-        } else if upload_protocol_path(path) {
+        } else if skill_headers || upload_protocol_path(path) {
             // Match the official Skill's `agentRequestHeaders` exactly: a
             // UUIDv5 `did`/`x-device-id`, dt/x-platform-version 13, Agent
             // device name/model, Skill av/vc and User-Agent. Legacy web-only
@@ -241,7 +242,23 @@ impl CloudClient {
         content_type: &str,
         body: Vec<u8>,
     ) -> Result<(Value, Arc<Session>)> {
+        self.authorized_in_epoch(path, content_type, body, None)
+            .await
+    }
+
+    // A multi-request file operation must not cross a logout/login while
+    // waiting for rate limits. Only these calls opt in to Skill business auth codes.
+    pub(super) async fn authorized_in_epoch(
+        &self,
+        path: &'static str,
+        content_type: &str,
+        body: Vec<u8>,
+        epoch: Option<u64>,
+    ) -> Result<(Value, Arc<Session>)> {
         let mut slot = self.session.lock().await;
+        if epoch.is_some_and(|expected| slot.epoch != expected) {
+            return Err(CloudError::Unauthorized);
+        }
         if slot.expired() && !slot.refresh.is_empty() {
             // Like the legacy client, a failed proactive refresh still tries the current bearer.
             if let Err(CloudError::Persistence) = self.rotate(&mut slot).await {
@@ -250,9 +267,17 @@ impl CloudClient {
         }
         let used = slot.clone();
         drop(slot);
-        let req = self.request(&used, path, content_type, body)?;
+        let req = self.request(&used, path, content_type, body, epoch.is_some())?;
         let retry = req.try_clone().ok_or(CloudError::Transport)?;
-        match Self::receive(req).await {
+        let response = Self::receive(req).await.and_then(|value| {
+            if epoch.is_some() && matches!(organize::number(&value["code"]), Some(110 | 117 | 118))
+            {
+                Err(CloudError::Unauthorized)
+            } else {
+                Ok(value)
+            }
+        });
+        match response {
             Err(CloudError::Unauthorized) if !used.refresh.is_empty() => {
                 let mut slot = self.session.lock().await;
                 if slot.epoch != used.epoch {
@@ -276,7 +301,8 @@ impl CloudClient {
     }
     async fn validate(&self, candidate: &Session) -> Result<Value> {
         let mut profile =
-            Self::receive(self.request(candidate, PROFILE, "application/json", vec![])?).await?;
+            Self::receive(self.request(candidate, PROFILE, "application/json", vec![], false)?)
+                .await?;
         if !["name", "nickname", "sub"]
             .iter()
             .any(|key| profile[*key].as_str().is_some_and(|s| !s.is_empty()))
