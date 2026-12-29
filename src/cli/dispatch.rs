@@ -313,12 +313,13 @@ pub async fn run(command: Command, store: ConfigStore) -> CliResult {
             );
         }
         Command::Rename { pairs } => {
-            if !pairs.len().is_multiple_of(2) {
+            let (pairs, remainder) = pairs.as_chunks::<2>();
+            if !remainder.is_empty() {
                 return Err("请成对提供文件 ID 和新名称".into());
             }
             let items = pairs
-                .chunks_exact(2)
-                .map(|pair| json!({"fileId":pair[0],"newName":pair[1]}))
+                .iter()
+                .map(|[id, name]| json!({"fileId":id,"newName":name}))
                 .collect::<Vec<_>>();
             organize(&client, FileAction::Rename, json!({"items":items})).await?;
         }
