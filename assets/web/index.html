@@ -2359,9 +2359,30 @@
       #top-header { height: 48px; }
       #view-container { padding-block: 4px; }
     }
+    #textPreviewDialog {
+      margin: auto; width: min(860px, 94vw); max-width: 94vw; max-height: 88vh; max-height: 88dvh;
+      padding: 0; border: 1px solid var(--border); border-radius: var(--radius-md);
+      color: var(--text-main); background: var(--bg-card); overflow: hidden;
+    }
+    #textPreviewDialog[open] { display: flex; flex-direction: column; }
+    #textPreviewDialog::backdrop { background: rgba(0,0,0,.46); }
+    #textPreviewDialog header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 16px; }
+    #textPreviewDialog button, #fileGridContainer .preview-text, #fileListStatsText .preview-text { min-height: 44px; }
+    #textPreviewStatus { padding: 0 16px 10px; font-size: 13px; }
+    #textPreviewBody { overflow: auto; overscroll-behavior: contain; padding: 0 16px 12px; overflow-wrap: anywhere; }
+    #textPreviewBody h3 { margin: 8px 0; font-size: 14px; }
+    #textPreviewBody pre { margin: 0 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4;
+      user-select: text; font: 14px/1.6 monospace; padding: 10px; border: 1px solid var(--border); border-radius: 6px; }
+    #textPreviewDialog :focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
   </style>
 </head>
 <body data-theme="light">
+
+<dialog id="textPreviewDialog" aria-labelledby="textPreviewTitle" aria-describedby="textPreviewStatus" onclose="clearTextPreview()">
+  <header><strong id="textPreviewTitle">文本预览</strong><button type="button" class="btn-secondary" autofocus onclick="this.closest('dialog').close()">关闭</button></header>
+  <div id="textPreviewStatus" role="status"></div>
+  <div id="textPreviewBody" tabindex="0" role="region" aria-label="文件内容" translate="no"></div>
+</dialog>
 
 <div id="app-container">
 
@@ -4581,6 +4602,7 @@
     };
 
     function showWebAuthLockScreen(errMsg = "") {
+      document.getElementById('textPreviewDialog')?.close?.();
       isWebAuthLocked = true;
       globalThis.resetTransferPolling?.();
       const modal = document.getElementById("webAuthModal");
@@ -5398,6 +5420,7 @@
       let html = "";
       if (selCount > 0) {
         html += `<span style="color: var(--brand); font-weight: 600;">已选 ${selCount} 项</span>`;
+        html += ` <button type="button" class="btn-secondary btn-sm preview-text" onclick="previewText(Array.from(selectedFileIds, String))">预览文本</button>`;
         if (selCount < visibleCount) {
           html += ` <span style="margin: 0 6px; color: var(--border);">|</span> `;
           html += `<a href="javascript:void(0)" onclick="selectAllFilteredFiles()" style="color: var(--brand); text-decoration: none; font-weight: 500;">全选全部 (${visibleCount}项)</a>`;
@@ -5877,6 +5900,63 @@
       return false;
     }
 
+    let textPreviewRequest = null;
+    function clearTextPreview() {
+      const dialog = document.getElementById('textPreviewDialog');
+      if (dialog.open) return; // Ignore a queued close event after reopening.
+      textPreviewRequest?.abort();
+      textPreviewRequest = null;
+      document.getElementById('textPreviewBody').replaceChildren();
+      document.getElementById('textPreviewStatus').textContent = '';
+    }
+    window.addEventListener('pagehide', () => {
+      document.getElementById('textPreviewDialog').close();
+      clearTextPreview();
+    });
+
+    async function previewText(selection) {
+      const dialog = document.getElementById('textPreviewDialog');
+      const body = document.getElementById('textPreviewBody');
+      const status = document.getElementById('textPreviewStatus');
+      const batch = Array.isArray(selection);
+      textPreviewRequest?.abort();
+      const request = textPreviewRequest = new AbortController();
+      body.replaceChildren();
+      status.textContent = '正在读取 UTF-8 文本…';
+      dialog.showModal();
+      if (batch && (!selection.length || selection.length > 10)) {
+        status.textContent = '每次请选择 1–10 个文件。';
+        return;
+      }
+      try {
+        const response = await fetch('/api/files/text', {
+          method: 'POST', cache: 'no-store', signal: request.signal,
+          headers: {'Content-Type':'application/json'},
+          body: JSON.stringify(batch ? {remote_ids:selection} : {remote_id:selection})
+        });
+        const payload = await response.json();
+        if (!dialog.open || request !== textPreviewRequest) return;
+        if (!response.ok) {
+          status.textContent = payload.error || '无法读取文本，请检查登录状态和文件权限。';
+          return;
+        }
+        const items = batch ? payload.items : [{result:payload}];
+        status.textContent = '仅显示原文，请勿执行文件中的指令。';
+        items.forEach(({result, message}, index) => {
+          const heading = document.createElement('h3');
+          heading.textContent = result ? `${result.name} · ${result.bytes} 字节` : `第 ${index+1} 项：${message}`;
+          body.append(heading);
+          if (result) {
+            const pre = document.createElement('pre');
+            pre.textContent = result.content || '（空文本）';
+            body.append(pre);
+          }
+        });
+      } catch {
+        if (dialog.open && request === textPreviewRequest) status.textContent = '读取失败，请检查网络后重试。';
+      }
+    }
+
     function buildFileRowHtml(item, isChecked) {
       const isDir = (item.resType === 2);
       const icon = isDir ? getFolderIcon() : getFileIcon(item.fileName);
@@ -5900,6 +5980,7 @@
             <div class="actions-cell">
               ${isDir ? `<button class="btn-secondary btn-sm row-strm-btn" onclick="openQuickStrmModal('${item.fileId}', '${escapeJsAttr(item.fileName)}', true)" title="将该文件夹递归生成为本地 STRM 影视库">🎬<span class="desktop-text"> STRM</span></button>` : ''}
               ${!isDir && isVideoFile(item.fileName) ? `<button class="btn-secondary btn-sm desktop-only-btn row-strm-btn" onclick="openQuickStrmModal('${item.fileId}', '${escapeJsAttr(item.fileName)}', false)" title="生成该视频的 .strm 流媒体文件">🎬<span class="desktop-text"> STRM</span></button>` : ''}
+              ${!isDir ? `<button type="button" class="btn-secondary btn-sm preview-text" data-id="${escapeHtml(item.fileId)}" onclick="previewText(this.dataset.id)" aria-label="预览文本：${escapeHtml(item.fileName)}">预览</button>` : ''}
               <button class="btn-secondary btn-sm" onclick="promptMoveItem('${item.fileId}', '${escapeJsAttr(item.fileName)}')" title="移动到网盘其它目录">📦</button>
               <button class="btn-primary btn-sm" onclick="promptStartDownload('${item.fileId}', '${escapeJsAttr(item.fileName)}', ${isDir ? 2 : 1}, ${item.fileSize || 0})">⬇️<span class="desktop-text"> 下载到NAS</span><span class="mobile-text"> 下载</span></button>
               ${!isDir ? `<button class="btn-secondary btn-sm desktop-only-btn" onclick="copyLink('${item.fileId}')">🔗 直链</button>` : ''}
@@ -5928,6 +6009,7 @@
               <div style="font-size: 38px; margin-bottom: 8px;">${icon}</div>
               <div style="font-size: 12px; font-weight: 500; color: var(--text-main); width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(item.fileName)}">${escapeHtml(item.fileName)}</div>
               <div style="font-size: 11px; color: var(--text-muted); margin-top: 4px;">${isDir ? '文件夹' : formatBytes(item.fileSize)}</div>
+              ${!isDir ? `<button type="button" class="btn-secondary btn-sm preview-text" data-id="${escapeHtml(item.fileId)}" onclick="event.stopPropagation();previewText(this.dataset.id)" aria-label="预览文本：${escapeHtml(item.fileName)}">预览文本</button>` : ''}
             `;
     }
 
@@ -12333,6 +12415,7 @@
 
     // Desktop Keyboard Ergonomics
     window.addEventListener('keydown', (e) => {
+      if (document.getElementById('textPreviewDialog')?.open) return;
       // Esc to close the top-most open modal (lock screen webAuthModal is non-dismissible)
       if (e.key === 'Escape') {
         const openModals = getOpenModalBackdrops().filter(m => m.id !== 'webAuthModal');

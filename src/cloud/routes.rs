@@ -46,6 +46,10 @@ pub(super) fn routes(
         .route("/api/files/search", get(get_files_search))
         .route("/api/trash", get(get_trash))
         .route("/api/download-url", get(get_download_url))
+        .route(
+            "/api/files/text",
+            post(post_file_text).layer(DefaultBodyLimit::max(8192)),
+        )
         .route("/api/cloud-add/tasks", get(get_cloud_tasks))
         .route("/api/cloud-add/magnet", post(post_magnet))
         .route("/api/cloud-add/clear-finished", post(post_clear_finished))
@@ -619,18 +623,7 @@ pub(super) fn trusted_download_url(raw: &str) -> bool {
     // Official cloud provider families (Aliyun OSS, Tencent COS, Huawei OBS,
     // Volcengine TOS) plus Guangyapan CDN origins, matching the official upload
     // SDK endpoint table.
-    const OFFICIAL: [&str; 10] = [
-        "guangyapan.com",
-        "guangyapan.cn",
-        "aliyuncs.com",
-        "aliyun.com",
-        "myqcloud.com",
-        "qcloud.com",
-        "myhuaweicloud.com",
-        "huaweicloud.com",
-        "volces.com",
-        "volcengine.com",
-    ];
+    use guangyapan_hash::cloud::RESOURCE_DOMAINS as OFFICIAL;
     if OFFICIAL.iter().any(|domain| host_matches(&host, domain)) {
         return true;
     }
@@ -702,6 +695,57 @@ fn download_url_payload(data: Value) -> std::result::Result<Value, &'static str>
         return Err("下载地址未通过来源校验");
     }
     Ok(data)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum TextRequest {
+    Single { remote_id: String },
+    Batch { remote_ids: Vec<String> },
+}
+
+async fn post_file_text(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    use guangyapan_hash::cloud::text_preview::{PreviewError, batch_response};
+    if !is_authenticated(&state, &headers, None) {
+        return unauthorized_response();
+    }
+    let (ids, single) = match body.ok().and_then(|b| serde_json::from_slice(&b).ok()) {
+        Some(TextRequest::Single { remote_id }) => (vec![remote_id], true),
+        Some(TextRequest::Batch { remote_ids }) => (remote_ids, false),
+        None => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                json!({"code":"INVALID_REQUEST", "error":"请提供 remote_id 或 remote_ids"}),
+                None,
+            );
+        }
+    };
+    let Ok(client) = cloud_client(&state) else {
+        return error_json(StatusCode::INTERNAL_SERVER_ERROR, "无法初始化云端连接");
+    };
+    let failure = |err: PreviewError| {
+        json_response(
+            StatusCode::from_u16(err.status).unwrap_or(StatusCode::BAD_GATEWAY),
+            json!({"code":err.code,"error":err.message}),
+            None,
+        )
+    };
+    let result = client.return_text(&ids).await;
+    if !is_authenticated(&state, &headers, None) {
+        return unauthorized_response();
+    }
+    match result {
+        Err(err) => failure(err),
+        Ok(mut items) if single => match items.remove(0) {
+            Ok(value) => json_response(StatusCode::OK, value, None),
+            Err(err) => failure(err),
+        },
+        Ok(items) => json_response(StatusCode::OK, batch_response(items), None),
+    }
 }
 
 async fn get_download_url(

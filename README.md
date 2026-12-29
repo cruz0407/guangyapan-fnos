@@ -116,6 +116,7 @@
 ### 📁 网盘与云添加
 - **官方登录**：OAuth Device Authorization Grant 扫码登录、短信登录、Token 导入与一键登出；登录态与配置持久化保存在 `@appdata/guangyapan-rust/config.json`。
 - **文件管理**：分类筛选、搜索、分页浏览、新建文件夹、移动、单条/批量删除、回收站恢复/彻底删除/清空；支持 NAS 本地目录树选择与下载落地目录配置。
+- **文本预览**：在文件列表（手机点「•••」）、网格或多选后点「预览」/「预览文本」，直接阅读 UTF-8 日志、配置、Markdown、JSON、XML 等原文，不保存到下载目录。每批最多 10 项，单项和整批均限 1 MiB、20 万个 UTF-16 代码单元。[接口和限制](docs/cloud-web-routes.md#文本预览)
 - **批量下载与批量删除**：勾选多个文件/文件夹递归批量下载并保留子目录结构；支持批量移动与批量删除。
 - **云添加（离线任务）**：磁链 `magnet:`、本地 `.torrent` 种子与 HTTP 直链云端离线，支持解析勾选文件、同名文件夹、暂停/继续/重试/删除与一键清理已完成/失败记录。
 - **上传方式**：NAS 磁盘文件/文件夹直传、浏览器本机文件/文件夹流式上传、文件夹递归建目录与同名同大小文件跳过；浏览器上传经 NAS 暂存并在入库后清理。
@@ -130,7 +131,7 @@
 - **Web 访问密码**：设置页开启/修改/关闭访问密码，`PBKDF2-HMAC-SHA256` 加盐哈希 + HMAC 无状态会话 + Cookie/Header 双轨认证 + 登录失败限流；STRM 播放链路保持免密访问。
 - **日志中心**：下载传输、云端离线、STRM 同步、系统服务等分类记录，支持级别筛选、关键词搜索、终端跟随、清空与导出 TXT，日志文件自动轮转。
 - **设置页**：下载目录、每页显示数量、最大并发下载/上传、下载连接数、下载缓冲上限、下载/上传限速、STRM 映射与网关地址、Web 访问密码、应用信息与版本检查。
-- **CLI 工具**：`guangyapan-rs` 内置 `server`（默认）、`list`、`download`、`magnet`、`torrent`、`tasks`、`upload`、`mkdir` 八个命令，详见 [docs/rust-cli.md](docs/rust-cli.md)。
+- **CLI 工具**：`guangyapan-rs` 内置 `server`（默认）、`list`、`return-text`、`download`、`magnet`、`torrent`、`tasks`、`upload`、`mkdir` 等命令，详见 [docs/rust-cli.md](docs/rust-cli.md)。
 - **界面体验**：昼夜双主题切换、官方原版视觉风格、飞牛手机 APP 响应式布局与桌面微应用窗口适配。
 
 ---

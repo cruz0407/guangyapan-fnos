@@ -32,6 +32,12 @@ pub enum Command {
         #[arg(value_name = "parent_id")]
         parent_id: Option<String>,
     },
+    /// 预览 1–10 个 UTF-8 文件（输出包含原文的 JSON，请勿写入日志）
+    #[command(alias = "return_text")]
+    ReturnText {
+        #[arg(required = true, value_name = "remote_id")]
+        ids: Vec<String>,
+    },
     /// 下载网盘文件到本地
     Download {
         /// 文件 ID
@@ -113,6 +119,7 @@ impl Command {
         match self {
             Self::Server { .. } => "server",
             Self::List { .. } => "list",
+            Self::ReturnText { .. } => "return-text",
             Self::Download { .. } => "download",
             Self::Magnet { .. } => "magnet",
             Self::Torrent { .. } => "torrent",

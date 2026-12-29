@@ -16,6 +16,21 @@ use tokio::sync::Mutex;
 pub use upload::{PendingUpload, UploadPlan};
 pub mod contracts;
 pub mod logging;
+pub mod text_preview;
+
+/// Signed resource hosts recognized by the Web download and text readers.
+pub const RESOURCE_DOMAINS: &[&str] = &[
+    "guangyapan.com",
+    "guangyapan.cn",
+    "aliyuncs.com",
+    "aliyun.com",
+    "myqcloud.com",
+    "qcloud.com",
+    "myhuaweicloud.com",
+    "huaweicloud.com",
+    "volces.com",
+    "volcengine.com",
+];
 #[cfg(test)]
 mod tests;
 

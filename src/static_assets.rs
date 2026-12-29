@@ -170,10 +170,11 @@ mod tests {
         // the version line keeps only "当前运行版本" and its version slot.
         // Upload limits explain accounting, short bursts and live changes.
         // Header and cloud tasks schedule from completion, not fixed ticks.
-        assert_eq!(INDEX_HTML.len(), 613_701);
+        // Read-only UTF-8 text preview: list/grid/selection actions + dialog.
+        assert_eq!(INDEX_HTML.len(), 618_826);
         assert_eq!(
             sha(INDEX_HTML),
-            "d0631b6b71f7e9cfd08f50fc790b9aae70eb97e7384b7939fb9ac8847c38e07d"
+            "c000ca94580155b8a1a129ace52c557e2ce01e92211f03b09662956553418ee4"
         );
         assert_eq!(QRCODE_JS.len(), 19_927);
         assert_eq!(

@@ -256,6 +256,41 @@ try {
       assert(await js(`closeModal('${id}'); document.activeElement===nav[6]`),`return focus ${id}`);
     }
   }
+  // Exercise the same file-list and grid actions with no live credentials or CDN.
+  await js(`nav[0].click(); currentRawFiles=[{...sample,fileId:'txt',fileName:'中文.txt'}];
+    const malicious='<img src=x onerror=alert(1)><script>oops</script>'+'长'.repeat(2000);
+    window.fetch=async (url,init)=>{
+      if(url!='/api/files/text') return blockedFetch(url,init);
+      const body=JSON.parse(init.body);
+      if(init.method!=='POST'||init.cache!=='no-store') throw Error('preview transport');
+      return {ok:true,json:async()=>body.remote_id==='txt'?{name:malicious,content:malicious,bytes:6000}:
+        {items:[{state:'FAILED',message:'目录或已知二进制格式不支持文本预览'}]}};
+    }`);
+  for (const width of [320,1440]) {
+    await send('Emulation.setDeviceMetricsOverride',{width,height:760,mobile:width===320,deviceScaleFactor:1});
+    await wait(100);
+    for (const mode of ['list','grid']) {
+      assert(await js(`(async()=>{
+        setViewMode('${mode}'); renderFileList();
+        const root='${mode}'==='grid'?fileGridContainer:fileTableBody;
+        const more=root.querySelector('.file-more');
+        if(more && visible(more) && more.getAttribute('aria-expanded')==='false') more.click();
+        const button=root.querySelector('.preview-text');
+        if(!button || !visible(button)) return false;
+        button.focus(); button.click(); await new Promise(r=>setTimeout(r,10));
+        const dialog=document.getElementById('textPreviewDialog');
+        if(!dialog.open || dialog.querySelector('img,script') || dialog.querySelector('pre')?.textContent!==malicious ||
+            dialog.scrollWidth>dialog.clientWidth+1 || dialog.offsetWidth>innerWidth) return false;
+        dialog.querySelector('button').click(); await new Promise(r=>setTimeout(r,30));
+        return !dialog.open && !dialog.textContent.includes(malicious) && document.activeElement===button;
+      })()`),`safe preview ${mode} ${width}`);
+    }
+    assert(await js(`(async()=>{
+      toggleSelectAllTableFiles(true);document.querySelector('#fileListStatsText button.preview-text').click();
+      await new Promise(r=>setTimeout(r,10)); const dialog=document.getElementById('textPreviewDialog');
+      const ok=dialog.open && dialog.textContent.includes('不支持文本预览'); dialog.close(); toggleSelectAllTableFiles(false);return ok;
+    })()`),`preview selection ${width}`);
+  }
 } finally {
   // Windows may keep profile files locked while Chrome's child processes exit.
   // Request a graceful shutdown even when a layout assertion fails.

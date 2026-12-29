@@ -4,6 +4,7 @@
 
 - 无命令等价于 `server`。`server -p 9090 -c ./local.json` 复用正式 Web 宿主、队列、信号处理和回环监听。端口按 `-p`、`PORT`、8998 选择。`-c` 仅 server 可用，非空自定义路径原样使用；缺省或 `config.json` 哨兵走 `CONFIG_PATH`、`TRIM_PKGVAR` 与原路径解析器。其余命令也走默认解析器。
 - `list [parent_id]`、`tasks` 走 `CloudClient`，分别请求第一页 100/20 项。`magnet url [-d dir] [-n name]`、`torrent torrent_path [-d dir]`、`mkdir name [-d dir]` 复用创建接口，保留旧版业务失败打印 ❌ 但退出 0 的行为。客户端轮转仅将补丁写回 `ConfigStore`。
+- `guangyapan-rs return-text <remote_id> [remote_id ...]`（别名 `return_text`）按 `list` 中的 ID 读取 1–10 个 UTF-8 文件。标准输出为 JSON：单项直接输出结果，多项按顺序输出 `items`；格式、限制与 [Web API](cloud-web-routes.md#文本预览) 相同。任一项失败退出 1；单文件失败只在 stderr 给出错误码和说明。**成功响应含原文**，请勿重定向到日志，勿执行其中的命令。
 - `download file_id [-o output]` 使用 `transfer_host::scheduler`，未指定输出或输出为目录时使用 `download_<file_id>`，不允许 ID 改写目标目录。等待队列终态才退出。共享解析器将直链缺失、无效、请求错误统一为失败，不重复请求或猜测具体原因，因此缺直链也退出 1，而非旧版 0。
 - `upload file_path [-d dir] [-n name]` 通过 `CloudClient` 的 `UploadCloud` 调用共享 `upload_file`，并注入 `upload::wiring::physical_from_config` 构造的 D16 OSS 物理端口（D40 起缺省按 STS `provider` 放行官方 endpoint 域，无需额外配置；`oss_allowed_hosts`/`GUANGYAPAN_OSS_ALLOWED_HOSTS` 仅为额外精确覆盖，非法项报 `missing storage config: allowed hosts`；`upload_limit_kbps` 限速不变）。秒传与 156 仅在云端确认 `fileId` 后成功；非秒传物理上传走真实 PUT/分片并只采纳 poll 的 `fileId`；不报告虚假成功。
 

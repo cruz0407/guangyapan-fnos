@@ -250,6 +250,22 @@ pub async fn run(command: Command, store: ConfigStore) -> CliResult {
                 .await?,
             false,
         )?,
+        Command::ReturnText { ids } => {
+            let mut items = client.return_text(&ids).await?;
+            // JSON escapes terminal controls even for untrusted file contents.
+            if items.len() == 1 {
+                println!("{}", items.remove(0)?);
+            } else {
+                let failed = items.iter().any(Result::is_err);
+                println!(
+                    "{}",
+                    guangyapan_hash::cloud::text_preview::batch_response(items)
+                );
+                if failed {
+                    return Err("部分文件预览失败，请检查各项错误码".into());
+                }
+            }
+        }
         Command::Tasks => table(&client.list_cloud_tasks(0, 20, 0).await?, true)?,
         Command::Magnet { url, dir, name } => task_result(
             client

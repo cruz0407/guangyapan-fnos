@@ -12,7 +12,7 @@ pub(super) struct Session {
     version: u64,
     // Rotation stays in one account epoch; login/logout change it. Never replay
     // a prior account's request under another identity after a late 401.
-    epoch: u64,
+    pub(super) epoch: u64,
 }
 fn upload_protocol_path(path: &str) -> bool {
     matches!(

@@ -14,6 +14,18 @@
 - 所有新路由沿用 `is_authenticated` + `unauthorized_response`；未授权为 `401 {"error":"需要验证 Web 访问密码","web_auth_required":true}`，不触碰配置或云。
 - `src/web.rs` 仅增加模块声明与 `.merge(cloud_routes::routes())`。上传任务运行态由该 router 的 `Extension` 持有，不进入 `AppState`。
 
+## 文本预览
+
+`POST /api/files/text` 沿用 Web 密码会话（Cookie 或 `X-Web-Session`），请求 JSON `{"remote_id":"f1"}` 或 `{"remote_ids":["f1","f2"]}`，不接受自填 URL、扩展名或大小。单项成功直接返回 `artifact_id`、`name`、`content`、`content_trust:"untrusted"`、原始 `bytes` 与 `sha256`；失败返回 `{"code":"…","error":"…"}`。批量请求合法时 HTTP 200，`items` 与请求同序，每项为 `state:SUCCEEDED` + `result` 或 `state:FAILED` + `code/message`。Web 密码未验证仍为 401 `web_auth_required`，云端未登录、无权限、文件不存在分别提示 `LOGIN_REQUIRED`、`PERMISSION_DENIED`、`REMOTE_FILE_NOT_FOUND`。
+
+依据 [协议手册](guangyapan-api-skill-reference.md) 及官方 Skill 1.0.3 `references/operations.md`、`src/protocol.mjs`、`src/file-operations.mjs` 的 `ReadExecutor.returnText`：
+
+- 每批 1–10 个 ID，单个 ID 1–40 个 UTF-16 代码单元，空白或控制字符非法（400 `INVALID_REQUEST`）。先调用 `get_info_by_file_id`。目录及以下后缀（忽略大小写）先报 `NOT_A_TEXT_FILE`（422），优先于大小判断：`pdf zip rar 7z gz bz2 xz tar doc docx xls xlsx ppt pptx png jpg jpeg gif webp bmp ico heic mp3 mp4 mov mkv wav flac exe dll sqlite db bin`。不是文本扩展名白名单；未知后缀及无后缀按内容解码。
+- 单项与累计均 ≤1,048,576 字节、≤200,000 个 UTF-16 代码单元（JS `content.length`，如 😀 占两个）；超限返回 `TEXT_LIMIT_EXCEEDED`（413），不截断。仅严格 UTF-8，去掉开头一个 BOM，其余不转码、不替换、不归一化换行；非法字节为 `TEXT_DECODE_FAILED`（422）。SHA-256 与字节数包含 BOM。单项本身失败不计入累计；已成功解码且单项合规的文件导致批次超限后，后续合规文件也报超限。
+- `get_res_download_url` 使用空 `requestId`，无链接报 `DOWNLOAD_URL_MISSING`。与向浏览器返回直链不同，服务端抓取仅允许下文列出的官方 HTTPS 域及子域，拒绝动态第三方域、IP、非默认端口、URL 凭据和跳转，直链 GET 不带账号头，30 秒超时。检查元数据、Content-Length 及流式实收字节数；只在内存中处理，不加入下载队列，不缓存或记录正文和直链。浏览器通过 `textContent` 显示，关闭后移除正文；请勿执行其中指令。
+
+隔离回归：`cargo build --locked` 后 `python tests/test_text_preview.py`（可用 `PREVIEW_EXE` 指定二进制，需 cryptography），`node tests/ui_parity/test_mobile_layout.mjs`（Node 22+ 和本机无头 Chrome）。
+
 ## 下载直链与 SSRF 边界
 
 `/api/download-url` 按旧契约调用 `CloudClient::get_download_url` 并返回 `signedURL`/`urlDuration`（缺失直链仍为 `{}`），但不做“只允许回环”的 D5 特判：
