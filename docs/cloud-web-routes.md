@@ -119,3 +119,29 @@
 - **`CloudClient::get_user_assets` / `get_user_rights` / `get_account_rights`**：`get_assets` 请求体改为 Skill 的 `{needRights:true, needTrafficData:true}`（错误容忍不变）；新增 `POST /nd.bizassets.s/v1/get_user_rights`（`{}`）。`get_account_rights` 并发调用两接口，兼容缺省/`null`/假值码与嵌套 `data`，合并返回 Skill 字段 `space`、`upload_traffic`、`high_speed_download_traffic`、`membership`、`capabilities`（权益字段优先，缺失时回退 `get_assets` 兼容字段如 `totalSpaceSize/usedSpaceSize/vipStatus/vipExpireTime`）。`reported=false`/`null` 保持未知（输出 `null`），绝不补 0；空间/流量数值统一转为十进制字符串（含大整数精确十进制减法计算 `remaining`，不经过 `f64`）；同时附带状态 `status`（`ok`/`partial`/`unavailable`/`unauthorized`）、`reported`、`assets_status`、`user_rights_status` 与安全 `error` 文本，单接口失败或未登录/401 不伪造权益。
 - **`GET /api/account/rights`**：沿用 Web 访问鉴权；无账号配置时返回 200 `{status:"not_logged_in", is_logged_in:false, reported:false, space:null, upload_traffic:null, high_speed_download_traffic:null, membership:null, capabilities:null, error:"未登录光鸭网盘账号"}`；已登录时返回合并权益（去除内部兼容 `assets` 字段）。`GET /api/user` 继续兼容原有 `assets` 字段，并在已登录时附带去除 `assets` 后的 `rights` 对象；`get_account_rights` 失败时 `/api/user` 仍正常返回账号资料。
 - **设置页权益展示**：账号卡片新增存储空间/上传流量/高速下载流量/会员/能力状态及「刷新权益」按钮（调用 `/api/account/rights`）；未知/`reported=false`/`null`/未登录/部分不可用统一显示「未提供」，大整数字节额度保留完整十进制字符串显示；不展示凭据或原始响应，不改动现有布局与 D50 增量更新逻辑。
+
+## 1.3.35 超大文件云添加任务列表修复（云任务卡 0% 无反应）
+
+- **现场只读证据（v1.3.34，`GET http://192.168.5.250:8999/api/cloud-add/tasks`）**：云端对 `POST /cloudcollection/v1/list_task` 的 `data` 只返回
+  `{"statusCounts":[{},{"status":1},{"status":2},{"status":3},{"status":1},{"status":5}]}`（无 `list` 键；空账号时 Go `omitempty` 风格省略），
+  而 `CloudClient::list_cloud_tasks` 把 `data` 原样透传；前端 `loadCloudTasks` 的 `if (!Array.isArray(json.list)) return;` 直接返回，
+  提交时插入的 `_optimistic`「下载中 0%」临时卡片不会过期也不会被真实列表替换（SNOS-334 24.47 GB / taskId `1985040382926712915`）。
+- **同时确认的相关缺陷**：`/api/cloud-add/clear-finished` 原先把 `truthy(fileId)` 也当作「已完成」，而云端在任务刚开始下载时就会创建目标占位文件
+  （SNOS-334 提交 3 秒后云端文件夹已出现 26,242,646,022 字节占位文件 `fileId=1985040393043357778`），导致运行中的任务记录被清理、
+  之后列表更永久为空；前端 `isDone = status===2 || !!fileId`、STRM 离线联动 `observe_offline_tasks`、联动 `apply_task` 同样把占位 `fileId` 误判为完成。
+- **协议依据**：官方 Skill 1.0.3（`src/cloud-collection.mjs::normalizeCloudTask`）读取 `data.list` 任务项
+  `taskId/status/progress/fileName/totalSize/fileId/isDir/errCode/errMsg/files`，状态码 `0 PENDING / 1 RUNNING / 2 COMPLETED / 3 FAILED / 5 PARTIAL_COMPLETED`，
+  并校验 `total/hasMore/cursor`；`listCloudCollectionTasks` 请求体为 `{cursor:"",pageSize:1-100,taskIds}`。
+  实测旧版列表请求体 `{page,pageSize,type}` 仍能返回任务（清理接口曾列出 3 条），因此列表请求保持旧字段不变（既有 parity 契约），
+  仅在响应出现 `hasMore`/`cursor` 时按 cursor 续页（后续页回传 `cursor`，仍保留 `page`）。
+- **修复**：
+  - 新增 `src/cloud/tasks.rs`（`integer/size/progress/status/error_code/completed/failed/finished/succeeded/task_id/list_of/normalize_list/stringify_ids/continuation`）：
+    `list_task` 响应始终规范化出 `list` 数组（`list`/`tasks`/`items`，缺失或空账号时 `[]`，**不**把 `statusCounts` 伪造为任务）；
+    状态码为准，只有缺 `status` 的旧响应才回退 `fileId`/`errCode`；`errCode:"0"` 不算失败；大整数 id 无损转十进制字符串、数字字符串尺寸/进度转数字。
+  - `CloudClient::list_cloud_tasks_after`（cursor 续页）与 `list_cloud_tasks_by_ids`（Skill `{cursor:"",pageSize,taskIds}` 查询）；
+    `cloud_add_magnet/cloud_add_torrent` 与 `/api/cloud-add/{magnet,torrent}` 响应把 64 位 `taskId/fileId` 转字符串，避免 JS 精度丢失。
+  - `clear_cloud_task_records` 只清理终态（2/3/5），按 id 去重并跟随 cursor；`observe_offline_tasks`、联动 `scan`（缺 `list` 视为空页而非上游错误、cursor 续页）与
+    `apply_task`（状态 2/5 才算成功）同步修正；CLI `tasks` 按状态码判定（`status=2` 无 `progress` 显示 `100%`/`已完成`）。
+  - 前端 `loadCloudTasks` 接受空账号 `statusCounts` 响应与 `tasks`/`items` 别名，非法响应抛错并显示可重试错误条（`#offlineLoadError` + `#offlineLoadRetryBtn`）；
+    `_optimistic` 卡片保留上限 20 秒（轮询失败分支同样过期移除并提示），`normalizeOfflineTask/offlineTaskView` 统一数值/状态/速度/大小视图：
+    占位 `fileId` 的运行任务仍显示「下载中 x%」而非「已完成」，24 GB+ 字符串尺寸、未知大小、部分完成（5）、失败原因均正确展示。

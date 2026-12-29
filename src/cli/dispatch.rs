@@ -114,12 +114,14 @@ fn task_total(data: &Value, rows: usize) -> String {
 }
 
 fn task_status(row: &Value) -> &'static str {
-    if numeric_eq(&row["status"], 2.0) && numeric_eq(&row["progress"], 100.0) {
-        "已完成"
-    } else if numeric_eq(&row["status"], 3.0) {
-        "失败"
-    } else {
-        "进行中"
+    // Official Skill 1.0.3 status codes: 2 completed, 3 failed, 5 partial.
+    // Status alone decides; a placeholder progress/fileId must not downgrade
+    // a finished task to "进行中".
+    match guangyapan_hash::cloud::tasks::status(row) {
+        Some(2) => "已完成",
+        Some(3) => "失败",
+        Some(5) => "部分完成",
+        _ => "进行中",
     }
 }
 
@@ -128,6 +130,11 @@ fn is_directory(row: &Value) -> bool {
 }
 
 fn task_percent(row: &Value) -> String {
+    if guangyapan_hash::cloud::tasks::status(row) == Some(2)
+        && guangyapan_hash::cloud::tasks::progress(&row["progress"]).is_none()
+    {
+        return "100%".to_owned();
+    }
     let value = match row.get("progress") {
         Some(Value::Null) => "None".to_owned(),
         Some(value) => text(value),

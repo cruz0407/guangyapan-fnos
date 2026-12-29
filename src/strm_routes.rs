@@ -1577,7 +1577,10 @@ impl SchedulerState {
             if task_id.is_empty() {
                 continue;
             }
-            let completed = parse_int_value(&task["status"]) == Some(2) || truthy(&task["fileId"]);
+            // Official status is authoritative: a running task may already
+            // carry a placeholder fileId (observed on SNOS-334), so fileId
+            // alone only counts when the server omits status.
+            let completed = guangyapan_hash::cloud::tasks::completed(task);
             if !completed {
                 continue;
             }
@@ -1662,11 +1665,7 @@ async fn poll_offline_tasks(
         .list_cloud_tasks(0, OFFLINE_POLL_PAGE_SIZE, 0)
         .await
         .map_err(|err| err.to_string())?;
-    let tasks = data
-        .get("list")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+    let tasks = guangyapan_hash::cloud::tasks::list_of(&data);
     let mut scheduler = runtime.scheduler.lock().unwrap_or_else(|e| e.into_inner());
     Ok(scheduler.observe_offline_tasks(&tasks))
 }
@@ -2481,8 +2480,14 @@ mod tests {
         let mut scheduler = SchedulerState::new(SCHED_BASE);
         let done = json!({"taskId": "t1", "status": 2, "fileName": "Movie.mkv"});
         let running = json!({"taskId": "t2", "status": 1});
-        let with_file =
+        // Running cloud tasks may already carry a placeholder fileId (observed
+        // on SNOS-334); only the terminal status 2 counts as completed.
+        let running_placeholder =
             json!({"taskId": "t3", "status": 1, "fileId": "f3", "fileName": "Show.mkv"});
+        // Legacy payloads without any status keep the fileId fallback, and an
+        // error string "0" is not a failure.
+        let legacy_with_file =
+            json!({"taskId": "t5", "fileId": "f5", "fileName": "Legacy.mkv", "errCode": "0"});
         let no_id = json!({"status": 2, "fileName": "x"});
 
         // First observation establishes the baseline only.
@@ -2503,13 +2508,25 @@ mod tests {
             ]),
             vec!["New.mkv".to_string()]
         );
+        assert!(
+            scheduler
+                .observe_offline_tasks(std::slice::from_ref(&running_placeholder))
+                .is_empty(),
+            "a placeholder fileId on a running task must not trigger STRM linkage"
+        );
         assert_eq!(
-            scheduler.observe_offline_tasks(std::slice::from_ref(&with_file)),
-            vec!["Show.mkv".to_string()]
+            scheduler.observe_offline_tasks(std::slice::from_ref(&legacy_with_file)),
+            vec!["Legacy.mkv".to_string()]
         );
         assert!(
             scheduler
-                .observe_offline_tasks(&[with_file, done.clone(), running, no_id])
+                .observe_offline_tasks(&[
+                    running_placeholder,
+                    legacy_with_file,
+                    done.clone(),
+                    running,
+                    no_id,
+                ])
                 .is_empty()
         );
         assert_eq!(

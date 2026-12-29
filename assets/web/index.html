@@ -2977,6 +2977,10 @@
               <button class="btn-outline btn-sm" onclick="loadCloudTasks()">🔄 全部刷新</button>
             </div>
           </div>
+          <div id="offlineLoadError" role="alert" style="display: none; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; margin: 12px 14px 0; border: 1px solid rgba(248,113,113,.45); border-radius: 10px; background: rgba(248,113,113,.12); color: #fecaca; font-size: 12.5px; flex-wrap: wrap;">
+            <span id="offlineLoadErrorText">加载云端任务失败</span>
+            <button class="btn-secondary btn-sm" id="offlineLoadRetryBtn" onclick="loadCloudTasks({showToastOnError:true})">🔄 重试</button>
+          </div>
           <div class="task-list-container" id="offlineListContainer">
             <div style="text-align: center; color: var(--text-muted); padding: 40px;">正在加载云端离线任务...</div>
           </div>
@@ -8380,13 +8384,139 @@
       renderOfflineTasks();
     }
 
+    // Cloud collection (云添加) task shaping. Official Skill 1.0.3 reads
+    // taskId/status/progress/fileName/totalSize/fileId/errCode/errMsg with
+    // status 0 pending, 1 running, 2 completed, 3 failed, 5 partial; live
+    // responses may serialize huge sizes/progress as strings and omit `list`
+    // entirely for an empty account (only statusCounts present).
+    function offlineTaskNumber(value, fallback) {
+      if (value === null || value === undefined || value === '') return fallback;
+      if (typeof value === 'number') return Number.isFinite(value) ? value : fallback;
+      if (typeof value === 'boolean') return value ? 1 : 0;
+      if (typeof value === 'string') {
+        const text = value.trim().replace(/%$/, '').trim();
+        if (!text) return fallback;
+        const parsed = Number(text);
+        return Number.isFinite(parsed) ? parsed : fallback;
+      }
+      return fallback;
+    }
+
+    function offlineTaskIdOf(task) {
+      if (!task || typeof task !== 'object') return '';
+      let raw = task.taskId;
+      if (raw === undefined || raw === null || raw === '') raw = task.task_id;
+      if (raw === undefined || raw === null || raw === '') raw = task.id;
+      if (raw === undefined || raw === null || raw === '') return '';
+      return String(raw).trim();
+    }
+
+    function normalizeOfflineTask(task) {
+      if (!task || typeof task !== 'object') return null;
+      const taskId = offlineTaskIdOf(task);
+      if (!taskId) return null;
+      const out = Object.assign({}, task);
+      out.taskId = taskId;
+      const rawErr = task.errCode !== undefined ? task.errCode : task.errorCode;
+      const errCode = offlineTaskNumber(rawErr, 0) || 0;
+      out.errCode = errCode;
+      out.errMsg = (typeof task.errMsg === 'string' && task.errMsg)
+        ? task.errMsg
+        : ((typeof task.errorMessage === 'string') ? task.errorMessage : '');
+      const rawStatus = offlineTaskNumber(task.status, null);
+      let status;
+      if (rawStatus !== null) status = rawStatus;
+      else if (errCode !== 0) status = 3;
+      else if (task.fileId) status = 2;
+      else status = 0;
+      out.status = status;
+      let progress = offlineTaskNumber(task.progress, 0);
+      progress = Math.max(0, Math.min(100, progress));
+      if (status === 2) progress = 100;
+      out.progress = progress;
+      let totalSize = offlineTaskNumber(task.totalSize, null);
+      if (totalSize === null) totalSize = offlineTaskNumber(task.fileSize, null);
+      if ((totalSize === null || totalSize <= 0) && Array.isArray(task.files)) {
+        let sum = 0;
+        task.files.forEach(f => { sum += offlineTaskNumber(f && f.size, 0); });
+        if (sum > 0) totalSize = sum;
+      }
+      out.totalSize = (totalSize !== null && totalSize > 0) ? totalSize : 0;
+      const createTime = offlineTaskNumber(task.createTime, null);
+      if (createTime !== null) out.createTime = createTime;
+      else {
+        const ctime = offlineTaskNumber(task.ctime, null);
+        if (ctime !== null) out.createTime = ctime;
+      }
+      out.fileName = (typeof task.fileName === 'string' && task.fileName.trim())
+        ? task.fileName
+        : ((typeof task.name === 'string' && task.name.trim()) ? task.name : '未命名任务');
+      if (Array.isArray(task.files)) out.files = task.files;
+      return out;
+    }
+
+    function offlineTaskListOf(payload) {
+      if (Array.isArray(payload)) return payload;
+      if (!payload || typeof payload !== 'object') return null;
+      if (Array.isArray(payload.list)) return payload.list;
+      if (Array.isArray(payload.tasks)) return payload.tasks;
+      if (Array.isArray(payload.items)) return payload.items;
+      // Live cloud answer for an account without task records: counts only.
+      if (payload.statusCounts !== undefined || payload.total !== undefined) return [];
+      return null;
+    }
+
+    function offlineTaskView(task) {
+      const normalized = normalizeOfflineTask(task) || Object.assign({}, task || {});
+      const rawStatus = offlineTaskNumber(normalized.status, null);
+      const errCode = offlineTaskNumber(normalized.errCode, 0) || 0;
+      const status = rawStatus !== null
+        ? rawStatus
+        : (errCode !== 0 ? 3 : (normalized.fileId ? 2 : 0));
+      const isDone = status === 2;
+      const isPartial = status === 5;
+      const isPaused = status === 4;
+      const isFailed = !isDone && !isPartial && (status === 3 || errCode !== 0);
+      const progress = isDone
+        ? 100
+        : Math.max(0, Math.min(100, offlineTaskNumber(normalized.progress, 0)));
+      let speed = '';
+      if (typeof normalized.speed === 'string' && normalized.speed.trim()) {
+        speed = normalized.speed.trim();
+      } else {
+        const speedBytes = offlineTaskNumber(normalized.speedBytes, null);
+        const numericSpeed = typeof normalized.speed === 'number' ? normalized.speed : null;
+        const rate = speedBytes !== null ? speedBytes : numericSpeed;
+        if (rate !== null && rate > 0) speed = formatBytes(rate) + '/s';
+      }
+      return {
+        task: normalized,
+        taskId: String(normalized.taskId || ''),
+        fileName: normalized.fileName || '未命名任务',
+        status: status,
+        errCode: errCode,
+        errMsg: normalized.errMsg || '',
+        progress: progress,
+        totalSize: offlineTaskNumber(normalized.totalSize, 0) || 0,
+        createTime: offlineTaskNumber(normalized.createTime, 0) || 0,
+        speed: speed,
+        isDone: isDone,
+        isPartial: isPartial,
+        isPaused: isPaused,
+        isFailed: isFailed,
+        isRunning: !isDone && !isPartial && !isFailed && !isPaused,
+        isFinished: isDone || isPartial || isFailed,
+      };
+    }
+
     function offlineTaskCounts() {
       let doneCount = 0;
       let failCount = 0;
       let runCount = 0;
       allOfflineTasks.forEach(t => {
-        if (t.status === 2 || !!t.fileId) doneCount++;
-        else if (t.status === 3 || !!t.errCode) failCount++;
+        const view = offlineTaskView(t);
+        if (view.isDone || view.isPartial) doneCount++;
+        else if (view.isFailed) failCount++;
         else runCount++;
       });
       return { all: allOfflineTasks.length, done: doneCount, fail: failCount, run: runCount };
@@ -8422,25 +8552,79 @@
         const res = await fetch("/api/cloud-add/tasks", poll?.request());
         if (res.ok === false) throw new Error(`HTTP ${res.status}`);
         const json = await res.json();
-        if (generation !== poll?.generation || local !== allOfflineTasks || !Array.isArray(json.list)) return;
-        const incoming = Array.isArray(json.list) ? json.list : [];
-        // D50: keep a just-submitted optimistic task until the server list
-        // confirms it (or 20s pass), so the immediate insert never flickers.
+        if (generation !== poll?.generation || local !== allOfflineTasks) return;
+        // The cloud omits `list` for an empty account; the Rust route now
+        // always normalizes it, and older backends returning only
+        // `statusCounts`/`tasks` are handled here instead of silently keeping
+        // a stale optimistic card forever.
+        const rawList = offlineTaskListOf(json);
+        if (rawList === null) throw new Error("云端任务列表响应格式无效");
+        const incoming = [];
+        const malformed = [];
+        rawList.forEach(item => {
+          const task = normalizeOfflineTask(item);
+          if (task) incoming.push(task);
+          else malformed.push(item);
+        });
         const incomingIds = new Set(incoming.map(t => String(t.taskId)));
         const now = Date.now();
-        const carried = allOfflineTasks.filter(t => t && t._optimistic
-          && !incomingIds.has(String(t.taskId))
-          && (now - (t._optimisticAt || 0)) < 20000);
+        const carried = [];
+        const expired = [];
+        allOfflineTasks.forEach(t => {
+          if (!t || !t._optimistic) return;
+          if (incomingIds.has(String(t.taskId))) return;
+          if ((now - (t._optimisticAt || 0)) < 20000) carried.push(t);
+          else expired.push(t);
+        });
         allOfflineTasks = incoming.concat(carried);
+        loadCloudTasks.lastError = "";
         updateOfflineSummary();
         renderOfflineTasks();
+        offlineLoadErrorState("");
+        if (expired.length && (now - (loadCloudTasks.expiredNoticeAt || 0)) > 60000) {
+          loadCloudTasks.expiredNoticeAt = now;
+          showToast("提交的云任务暂未在云端任务列表出现，已移除临时卡片，请点全部刷新确认");
+        }
+        if (malformed.length && opts.showToastOnError) {
+          showToast(`有 ${malformed.length} 条云任务缺少任务ID，已跳过`);
+        }
       } catch (e) {
         if (generation !== poll?.generation || e.name === 'AbortError') return;
         console.error("Failed to load cloud tasks:", e);
-        if (opts.showToastOnError) showToast("加载离线任务失败: " + e.message);
+        const message = (e && e.message) ? e.message : "加载失败";
+        loadCloudTasks.lastError = message;
+        // A failed poll must not leave a fake 0% optimistic card forever:
+        // drop it once the optimistic grace window has passed.
+        const now = Date.now();
+        const kept = allOfflineTasks.filter(t => !(t && t._optimistic
+          && (now - (t._optimisticAt || 0)) >= 20000));
+        if (kept.length !== allOfflineTasks.length) {
+          allOfflineTasks = kept;
+          updateOfflineSummary();
+          renderOfflineTasks();
+        }
+        offlineLoadErrorState(message);
+        if (opts.showToastOnError) showToast("加载离线任务失败: " + message);
       } finally {
         loadCloudTasks.busy = false;
         poll?.finish();
+      }
+    }
+
+    // Error banner for the cloud task list; the 5s poll keeps retrying and
+    // the visible retry button triggers an immediate manual refresh.
+    function offlineLoadErrorState(message) {
+      const banner = typeof document !== 'undefined' && document.getElementById
+        ? document.getElementById("offlineLoadError")
+        : null;
+      if (!banner) return;
+      const text = document.getElementById("offlineLoadErrorText");
+      if (message) {
+        banner.style.display = "flex";
+        if (text) setTextIfChanged(text, "加载云端任务失败: " + message + "（将自动重试）");
+      } else {
+        banner.style.display = "none";
+        if (text) setTextIfChanged(text, "");
       }
     }
 
@@ -8486,52 +8670,59 @@
     }
 
     function buildOfflineTaskCardHtml(t) {
-      // Guangyapan status 2 = finished, 4 = paused, 3 = failed, 1 = downloading, 0 = waiting
-      const isDone = (t.status === 2 || !!t.fileId);
-      const isFailed = (t.status === 3 || !!t.errCode);
-      const isPaused = (t.status === 4);
-      const isRunning = !isDone && !isFailed && !isPaused;
-
+      // Official status codes: 0 pending, 1 running, 2 completed, 3 failed,
+      // 4 (optimistic pause), 5 partial. A placeholder fileId while running is
+      // not completion.
+      const view = offlineTaskView(t);
+      const task = view.task;
+      const badgeProgress = view.progress;
       let badgeClass = "status-active";
-      let badgeText = `下载中 ${t.progress || 0}%`;
-      if (isDone) {
+      let badgeText = `下载中 ${badgeProgress}%`;
+      if (view.isDone) {
         badgeClass = "status-success";
         badgeText = "已完成";
-      } else if (isPaused) {
+      } else if (view.isPartial) {
         badgeClass = "status-warning";
-        badgeText = `已暂停 ${t.progress || 0}%`;
-      } else if (isFailed) {
+        badgeText = `部分完成 ${badgeProgress}%`;
+      } else if (view.isPaused) {
+        badgeClass = "status-warning";
+        badgeText = `已暂停 ${badgeProgress}%`;
+      } else if (view.isFailed) {
         badgeClass = "status-failed";
         badgeText = "任务失败";
       }
+      const subCount = Array.isArray(task.files) ? task.files.length : 0;
+      const canDownload = (view.isDone || view.isPartial) && !!task.fileId;
 
       return `
           <div class="task-card-header">
-            <div class="task-title" title="${escapeHtml(t.fileName)}">
+            <div class="task-title" title="${escapeHtml(view.fileName)}">
               <span style="margin-right: 6px;">⚡</span>
-              <span>${escapeHtml(t.fileName)}</span>
+              <span>${escapeHtml(view.fileName)}</span>
             </div>
             <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
               <span class="status-badge ${badgeClass}">${badgeText}</span>
-              ${isRunning ? `<button class="btn-secondary btn-sm" onclick="pauseOfflineTask('${t.taskId}')">⏸️ 暂停</button>` : ''}
-              ${(isFailed || isPaused) ? `<button class="btn-secondary btn-sm" onclick="retryOfflineTask('${t.taskId}')">▶️ 继续</button>` : ''}
-              ${isDone && t.fileId ? `<button class="btn-primary btn-sm" onclick="promptStartDownload('${t.fileId}', '${escapeJsAttr(t.fileName)}')">⬇️<span class="desktop-text"> 下载到NAS</span><span class="mobile-text"> 下载</span></button>` : ''}
-              <button class="btn-outline btn-sm" onclick="promptDeleteOfflineTask('${t.taskId}', '${escapeJsAttr(t.fileName)}')">🗑️ 删除</button>
+              ${view.isRunning ? `<button class="btn-secondary btn-sm" onclick="pauseOfflineTask('${view.taskId}')">⏸️ 暂停</button>` : ''}
+              ${(view.isFailed || view.isPaused) ? `<button class="btn-secondary btn-sm" onclick="retryOfflineTask('${view.taskId}')">▶️ 继续</button>` : ''}
+              ${canDownload ? `<button class="btn-primary btn-sm" onclick="promptStartDownload('${task.fileId}', '${escapeJsAttr(view.fileName)}')">⬇️<span class="desktop-text"> 下载到NAS</span><span class="mobile-text"> 下载</span></button>` : ''}
+              <button class="btn-outline btn-sm" onclick="promptDeleteOfflineTask('${view.taskId}', '${escapeJsAttr(view.fileName)}')">🗑️ 删除</button>
             </div>
           </div>
 
           <div class="progress-bar-bg">
-            <div class="progress-bar-fill ${isDone ? 'success' : ''}" style="width: ${isDone ? 100 : (t.progress || 0)}%"></div>
+            <div class="progress-bar-fill ${(view.isDone || view.isPartial) ? 'success' : ''}" style="width: ${view.isDone ? 100 : badgeProgress}%"></div>
           </div>
 
           <div class="task-details">
             <div class="task-details-left">
-              <span>文件大小: ${formatBytes(t.totalSize)}</span>
-              <span>创建时间: ${formatDate(t.createTime)}</span>
-              ${isFailed && t.errMsg ? `<span style="color: #f87171;">错误: ${escapeHtml(t.errMsg)}</span>` : ''}
+              <span>文件大小: ${view.totalSize > 0 ? formatBytes(view.totalSize) : '未知大小'}</span>
+              ${view.speed ? `<span>速度: ${escapeHtml(view.speed)}</span>` : ''}
+              ${subCount > 1 ? `<span>子文件: ${subCount} 个</span>` : ''}
+              <span>创建时间: ${formatDate(view.createTime)}</span>
+              ${view.isFailed && view.errMsg ? `<span style="color: #f87171;">错误: ${escapeHtml(view.errMsg)}</span>` : ''}
             </div>
             <div>
-              <span style="color: var(--text-dim); font-size: 11.5px;">任务ID: ${t.taskId}</span>
+              <span style="color: var(--text-dim); font-size: 11.5px;">任务ID: ${escapeHtml(view.taskId)}</span>
             </div>
           </div>
         `;
@@ -8541,13 +8732,15 @@
       const container = document.getElementById("offlineListContainer");
       if (!container) return;
       let list = allOfflineTasks;
-
-      if (offlineFilter === 'running') {
-        list = allOfflineTasks.filter(t => t.status !== 2 && !t.fileId && t.status !== 3 && !t.errCode);
-      } else if (offlineFilter === 'done') {
-        list = allOfflineTasks.filter(t => t.status === 2 || !!t.fileId);
-      } else if (offlineFilter === 'failed') {
-        list = allOfflineTasks.filter(t => t.status === 3 || !!t.errCode);
+      const matchesFilter = (t, filter) => {
+        const view = offlineTaskView(t);
+        if (filter === 'running') return !view.isFinished;
+        if (filter === 'done') return view.isDone || view.isPartial;
+        if (filter === 'failed') return view.isFailed;
+        return true;
+      };
+      if (offlineFilter !== 'all') {
+        list = allOfflineTasks.filter(t => matchesFilter(t, offlineFilter));
       }
 
       // D50: keyed patch keeps unchanged cards untouched (polling every 5s no
@@ -8569,7 +8762,7 @@
     }
 
     async function clearOfflineTaskRecords() {
-      const records = allOfflineTasks.filter(t => t.status === 2 || !!t.fileId || t.status === 3 || !!t.errCode);
+      const records = allOfflineTasks.filter(t => offlineTaskView(t).isFinished);
       if (!records.length) {
         showToast("没有可清理的已完成/失败记录");
         return;
