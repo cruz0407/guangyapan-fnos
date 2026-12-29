@@ -81,7 +81,16 @@ try {
   assert.equal(await js(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));!document.querySelector('#shareModal')`),true);
   console.log('ok - mobile create, search paging, selection, no duplicate save, status retry, close and late replies');
 } finally {
+  // Let Chrome flush its profile and release child process locks on Windows.
+  if (socket?.readyState===WebSocket.OPEN) {
+    socket.send(JSON.stringify({id:0,method:'Browser.close'}));
+  }
   socket?.close();
-  if (chrome.exitCode===null) { chrome.kill(); await once(chrome,'exit'); }
-  rmSync(profile,{recursive:true,force:true,maxRetries:8,retryDelay:100});
+  const stopped=()=>chrome.exitCode!==null || chrome.signalCode!==null;
+  for (let i=0; i<50 && !stopped(); i++) await wait(100);
+  if (!stopped()) {
+    const exited=once(chrome,'exit');
+    chrome.kill(); await exited;
+  }
+  rmSync(profile,{recursive:true,force:true,maxRetries:20,retryDelay:100});
 }

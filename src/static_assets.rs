@@ -173,10 +173,11 @@ mod tests {
         // File organizer dialog, batch controls and keyboard-accessible cloud picker.
         // Read-only UTF-8 text preview: list/grid/selection actions + dialog.
         // Sharing, search and restore controls.
-        assert_eq!(INDEX_HTML.len(), 647_238);
+        // Shared control styling, responsive toolbar and grid alignment.
+        assert_eq!(INDEX_HTML.len(), 652_531);
         assert_eq!(
             sha(INDEX_HTML),
-            "4317373c5bb0d054d26ce9ba1f5beb253ffe67ee58907d32bd170a839e48543f"
+            "e59b86eff6c2615c800287855a916aa322ac0be9646d1aadf27d4f60d23f9d17"
         );
         assert_eq!(QRCODE_JS.len(), 19_927);
         assert_eq!(

@@ -16,8 +16,10 @@
     :root {
       /* Official Guangyapan Brand Colors */
       --brand: #ff6800;
-      --brand-hover: #f06200;
-      --brand-active: #ea4e00;
+      --accent-ink: #a64000;
+      --action: #bb4800;
+      --brand-hover: #a64000;
+      --brand-active: #893500;
       --brand-alpha-3: rgba(255, 104, 0, 0.03);
       --brand-alpha-8: rgba(255, 104, 0, 0.08);
       --brand-alpha-15: rgba(255, 104, 0, 0.15);
@@ -52,7 +54,7 @@
       --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.04);
       --shadow-md: 0 4px 16px rgba(0, 0, 0, 0.06);
       --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.10);
-      --shadow-brand: 0 4px 12px rgba(255, 104, 0, 0.25);
+      --shadow-brand: none;
 
       --radius-xs: 4px;
       --radius-sm: 8px;
@@ -84,16 +86,16 @@
       --text-regular: #e5e7eb;
       --text-secondary: #cbd5e1;
       --text-muted: #94a3b8;
-      --text-placeholder: #64748b;
+      --text-placeholder: #a2adbd;
+      --accent-ink: #ffac71;
       --text-white: #ffffff;
 
       --btn-secondary-bg: #2a2a2a;
       --btn-secondary-hover: #333333;
 
-      --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.3);
-      --shadow-md: 0 4px 16px rgba(0, 0, 0, 0.4);
-      --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.5);
-      --shadow-brand: 0 4px 12px rgba(0, 0, 0, 0.5);
+      --shadow-sm: none;
+      --shadow-md: 0 4px 16px rgba(0, 0, 0, 0.16);
+      --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.24);
 
       /* Variable Aliases */
       --primary: var(--brand);
@@ -609,7 +611,7 @@
 
     /* File Explorer Toolbar */
     .file-toolbar {
-      padding: 12px 18px;
+      padding: 12px 16px;
       border-bottom: 1px solid var(--border-subtle);
       display: flex;
       align-items: center;
@@ -621,7 +623,7 @@
     .toolbar-left, .toolbar-right {
       display: flex;
       align-items: center;
-      gap: 10px;
+      gap: 8px;
     }
 
     /* Button Styles */
@@ -633,7 +635,7 @@
     }
 
     .btn-primary, .btn-guangya-orange {
-      background: var(--brand);
+      background: var(--action);
       color: #ffffff !important;
       border: 1px solid transparent;
       border-radius: var(--radius-sm);
@@ -971,25 +973,15 @@
       flex-wrap: nowrap;
       min-width: 170px;
     }
-    .actions-cell .btn-secondary,
-    .actions-cell .btn-danger {
-      opacity: 0.25;
-      transform: scale(0.96);
-      transition: opacity 0.15s ease, transform 0.15s ease, background 0.15s;
+    /* Available commands must not look disabled before hover. */
+    .actions-cell .btn-secondary:not(:hover) {
+      color: var(--text-secondary) !important;
+      background: transparent;
+      border-color: transparent;
     }
-    tbody tr:hover .actions-cell .btn-secondary,
-    tbody tr:hover .actions-cell .btn-danger,
-    tbody tr:focus-within .actions-cell .btn-secondary,
-    tbody tr:focus-within .actions-cell .btn-danger {
-      opacity: 1;
-      transform: scale(1);
-    }
-    @media (hover: none) or (max-width: 768px) {
-      .actions-cell .btn-secondary,
-      .actions-cell .btn-danger {
-        opacity: 1;
-        transform: none;
-      }
+    #fileTableContainer .actions-cell .btn-primary:not(:hover) {
+      color: var(--accent-ink) !important;
+      background: var(--bg-active);
     }
 
     /* Empty State */
@@ -2217,13 +2209,12 @@
       #app-container .search-box input { background: transparent; border: none; }
       .btn-icon, .close-btn { flex: none; }
       #top-header .btn-icon, #top-header .user-profile-capsule { border-radius: 12px; background: var(--bg-hover); }
-      .file-toolbar { padding: 10px 10px 6px; border-bottom: 0; }
-      .file-toolbar :is(.search-box, button:not(.dropdown-item), #fileSearchTypeSelect) { border-radius: 10px; }
+      .file-toolbar { padding: 12px 12px 4px; border-bottom: 0; }
       .file-toolbar .btn-icon:not(.active) { background: var(--bg-hover); }
       .file-toolbar .btn-icon.active { background: var(--bg-active); color: var(--brand); border-color: var(--brand-alpha-25); }
-      .toolbar-left { display: grid; grid-template-columns: repeat(auto-fit, minmax(114px, 1fr)); gap: 6px; }
+      .toolbar-left { display: grid; grid-template-columns: repeat(auto-fit, minmax(114px, 1fr)); gap: 8px; }
       .toolbar-left > button, #uploadDropdownBtn { width: 100%; justify-content: center; padding: 0 4px; gap: 4px; }
-      .toolbar-right { gap: 6px; }
+      .toolbar-right { gap: 8px; }
       .toolbar-right .search-box { flex: 1 1 200px; }
       .toolbar-right #fileSearchTypeSelect { flex: 1 1 104px; }
       .cat-bar { padding: 4px 8px; }
@@ -2332,6 +2323,9 @@
       #cloudAddStep2 .cloud-file-row > :nth-child(2) { text-align: left !important; padding-left: 54px; white-space: normal !important; }
       #loginModal .subtab-btn { padding-inline: 1px; }
       .toolbar-left { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      /* Five unselected actions: 3 + 2. Batch labels need wider columns. */
+      .toolbar-left:has(#createShareBtn[hidden]) { display: flex; flex-wrap: wrap; }
+      .toolbar-left:has(#createShareBtn[hidden]) > * { flex: 1 1 30%; min-width: 0; }
       .toolbar-right { display: grid; grid-template-columns: minmax(0, 1fr) 44px 44px; }
       .toolbar-right .search-box { grid-column: 1 / -1; width: 100%; }
       .toolbar-right #fileSearchTypeSelect { width: 100% !important; }
@@ -2374,7 +2368,7 @@
     #textPreviewBody pre { margin: 0 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4;
       user-select: text; font: 14px/1.6 monospace; padding: 10px; border: 1px solid var(--border); border-radius: 6px; }
     #textPreviewDialog :focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
-    #fileOrganizer { width: min(560px, 94vw); max-height: 88vh; margin: auto; padding: 18px; border-radius: 16px; border: 1px solid var(--border); background: var(--bg-card); color: var(--text-main); overflow-wrap: anywhere; }
+    #fileOrganizer { width: min(560px, 94vw); max-height: 88vh; margin: auto; padding: 16px; border-radius: 16px; border: 1px solid var(--border); background: var(--bg-card); color: var(--text-main); overflow-wrap: anywhere; }
     #fileOrganizer[open] { display: flex; flex-direction: column; gap: 12px; }
     #fileOrganizer::backdrop { background: rgb(0 0 0 / 45%); }
     #fileOrganizer header, #fileOrganizer footer { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
@@ -2386,8 +2380,9 @@
     #organizeItems input { display: block; margin-top: 4px; width: 100%; min-height: 44px; font-size: 16px; }
     #organizeStatus { font-size: 13px; color: var(--text-secondary); }
     #fileTableContainer .actions-cell { flex-wrap: wrap; }
+    #fileTableContainer .actions-cell svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
     #shareModal .modal { width: 520px; max-width: 95vw; max-height: 90dvh; overflow-y: auto; }
-    #shareModal .modal-body { padding: 16px 22px; overflow-y: auto; gap: 12px; }
+    #shareModal .modal-body { padding: 16px; overflow-y: auto; gap: 12px; }
     #shareModal [hidden] { display: none !important; }
     #shareModal fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
     #shareModal .share-fields { display: grid; gap: 12px; min-width: 0; }
@@ -2398,6 +2393,72 @@
     #shareItems { max-height: min(28dvh, 240px); overflow: auto; }
     #shareItems label { display: flex; align-items: center; gap: 8px; padding: 7px 2px; overflow-wrap: anywhere; }
     #shareNotice { color: var(--text-secondary); font-size: 13px; overflow-wrap: anywhere; }
+
+    /* Shared control geometry, including legacy inline modal styles. */
+    body { font-variant-numeric: tabular-nums; }
+    .modal, #textPreviewDialog { border-radius: var(--radius-lg) !important; }
+    .modal-backdrop { background: rgb(0 0 0 / 42%); backdrop-filter: blur(2px); }
+    .modal-title, #fileOrganizer header, #textPreviewTitle { font-size: 16px; font-weight: 600; }
+    #textPreviewStatus, #organizeItems section > div { color: var(--text-secondary); }
+    #textPreviewBody pre { background: var(--bg-subtle); border: 0; padding: 12px; border-radius: var(--radius-sm); }
+    :is(.btn-primary,.btn-secondary,.btn-danger,.btn-outline,.btn-icon,.form-input,.search-box,.subtab-btn,.file-more) { border-radius: var(--radius-sm) !important; }
+    .search-box input:not([type=checkbox]) { border: 0; background: transparent; padding-inline: 0; box-shadow: none; }
+    .search-box input::placeholder, .form-input::placeholder { color: var(--text-muted); opacity: 1; }
+    :is(.toolbar-left,.toolbar-right) button > svg:not(.folder-icon):first-child { width: 16px; height: 16px; stroke-width: 2; flex: none; }
+    .user-dropdown-menu .user-dropdown-item { justify-content: flex-start; padding-inline: 12px; }
+    .user-dropdown-menu .user-dropdown-item[role=button] { padding-inline-start: 20px; }
+    #uploadDropdownMenu { border-radius: var(--radius-md) !important; box-shadow: var(--shadow-md) !important; }
+    :is(.rail-btn,.btn-icon,.cat-tab-item,.subtab-btn).active, #fileListStatsText a, .setting-card input[type=number] { color: var(--accent-ink) !important; }
+    .rail-btn.active .rail-btn-label, .cat-tab-item.active { font-weight: 600; }
+    .cat-tab-item.active { box-shadow: inset 0 -2px var(--brand); }
+    .cat-bar .cat-tabs { background: transparent; padding: 0; }
+    .cat-bar .cat-tab-item.active { background: var(--bg-active); }
+    #fileGridContainer { align-content: start; }
+    #fileGridContainer > div { justify-content: flex-start !important; gap: 4px; padding: 12px !important; }
+    #fileGridContainer > div > div:first-of-type { height: 48px; display: grid; place-items: center; margin-bottom: 0 !important; }
+    #fileGridContainer > div > div[title] { font-size: 13px !important; }
+    #fileGridContainer > div > button { width: 100%; border-color: transparent; margin-top: 0 !important; }
+    #fileGridContainer > div > button:last-child { margin-top: auto !important; }
+    #fileGridContainer > div > button:not(:hover) { background: var(--bg-subtle); color: var(--text-secondary) !important; }
+    .transfer-row__icon, .transfer-state__icon { background: transparent; }
+    .transfer-row__top strong, .transfer-row__speed { font-variant-numeric: tabular-nums; font-weight: 600; }
+    .transfer-row__meta { gap: 4px; }
+    #view-offline .task-card { box-shadow: none; border-radius: 0; border-width: 0 0 1px; }
+    .strm-page-header > div:first-child > div:first-child { background: transparent !important; box-shadow: none !important; }
+    .rail-btn.active { position: relative; }
+    .rail-btn.active::after { content: ''; position: absolute; inset-block: 12px; left: 0; width: 3px; background: var(--brand); border-radius: 2px; }
+    .settings-grid { padding: 0; align-items: start; }
+    .settings-grid .setting-card { padding: 16px; gap: 12px; }
+    .setting-card .setting-card-desc { line-height: 1.6; }
+    .setting-card > .setting-number-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-top: 1px solid var(--border-subtle); padding-top: 12px; }
+    .setting-number-row > div:first-child { flex: 1 1 160px; }
+    .setting-number-row > div:first-child > div:last-child { line-height: 1.5; font-size: 12px !important; }
+    @media (min-width: 1024px) {
+      .storage-capsule, .user-profile-capsule { border-radius: var(--radius-sm); }
+      .toolbar-right .search-box { width: 264px; }
+      .toolbar-right { margin-inline-start: auto; }
+      .cat-bar { padding: 8px 16px; }
+      .file-toolbar :is(.btn-icon,#fileSearchTypeSelect) { height: 36px !important; }
+      #fileTableContainer .actions-cell { gap: 4px; }
+      #fileTableContainer .actions-cell button { padding-inline: 6px !important; gap: 4px; }
+      #fileTableContainer .col-actions { width: 404px !important; }
+    }
+    @media (min-width: 1024px) and (max-width: 1199px) {
+      #fileTableContainer .col-time { width: 144px !important; }
+      #fileTableContainer .col-size { width: 100px !important; }
+      .toolbar-right { width: 100%; }
+      .toolbar-right .search-box { flex: 1; }
+    }
+    @media (max-width: 1023px) {
+      #top-header .btn-icon, #top-header .user-profile-capsule { border-radius: var(--radius-sm); background: transparent; }
+      .file-toolbar .btn-icon.active { color: var(--accent-ink); }
+      .file-toolbar .btn-icon:not(.active) { background: transparent; }
+      .cat-bar { padding: 4px 12px 8px; }
+      .cat-bar .cat-tab-item { padding-inline: 4px; }
+      .user-dropdown-menu .user-dropdown-item { min-height: 44px; }
+      .rail-btn.active::after { inset: 0 25% auto; height: 3px; width: auto; }
+      .settings-grid { gap: 12px; }
+    }
   </style>
 </head>
 <body data-theme="light">
@@ -3247,9 +3308,9 @@
                 <input type="text" class="form-input" id="settingDownloadDirInput" aria-label="NAS 本地下载目录" style="flex: 1;" placeholder="/vol1/1000/下载/光鸭网盘">
                 <button class="btn-secondary" onclick="openFolderPicker(onSettingFolderPicked, document.getElementById('settingDownloadDirInput').value)">浏览...</button>
               </div>
-              <div style="margin-top: 8px; padding: 10px 12px; background: var(--bg-input); border-radius: var(--radius-sm); border: 1px solid var(--border-subtle); display: flex; align-items: center; justify-content: space-between; gap: 10px;">
+              <div class="setting-number-row">
                 <div>
-                  <div style="font-size: 13px; font-weight: 600; color: var(--text-main);">⚡ 最大同时下载个数限制</div>
+                  <div style="font-size: 13px; font-weight: 600; color: var(--text-main);">最大同时下载个数限制</div>
                   <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 2px;">超出数量的任务自动排队，前序完成后自动接力（可手动输入 1 ~ 16）</div>
                 </div>
                 <div style="display: flex; align-items: center; gap: 6px; flex-shrink: 0;">
@@ -3257,9 +3318,9 @@
                   <span style="font-size: 12.5px; color: var(--text-secondary);">个</span>
                 </div>
               </div>
-              <div style="margin-top: 8px; padding: 10px 12px; background: var(--bg-input); border-radius: var(--radius-sm); border: 1px solid var(--border-subtle); display: flex; align-items: center; justify-content: space-between; gap: 10px;">
+              <div class="setting-number-row">
                 <div>
-                  <div style="font-size: 13px; font-weight: 600; color: var(--text-main);">📄 文件列表每页显示数量</div>
+                  <div style="font-size: 13px; font-weight: 600; color: var(--text-main);">文件列表每页显示数量</div>
                   <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 2px;">可设为 10、20、50、100 或任意自定义条数（输入 0 代表单页全部显示）</div>
                 </div>
                 <div style="display: flex; align-items: center; gap: 6px; flex-shrink: 0;">
@@ -6076,10 +6137,10 @@
               ${!isDir && isVideoFile(item.fileName) ? `<button class="btn-secondary btn-sm desktop-only-btn row-strm-btn" onclick="openQuickStrmModal('${item.fileId}', '${escapeJsAttr(item.fileName)}', false)" title="生成该视频的 .strm 流媒体文件">🎬<span class="desktop-text"> STRM</span></button>` : ''}
               ${!isDir ? `<button type="button" class="btn-secondary btn-sm preview-text" data-id="${escapeHtml(item.fileId)}" onclick="previewText(this.dataset.id)" aria-label="预览文本：${escapeHtml(item.fileName)}">预览</button>` : ''}
               <button type="button" class="btn-secondary btn-sm" data-fileid="${escapeHtml(item.fileId)}" onclick="openFileOrganizer(this.dataset.fileid)" title="重命名、复制或查看详情">整理与详情</button>
-              <button class="btn-secondary btn-sm" onclick="promptMoveItem('${item.fileId}', '${escapeJsAttr(item.fileName)}')" title="移动到网盘其它目录">📦</button>
-              <button class="btn-primary btn-sm" onclick="promptStartDownload('${item.fileId}', '${escapeJsAttr(item.fileName)}', ${isDir ? 2 : 1}, ${item.fileSize || 0})">⬇️<span class="desktop-text"> 下载到NAS</span><span class="mobile-text"> 下载</span></button>
-              ${!isDir ? `<button class="btn-secondary btn-sm desktop-only-btn" onclick="copyLink('${item.fileId}')">🔗 直链</button>` : ''}
-              <button class="btn-danger btn-sm" onclick="deleteFile('${item.fileId}', '${escapeJsAttr(item.fileName)}')">🗑️</button>
+              <button class="btn-secondary btn-sm" onclick="promptMoveItem('${item.fileId}', '${escapeJsAttr(item.fileName)}')" title="移动到网盘其它目录" aria-label="移动到网盘其它目录"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10V7H10L8 4H3v16h8m2-5h9m-4-4 4 4-4 4"/></svg></button>
+              <button class="btn-primary btn-sm" onclick="promptStartDownload('${item.fileId}', '${escapeJsAttr(item.fileName)}', ${isDir ? 2 : 1}, ${item.fileSize || 0})"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M3 15v5h18v-5"/></svg><span class="desktop-text"> 下载到NAS</span><span class="mobile-text"> 下载</span></button>
+              ${!isDir ? `<button class="btn-secondary btn-sm desktop-only-btn" onclick="copyLink('${item.fileId}')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2"/></svg>直链</button>` : ''}
+              <button class="btn-danger btn-sm" onclick="deleteFile('${item.fileId}', '${escapeJsAttr(item.fileName)}')" title="删除" aria-label="删除：${escapeHtml(item.fileName)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg></button>
             </div>
           </td>
         `;

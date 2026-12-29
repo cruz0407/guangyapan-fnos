@@ -13,6 +13,7 @@ const profile = mkdtempSync(join(tmpdir(), 'gyp-layout-'));
 const chrome = spawn(bin, ['--headless=new', '--no-first-run', '--disable-background-networking', '--disable-extensions', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], {stdio:'ignore'});
 const screenshots = process.argv.includes('--screenshots');
 const report = 'docs/reports/mobile-layout-astra';
+const quality = process.argv.find(arg=>/^--quality=(before|after)$/.test(arg))?.split('=')[1];
 const failures = [];
 let socket;
 try {
@@ -43,7 +44,9 @@ try {
     return r.result.value;
   }
   const root = new URL('../../assets/web/', import.meta.url);
-  const html = readFileSync(new URL('index.html',root),'utf8')
+  const source=quality==='before' ? process.env.UI_BASELINE_HTML : new URL('index.html',root);
+  if (!source) throw Error('Set UI_BASELINE_HTML to the exported baseline HTML for --quality=before');
+  const html = readFileSync(source,'utf8')
     .replace('    bootstrapApp();','    ensureAccessibleFormLabels();')
     .replace(/<script src=.*?<\/script>/,'')
     .replace(/src="\/([^"?]+\.(png|svg))(?:\?[^" ]*)?"/g, (_,name,ext)=>`src="data:image/${ext==='svg'?'svg+xml':ext};base64,${readFileSync(new URL(name==='icon.png'?'icon-256.png':name,root)).toString('base64')}"`);
@@ -126,7 +129,7 @@ try {
         pointer:matchMedia('(pointer:coarse)').matches?'coarse':matchMedia('(pointer:fine)').matches?'fine':'none',
         touches:navigator.maxTouchPoints,bottom:rail.width>=innerWidth-1 && Math.abs(rail.bottom-innerHeight)<1,
         logo:css('.rail-top').display,account:css('#mobileAccountToggle').display,
-        cards:css('#fileTableContainer tbody tr').display,columns:css('.toolbar-left').gridTemplateColumns.split(' ').length,
+        cards:css('#fileTableContainer tbody tr').display,columns:[...document.querySelector('.toolbar-left').children].filter(el=>visible(el) && el.getBoundingClientRect().top===uploadDropdownBtn.getBoundingClientRect().top).length,
         buttonHeight:nav[0].getBoundingClientRect().height,
         overflow:document.documentElement.scrollWidth-innerWidth};
     })()`);
@@ -141,21 +144,48 @@ try {
     assert.deepEqual([state.width,state.screenWidth,state.dpr,state.pointer,state.touches],[width,screenWidth,dpr,phone?'coarse':'fine',phone?5:0]);
     assert.equal(state.wide, width!==logicalWidth, 'host compensation only on a wide phone');
     if (state.bottom!==phone || (state.logo==='none')!==phone || (state.account!=='none')!==phone ||
-        (state.cards==='grid')!==phone || state.overflow>1 || (logicalWidth<=540 && state.columns!==2)) {
+        (state.cards==='grid')!==phone || state.overflow>1 || (logicalWidth<=540 && state.columns!==(quality==='before'?2:3))) {
       failures.push(`Unexpected shell: ${JSON.stringify(state)}`);
       continue;
     }
     if (phone) assert(Math.abs(state.buttonHeight*logicalWidth/width - (height*logicalWidth/width<=480?44:52))<0.1, 'logical nav size');
+    const review = quality && width===logicalWidth && [320,375,430,768,844,1024,1440].includes(width);
     async function check(name,selector) {
       const issues=await js(`inspect(document.querySelector('${selector}'),${phone},${logicalWidth})`);
       if (issues.length) failures.push(`${width} ${name}: ${issues.join(', ')}`);
       if (['transfers','trash','loginModal','pagination','expanded'].includes(name)) await captureHost(name);
+      if (review && (['files','transfers'].includes(name) ||
+          [375,430,1440].includes(width) && ['expanded','grid','category','search','upload-menu','account','selected','offline','upload','history','no-tasks','upload-history','upload-empty','strm','logs','trash','settings','loginModal','cloudParsed','cloudAddModal','rename','details','copy','share','receive'].includes(name) ||
+          [320,768,844,1024].includes(width) && ['selected','settings','cloudParsed','receive'].includes(name))) {
+        const dir=`docs/reports/ui-quality-astra/${quality}`;
+        mkdirSync(dir,{recursive:true});
+        const shot=await send('Page.captureScreenshot',{format:'png',clip:{x:0,y:0,width,height,scale:1/dpr}});
+        writeFileSync(`${dir}/${width}-${name}.png`,Buffer.from(shot.data,'base64'));
+        if (name==='files' || name==='transfers') {
+          const theme=await js('document.body.dataset.theme');
+          const alternate=theme==='dark'?'light':'dark';
+          await js(`document.body.dataset.theme='${alternate}'`);
+          const other=await send('Page.captureScreenshot',{format:'png',clip:{x:0,y:0,width,height,scale:1/dpr}});
+          writeFileSync(`${dir}/${width}-${name}-${alternate}.png`,Buffer.from(other.data,'base64'));
+          await js(`document.body.dataset.theme='${theme}'`);
+        }
+      }
       const filesShot = process.argv.includes('--file-screenshots') && ({320:['files','pagination','custom'],375:['files','grid','expanded','selected','empty','failure','pagination'],430:['files','pagination']})[width]?.includes(name);
       if (filesShot || screenshots && ({320:['files','loginModal','cloudParsed'],375:['offline','transfers','upload','logs','trash','strm','settings','cloudAddModal'],430:['files','downloadConfirmModal','transfers'],844:['strm','folderPickerModal'],1440:['transfers']})[width]?.includes(name)) {
         mkdirSync(report,{recursive:true});
         const shot=await send('Page.captureScreenshot',{format:'png'});
         writeFileSync(`${report}/${width}-${name}.png`,Buffer.from(shot.data,'base64'));
       }
+    }
+    if (!quality || quality==='after') {
+      assert(await js(`getComputedStyle(uploadDropdownBtn).boxShadow==='none' &&
+        getComputedStyle(fileSearchInput).borderTopWidth==='0px' &&
+        getComputedStyle(document.querySelector('.file-toolbar .btn-secondary')).borderRadius==='8px'`),`flat toolbar ${width}`);
+      if (!phone) {
+        assert(await js(`getComputedStyle(fileTableBody.querySelector('.actions-cell .btn-secondary')).opacity==='1'`),'actions readable without hover');
+        assert(await js(`fileTableBody.rows[1].querySelector('.actions-cell').offsetHeight<=44`),'file actions share one desktop row');
+      }
+      if (logicalWidth<=430 && height>480) assert(await js(`document.querySelector('.toolbar-left').offsetHeight<=104`),'two rows before selection');
     }
     if(phone) {
       assert(await js(`isLoggedIn=true;mobileAccountToggle.focus();mobileAccountToggle.click();accountDropdown.offsetWidth>0`));
@@ -177,16 +207,34 @@ try {
           await check('expanded','#app-container');
           await js(`moreButton().click();fileCard.scrollTop=0`);
         } else assert(await js(`!visible(moreButton()) && visible(filePageSizeCustomInput) && visible(filePaginationControls)`));
+        if (review) {
+          await js(`switchCategory('video')`); await check('category','#app-container');
+          await js(`switchCategory('all');openFileOrganizer('a')`); await check('rename','#fileOrganizer');
+          await js(`(async()=>{const saved=window.fetch;
+            window.fetch=async()=>({ok:true,json:async()=>({results:[{fileId:'a',state:'completed',fileInfo:sample}]})});
+            try {await showOrganizedDetails()} finally {window.fetch=saved}})()`);
+          await check('details','#fileOrganizer');
+          await js(`closeFileOrganizer();openFileOrganizer('a');chooseCopyTarget()`);
+          await js(`cloudTreeData['']=[sampleFiles[0]]; renderCloudFolderTree()`);
+          await check('copy','#cloudFolderPickerModal');
+          await js(`closeModal('cloudFolderPickerModal');resetFileOrganizer();sharePanel.open(false)`);
+          await check('receive','#shareModal'); await js(`closeModal('shareModal')`);
+        }
         await js(`uploadDropdownBtn.click()`); await check('upload-menu','#app-container');
         await js(`hideUploadDropdown();applyStrmEnabledState(true);toggleSelectAllTableFiles(true)`); await check('selected','#app-container');
+        if(logicalWidth<=540) assert.equal(await js(`getComputedStyle(document.querySelector('.toolbar-left')).gridTemplateColumns.split(' ').length`),2,'batch actions use two columns');
         if(phone) {
           await js(`fileTableBody.rows[1].querySelector('.file-more').click()`);
           assert(await js(`visible(fileTableBody.rows[1].querySelector('.row-strm-btn'))`));
           await check('strm-actions','#app-container');
           await js(`fileTableBody.rows[1].querySelector('.file-more').click()`);
         }
+        if (review) {
+          await js(`sharePanel.open(true)`); await check('share','#shareModal'); await js(`closeModal('shareModal')`);
+        }
         await js(`applyStrmEnabledState(false)`);
         await js(`toggleSelectAllTableFiles(false);setViewMode('grid')`); await check('grid','#app-container');
+        if (!quality || quality==='after') assert(await js(`Math.abs(fileGridContainer.children[0].querySelector('[title]').offsetTop-fileGridContainer.children[1].querySelector('[title]').offsetTop)<2`),'grid names share a baseline');
         assert(await js(`fileGridContainer.querySelector('input').click();selectedFileIds.size===1`));
         await js(`toggleSelectAllTableFiles(false);currentRawFiles=[];renderFileList()`);
         assert(await js(`visible(fileTableContainer.querySelector('.empty-container')) && !visible(fileGridContainer)`),'empty grid uses full-width state');
@@ -217,7 +265,21 @@ try {
       if(i===2) {
         if(phone) assert(await js(`getComputedStyle(document.querySelector('.transfer-list-head')).display==='none'`),'mobile transfer cards');
         else assert(await js(`getComputedStyle(document.querySelector('.transfer-list-head')).gridTemplateColumns.split(' ').length===4`),'desktop transfer columns');
+        if (review) {
+          await js(`switchTransferTab('done')`); await check('no-tasks','#app-container');
+          await js(`localDownloadsMap.b={...localDownloadsMap.a,id:'b',status:'completed',percent:100,downloaded:'117.74 MB'};
+            localDownloadsMap.c={...localDownloadsMap.a,id:'c',fileName:'panorama.jpg',status:'failed',error:'连接中断'};renderTransfers()`);
+          await check('history','#app-container');
+          await js(`delete localDownloadsMap.b;delete localDownloadsMap.c;switchTransferTab('active')`);
+        }
         await js(`switchTransferType('upload');renderUploadTransfers()`); await check('upload','#app-container');
+        if (review) {
+          await js(`switchUploadTransferTab('done')`); await check('upload-empty','#app-container');
+          await js(`uploadTasksMap.b={...uploadTasksMap.a,id:'b',status:'completed',percent:100,uploadedBytes:sample.fileSize};
+            uploadTasksMap.c={...uploadTasksMap.a,id:'c',fileName:'panorama.jpg',status:'failed',error:'连接中断'};renderUploadTransfers()`);
+          await check('upload-history','#app-container');
+          await js(`delete uploadTasksMap.b;delete uploadTasksMap.c;switchUploadTransferTab('active')`);
+        }
       }
       if(i===5) {
         assert(await js(`selectAllTrashCheck.click();!trashBatchRestoreBtn.disabled&&!trashBatchDeleteBtn.disabled`));
@@ -232,7 +294,7 @@ try {
       await check(id,`#${id}`);
       if(id==='uploadModal'||id==='folderUploadModal') {
         const switchTab=id==='uploadModal'?'switchUploadTab':'switchFolderUploadTab';
-        await js(`${switchTab}('browser')`); await check(id+'-browser',`#${id}`);
+        await js(`${switchTab}('browser')`); await check(`${id}-browser`,`#${id}`);
         await js(`${switchTab}('nas')`);
       }
       if (id==='loginModal') {
@@ -269,6 +331,16 @@ try {
   for (const width of [320,1440]) {
     await send('Emulation.setDeviceMetricsOverride',{width,height:760,mobile:width===320,deviceScaleFactor:1});
     await wait(100);
+    if (quality) {
+      await js(`(async()=>{setViewMode('list');renderFileList();const saved=window.fetch;
+        const content=allLoadedLogs.map(row=>[row.time,row.level,row.message,row.details].join(' ')).join('\\n');
+        window.fetch=async()=>({ok:true,json:async()=>({name:'中文.txt',content,bytes:new TextEncoder().encode(content).length})});
+        try {await previewText('txt')} finally {window.fetch=saved}})()`);
+      assert(await js('textPreviewDialog.open'));
+      const shot=await send('Page.captureScreenshot',{format:'png'});
+      writeFileSync(`docs/reports/ui-quality-astra/${quality}/${width}-preview.png`,Buffer.from(shot.data,'base64'));
+      await js(`textPreviewDialog.close()`); await wait(50);
+    }
     for (const mode of ['list','grid']) {
       assert(await js(`(async()=>{
         setViewMode('${mode}'); renderFileList();
@@ -305,13 +377,7 @@ try {
     chrome.kill();
     await exited;
   }
-  for (let i=0; ; i++) {
-    try { rmSync(profile,{recursive:true,force:true}); break; }
-    catch (error) {
-      if (i>=20 || !['EPERM','EBUSY','ENOTEMPTY','EACCES'].includes(error.code)) throw error;
-      await wait(250);
-    }
-  }
+  rmSync(profile,{recursive:true,force:true,maxRetries:20,retryDelay:100});
 }
 if(failures.length) { console.error(failures.join('\n')); process.exitCode=1; }
 else console.log('Mobile layout checks passed');
