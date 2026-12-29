@@ -145,3 +145,23 @@
   - 前端 `loadCloudTasks` 接受空账号 `statusCounts` 响应与 `tasks`/`items` 别名，非法响应抛错并显示可重试错误条（`#offlineLoadError` + `#offlineLoadRetryBtn`）；
     `_optimistic` 卡片保留上限 20 秒（轮询失败分支同样过期移除并提示），`normalizeOfflineTask/offlineTaskView` 统一数值/状态/速度/大小视图：
     占位 `fileId` 的运行任务仍显示「下载中 x%」而非「已完成」，24 GB+ 字符串尺寸、未知大小、部分完成（5）、失败原因均正确展示。
+
+## 1.3.35 下载诊断日志（`src/transfer_exec/diagnostics.rs`）
+
+- **采样**：仅当一个任务处于 `downloading` 时，采样器才约每 `1000 ms`（`DIAG_SAMPLE_INTERVAL`）写一条 `INFO download` 记录，
+  标题为 `📊 下载诊断: <fileName> (ID: <taskId>)`；暂停、待机、终态或任务已从队列消失时立即退出循环，因此不会为静止任务刷屏。
+  未安装日志中心（`LogStore`）时根本不启动采样器：`spawn_diag_sampler` 与各处事件汇总都以 `self.logs.is_some()` 为前提。
+- **字段**：详情为 `key=value` 以 ` | ` 连接的扁平串，`schema=d90v1`、`event=sample`，其后是任务状态（`taskId`/`fileName`/`status`/`taskStatus`/
+  `downloadedBytes`/`totalBytes`/`percent`/`remainingBytes`/`taskSpeedBytes`/`taskSpeed`/`eta`）、区间测速（`elapsedMs`/`intervalMs`/`intervalBytes`/
+  `intervalBytesPerSec`/`attemptWrittenBytes`/`avgBytesPerSec`）、限速与设置（`limitMode`/`limitKib`/`limitBps`，以及仅在限速器与设置不一致时出现的
+  `limiterLimitKib`、`connections=auto|single|N`/`effectiveConnections`/`bufferKib`）、分段与队列（`segments`/`segmentBytes` 等分段字段、
+  `activeSegments`、`activeTasks`/`activeSlots`/`slots`/`queueDownloading`/`queuePending`/`queuePaused`/`unknownSize`/`queueLockWaitUs`）与
+  顶部汇总（`topSpeedBytes`/`summaryDownloadBytes`/`summarySmoothedBytes`/`summaryRemainingBytes`/`etaSeconds`）。
+  `attemptWrittenBytes` 只统计本次尝试真实写入的字节数（Range 续传收到 200 而从零重下时也按新增量累加），不受历史累计影响。
+- **事件汇总**：`event=start`（开始下载，附带设置与分段基线）、`event=limit_change`（配置限速变化，含 `oldLimitMode/oldLimitKib/newLimitMode/newLimitKib`）、
+  `event=pause`、`event=resume`、以及完成/失败/取消/暂停/重新排队时的 `event=done|failed|cancelled|paused|pending` 汇总（`📊 下载诊断汇总: …`，
+  结束前抓取分段 sidecar 快照，`writtenBytes` 为本次尝试写入量，`elapsedMs` 为本次尝试耗时）。
+- **脱敏**：所有名称/ID/状态经 `diag_token` 处理——控制字符、换行、`|`、`=` 替换为 `_`，超过 160 字符截断并补 `…`，含 `http://`/`https://` 的
+  值整体替换为 `<redacted>`；详情不写签名 URL、token、Cookie 或任何凭据，也不写绝对下载路径（只用分段序号与字节数）。
+- **无锁阻塞**：采样器只用 `diag_queue_snapshot` 短时读队列状态、`diag_written` 独立互斥量取本次尝试写入量，读取分段 sidecar 与拼接字段全部在
+  队列锁之外完成，格式化与写日志不在临界区内。
