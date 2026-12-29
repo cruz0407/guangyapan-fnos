@@ -13,6 +13,7 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 mod adaptive;
+mod diagnostics;
 mod operations;
 mod ready;
 pub use operations::BatchItem;
@@ -151,6 +152,8 @@ pub struct Scheduler {
     download_connections_provider: Option<download::ConnectionProvider>,
     fetch_budget: Duration,
     sources: Arc<Mutex<adaptive::Sources>>,
+    /// D90: bytes written by each running attempt, maintained by the sampler.
+    diag_written: Arc<Mutex<HashMap<String, u64>>>,
 }
 impl Scheduler {
     /// Resolver receives fileId and returns signedURL, never exposed in snapshots.
@@ -194,6 +197,7 @@ impl Scheduler {
             download_connections_provider: None,
             fetch_budget: Duration::from_secs(86400),
             sources: Default::default(),
+            diag_written: Arc::new(Mutex::new(HashMap::new())),
         }
     }
     /// Install the shared `LogStore` so download/transfer actions appear in
@@ -233,6 +237,7 @@ impl Scheduler {
             download_connections_provider: None,
             fetch_budget: Duration::from_secs(86400),
             sources: Default::default(),
+            diag_written: Arc::new(Mutex::new(HashMap::new())),
         }
     }
     /// D48: read the current configured download limit (bytes/second) so the
@@ -604,11 +609,17 @@ impl Scheduler {
             }
         };
         if changed {
+            let details = if self.logs.is_some() {
+                let part = self.diag_part_for(id).unwrap_or_default();
+                diagnostics::diag_event_details(self, "pause", id, &name, "paused", &part)
+            } else {
+                String::new()
+            };
             self.log(
                 "INFO",
                 "download",
                 &format!("⏸️ 暂停下载任务: {name} (ID: {id})"),
-                "",
+                &details,
             );
         }
         changed
@@ -646,11 +657,17 @@ impl Scheduler {
             }
         };
         if changed {
+            let details = if self.logs.is_some() {
+                let part = self.diag_part_for(id).unwrap_or_default();
+                diagnostics::diag_event_details(self, "resume", id, &name, "pending", &part)
+            } else {
+                String::new()
+            };
             self.log(
                 "INFO",
                 "download",
                 &format!("▶️ 继续下载任务: {name} (ID: {id})"),
-                "",
+                &details,
             );
             self.schedule();
         }
@@ -723,6 +740,21 @@ impl Scheduler {
                 }
                 (task, token)
             };
+            let start_details = format!(
+                "任务ID: {} | 路径: {}",
+                task["taskId"].as_str().unwrap_or_default(),
+                task["path"].as_str().unwrap_or_default()
+            );
+            let start_details = if self.logs.is_some() {
+                diagnostics::diag_start_details(
+                    self,
+                    &task,
+                    task["taskId"].as_str().unwrap_or_default(),
+                    &start_details,
+                )
+            } else {
+                start_details
+            };
             self.log(
                 "INFO",
                 "download",
@@ -730,11 +762,7 @@ impl Scheduler {
                     "⬇️ 开始下载任务: {}",
                     task["fileName"].as_str().unwrap_or_default()
                 ),
-                &format!(
-                    "任务ID: {} | 路径: {}",
-                    task["taskId"].as_str().unwrap_or_default(),
-                    task["path"].as_str().unwrap_or_default()
-                ),
+                &start_details,
             );
             let worker = self.clone();
             tokio::spawn(async move {
@@ -746,7 +774,20 @@ impl Scheduler {
         let id = task["taskId"].as_str().unwrap();
         let path = Path::new(task["path"].as_str().unwrap());
         let part = part_path(path, id, task["fileId"].as_str().unwrap_or_default());
+        let diag_started = Instant::now();
+        let diag_start_bytes = task["downloadedBytes"].as_u64().unwrap_or(0);
+        let diag_name = task["fileName"].as_str().unwrap_or_default().to_owned();
         let result = self.stage(&task, id, path, &part, &token).await;
+        // Capture the segment sidecar before publish/cleanup removes the part.
+        let diag_segments = if self.logs.is_some() {
+            Some(diagnostics::diag_segment_fields(
+                &part,
+                task["downloadedBytes"].as_u64().unwrap_or(0),
+                task["fileSize"].as_u64(),
+            ))
+        } else {
+            None
+        };
         let mut completion_log: Option<(&'static str, String, String)> = None;
         {
             let mut state = self.lock();
@@ -852,8 +893,72 @@ impl Scheduler {
                 state.commit_change(Some(id));
             }
         }
+        let diag_written_bytes = self
+            .diag_written
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(id);
+        let final_status = self
+            .diag_queue_snapshot(id)
+            .map(|snapshot| snapshot.status)
+            .unwrap_or_default();
+        let diag_event = diagnostics::diag_event_for_status(&final_status);
+        let had_completion_log = completion_log.is_some();
         if let Some((level, message, details)) = completion_log {
+            let details = if self.logs.is_some() {
+                let elapsed_ms =
+                    diag_started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+                let diag = diagnostics::diag_summary_details(
+                    self,
+                    diagnostics::DiagSummary {
+                        event: diag_event,
+                        id,
+                        name: &diag_name,
+                        part: &part,
+                        elapsed_ms,
+                        start_bytes: diag_start_bytes,
+                        written_bytes: diag_written_bytes,
+                        segment_hint: diag_segments.as_deref(),
+                    },
+                );
+                if details.is_empty() {
+                    diag
+                } else {
+                    format!("{details} | [DL_DIAG] {diag}")
+                }
+            } else {
+                details
+            };
             self.log(level, "download", &message, &details);
+        }
+        if !had_completion_log
+            && self.logs.is_some()
+            && matches!(final_status.as_str(), "paused" | "pending" | "cancelled")
+        {
+            let elapsed_ms = diag_started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+            let details = diagnostics::diag_summary_details(
+                self,
+                diagnostics::DiagSummary {
+                    event: diag_event,
+                    id,
+                    name: &diag_name,
+                    part: &part,
+                    elapsed_ms,
+                    start_bytes: diag_start_bytes,
+                    written_bytes: diag_written_bytes,
+                    segment_hint: diag_segments.as_deref(),
+                },
+            );
+            self.log(
+                "INFO",
+                "download",
+                &format!(
+                    "📊 下载诊断汇总: {} (ID: {})",
+                    diagnostics::diag_token(&diag_name),
+                    diagnostics::diag_token(id)
+                ),
+                &details,
+            );
         }
         self.schedule();
     }
@@ -1120,6 +1225,15 @@ impl Scheduler {
                 .lock()
                 .ready
                 .batch_cap(total, self.download_buffer_cap_provider.clone());
+            let diag_sampler = self.spawn_diag_sampler(
+                id,
+                task["fileName"].as_str().unwrap_or_default(),
+                part,
+                token,
+                downloaded,
+                total,
+            );
+            let mut diag_last_downloaded = downloaded;
             let result = download::fetch_to_part(
                 url,
                 part,
@@ -1143,6 +1257,21 @@ impl Scheduler {
                     if checkpoint.is_none() && p.downloaded > 0 {
                         checkpoint = Receipt::capture(part);
                     }
+                    // D90: accumulate bytes actually written in this attempt,
+                    // even if a 200 answer to a Range resume restarts at zero.
+                    let advanced = if p.downloaded >= diag_last_downloaded {
+                        p.downloaded - diag_last_downloaded
+                    } else {
+                        p.downloaded
+                    };
+                    diag_last_downloaded = p.downloaded;
+                    if advanced > 0 {
+                        let mut written = self
+                            .diag_written
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner());
+                        *written.entry(id.to_owned()).or_insert(0) += advanced;
+                    }
                     let mut state = self.lock();
                     if token.is_cancelled() {
                         return;
@@ -1160,6 +1289,9 @@ impl Scheduler {
                 },
             )
             .await;
+            if let Some(sampler) = &diag_sampler {
+                sampler.abort();
+            }
             match result {
                 Ok(n) => {
                     if !shaped && let (Some(origin), Some(first)) = (origin, first) {
