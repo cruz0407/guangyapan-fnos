@@ -76,6 +76,26 @@ pub enum Command {
         #[arg(short, long)]
         name: Option<String>,
     },
+    /// 重命名：按顺序给出一组或多组 文件ID 新名称
+    Rename {
+        #[arg(required = true, num_args = 2.., value_name = "ID NAME")]
+        pairs: Vec<String>,
+    },
+    /// 复制文件或目录，返回任务 ID，用 copy-status 查询结果
+    Copy {
+        #[arg(required = true, value_name = "ID")]
+        ids: Vec<String>,
+        /// 目标目录 ID，根目录传空字符串
+        #[arg(short, long)]
+        dir: String,
+    },
+    /// 查询云端复制任务（只查一次，不会重新提交）
+    CopyStatus { task_id: String },
+    /// 查看文件或目录详情
+    Detail {
+        #[arg(required = true, value_name = "ID")]
+        ids: Vec<String>,
+    },
     /// 在光鸭网盘中新建文件夹
     Mkdir {
         /// 新文件夹名称
@@ -118,6 +138,10 @@ impl Command {
             Self::Torrent { .. } => "torrent",
             Self::Tasks => "tasks",
             Self::Upload { .. } => "upload",
+            Self::Rename { .. } => "rename",
+            Self::Copy { .. } => "copy",
+            Self::CopyStatus { .. } => "copy-status",
+            Self::Detail { .. } => "detail",
             Self::Mkdir { .. } => "mkdir",
             Self::UpdateWorker { .. } => "update-worker",
         }

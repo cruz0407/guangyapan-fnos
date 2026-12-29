@@ -1,11 +1,11 @@
 use super::Command;
 use crate::{config::ConfigStore, transfer_host, transfers::sanitize_fs_name};
 use guangyapan_hash::{
-    cloud::{CloudClient, CloudError},
+    cloud::{CloudClient, CloudError, organize::Action as FileAction},
     hash::CancelToken,
     upload::{self, Progress},
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
     error::Error,
     io,
@@ -211,6 +211,15 @@ fn task_result(reply: Value, bt: bool) {
     }
 }
 
+async fn organize(client: &CloudClient, action: FileAction, input: Value) -> CliResult {
+    let reply = client.organize(action, &input).await?;
+    println!("{reply}");
+    if reply["success"] != true {
+        return Err("存在失败或未确认项目，请核对逐项结果".into());
+    }
+    Ok(())
+}
+
 pub async fn run(command: Command, store: ConfigStore) -> CliResult {
     if let Command::Download { file_id, output } = command {
         return download(store, &file_id, output).await;
@@ -269,6 +278,30 @@ pub async fn run(command: Command, store: ConfigStore) -> CliResult {
                     .await?,
                 true,
             );
+        }
+        Command::Rename { pairs } => {
+            if !pairs.len().is_multiple_of(2) {
+                return Err("请成对提供文件 ID 和新名称".into());
+            }
+            let items = pairs
+                .chunks_exact(2)
+                .map(|pair| json!({"fileId":pair[0],"newName":pair[1]}))
+                .collect::<Vec<_>>();
+            organize(&client, FileAction::Rename, json!({"items":items})).await?;
+        }
+        Command::Copy { ids, dir } => {
+            organize(
+                &client,
+                FileAction::Copy,
+                json!({"fileIds":ids,"targetParentId":dir}),
+            )
+            .await?
+        }
+        Command::CopyStatus { task_id } => {
+            organize(&client, FileAction::CopyStatus, json!({"taskId":task_id})).await?
+        }
+        Command::Detail { ids } => {
+            organize(&client, FileAction::Detail, json!({"fileIds":ids})).await?
         }
         Command::Mkdir { name, dir } => {
             let reply = client.create_folder(&name, &dir).await?;

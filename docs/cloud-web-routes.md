@@ -14,6 +14,23 @@
 - 所有新路由沿用 `is_authenticated` + `unauthorized_response`；未授权为 `401 {"error":"需要验证 Web 访问密码","web_auth_required":true}`，不触碰配置或云。
 - `src/web.rs` 仅增加模块声明与 `.merge(cloud_routes::routes())`。上传任务运行态由该 router 的 `Extension` 持有，不进入 `AppState`。
 
+## 文件整理与详情
+
+在「我的网盘」列表、网格、搜索结果的「整理与详情」或选中后的工具栏操作。以下为主 Web 会话保护的 JSON POST，不属于联动 API；必须使用 `Content-Type: application/json`。各端点都要求先登录网盘。Web 密码未通过返回 401、未登录网盘 403、输入不合法 400、媒体类型错误 415。单项与多项共用响应 `{"success":true,"results":[...]}`；正常受理的请求返回 HTTP 200，顶层 `success` 表示本次请求各项无错误（提交或查询成功不代表复制完成）。
+
+| 本地路径 | 请求体 | 结果 |
+| --- | --- | --- |
+| `/api/files/rename` | `{"fileId":"ID","newName":"新名"}` 或 `{"items":[{"fileId":"ID","newName":"新名"}]}` | 成功为 `completed`，返回 `fileId`、`name` |
+| `/api/files/copy` | `{"fileIds":["ID"],"targetParentId":"DIR_ID"}`，单项可用 `fileId` 替代数组，目标必填且空串代表根目录 | 各项 `submitted`、`taskId`、`sourceFileId`、`parentId`；不推断副本 ID（`createdFileId:null`、`createdFileIdReported:false`） |
+| `/api/files/copy-status` | `{"taskId":"TASK_ID"}` | `pending` / `running` / `completed` / `failed`；同一任务查询间隔至少 1 秒；查询出错为 `unknown`，不视作云端复制失败 |
+| `/api/files/detail` | `{"fileId":"ID"}` 或 `{"fileIds":["ID"]}` | `completed`、`fileInfo`，按云端提供情况附 `sizeInfo`、`videoResource`；不回传缩略图链接、直链、凭据等 |
+
+本地批量限制 1–50 个不同 ID；仅传非空字符串 ID，不能使用 `*`，本地防御上限 256 字节。整批校验通过才按序执行，部分失败不回滚。名称按 Windows 单段名称约束、最多 255 个 UTF-16 单元，不能有保留设备名、路径、尾点或尾空格。复制和冲突处理以云端回执为准，不覆盖式重试；`failed` / `unknown` 带 `code` 和安全的 `error`，如 `REMOTE_TARGET_CONFLICT`、`REMOTE_FILE_NOT_FOUND`。网络中断、无法确认提交、缺少任务 ID 时先核对目录，勿重复写入。Web 最多自动查询 60 轮，可停止或继续本地查询，关闭后可用任务 ID 从 CLI/API 复查；不会取消云端任务。日志只记操作与数量。
+
+依据 [协议手册](guangyapan-api-skill-reference.md) B.4–5、B.10 §7.2/7.8/7.10、C.5–7、C.11、D/E/F：沿用 Cloud Web POST 和 Skill 设备头，`/userres/v1/file/rename` 传 `fileId,newName`，`/userres/v1/file/copy_file` 按项传 `fileIds:[ID],parentId`，`/userres/v1/get_task_status` 传 `taskId`。详情使用 C.7 SDK `GET_FILE_DETAIL` 常量 `/userres/v1/file/get_file_detail`，以 B.10 `fileId` 和 `data.fileInfo` 字段投影并核对 ID；该 Web 组合只经回环验证，非 Skill 独立命令，生产兼容性待授权实测。进程内按端点限制普通请求 2 次/秒，状态请求 5 次/秒；复制限速为本地保守策略，非官方公布值。
+
+离线验证：`cargo build --offline --bin guangyapan-rs` 后运行 `python -m unittest tests.test_file_organize -v`（隔离 TLS FakeCloud + 真实 Rust Web/CLI）及 `node tests/ui_parity/test_file_organize.mjs`（嵌入页面函数与合成 DOM）。
+
 ## 下载直链与 SSRF 边界
 
 `/api/download-url` 按旧契约调用 `CloudClient::get_download_url` 并返回 `signedURL`/`urlDuration`（缺失直链仍为 `{}`），但不做“只允许回环”的 D5 特判：

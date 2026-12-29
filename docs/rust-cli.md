@@ -7,6 +7,20 @@
 - `download file_id [-o output]` 使用 `transfer_host::scheduler`，未指定输出或输出为目录时使用 `download_<file_id>`，不允许 ID 改写目标目录。等待队列终态才退出。共享解析器将直链缺失、无效、请求错误统一为失败，不重复请求或猜测具体原因，因此缺直链也退出 1，而非旧版 0。
 - `upload file_path [-d dir] [-n name]` 通过 `CloudClient` 的 `UploadCloud` 调用共享 `upload_file`，并注入 `upload::wiring::physical_from_config` 构造的 D16 OSS 物理端口（D40 起缺省按 STS `provider` 放行官方 endpoint 域，无需额外配置；`oss_allowed_hosts`/`GUANGYAPAN_OSS_ALLOWED_HOSTS` 仅为额外精确覆盖，非法项报 `missing storage config: allowed hosts`；`upload_limit_kbps` 限速不变）。秒传与 156 仅在云端确认 `fileId` 后成功；非秒传物理上传走真实 PUT/分片并只采纳 poll 的 `fileId`；不报告虚假成功。
 
+## 文件整理与详情
+
+使用已登录的当前配置。以下均为 ID 占位符，不接受目录路径。每批 1–50 项，按输入顺序返回 JSON `results`，`state` 表示各项结果。参数错误或任一项失败、未确认均非零退出，批量操作不回滚。请按项核对，不要重放整批。
+
+```sh
+guangyapan-rs detail FILE_ID DIR_ID
+guangyapan-rs rename FILE_ID '新名称.txt' DIR_ID '新目录名称'
+guangyapan-rs copy FILE_ID DIR_ID -d TARGET_DIR_ID
+guangyapan-rs copy FILE_ID -d ''  # 明确指定根目录
+guangyapan-rs copy-status TASK_ID
+```
+
+`rename` 可给一对或多对 ID 和新名称。`copy` 返回 `submitted` 和各自 `taskId` 只代表提交成功，不等于复制完成。用 `copy-status` 单次查询，重复查询同一任务请至少间隔 1 秒。`pending` / `running` 仍在执行，`completed` / `failed` 为终态，`unknown` 需再查任务或核对目标目录。没有取消已提交云端复制的接口。协议详见 [云端路由说明](cloud-web-routes.md#文件整理与详情)。
+
 ## 隔离验证（Windows debug）
 
 `CloudClient::from_env` 在 D26 之前要求回环 HTTPS 代理和独立 CA；D26 已改为生产直连 HTTPS + 系统信任（见文末 D26 节），隔离传输仅由显式测试变量启用。未改系统信任、未配置跳过验证。**真实公网登录仍未验证**。未验真实云、真实 CDN/OSS、真实种子、NAS、发布构建或跨重启恢复（QC08）。

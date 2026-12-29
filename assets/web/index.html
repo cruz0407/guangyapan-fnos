@@ -2359,6 +2359,18 @@
       #top-header { height: 48px; }
       #view-container { padding-block: 4px; }
     }
+    #fileOrganizer { width: min(560px, 94vw); max-height: 88vh; margin: auto; padding: 18px; border-radius: 16px; border: 1px solid var(--border); background: var(--bg-card); color: var(--text-main); overflow-wrap: anywhere; }
+    #fileOrganizer[open] { display: flex; flex-direction: column; gap: 12px; }
+    #fileOrganizer::backdrop { background: rgb(0 0 0 / 45%); }
+    #fileOrganizer header, #fileOrganizer footer { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+    #fileOrganizer header { justify-content: space-between; }
+    #fileOrganizer button { min-height: 44px; }
+    #fileOrganizer button[hidden] { display: none; }
+    #organizeItems { overflow-y: auto; min-height: 0; font-size: 14px; line-height: 1.6; }
+    #organizeItems section { padding: 10px 0; border-top: 1px solid var(--border-subtle); }
+    #organizeItems input { display: block; margin-top: 4px; width: 100%; min-height: 44px; font-size: 16px; }
+    #organizeStatus { font-size: 13px; color: var(--text-secondary); }
+    #fileTableContainer .actions-cell { flex-wrap: wrap; }
   </style>
 </head>
 <body data-theme="light">
@@ -2638,6 +2650,7 @@
                 </svg>
                 <span id="batchDownloadBtnText">批量下载</span>
               </button>
+              <button type="button" class="btn-secondary" id="batchOrganizeBtn" onclick="openFileOrganizer()" style="display: none;" title="批量重命名、复制或查看详情">整理与详情</button>
               <button class="btn-secondary" id="batchMoveBtn" onclick="promptBatchMove()" style="display: none;" title="批量移动所选文件或文件夹">
                 <span>📦 批量移动 (<span id="batchMoveCountText">0</span>)</span>
               </button>
@@ -3425,6 +3438,18 @@
   </div>
 
 </div>
+
+<dialog id="fileOrganizer" aria-labelledby="organizeTitle" oncancel="event.preventDefault(); closeFileOrganizer()">
+  <header><strong id="organizeTitle">整理与详情</strong><button type="button" class="btn-secondary" id="organizeClose" onclick="closeFileOrganizer()">关闭</button></header>
+  <div id="organizeStatus" role="status" aria-live="polite"></div>
+  <div id="organizeItems"></div>
+  <footer>
+    <button type="button" class="btn-secondary" id="organizeDetail" onclick="showOrganizedDetails()">查看详情</button>
+    <button type="button" class="btn-secondary" id="organizeCopy" onclick="chooseCopyTarget()">复制到…</button>
+    <button type="button" class="btn-primary" id="organizeRename" onclick="renameOrganizedFiles()">确认重命名</button>
+    <button type="button" class="btn-primary" id="organizeResume" hidden onclick="trackOrganizedCopies()">继续查询</button>
+  </footer>
+</dialog>
 
 <div class="modal-backdrop" id="updateConfirmModal" style="z-index: 1080;">
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="updateConfirmModalTitle" tabindex="-1" style="width: 560px; max-width: 95vw;">
@@ -4583,6 +4608,7 @@
     function showWebAuthLockScreen(errMsg = "") {
       isWebAuthLocked = true;
       globalThis.resetTransferPolling?.();
+      globalThis.resetFileOrganizer?.();
       const modal = document.getElementById("webAuthModal");
       const input = document.getElementById("webAuthPasswordInput");
       const errEl = document.getElementById("webAuthErrorMsg");
@@ -5351,6 +5377,8 @@
       const batchDlIcon = document.getElementById("batchDownloadBtnIcon");
       const batchDelBtn = document.getElementById("batchDeleteBtn");
       const batchDelCount = document.getElementById("batchDeleteCountText");
+      const batchOrganizeBtn = document.getElementById('batchOrganizeBtn');
+      if (batchOrganizeBtn) batchOrganizeBtn.style.display = selectedCount ? 'inline-flex' : 'none';
       const batchMoveBtn = document.getElementById("batchMoveBtn");
       const batchMoveCount = document.getElementById("batchMoveCountText");
 
@@ -5900,6 +5928,7 @@
             <div class="actions-cell">
               ${isDir ? `<button class="btn-secondary btn-sm row-strm-btn" onclick="openQuickStrmModal('${item.fileId}', '${escapeJsAttr(item.fileName)}', true)" title="将该文件夹递归生成为本地 STRM 影视库">🎬<span class="desktop-text"> STRM</span></button>` : ''}
               ${!isDir && isVideoFile(item.fileName) ? `<button class="btn-secondary btn-sm desktop-only-btn row-strm-btn" onclick="openQuickStrmModal('${item.fileId}', '${escapeJsAttr(item.fileName)}', false)" title="生成该视频的 .strm 流媒体文件">🎬<span class="desktop-text"> STRM</span></button>` : ''}
+              <button type="button" class="btn-secondary btn-sm" data-fileid="${escapeHtml(item.fileId)}" onclick="openFileOrganizer(this.dataset.fileid)" title="重命名、复制或查看详情">整理与详情</button>
               <button class="btn-secondary btn-sm" onclick="promptMoveItem('${item.fileId}', '${escapeJsAttr(item.fileName)}')" title="移动到网盘其它目录">📦</button>
               <button class="btn-primary btn-sm" onclick="promptStartDownload('${item.fileId}', '${escapeJsAttr(item.fileName)}', ${isDir ? 2 : 1}, ${item.fileSize || 0})">⬇️<span class="desktop-text"> 下载到NAS</span><span class="mobile-text"> 下载</span></button>
               ${!isDir ? `<button class="btn-secondary btn-sm desktop-only-btn" onclick="copyLink('${item.fileId}')">🔗 直链</button>` : ''}
@@ -5928,6 +5957,7 @@
               <div style="font-size: 38px; margin-bottom: 8px;">${icon}</div>
               <div style="font-size: 12px; font-weight: 500; color: var(--text-main); width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(item.fileName)}">${escapeHtml(item.fileName)}</div>
               <div style="font-size: 11px; color: var(--text-muted); margin-top: 4px;">${isDir ? '文件夹' : formatBytes(item.fileSize)}</div>
+              <button type="button" class="btn-secondary btn-sm" style="margin-top: 6px; min-height: 44px;" data-fileid="${escapeHtml(item.fileId)}" onclick="event.stopPropagation(); openFileOrganizer(this.dataset.fileid)">整理与详情</button>
             `;
     }
 
@@ -6399,6 +6429,201 @@
         alert("删除失败: " + e.message);
       }
     }
+
+    // FILE ORGANIZER START
+    const organizerEl = id => document.getElementById(id);
+    let organization = null;
+    globalThis.resetFileOrganizer = () => {
+      organization?.controller?.abort();
+      organization = null;
+      const dialog = organizerEl('fileOrganizer');
+      if (dialog?.open) dialog.close();
+      organizerEl('organizeItems').textContent = '';
+    };
+
+    function organizerMode(mode, message) {
+      organization.mode = mode;
+      organizerEl('organizeStatus').textContent = message;
+      for (const id of ['organizeRename', 'organizeCopy', 'organizeDetail']) {
+        organizerEl(id).hidden = mode !== 'edit';
+      }
+      organizerEl('organizeClose').textContent = mode === 'tracking' ? '停止查询' : mode === 'sending' ? '停止等待' : '关闭';
+      organizerEl('organizeResume').hidden = mode !== 'paused';
+    }
+
+    function openFileOrganizer(fileId) {
+      const files = currentRawFiles.filter(f => fileId === undefined ? isFileSelected(f.fileId) : String(f.fileId) === fileId)
+        .map(f => ({fileId:String(f.fileId), fileName:String(f.fileName), resType:f.resType}));
+      if (!files.length || files.length > 50) return alert('请每次选择 1–50 项');
+      organization = { files, rows: [] };
+      organizerEl('organizeTitle').textContent = `整理与详情 · ${files.length} 项`;
+      organizerEl('organizeItems').innerHTML = files.map((f,i) => `<section><label>${escapeHtml(f.fileName)} · 新名称
+        <input id="organizeName${i}" class="form-input" maxlength="255" value="${escapeHtml(f.fileName)}"></label></section>`).join('');
+      organizerMode('edit', '重命名只提交已修改的名称。复制和详情使用原文件，不保存名称修改。');
+      organizerEl('fileOrganizer').showModal();
+    }
+
+    function closeFileOrganizer() {
+      if (organization.mode === 'sending') {
+        if (organization.op === 'detail' || confirm('停止等待不会撤销已提交的操作，可能无法获得任务 ID。确定停止？')) {
+          organization.controller.abort();
+        }
+        return;
+      }
+      if (organization.mode === 'tracking') {
+        organizerMode('paused', '已停止本地查询，云端复制不会取消。可继续查询或记录任务 ID 后关闭。');
+        return;
+      }
+      globalThis.resetFileOrganizer();
+    }
+
+    async function organizerRequest(op, body, signal) {
+      const res = await fetch('/api/files/' + op, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal});
+      const data = await res.json();
+      if (!res.ok || !Array.isArray(data.results) || !data.results.length) {
+        if ([400,401,403].includes(res.status)) return {error:data.error || '请检查参数或登录状态'};
+        throw new Error('unconfirmed');
+      }
+      return data;
+    }
+
+    function organizedDetail(row) {
+      const f = row.fileInfo;
+      if (!f) return '';
+      const size = f.resType == 2 ? row.sizeInfo?.size : f.fileSize;
+      const fields = [['名称',f.fileName],['文件 ID',f.fileId],['类型',f.resType == 2 ? '文件夹' : f.resType == 1 ? '文件' : null],
+        ['大小',size == null ? '未提供' : `${formatBytes(size)}（${size} 字节）`],['子目录数',row.sizeInfo?.subDirCount],['子文件数',row.sizeInfo?.subFileCount],
+        ['创建时间',f.ctime && formatDate(f.ctime)],['更新时间',f.utime && formatDate(f.utime)],['父目录 ID',f.parentId === '' ? '根目录' : f.parentId],
+        ['层级',f.depth],['父目录链',f.fullParentIds],['扩展名',f.ext],['媒体类型',f.mineType],['文件分类',f.fileType],['业务 ID',f.bizId]];
+      for (const {info} of row.videoResource || []) {
+        const dim = info.resolution;
+        fields.push(['分辨率',dim?.width && dim?.height ? `${dim.width} × ${dim.height}` : info.resolutionName],['时长（秒）',info.duration],
+          ['视频编码',info.videoCodec],['音频编码',info.audioCodec],['帧率',info.frameRate],['比特率（bit/s）',info.bitRate]);
+      }
+      return fields.filter(([,v]) => v != null && v !== '').map(([k,v]) => `<div>${k}：${escapeHtml(v)}</div>`).join('');
+    }
+
+    function renderOrganizedResults() {
+      const labels = {submitted:'已提交',pending:'等待中',running:'复制中',completed:'已完成',failed:'失败',unknown:'结果未确认'};
+      const {files, rows} = organization;
+      organizerEl('organizeItems').innerHTML = rows.map(row => {
+        const file = files.find(f => f.fileId === row.fileId);
+        const title = (file?.fileName || row.fileId) + (row.name ? ' → ' + row.name : '');
+        return `<section><strong>${escapeHtml(title)}</strong> · ${labels[row.state] || '未确认'}
+          ${row.taskId ? `<div>任务 ID：${escapeHtml(row.taskId)}</div>` : ''}
+          ${row.error ? `<div>${escapeHtml(row.error)}</div>` : ''}${organizedDetail(row)}</section>`;
+      }).join('');
+    }
+
+    function refreshOrganizedFiles() {
+      cloudTreeData = {}; cloudFolderParents = {}; cloudTreeExpanded = {'':true};
+      if (currentView !== 'files') return;
+      if (fileSearchActive) runFileSearch(true);
+      else loadFiles(currentParentId, {silent:true});
+    }
+
+    async function sendOrganized(op, body) {
+      const batch = organization;
+      if (!batch || batch.mode !== 'edit') return;
+      batch.controller = new AbortController();
+      batch.op = op;
+      organizerMode('sending', '正在逐项请求云端，请稍候…');
+      batch.files.forEach((_,i) => { organizerEl('organizeName'+i).disabled = true; });
+      try {
+        const data = await organizerRequest(op, body, batch.controller.signal);
+        if (batch !== organization) return;
+        if (data.error) {
+          batch.files.forEach((_,i) => { organizerEl('organizeName'+i).disabled = false; });
+          organizerMode('edit',data.error);
+          return;
+        }
+        batch.rows = data.results;
+        renderOrganizedResults();
+        organizerMode('done', '请核对下方逐项结果。');
+        if (op === 'copy' && batch.rows.some(r => r.taskId)) await trackOrganizedCopies();
+        else if (op !== 'detail') refreshOrganizedFiles();
+      } catch {
+        if (batch !== organization) return;
+        const stopped = batch.controller.signal.aborted;
+        const readError = stopped ? '已停止读取详情。' : '详情读取失败，请稍后再试。';
+        const writeError = (stopped ? '已停止等待，云端仍可能执行。' : '未能确认结果。') + '请先核对目录，勿重复提交。';
+        organizerMode('done', op === 'detail' ? readError : writeError);
+        if (op !== 'detail') refreshOrganizedFiles();
+      }
+    }
+
+    function renameOrganizedFiles() {
+      const items = organization.files.map((f,i) => ({fileId:f.fileId,newName:organizerEl('organizeName'+i).value}))
+        .filter((row,i) => row.newName !== organization.files[i].fileName);
+      if (!items.length) return alert('请先修改名称');
+      if (!confirm(`确定重命名 ${items.length} 项？各项独立执行，失败不会撤销已完成项。`)) return organizerMode('edit','已取消，未提交重命名。');
+      return sendOrganized('rename',{items});
+    }
+
+    function showOrganizedDetails() {
+      return sendOrganized('detail',{fileIds:organization.files.map(f=>f.fileId)});
+    }
+
+    function chooseCopyTarget() {
+      const batch = organization;
+      const fileIds = batch.files.map(f=>f.fileId);
+      organizerEl('fileOrganizer').close();
+      openCloudFolderPickerModal(async (folderId, path) => {
+        // Let the tree picker finish closing and restore its focus first.
+        await Promise.resolve();
+        if (batch !== organization) return;
+        organizerEl('fileOrganizer').showModal();
+        let ancestor = folderId;
+        const visited = new Set();
+        while (ancestor && !visited.has(ancestor)) {
+          if (fileIds.includes(String(ancestor))) return alert('不能复制到自身或子目录');
+          visited.add(ancestor);
+          ancestor = cloudFolderParents[ancestor]?.parentId;
+        }
+        if (!confirm(`确定将 ${fileIds.length} 项复制到「${path}」？提交后不能撤销云端任务。`)) return organizerMode('edit','已取消，未提交复制。');
+        return sendOrganized('copy',{fileIds,targetParentId:folderId});
+      }, '', '全部文件');
+    }
+
+    async function trackOrganizedCopies() {
+      const batch = organization;
+      const token = batch.poll = {};
+      const active = () => organization === batch && batch.mode === 'tracking' && batch.poll === token;
+      const pending = row => row.taskId && !['completed','failed'].includes(row.state);
+      organizerMode('tracking','正在查询复制状态。停止查询不会取消云端任务。');
+      for (let round=0; round<60; round++) {
+        await new Promise(resolve => setTimeout(resolve, 1100));
+        if (!active()) return;
+        let unavailable = false;
+        for (const row of batch.rows.filter(pending)) {
+          try {
+            const data = await organizerRequest('copy-status',{taskId:row.taskId});
+            if (!active()) return;
+            const result = data.results?.[0];
+            if (!result || !['pending','running','completed','failed'].includes(result.state) || (result.error && result.code !== 'COPY_FAILED')) {
+              row.error = result?.error || data.error || '暂时无法确认任务状态';
+              unavailable = true;
+            } else {
+              row.state = result.state;
+              row.error = result.error;
+            }
+          } catch {
+            if (!active()) return;
+            unavailable = true;
+          }
+        }
+        renderOrganizedResults();
+        if (!batch.rows.some(pending)) {
+          organizerMode('done','复制查询结束，请核对各项结果及目标目录。');
+          refreshOrganizedFiles();
+          return;
+        }
+        if (unavailable) break;
+      }
+      organizerMode('paused','仍有未确认任务，云端可能继续执行。可继续查询，请勿重复提交。');
+      refreshOrganizedFiles();
+    }
+    // FILE ORGANIZER END
 
     function promptMoveItem(fileId, fileName) {
       openMovePicker([fileId], [fileName]);
@@ -9324,6 +9549,12 @@
 
     async function openCloudFolderPickerModal(customCallback = null, initId = null, initPath = null) {
       cloudFolderPickerCallback = customCallback;
+      // Do not let early confirmation reuse a previous picker's destination.
+      if (initId !== null) {
+        cloudTreeSelectedId = initId;
+        cloudTreeSelectedPath = initPath || getCloudFolderPath(initId);
+        updateTreeLocationDisplay();
+      }
       openModal("cloudFolderPickerModal");
       const container = document.getElementById("cloudFolderTreeContainer");
       container.innerHTML = `<div style="text-align:center; padding:35px; color:var(--text-muted); font-size:13px;">正在读取网盘目录...</div>`;
@@ -9393,7 +9624,7 @@
       const rootExpanded = !!cloudTreeExpanded[""];
       const rootSelected = (cloudTreeSelectedId === "");
       html += `
-        <div class="cloud-tree-node ${rootSelected ? 'selected' : ''}" style="padding-left: 10px;" onclick="selectCloudTreeNode('', '全部文件', event)">
+        <div class="cloud-tree-node ${rootSelected ? 'selected' : ''}" role="button" tabindex="0" aria-pressed="${rootSelected}" aria-expanded="${rootExpanded}" data-folder-id="" onkeydown="cloudFolderKey(event,this)" style="padding-left: 10px;" onclick="selectCloudTreeNode('', '全部文件', event)">
           <div class="cloud-tree-arrow" onclick="event.stopPropagation(); toggleCloudTreeNode('', event)">
             ${rootExpanded ? '▼' : '▶'}
           </div>
@@ -9426,8 +9657,8 @@
         const showArrow = !hasLoadedChildren || subChildren.length > 0;
 
         html += `
-          <div class="cloud-tree-node ${isSelected ? 'selected' : ''}" style="padding-left: ${indentPx}px;" onclick="selectCloudTreeNode('${f.fileId}', '${escapeJsAttr(f.fileName)}', event)">
-            <div class="cloud-tree-arrow" onclick="event.stopPropagation(); toggleCloudTreeNode('${f.fileId}', event)">
+          <div class="cloud-tree-node ${isSelected ? 'selected' : ''}" role="button" tabindex="0" aria-pressed="${isSelected}" aria-expanded="${isExpanded}" data-folder-id="${escapeHtml(f.fileId)}" onkeydown="cloudFolderKey(event,this)" style="padding-left: ${indentPx}px;" onclick="selectCloudTreeNode('${escapeJsAttr(f.fileId)}', '${escapeJsAttr(f.fileName)}', event)">
+            <div class="cloud-tree-arrow" onclick="event.stopPropagation(); toggleCloudTreeNode('${escapeJsAttr(f.fileId)}', event)">
               ${showArrow ? (isExpanded ? '▼' : '▶') : '<span style="display:inline-block;width:12px;"></span>'}
             </div>
             <span class="cloud-tree-icon">${getFolderIcon()}</span>
@@ -9442,6 +9673,16 @@
       });
 
       return html;
+    }
+
+    async function cloudFolderKey(event, node) {
+      const id = node.dataset.folderId;
+      if (!['Enter', ' ', 'ArrowRight', 'ArrowLeft'].includes(event.key)) return;
+      event.preventDefault();
+      if (event.key === 'Enter' || event.key === ' ') await selectCloudTreeNode(id, '', event);
+      else if ((event.key === 'ArrowRight') !== !!cloudTreeExpanded[id]) await toggleCloudTreeNode(id, event);
+      const nodes = document.querySelectorAll('#cloudFolderTreeContainer [data-folder-id]');
+      Array.from(nodes).find(n => n.dataset.folderId === id)?.focus();
     }
 
     async function toggleCloudTreeNode(folderId, event) {

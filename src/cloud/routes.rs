@@ -12,6 +12,7 @@ use axum::extract::{DefaultBodyLimit, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Response;
 use axum::routing::{get, post};
+use guangyapan_hash::cloud::organize::Action as FileAction;
 use guangyapan_hash::cloud::{CloudClient, DeleteFileError, logging};
 use guangyapan_hash::hash::CancelToken;
 use guangyapan_hash::local_admin::LogStore;
@@ -54,6 +55,22 @@ pub(super) fn routes(
         .route("/api/cloud-add/pause", post(post_cloud_pause))
         .route("/api/create-folder", post(post_create_folder))
         .route("/api/files/move", post(post_move))
+        .route(
+            "/api/files/rename",
+            post(post_organize).layer(Extension(FileAction::Rename)),
+        )
+        .route(
+            "/api/files/copy",
+            post(post_organize).layer(Extension(FileAction::Copy)),
+        )
+        .route(
+            "/api/files/detail",
+            post(post_organize).layer(Extension(FileAction::Detail)),
+        )
+        .route(
+            "/api/files/copy-status",
+            post(post_organize).layer(Extension(FileAction::CopyStatus)),
+        )
         .route("/api/delete-file", post(post_delete_file))
         .route("/api/trash/restore", post(post_trash_restore))
         .route("/api/trash/delete", post(post_trash_delete))
@@ -1627,6 +1644,72 @@ async fn post_create_folder(
             )
         }
     }
+}
+
+async fn post_organize(
+    State(state): State<Arc<AppState>>,
+    Extension(logs): Extension<LogStore>,
+    Extension(action): Extension<FileAction>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers, &query) {
+        return response;
+    }
+    // Do not accept cross-origin simple form or text/plain writes.
+    if !headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"))
+    {
+        return error_json(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "请使用 application/json",
+        );
+    }
+    let bytes = match take_json_body(body, &headers) {
+        Ok(bytes) => bytes,
+        Err(response) => return response,
+    };
+    let Some(body) = parse_body(&bytes) else {
+        return error_json(StatusCode::BAD_REQUEST, "请求格式无效");
+    };
+    let Ok(client) = cloud_client(&state) else {
+        return error_json(StatusCode::INTERNAL_SERVER_ERROR, "无法初始化云端连接");
+    };
+    if !client.has_credentials() {
+        return error_json(StatusCode::FORBIDDEN, "请先登录光鸭网盘");
+    }
+    let result = match client.organize(action, &Value::Object(body)).await {
+        Ok(result) => result,
+        Err(error) => return error_json(StatusCode::BAD_REQUEST, error),
+    };
+    // Log only counts: no names, IDs, raw service messages or metadata.
+    if let Some(rows) = result["results"].as_array() {
+        let count = |state: &str| rows.iter().filter(|row| row["state"] == state).count();
+        if action != FileAction::CopyStatus || count("pending") + count("running") == 0 {
+            logging::system(
+                &logs,
+                if result["success"] == true {
+                    "INFO"
+                } else {
+                    "ERROR"
+                },
+                &format!(
+                    "{}：已提交 {}，完成 {}，失败 {}，未确认 {}",
+                    action.label(),
+                    count("submitted"),
+                    count("completed"),
+                    count("failed"),
+                    count("unknown")
+                ),
+                "",
+            );
+        }
+    }
+    json_response(StatusCode::OK, result, None)
 }
 
 fn move_file_ids(body: &Map<String, Value>) -> Vec<String> {
