@@ -175,10 +175,14 @@ mod tests {
         // Sharing, search and restore controls.
         // Shared control styling, responsive toolbar and grid alignment.
         // Segmented filters, keyboard file actions and preserved file extensions.
-        assert_eq!(INDEX_HTML.len(), 659_562);
+        // 1.3.35 cloud-add large-file fix: `loadCloudTasks` normalizes
+        // list/tasks/items + live statusCounts-only empty payloads, bounds
+        // optimistic cards and shows a retryable error banner; task cards use
+        // official status codes and 24 GB+ string sizes.
+        assert_eq!(INDEX_HTML.len(), 668_781);
         assert_eq!(
             sha(INDEX_HTML),
-            "2758bd89324b73a417ac43b5333f53aa47db4e345426ce3816e984a9b41ef38a"
+            "d99da79762b901093f2bf023a01c5589a940cb14635d77ff642cbf572ef0309a"
         );
         assert_eq!(QRCODE_JS.len(), 19_927);
         assert_eq!(
@@ -1322,5 +1326,51 @@ mod tests {
         let loader = js_function(html, "loadSettings");
         assert!(loader.contains(r#"const vEl = document.getElementById("aboutCurrentVersion");"#));
         assert!(loader.contains(r#"vEl.innerText = "v" + d.version;"#));
+    }
+
+    #[test]
+    fn cloud_tasks_handle_large_files_live_empty_payloads_and_retryable_errors() {
+        let html = std::str::from_utf8(INDEX_HTML).expect("HTML is UTF-8");
+
+        // The offline view exposes an error banner with an explicit retry.
+        assert!(html.contains(r#"id="offlineLoadError""#));
+        assert!(html.contains(r#"id="offlineLoadErrorText""#));
+        assert!(html.contains(r#"id="offlineLoadRetryBtn""#));
+        assert!(html.contains(r#"onclick="loadCloudTasks({showToastOnError:true})""#));
+
+        // Live 1.3.34 answer for an empty account: no `list`, only counts.
+        let list_of = js_function(html, "offlineTaskListOf");
+        assert!(list_of.contains("payload.list"), "{list_of}");
+        assert!(list_of.contains("payload.tasks"), "{list_of}");
+        assert!(list_of.contains("payload.statusCounts"), "{list_of}");
+        let load = js_function(html, "loadCloudTasks");
+        assert!(load.contains("offlineTaskListOf(json)"), "{load}");
+        assert!(
+            !load.contains("!Array.isArray(json.list)) return"),
+            "missing list must not silently keep optimistic cards"
+        );
+        assert!(load.contains("_optimisticAt"), "{load}");
+        assert!(load.contains("offlineLoadErrorState"), "{load}");
+        assert!(load.contains("20000"), "{load}");
+
+        // Status is authoritative; a placeholder fileId on a running task is
+        // not completion, and huge sizes/speeds are normalized for display.
+        let normalize = js_function(html, "normalizeOfflineTask");
+        assert!(normalize.contains("offlineTaskNumber"), "{normalize}");
+        assert!(normalize.contains("status === 2"), "{normalize}");
+        let view = js_function(html, "offlineTaskView");
+        assert!(view.contains("status === 2"), "{view}");
+        assert!(view.contains("status === 5"), "{view}");
+        assert!(view.contains("status === 4"), "{view}");
+        assert!(!view.contains("!!normalized.fileId"), "{view}");
+        let card = js_function(html, "buildOfflineTaskCardHtml");
+        assert!(card.contains("offlineTaskView(t)"), "{card}");
+        assert!(card.contains("部分完成"), "{card}");
+        assert!(card.contains("未知大小"), "{card}");
+        assert!(card.contains("escapeHtml(view.taskId)"), "{card}");
+        let counts = js_function(html, "offlineTaskCounts");
+        assert!(counts.contains("offlineTaskView(t)"), "{counts}");
+        let clear = js_function(html, "clearOfflineTaskRecords");
+        assert!(clear.contains("offlineTaskView(t).isFinished"), "{clear}");
     }
 }

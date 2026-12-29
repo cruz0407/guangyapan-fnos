@@ -585,5 +585,111 @@ class CloudFileOfflineParityTest(unittest.TestCase):
         self.cloud.pause_error = None
 
 
+    # ------------------------------------------------------------------
+    # OFF-11: 1.3.35 large-file cloud task list / clear contract
+    # ------------------------------------------------------------------
+    def test_OFF_11_large_file_cloud_task_list_shapes_and_clear(self):
+        """OFF-11: live empty payloads, huge values, status-driven clear, cursor."""
+        self.cloud.list_task_payload = {
+            "statusCounts": [{}, {"status": 1}, {"status": 2}, {"status": 3},
+                             {"status": 1}, {"status": 5}],
+        }
+        server = self.start()
+
+        # 1) Live 1.3.34 answer for an account without task records: only
+        # statusCounts, no `list` key. The route must still expose list: [].
+        empty = server.request("GET", "/api/cloud-add/tasks")
+        self.assertEqual(empty.status, 200, empty.text)
+        self.assertEqual(empty.json.get("list"), [],
+                         "OFF-11: omitted list must normalize to an empty array")
+        self.assertEqual(empty.json.get("statusCounts"),
+                         self.cloud.list_task_payload["statusCounts"],
+                         "OFF-11: statusCounts must pass through untouched")
+        self.assertEqual(self.cloud.list_task_requests[-1],
+                         {"page": 0, "pageSize": 100, "type": 0},
+                         "OFF-11: first page keeps the proven legacy body")
+
+        # 2) New API shape: 64-bit numeric ids, string size/status/progress,
+        # placeholder fileId while running (SNOS-334, 24.47 GB).
+        self.cloud.list_task_payload = {
+            "list": [{
+                "taskId": 1985040382926712915,
+                "status": "1",
+                "progress": "0%",
+                "totalSize": "26242646022",
+                "fileId": 1985040393043357778,
+                "errCode": "0",
+                "fileName": "489155.com@SNOS-334.mp4",
+                "isDir": False,
+                "files": [{
+                    "name": "489155.com@SNOS-334.mp4",
+                    "size": "26242646022",
+                    "progress": "0%",
+                    "status": "1",
+                    "btIndex": 0,
+                    "selected": True,
+                }],
+            }],
+            "total": 1,
+            "hasMore": False,
+        }
+        listed = server.request("GET", "/api/cloud-add/tasks")
+        self.assertEqual(listed.status, 200, listed.text)
+        task = listed.json["list"][0]
+        self.assertEqual(task["taskId"], "1985040382926712915",
+                         "OFF-11: 64-bit taskId must stay an exact string")
+        self.assertEqual(task["fileId"], "1985040393043357778",
+                         "OFF-11: 64-bit fileId must stay an exact string")
+        self.assertEqual(task["status"], 1, "OFF-11: numeric status string normalizes")
+        self.assertEqual(task["progress"], 0, "OFF-11: '0%' progress normalizes")
+        self.assertEqual(task["totalSize"], 26242646022,
+                         "OFF-11: string 24.47 GB size normalizes to a number")
+        self.assertEqual(task["errCode"], 0, "OFF-11: errCode '0' is not an error")
+        self.assertEqual(task["files"][0]["size"], 26242646022)
+        self.assertEqual(listed.json["hasMore"], False)
+
+        # 3) clear-finished only deletes terminal records: a running task that
+        # already carries a placeholder fileId keeps its record.
+        self.cloud.list_task_payload = {
+            "list": [
+                {"taskId": "run-1", "status": 1, "fileId": "placeholder",
+                 "errCode": "0", "fileName": "SNOS-334.mp4"},
+                {"taskId": "done-1", "status": 2, "fileId": "f-done", "progress": 100},
+                {"taskId": "fail-1", "status": 3, "errCode": 7},
+            ],
+            "total": 3,
+        }
+        self.cloud.deleted.clear()
+        cleared = server.request("POST", "/api/cloud-add/clear-finished", body={})
+        self.assertEqual(cleared.status, 200, cleared.text)
+        self.assertEqual(cleared.json.get("cleared"), 2,
+                         "OFF-11: only terminal records are cleared")
+        self.assertEqual(cleared.json.get("total"), 3)
+        self.assertEqual(cleared.json.get("failed"), 0)
+        self.assertEqual(self.cloud.deleted[-1],
+                         {"taskIds": ["done-1", "fail-1"], "deleteFile": False},
+                         "OFF-11: running placeholder task must not be deleted")
+
+        # 4) Cursor-paginated responses are followed and echoed on later pages.
+        self.cloud.list_task_payload = None
+        self.cloud.list_task_pages = [
+            {"list": [{"taskId": "t1", "status": 2, "fileId": "f1"}],
+             "hasMore": True, "cursor": "c2"},
+            {"list": [{"taskId": "t2", "status": 1, "fileId": "placeholder"}],
+             "hasMore": False, "cursor": "c3"},
+        ]
+        self.cloud.deleted.clear()
+        before = len(self.cloud.list_task_requests)
+        cleared = server.request("POST", "/api/cloud-add/clear-finished", body={})
+        self.assertEqual(cleared.status, 200, cleared.text)
+        self.assertEqual(cleared.json.get("cleared"), 1, cleared.text)
+        pages = self.cloud.list_task_requests[before:]
+        self.assertEqual(pages, [
+            {"page": 0, "pageSize": 100, "type": 0},
+            {"page": 1, "pageSize": 100, "type": 0, "cursor": "c2"},
+        ], "OFF-11: cursor continuation echoes cursor on the next page")
+        self.assertEqual(self.cloud.deleted[-1],
+                         {"taskIds": ["t1"], "deleteFile": False})
+
 if __name__ == "__main__":
     unittest.main()

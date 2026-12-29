@@ -1002,34 +1002,50 @@ impl CloudClient {
             .await
     }
 
-    pub async fn clear_cloud_task_records(&self) -> Result<Value> {
+    /// Walk every `list_task` page for the account. The first request keeps
+    /// the legacy `{page,pageSize,type}` body; cursor-paginated responses are
+    /// followed through `hasMore`/`cursor` and tasks are de-duplicated by id
+    /// so repeated pages never double-count or double-delete.
+    async fn collect_cloud_tasks(&self) -> Result<Vec<Value>> {
         let mut tasks: Vec<Value> = Vec::new();
+        let mut seen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut cursor: Option<String> = None;
         for page in 0..100u32 {
-            let data = self.list_cloud_tasks(page, 100, 0).await?;
-            let chunk = data["list"].as_array().cloned().unwrap_or_default();
+            let data = self
+                .list_cloud_tasks_after(page, 100, 0, cursor.as_deref())
+                .await?;
+            let chunk = super::tasks::list_of(&data);
             let chunk_len = chunk.len();
-            tasks.extend(chunk);
-            let total = data["total"].as_u64().unwrap_or(0);
-            if chunk_len == 0 || chunk_len < 100 || (total > 0 && tasks.len() as u64 >= total) {
-                break;
+            for task in chunk {
+                // Keep one entry per task id so repeated cursor pages cannot
+                // delete the same record twice or inflate the reported total.
+                if let Some(id) = super::tasks::task_id(&task)
+                    && !seen_ids.insert(id)
+                {
+                    continue;
+                }
+                tasks.push(task);
+            }
+            match super::tasks::continuation(&data, chunk_len, page, 100, cursor.as_deref()) {
+                super::tasks::Continue::Next(next) => cursor = next,
+                super::tasks::Continue::Stop => break,
             }
         }
+        Ok(tasks)
+    }
+
+    pub async fn clear_cloud_task_records(&self) -> Result<Value> {
+        let tasks = self.collect_cloud_tasks().await?;
+        // Only terminal records are cleared: the official status codes mark
+        // completed (2), failed (3) and partially completed (5) tasks. A
+        // running task that already carries a placeholder `fileId` must keep
+        // its record so the Web UI/STRM linkage can keep tracking it.
         let finished: Vec<Value> = tasks
             .iter()
-            .filter(|task| {
-                numeric_eq(&task["status"], 2.0)
-                    || truthy(&task["fileId"])
-                    || numeric_eq(&task["status"], 3.0)
-                    || truthy(&task["errCode"])
-            })
+            .filter(|task| super::tasks::finished(task))
             .cloned()
             .collect();
-        let ids: Vec<String> = finished
-            .iter()
-            .filter_map(|task| task["taskId"].as_str())
-            .filter(|id| !id.trim().is_empty())
-            .map(str::to_owned)
-            .collect();
+        let ids: Vec<String> = finished.iter().filter_map(super::tasks::task_id).collect();
         let mut cleared = 0usize;
         let mut errors: Vec<String> = Vec::new();
         for batch in ids.chunks(50) {

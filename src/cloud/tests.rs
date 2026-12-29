@@ -1268,3 +1268,253 @@ async fn d75_has_credentials_tracks_login_rotation_and_logout() {
     signed_in.logout().await.expect("logout commit");
     assert!(!signed_in.has_credentials());
 }
+
+fn spawn_sequential_capture_server(
+    bodies: Vec<&'static str>,
+) -> (SocketAddr, std::thread::JoinHandle<Vec<String>>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind test listener");
+    let addr = listener.local_addr().expect("test listener addr");
+    let config = test_server_config();
+    let handle = std::thread::spawn(move || {
+        let mut observed = Vec::new();
+        for body in bodies {
+            let Ok((stream, _)) = listener.accept() else {
+                break;
+            };
+            let connection = rustls::ServerConnection::new(config.clone()).expect("tls conn");
+            let mut tls = rustls::StreamOwned::new(connection, stream);
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let mut expected_total = None;
+            loop {
+                match tls.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(read) => {
+                        request.extend_from_slice(&chunk[..read]);
+                        let text = String::from_utf8_lossy(&request);
+                        if let Some(end) = text.find("\r\n\r\n") {
+                            if expected_total.is_none() {
+                                let length = text[..end]
+                                    .lines()
+                                    .find_map(|line| {
+                                        let lower = line.to_ascii_lowercase();
+                                        lower
+                                            .strip_prefix("content-length:")
+                                            .and_then(|value| value.trim().parse::<usize>().ok())
+                                    })
+                                    .unwrap_or(0);
+                                expected_total = Some(end + 4 + length);
+                            }
+                            if request.len() >= expected_total.unwrap_or(0) {
+                                break;
+                            }
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            if request.is_empty() {
+                break;
+            }
+            observed.push(String::from_utf8_lossy(&request).into_owned());
+            let raw = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = tls.write_all(raw.as_bytes());
+            let _ = tls.flush();
+        }
+        observed
+    });
+    (addr, handle)
+}
+
+async fn capture_client_sequential(
+    bodies: Vec<&'static str>,
+    call: impl FnOnce(
+        CloudClient,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value>> + Send>>,
+) -> (Vec<String>, Result<Value>) {
+    let (addr, handle) = spawn_sequential_capture_server(bodies);
+    let ca = Certificate::from_pem(TEST_CA_PEM).expect("test root");
+    let http = http_builder()
+        .tls_certs_only([ca])
+        .resolve("api.guangyapan.com", addr)
+        .build()
+        .expect("client");
+    let client = CloudClient::from_http(
+        http,
+        &json!({"access_token":"synthetic-access","refresh_token":"","device_id":"0123456789abcdef0123456789abcdef"}),
+    )
+    .expect("session");
+    let result = call(client).await;
+    let observed = handle.join().expect("server thread");
+    (observed, result)
+}
+
+async fn capture_client_responses(
+    responses: Vec<RouteResponse>,
+    call: impl FnOnce(
+        CloudClient,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value>> + Send>>,
+) -> (Vec<String>, Result<Value>) {
+    let (addr, handle) = spawn_route_capture_server(responses);
+    let ca = Certificate::from_pem(TEST_CA_PEM).expect("test root");
+    let http = http_builder()
+        .tls_certs_only([ca])
+        .resolve("api.guangyapan.com", addr)
+        .build()
+        .expect("client");
+    let client = CloudClient::from_http(
+        http,
+        &json!({"access_token":"synthetic-access","refresh_token":"","device_id":"0123456789abcdef0123456789abcdef"}),
+    )
+    .expect("session");
+    let result = call(client).await;
+    let observed = handle.join().expect("server thread");
+    (observed, result)
+}
+
+#[tokio::test]
+async fn large_file_cloud_task_list_normalizes_empty_and_new_shapes() {
+    // Live 1.3.34 evidence: an account without task records answers only
+    // statusCounts (no `list` key at all).
+    let (observed, result) = capture_client_call(
+        r#"{"code":0,"msg":"ok","data":{"statusCounts":[{},{"status":1},{"status":2},{"status":3},{"status":1},{"status":5}]}}"#,
+        |client| async move { client.list_cloud_tasks(0, 100, 0).await },
+    )
+    .await;
+    assert!(observed.starts_with("POST /cloudcollection/v1/list_task HTTP/1.1"));
+    assert_eq!(
+        request_body(&observed),
+        json!({"page":0,"pageSize":100,"type":0})
+    );
+    assert_eq!(
+        result["list"],
+        json!([]),
+        "empty account must still expose list"
+    );
+    assert_eq!(result["statusCounts"][5], json!({"status":5}));
+
+    // Huge-file task from the new API shape: 64-bit ids stay exact strings,
+    // numeric strings normalize to numbers, unknown extras pass through.
+    let (_, result) = capture_client_call(
+        r#"{"code":0,"msg":"ok","data":{"list":[{"taskId":1985040382926712915,"status":"1","progress":"0%","totalSize":"26242646022","fileId":1985040393043357778,"errCode":"0","fileName":"489155.com@SNOS-334.mp4","isDir":false,"files":[{"name":"489155.com@SNOS-334.mp4","size":"26242646022","progress":"0","status":"1","btIndex":0,"selected":true}]}],"total":1,"hasMore":false}}"#,
+        |client| async move { client.list_cloud_tasks(0, 100, 0).await },
+    )
+    .await;
+    let task = &result["list"][0];
+    assert_eq!(task["taskId"], json!("1985040382926712915"));
+    assert_eq!(task["fileId"], json!("1985040393043357778"));
+    assert_eq!(task["status"], json!(1));
+    assert_eq!(task["progress"], json!(0.0));
+    assert_eq!(task["totalSize"], json!(26_242_646_022_u64));
+    assert_eq!(task["errCode"], json!(0));
+    assert_eq!(task["fileName"], json!("489155.com@SNOS-334.mp4"));
+    assert_eq!(task["files"][0]["size"], json!(26_242_646_022_u64));
+    assert_eq!(result["total"], json!(1));
+    assert_eq!(result["hasMore"], json!(false));
+
+    // A legacy `tasks` container is accepted and exposed as `list`.
+    let (_, result) = capture_client_call(
+        r#"{"code":0,"msg":"ok","data":{"tasks":[{"taskId":"legacy-1","status":2,"progress":100,"fileName":"Done.mp4"}],"total":1}}"#,
+        |client| async move { client.list_cloud_tasks(0, 20, 0).await },
+    )
+    .await;
+    assert_eq!(result["list"][0]["taskId"], json!("legacy-1"));
+    assert_eq!(result.get("tasks"), None, "alias container folds into list");
+}
+
+#[tokio::test]
+async fn list_cloud_tasks_by_ids_uses_the_official_skill_lookup_body() {
+    let (observed, result) = capture_client_call(
+        r#"{"code":0,"msg":"ok","data":{"list":[{"taskId":"t1","status":2,"progress":100,"fileId":"f1"}],"hasMore":false}}"#,
+        |client| async move {
+            client
+                .list_cloud_tasks_by_ids(&[" t1 ".to_owned(), "2".to_owned()])
+                .await
+        },
+    )
+    .await;
+    assert_eq!(
+        request_body(&observed),
+        json!({"cursor":"","pageSize":2,"taskIds":["t1","2"]})
+    );
+    assert_eq!(result["list"][0]["taskId"], json!("t1"));
+    assert_eq!(result["list"][0]["status"], json!(2));
+
+    // No ids means no network call at all.
+    let client = CloudClient::from_http(
+        production_http_client().expect("production client"),
+        &json!({"access_token":"synthetic","refresh_token":""}),
+    )
+    .expect("session");
+    let empty = client
+        .list_cloud_tasks_by_ids(&[])
+        .await
+        .expect("empty lookup");
+    assert_eq!(empty, json!({"list": []}));
+}
+
+#[tokio::test]
+async fn clear_cloud_task_records_keeps_running_tasks_with_placeholder_file_id() {
+    let (observed, result) = capture_client_responses(
+        vec![
+            RouteResponse {
+                status: 200,
+                fragment: "/cloudcollection/v1/list_task",
+                body: r#"{"code":0,"data":{"list":[{"taskId":"run-1","status":1,"fileId":"placeholder","errCode":"0","fileName":"SNOS-334.mp4"},{"taskId":"done-1","status":2,"fileId":"f-done","progress":100},{"taskId":"fail-1","status":3,"errCode":7}],"total":3}}"#,
+            },
+            RouteResponse {
+                status: 200,
+                fragment: "/cloudcollection/v2/delete_task",
+                body: r#"{"code":0,"data":{}}"#,
+            },
+        ],
+        |client| Box::pin(async move { client.clear_cloud_task_records().await }),
+    )
+    .await;
+    assert_eq!(
+        request_body(&observed[0]),
+        json!({"page":0,"pageSize":100,"type":0})
+    );
+    assert_eq!(
+        request_body(&observed[1]),
+        json!({"taskIds":["done-1","fail-1"],"deleteFile":false}),
+        "only terminal records may be cleared; the running task keeps its record"
+    );
+    let reply = result.expect("clear reply");
+    assert_eq!(reply["cleared"], json!(2));
+    assert_eq!(reply["failed"], json!(0));
+    assert_eq!(reply["total"], json!(3));
+}
+
+#[tokio::test]
+async fn clear_cloud_task_records_follows_cursor_pages_and_never_loops() {
+    let (observed, result) = capture_client_sequential(
+        vec![
+            r#"{"code":0,"data":{"list":[{"taskId":"t1","status":2,"fileId":"f1"}],"hasMore":true,"cursor":"c2"}}"#,
+            r#"{"code":0,"data":{"list":[{"taskId":"t2","status":5,"fileId":"f2"}],"hasMore":false,"cursor":"c3"}}"#,
+            r#"{"code":0,"data":{}}"#,
+        ],
+        |client| Box::pin(async move { client.clear_cloud_task_records().await }),
+    )
+    .await;
+    assert_eq!(
+        request_body(&observed[0]),
+        json!({"page":0,"pageSize":100,"type":0})
+    );
+    assert_eq!(
+        request_body(&observed[1]),
+        json!({"page":1,"pageSize":100,"type":0,"cursor":"c2"}),
+        "cursor continuation echoes the cloud cursor on the next page"
+    );
+    assert_eq!(
+        request_body(&observed[2]),
+        json!({"taskIds":["t1","t2"],"deleteFile":false})
+    );
+    let reply = result.expect("clear reply");
+    assert_eq!(reply["total"], json!(2));
+    assert_eq!(reply["cleared"], json!(2));
+}

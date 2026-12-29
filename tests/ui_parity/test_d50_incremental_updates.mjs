@@ -163,9 +163,15 @@ const HELPERS = [
 ];
 
 const CLOUD_FUNCS = [
+  "offlineTaskNumber",
+  "offlineTaskIdOf",
+  "normalizeOfflineTask",
+  "offlineTaskListOf",
+  "offlineTaskView",
   "offlineTaskCounts",
   "updateOfflineSummary",
   "loadCloudTasks",
+  "offlineLoadErrorState",
   "findOfflineTask",
   "upsertOfflineTask",
   "removeOfflineTaskLocal",

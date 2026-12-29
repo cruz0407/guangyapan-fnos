@@ -60,6 +60,13 @@ class RemainingFakeCloud(FakeCloud):
             "published_at": "2025-12-01T00:00:00Z",
         }
         self.created_tasks = []
+        # Cloud-add list_task contract overrides (1.3.35 large-file fix):
+        # `list_task_payload` replaces the whole `data` object (e.g. a live
+        # statusCounts-only empty answer), `list_task_pages` serves successive
+        # cursor pages, and every request body is recorded here.
+        self.list_task_payload: Optional[dict] = None
+        self.list_task_pages: list = []
+        self.list_task_requests: list = []
         self.paused = []
         self.recycled = []
         self.cleared_recycle = []
@@ -256,8 +263,13 @@ class RemainingFakeCloud(FakeCloud):
             self.created_tasks.append(body)
             return {"code": 0, "data": {"taskId": task_id}}
         if path.endswith("/cloudcollection/v1/list_task"):
+            self.list_task_requests.append(body)
             if self.list_error:
                 return {"code": 1, "msg": self.list_error}
+            if self.list_task_pages:
+                return {"code": 0, "data": self.list_task_pages.pop(0)}
+            if self.list_task_payload is not None:
+                return {"code": 0, "data": self.list_task_payload}
             return {"code": 0, "data": {
                 "list": list(self.tasks),
                 "total": len(self.tasks),

@@ -876,11 +876,10 @@ async fn get_cloud_tasks(
     };
     match client.list_cloud_tasks(0, 100, 0).await {
         Ok(data) => {
-            let tasks = data
-                .get("list")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
+            // `list_cloud_tasks` always normalizes `list` to an array (the
+            // cloud omits it for an empty account); never invent tasks from
+            // `statusCounts`.
+            let tasks = guangyapan_hash::cloud::tasks::list_of(&data);
             super::strm_routes::on_manual_cloud_tasks(&state, &runtime, &tasks);
             json_response(StatusCode::OK, data, None)
         }
@@ -1329,6 +1328,9 @@ async fn post_magnet(
             {
                 object.insert("wrapFolderName".to_owned(), json!(wrap_name));
             }
+            // Keep 64-bit task ids lossless for the browser (JS numbers lose
+            // digits past 2^53, e.g. 1985040382926712915).
+            guangyapan_hash::cloud::tasks::stringify_ids(&mut reply);
             let task_id = reply
                 .pointer("/data/taskId")
                 .filter(|value| python_truthy(value))
@@ -1466,6 +1468,7 @@ async fn post_torrent(
             {
                 object.insert("wrapFolderName".to_owned(), json!(wrap));
             }
+            guangyapan_hash::cloud::tasks::stringify_ids(&mut reply);
             super::strm_routes::note_offline_submit(&runtime);
             logging::cloud(
                 &logs,

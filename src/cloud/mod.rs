@@ -18,6 +18,7 @@ pub use upload::{PendingUpload, UploadPlan};
 pub mod contracts;
 pub mod logging;
 pub mod share;
+pub mod tasks;
 pub mod text_preview;
 
 /// Signed resource hosts recognized by the Web download and text readers.
@@ -360,14 +361,55 @@ impl CloudClient {
         })).await?)
     }
 
+    /// Cloud collection task list. The proven Web body is `page/pageSize/type`
+    /// (see `docs/guangyapan-api-skill-reference.md` C.6 for the official
+    /// Skill's equivalent `{cursor, pageSize, taskIds}` lookup form), and the
+    /// returned `data` is normalized so `list` is always an array even when
+    /// the cloud omits it for an empty account (live 1.3.34 evidence).
     pub async fn list_cloud_tasks(&self, page: u32, page_size: u32, kind: u32) -> Result<Value> {
-        checked(
+        self.list_cloud_tasks_after(page, page_size, kind, None)
+            .await
+    }
+
+    /// Same list request, optionally continuing cursor-paginated accounts:
+    /// the first page keeps the legacy body, and a `cursor` returned by the
+    /// cloud is echoed back on the next page (the legacy `page` field is kept
+    /// so page-based deployments keep working unchanged).
+    pub async fn list_cloud_tasks_after(
+        &self,
+        page: u32,
+        page_size: u32,
+        kind: u32,
+        cursor: Option<&str>,
+    ) -> Result<Value> {
+        let mut body = json!({"page":page,"pageSize":page_size,"type":kind});
+        if let Some(cursor) = cursor.map(str::trim).filter(|value| !value.is_empty()) {
+            body["cursor"] = json!(cursor);
+        }
+        let data = checked(self.post("/cloudcollection/v1/list_task", body).await?)?;
+        Ok(tasks::normalize_list(data))
+    }
+
+    /// Official Skill 1.0.3 `listCloudCollectionTasks` lookup by task ids:
+    /// `{cursor:"", pageSize: 1..=100, taskIds}`.
+    pub async fn list_cloud_tasks_by_ids(&self, ids: &[String]) -> Result<Value> {
+        let ids: Vec<String> = ids
+            .iter()
+            .map(|id| id.trim().to_owned())
+            .filter(|id| !id.is_empty() && id.len() <= 40)
+            .collect();
+        if ids.is_empty() {
+            return Ok(json!({"list": []}));
+        }
+        let page_size = ids.len().clamp(1, 100) as u32;
+        let data = checked(
             self.post(
                 "/cloudcollection/v1/list_task",
-                json!({"page":page,"pageSize":page_size,"type":kind}),
+                json!({"cursor":"","pageSize":page_size,"taskIds":ids}),
             )
             .await?,
-        )
+        )?;
+        Ok(tasks::normalize_list(data))
     }
 
     /// Signed URL data from the cloud. The Web `/api/download-url` route
@@ -481,7 +523,9 @@ impl CloudClient {
         if let Some(name) = name.filter(|v| !v.is_empty()) {
             body["newName"] = json!(name);
         }
-        self.post("/cloudcollection/v1/create_task", body).await
+        let mut reply = self.post("/cloudcollection/v1/create_task", body).await?;
+        tasks::stringify_ids(&mut reply);
+        Ok(reply)
     }
 
     pub async fn cloud_add_torrent(
@@ -516,7 +560,9 @@ impl CloudClient {
         if let Some(name) = name {
             body["newName"] = json!(name);
         }
-        self.post("/cloudcollection/v1/create_task", body).await
+        let mut reply = self.post("/cloudcollection/v1/create_task", body).await?;
+        tasks::stringify_ids(&mut reply);
+        Ok(reply)
     }
 
     /// D75: controlled production transport for paired integration jobs. Only

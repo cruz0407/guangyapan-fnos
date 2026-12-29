@@ -37,7 +37,7 @@ function page() {
       });
     }
   });
-  vm.runInContext(['updateGlobalSpeed', 'loadCloudTasks', 'installTransferPolling'].map(source).join('\n')
+  vm.runInContext(['updateGlobalSpeed', 'loadCloudTasks', 'offlineTaskNumber', 'offlineTaskIdOf', 'normalizeOfflineTask', 'offlineTaskListOf', 'offlineLoadErrorState', 'installTransferPolling'].map(source).join('\n')
     + '\nMath.random = () => 0.5; installTransferPolling();', ctx);
   async function advance(until) {
     for (;;) {

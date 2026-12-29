@@ -25,6 +25,12 @@ pub(super) trait Cloud {
     fn ensure_folder(&self, _name: &str, _parent: &str) -> Result<String, String> {
         Err("当前联动云通道不支持创建同名文件夹".to_owned())
     }
+    /// Official Skill 1.0.3 `list_task` lookup by task ids
+    /// (`{cursor:"",pageSize:1..=100,taskIds}`). Transports that do not
+    /// implement it return `None` and keep the paginated account scan.
+    fn list_tasks_by_ids(&self, _ids: &[String]) -> Option<Result<Value, String>> {
+        None
+    }
 }
 
 pub(super) struct ProxyCloud;
@@ -182,6 +188,25 @@ impl Cloud for ProxyCloud {
         )
     }
 
+    fn list_tasks_by_ids(&self, ids: &[String]) -> Option<Result<Value, String>> {
+        let ids: Vec<String> = ids
+            .iter()
+            .map(|id| id.trim().to_owned())
+            .filter(|id| !id.is_empty() && id.len() <= 40)
+            .collect();
+        if ids.is_empty() || ids.len() > 100 {
+            return None;
+        }
+        let page_size = ids.len();
+        Some(
+            self.call(
+                "https://api.guangyapan.com/cloudcollection/v1/list_task",
+                json!({"cursor":"","pageSize":page_size,"taskIds":ids}),
+            )
+            .map(guangyapan_hash::cloud::tasks::normalize_list),
+        )
+    }
+
     fn list_children(&self, parent: &str) -> Result<Vec<Value>, String> {
         list_all_children(|page| {
             self.call(
@@ -287,6 +312,13 @@ impl Cloud for AccountCloud {
             Ok(id.to_owned())
         }
     }
+
+    fn list_tasks_by_ids(&self, ids: &[String]) -> Option<Result<Value, String>> {
+        if ids.is_empty() || ids.len() > 100 {
+            return None;
+        }
+        Some(run_cloud_future(self.client.list_cloud_tasks_by_ids(ids)))
+    }
 }
 
 pub(super) enum Transport {
@@ -313,6 +345,13 @@ impl Cloud for Transport {
         match self {
             Self::Account(cloud) => cloud.ensure_folder(name, parent),
             Self::Proxy(cloud) => cloud.ensure_folder(name, parent),
+        }
+    }
+
+    fn list_tasks_by_ids(&self, ids: &[String]) -> Option<Result<Value, String>> {
+        match self {
+            Self::Account(cloud) => cloud.list_tasks_by_ids(ids),
+            Self::Proxy(cloud) => cloud.list_tasks_by_ids(ids),
         }
     }
 }
@@ -532,12 +571,9 @@ pub(super) fn submit(cloud: &impl Cloud, job: &mut Value) -> Result<String, Stri
     let data = cloud
         .post("v1/create_task", request)
         .map_err(|err| safe_text(&err))?;
-    data["taskId"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from)
-        .ok_or_else(|| "未返回任务ID".into())
+    // Accept the official string id and a numeric 64-bit id without losing
+    // digits; an absent/empty id stays an error.
+    guangyapan_hash::cloud::tasks::task_id(&data).ok_or_else(|| "未返回任务ID".into())
 }
 
 #[derive(Debug, PartialEq)]
@@ -549,34 +585,85 @@ pub(super) enum ScanEnd {
 }
 
 /// Retain matching tasks only; unrelated account entries never enter a cache.
+/// The first page keeps the proven `{page,pageSize,type}` body; a cursor
+/// returned by cursor-paginated cloud deployments is echoed on later pages,
+/// and a missing `list` (live API omits it for an empty account) is an empty
+/// page rather than an upstream failure.
 pub(super) fn scan(
     cloud: &impl Cloud,
     wanted: &std::collections::HashSet<&str>,
     mut live: impl FnMut() -> bool,
 ) -> (std::collections::HashMap<String, Value>, ScanEnd) {
     let mut found = std::collections::HashMap::new();
-    for page in 0..20u64 {
+    let collect = |list: &[Value], found: &mut std::collections::HashMap<String, Value>| {
+        for task in list {
+            if let Some(id) = guangyapan_hash::cloud::tasks::task_id(task)
+                .filter(|id| wanted.contains(id.as_str()))
+            {
+                found.entry(id).or_insert_with(|| task.clone());
+            }
+        }
+    };
+    let mut cursor: Option<String> = None;
+    let mut page = 0u64;
+    // Official Skill lookup by task ids for the common case of tracking a
+    // small known set; transports without it keep the page scan below.
+    let wanted_ids: Vec<String> = wanted.iter().map(|id| (*id).to_owned()).collect();
+    if !wanted_ids.is_empty()
+        && wanted_ids.len() <= 100
+        && live()
+        && let Some(result) = cloud.list_tasks_by_ids(&wanted_ids)
+    {
+        let Ok(data) = result else {
+            return (found, ScanEnd::Upstream);
+        };
+        let list = guangyapan_hash::cloud::tasks::list_of(&data);
+        collect(&list, &mut found);
+        if found.len() == wanted.len() {
+            return (found, ScanEnd::Complete);
+        }
+        match guangyapan_hash::cloud::tasks::continuation(&data, list.len(), 0, 100, None) {
+            guangyapan_hash::cloud::tasks::Continue::Next(next) => {
+                cursor = next;
+                page = 1;
+            }
+            guangyapan_hash::cloud::tasks::Continue::Stop => {
+                return (found, ScanEnd::Complete);
+            }
+        }
+    }
+    while page < 20 {
         if !live() {
             return (found, ScanEnd::Stopped);
         }
-        let Ok(data) = cloud.post("v1/list_task", json!({"page":page,"pageSize":100,"type":0}))
-        else {
-            return (found, ScanEnd::Upstream);
-        };
-        let Some(list) = data["list"].as_array() else {
-            return (found, ScanEnd::Upstream);
-        };
-        for task in list {
-            if let Some(id) = task["taskId"].as_str().filter(|id| wanted.contains(id)) {
-                found.entry(id.to_owned()).or_insert_with(|| task.clone());
-            }
+        let mut body = json!({"page":page,"pageSize":100,"type":0});
+        if let Some(cursor) = cursor.as_deref() {
+            body["cursor"] = json!(cursor);
         }
-        let total = data["total"].as_u64().unwrap_or(0);
-        if found.len() == wanted.len()
-            || list.len() < 100
-            || (total > 0 && (page + 1) * 100 >= total)
-        {
+        let Ok(data) = cloud.post("v1/list_task", body) else {
+            return (found, ScanEnd::Upstream);
+        };
+        let list = guangyapan_hash::cloud::tasks::list_of(&data);
+        collect(&list, &mut found);
+        if found.len() == wanted.len() {
             return (found, ScanEnd::Complete);
+        }
+        // Cursor responses follow hasMore/cursor; legacy pages use
+        // total/pageSize (see `cloud::tasks::continuation`).
+        match guangyapan_hash::cloud::tasks::continuation(
+            &data,
+            list.len(),
+            page as u32,
+            100,
+            cursor.as_deref(),
+        ) {
+            guangyapan_hash::cloud::tasks::Continue::Next(next) => {
+                cursor = next;
+                page += 1;
+            }
+            guangyapan_hash::cloud::tasks::Continue::Stop => {
+                return (found, ScanEnd::Complete);
+            }
         }
     }
     (found, ScanEnd::Window)
@@ -591,15 +678,16 @@ pub(super) fn poll(cloud: &impl Cloud, id: &str) -> Option<Value> {
 
 pub(super) fn apply_task(job: &mut Value, task: &Value) {
     job["cloud_status"] = task["status"].clone();
-    let failed = match &task["errCode"] {
-        Value::Null => false,
-        Value::String(s) => !matches!(s.trim(), "" | "0" | "null" | "None"),
-        value => value != 0,
-    };
-    if task["status"] == 3 || task["status"] == "3" || failed {
+    if guangyapan_hash::cloud::tasks::failed(task) {
         job["status"] = json!("failed");
         job["can_retry"] = json!(true);
         job["last_error"] = json!("云端离线失败");
+        return;
+    }
+    // Completion follows the official status code (2, or 5 partial); a
+    // placeholder `fileId` reported while the task is still running must not
+    // mark the job done. Payloads without status keep the legacy fileId path.
+    if !guangyapan_hash::cloud::tasks::succeeded(task) {
         return;
     }
     let Some(file_id) = task["fileId"].as_str().filter(|s| !s.is_empty()) else {
@@ -735,6 +823,188 @@ mod tests {
             assert!(!default_parent_matches(name), "{name}");
         }
         assert_eq!(DEFAULT_PARENT_NAME, "来自：云添加");
+    }
+
+    struct ScriptedCloud {
+        pages: std::cell::RefCell<Vec<Result<Value, String>>>,
+        requests: std::cell::RefCell<Vec<Value>>,
+    }
+
+    impl ScriptedCloud {
+        fn new(pages: Vec<Result<Value, String>>) -> Self {
+            Self {
+                pages: std::cell::RefCell::new(pages),
+                requests: std::cell::RefCell::new(Vec::new()),
+            }
+        }
+    }
+
+    impl Cloud for ScriptedCloud {
+        fn post(&self, endpoint: &str, body: Value) -> Result<Value, String> {
+            assert_eq!(endpoint, "v1/list_task");
+            self.requests.borrow_mut().push(body);
+            let mut pages = self.pages.borrow_mut();
+            if pages.is_empty() {
+                return Ok(json!({"list": []}));
+            }
+            pages.remove(0)
+        }
+    }
+
+    #[test]
+    fn cloud_task_scan_accepts_missing_list_and_cursor_pages() {
+        let wanted = ["t1"].into_iter().collect::<std::collections::HashSet<_>>();
+        // Live API omits `list` for an empty account: complete, not upstream error.
+        let cloud = ScriptedCloud::new(vec![Ok(json!({"statusCounts": [{}, {"status": 1}]}))]);
+        let (found, end) = scan(&cloud, &wanted, || true);
+        assert!(found.is_empty());
+        assert_eq!(end, ScanEnd::Complete);
+        assert_eq!(
+            cloud.requests.borrow()[0],
+            json!({"page":0,"pageSize":100,"type":0})
+        );
+
+        // Cursor continuation echoes the cloud cursor on the next request.
+        let cloud = ScriptedCloud::new(vec![
+            Ok(json!({"list":[{"taskId":"other","status":1}],"hasMore":true,"cursor":"c2"})),
+            Ok(
+                json!({"list":[{"taskId":"t1","status":2,"fileId":"f1","fileName":"a.mp4"}],"hasMore":false}),
+            ),
+        ]);
+        let (found, end) = scan(&cloud, &wanted, || true);
+        assert_eq!(end, ScanEnd::Complete);
+        assert_eq!(found["t1"]["taskId"], json!("t1"));
+        let requests = cloud.requests.borrow();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0], json!({"page":0,"pageSize":100,"type":0}));
+        assert_eq!(
+            requests[1],
+            json!({"page":1,"pageSize":100,"type":0,"cursor":"c2"})
+        );
+
+        // A non-advancing cursor stops instead of looping.
+        let cloud = ScriptedCloud::new(vec![
+            Ok(json!({"list":[{"taskId":"other","status":1}],"hasMore":true,"cursor":"c2"})),
+            Ok(json!({"list":[{"taskId":"other","status":1}],"hasMore":true,"cursor":"c2"})),
+        ]);
+        let (found, end) = scan(&cloud, &wanted, || true);
+        assert!(found.is_empty());
+        assert_eq!(end, ScanEnd::Complete);
+        assert_eq!(cloud.requests.borrow().len(), 2);
+    }
+
+    struct LookupCloud {
+        lookup: Result<Value, String>,
+        looked_up: std::cell::RefCell<Vec<String>>,
+        posts: std::cell::RefCell<Vec<Value>>,
+        post_reply: Value,
+    }
+
+    impl Cloud for LookupCloud {
+        fn post(&self, endpoint: &str, body: Value) -> Result<Value, String> {
+            assert_eq!(endpoint, "v1/list_task");
+            self.posts.borrow_mut().push(body);
+            Ok(self.post_reply.clone())
+        }
+
+        fn list_tasks_by_ids(&self, ids: &[String]) -> Option<Result<Value, String>> {
+            self.looked_up.borrow_mut().extend(ids.iter().cloned());
+            Some(self.lookup.clone())
+        }
+    }
+
+    #[test]
+    fn cloud_task_scan_uses_official_task_ids_lookup_when_available() {
+        let wanted = ["t1"].into_iter().collect::<std::collections::HashSet<_>>();
+        // Lookup found the task in one call; no page scan follows.
+        let cloud = LookupCloud {
+            lookup: Ok(json!({
+                "list": [{"taskId": "t1", "status": 2, "fileId": "f1", "fileName": "a.mp4"}],
+                "hasMore": false
+            })),
+            looked_up: std::cell::RefCell::new(Vec::new()),
+            posts: std::cell::RefCell::new(Vec::new()),
+            post_reply: json!({"list": []}),
+        };
+        let (found, end) = scan(&cloud, &wanted, || true);
+        assert_eq!(end, ScanEnd::Complete);
+        assert_eq!(found["t1"]["taskId"], json!("t1"));
+        assert_eq!(*cloud.looked_up.borrow(), vec!["t1".to_owned()]);
+        assert!(
+            cloud.posts.borrow().is_empty(),
+            "lookup replaces the page scan"
+        );
+
+        // Lookup error is an upstream failure like the page scan.
+        let cloud = LookupCloud {
+            lookup: Err("private detail".into()),
+            looked_up: std::cell::RefCell::new(Vec::new()),
+            posts: std::cell::RefCell::new(Vec::new()),
+            post_reply: json!({"list": []}),
+        };
+        let (found, end) = scan(&cloud, &wanted, || true);
+        assert!(found.is_empty());
+        assert_eq!(end, ScanEnd::Upstream);
+
+        // A cursor continuation from the lookup falls through to the page scan.
+        let cloud = LookupCloud {
+            lookup: Ok(json!({
+                "list": [{"taskId": "other", "status": 1}],
+                "hasMore": true,
+                "cursor": "c2"
+            })),
+            looked_up: std::cell::RefCell::new(Vec::new()),
+            posts: std::cell::RefCell::new(Vec::new()),
+            post_reply: json!({
+                "list": [{"taskId": "t1", "status": 2, "fileId": "f1", "fileName": "a.mp4"}],
+                "hasMore": false
+            }),
+        };
+        let (found, end) = scan(&cloud, &wanted, || true);
+        assert_eq!(end, ScanEnd::Complete);
+        assert_eq!(found["t1"]["taskId"], json!("t1"));
+        assert_eq!(
+            cloud.posts.borrow().as_slice(),
+            &[json!({"page":1,"pageSize":100,"type":0,"cursor":"c2"})]
+        );
+    }
+
+    #[test]
+    fn apply_task_requires_terminal_status_not_placeholder_file_id() {
+        let mut job = json!({"status": "cloud_pending", "expected_files": []});
+        let running = json!({"status": 1, "fileId": "placeholder", "fileName": "SNOS-334.mp4", "fileSize": 26_242_646_022_u64, "resType": 1, "errCode": "0"});
+        apply_task(&mut job, &running);
+        assert_eq!(
+            job["status"],
+            json!("cloud_pending"),
+            "running task with placeholder fileId stays pending"
+        );
+        assert_eq!(job["can_retry"], Value::Null);
+
+        let task = json!({"status": 2, "fileId": "f-done", "fileName": "Done.mp4", "fileSize": 10, "resType": 1});
+        let mut job = json!({"status": "cloud_pending", "expected_files": []});
+        apply_task(&mut job, &task);
+        assert_eq!(job["status"], json!("cloud_done"));
+        assert_eq!(job["delivered_files"][0]["file_id"], json!("f-done"));
+
+        let failed_task = json!({"status": 3, "errCode": 7, "fileName": "Bad.mp4"});
+        let mut job = json!({"status": "cloud_pending", "expected_files": []});
+        apply_task(&mut job, &failed_task);
+        assert_eq!(job["status"], json!("failed"));
+        assert_eq!(job["can_retry"], json!(true));
+
+        // Legacy payload without status keeps the fileId completion fallback.
+        let legacy =
+            json!({"fileId": "f-legacy", "fileName": "Legacy.mp4", "fileSize": 4, "resType": 1});
+        let mut job = json!({"status": "cloud_pending", "expected_files": []});
+        apply_task(&mut job, &legacy);
+        assert_eq!(job["status"], json!("cloud_done"));
+
+        // Partial completion (status 5) is terminal success.
+        let partial = json!({"status": 5, "fileId": "f-partial", "fileName": "Part.mp4", "fileSize": 4, "resType": 1});
+        let mut job = json!({"status": "cloud_pending", "expected_files": []});
+        apply_task(&mut job, &partial);
+        assert_eq!(job["status"], json!("cloud_done"));
     }
 
     #[test]
