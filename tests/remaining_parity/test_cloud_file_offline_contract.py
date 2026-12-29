@@ -588,6 +588,10 @@ class CloudFileOfflineParityTest(unittest.TestCase):
     # ------------------------------------------------------------------
     # OFF-11: 1.3.35 large-file cloud task list / clear contract
     # ------------------------------------------------------------------
+    @unittest.skipUnless(
+        _is_rust_target(),
+        "1.3.35 Rust only: cloud task list/clear contract (legacy archive keeps 1.3.34)",
+    )
     def test_OFF_11_large_file_cloud_task_list_shapes_and_clear(self):
         """OFF-11: live empty payloads, huge values, status-driven clear, cursor."""
         self.cloud.list_task_payload = {
