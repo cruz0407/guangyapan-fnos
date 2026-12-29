@@ -68,6 +68,11 @@ pub enum Command {
         #[arg(short, long, default_value = "")]
         dir: String,
     },
+    /// 分享：从标准输入读取 JSON，避免链接和提取码进入命令行历史
+    Share {
+        #[arg(value_parser = ["create", "search", "roots", "save", "status"])]
+        action: String,
+    },
     /// 查看云离线下载任务列表与进度
     Tasks,
     /// 上传本地文件到光鸭网盘 (支持极速秒传)
@@ -144,6 +149,7 @@ impl Command {
             Self::Magnet { .. } => "magnet",
             Self::Torrent { .. } => "torrent",
             Self::Tasks => "tasks",
+            Self::Share { .. } => "share",
             Self::Upload { .. } => "upload",
             Self::Rename { .. } => "rename",
             Self::Copy { .. } => "copy",
@@ -157,6 +163,18 @@ impl Command {
 
 pub fn parse() -> Command {
     let cli = Cli::try_parse().unwrap_or_else(|err| {
+        // Even invalid share invocations may contain a pasted capability URL.
+        if std::env::args_os().nth(1).is_some_and(|arg| arg == "share")
+            && !matches!(
+                err.kind(),
+                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+            )
+        {
+            eprintln!(
+                "usage: share <create|search|roots|save|status>（参数仅通过标准输入 JSON 提交）"
+            );
+            std::process::exit(2);
+        }
         // Preserve argparse's public diagnostic vocabulary and stream selection.
         let text = err.to_string().replace("Usage: ", "usage: ");
         let (original, legacy) = match err.kind() {

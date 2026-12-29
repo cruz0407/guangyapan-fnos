@@ -17,6 +17,7 @@ use tokio::sync::Mutex;
 pub use upload::{PendingUpload, UploadPlan};
 pub mod contracts;
 pub mod logging;
+pub mod share;
 pub mod text_preview;
 
 /// Signed resource hosts recognized by the Web download and text readers.

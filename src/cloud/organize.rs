@@ -344,6 +344,7 @@ impl CloudClient {
                     "application/json",
                     request.body.to_string().into_bytes(),
                     Some(epoch),
+                    true,
                 )
                 .await
                 .map(|(v, session)| clean(v, &[&session.access, &session.refresh], false));

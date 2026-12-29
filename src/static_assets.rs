@@ -172,10 +172,11 @@ mod tests {
         // Header and cloud tasks schedule from completion, not fixed ticks.
         // File organizer dialog, batch controls and keyboard-accessible cloud picker.
         // Read-only UTF-8 text preview: list/grid/selection actions + dialog.
-        assert_eq!(INDEX_HTML.len(), 633_085);
+        // Sharing, search and restore controls.
+        assert_eq!(INDEX_HTML.len(), 647_238);
         assert_eq!(
             sha(INDEX_HTML),
-            "d9b8e0eb6454e1041a96a3a3c314dab2f97f5595b895916acfd109f7124aa91e"
+            "4317373c5bb0d054d26ce9ba1f5beb253ffe67ee58907d32bd170a839e48543f"
         );
         assert_eq!(QRCODE_JS.len(), 19_927);
         assert_eq!(

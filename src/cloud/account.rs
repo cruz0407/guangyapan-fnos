@@ -242,18 +242,20 @@ impl CloudClient {
         content_type: &str,
         body: Vec<u8>,
     ) -> Result<(Value, Arc<Session>)> {
-        self.authorized_in_epoch(path, content_type, body, None)
+        self.authorized_in_epoch(path, content_type, body, None, false)
             .await
     }
 
-    // A multi-request file operation must not cross a logout/login while
-    // waiting for rate limits. Only these calls opt in to Skill business auth codes.
+    // Pin multi-step operations to one login. This is independent of the
+    // organizer's Skill headers and business-code retries: share writes must
+    // retain their Cloud Web headers and must not gain extra replays.
     pub(super) async fn authorized_in_epoch(
         &self,
         path: &'static str,
         content_type: &str,
         body: Vec<u8>,
         epoch: Option<u64>,
+        skill_protocol: bool,
     ) -> Result<(Value, Arc<Session>)> {
         let mut slot = self.session.lock().await;
         if epoch.is_some_and(|expected| slot.epoch != expected) {
@@ -267,11 +269,10 @@ impl CloudClient {
         }
         let used = slot.clone();
         drop(slot);
-        let req = self.request(&used, path, content_type, body, epoch.is_some())?;
+        let req = self.request(&used, path, content_type, body, skill_protocol)?;
         let retry = req.try_clone().ok_or(CloudError::Transport)?;
         let response = Self::receive(req).await.and_then(|value| {
-            if epoch.is_some() && matches!(organize::number(&value["code"]), Some(110 | 117 | 118))
-            {
+            if skill_protocol && matches!(organize::number(&value["code"]), Some(110 | 117 | 118)) {
                 Err(CloudError::Unauthorized)
             } else {
                 Ok(value)

@@ -105,6 +105,10 @@
 - **G-10/G-19 已批准差异**：非对象 JSON 仍 400 `{"error":"请求格式无效"}`；`/api/logs/report`、`/api/fs/mkdir` 等字段类型收紧不变，补契约测试登记。
 - **云侧日志（D44 P2）**：宿主在 `src/web.rs::routes()` 给已合并路由统一加一行 `.layer(axum::Extension(admin.logs.clone()))`（经协调者批准的唯一边界外 hunk）；`src/cloud/logging.rs` 提供安全脱敏与分类写入，覆盖账号（设备码/扫码/短信/Token/退出）、文件（新建/移动/删除/回收站）、上传（单文件/NAS 文件夹/浏览器文件夹初始化/完成/失败/取消/清理）、云添加（resolve/magnet/torrent/暂停/重试/删除/清理/同名包裹目录）。日志不记录 token/密码/验证码/签名 URL/did/smid/凭据，手机号按旧版掩码（`138****8000`），详情按控制字符/URL/凭据关键字脱敏并限长。下载/传输任务日志属 `src/transfer*` 边界，D45 未改。
 
+## 分享与转存
+
+`POST /api/share/{action}` 支持创建分享、读取根项、分享内搜索、转存和查询任务。参见[分享协议与操作指南](shares.md)。
+
 ## D69 服务端全盘搜索与账号权益完整展示（对齐 Skill `search` / `account_rights`）
 
 依据 `docs/guangyapan-api-skill-reference.md` C.5/C.6/D.2/D.4（Skill 1.0.3），在保留既有本地目录浏览、分类筛选、STRM/回收站/云添加/日志本地搜索、删除/限速/持久化等能力的前提下补齐两项协议缺口：

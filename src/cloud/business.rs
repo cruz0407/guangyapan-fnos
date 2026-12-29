@@ -193,7 +193,11 @@ fn map_search_item(item: &Value) -> Option<Value> {
 
 /// Map the Skill `search` payload (`items`, `page`, `page_size`, `total`,
 /// `has_more`). Missing totals stay `null` instead of being invented.
-fn map_search_data(data: &Value, requested_page: u32, requested_page_size: u32) -> Value {
+pub(super) fn map_search_data(
+    data: &Value,
+    requested_page: u32,
+    requested_page_size: u32,
+) -> Value {
     let items: Vec<Value> = data
         .get("items")
         .or_else(|| data.get("list"))
