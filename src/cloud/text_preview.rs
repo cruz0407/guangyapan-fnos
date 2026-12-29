@@ -144,16 +144,25 @@ impl Batch {
 }
 
 impl CloudClient {
-    async fn preview_one(&self, id: &str, batch: &mut Batch) -> Result<Value> {
-        let info = self
-            .post("/userres/v1/file/get_info_by_file_id", json!({"fileId":id}))
+    async fn preview_one(&self, id: &str, batch: &mut Batch, epoch: u64) -> Result<Value> {
+        let post = |path, body: Value| {
+            self.send_in_epoch(
+                path,
+                "application/json",
+                body.to_string().into_bytes(),
+                Some(epoch),
+            )
+        };
+        let info = post("/userres/v1/file/get_info_by_file_id", json!({"fileId":id}))
             .await
             .map_err(cloud_error)?;
         let name = check_info(id, data(&info)?)?;
-        let link = self
-            .post(DOWNLOAD, json!({"fileId":id,"requestId":""}))
+        let link = post(DOWNLOAD, json!({"fileId":id,"requestId":""}))
             .await
             .map_err(cloud_error)?;
+        if self.session.lock().await.epoch != epoch {
+            return Err(LOGIN);
+        }
         let raw_url = data(&link)?["signedURL"]
             .as_str()
             .filter(|s| !s.is_empty())
@@ -207,14 +216,17 @@ impl CloudClient {
                 "请选择 1–10 个文件，每个文件 ID 为 1–40 个字符",
             ));
         }
-        if !self.has_credentials() {
-            return Err(LOGIN);
-        }
-        let epoch = self.session.lock().await.epoch;
+        let epoch = {
+            let slot = self.session.lock().await;
+            if !self.has_credentials() {
+                return Err(LOGIN);
+            }
+            slot.epoch
+        };
         let mut batch = Batch::default();
         let mut items = Vec::with_capacity(ids.len());
         for id in ids {
-            items.push(self.preview_one(id, &mut batch).await);
+            items.push(self.preview_one(id, &mut batch, epoch).await);
             if self.session.lock().await.epoch != epoch {
                 return Err(LOGIN);
             }

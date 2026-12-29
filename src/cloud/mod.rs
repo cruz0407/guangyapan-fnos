@@ -300,7 +300,19 @@ impl CloudClient {
     }
 
     async fn send(&self, path: &'static str, content_type: &str, body: Vec<u8>) -> Result<Value> {
-        let (value, session) = self.authorized(path, content_type, body).await?;
+        self.send_in_epoch(path, content_type, body, None).await
+    }
+
+    async fn send_in_epoch(
+        &self,
+        path: &'static str,
+        content_type: &str,
+        body: Vec<u8>,
+        epoch: Option<u64>,
+    ) -> Result<Value> {
+        let (value, session) = self
+            .authorized_in_epoch(path, content_type, body, epoch, false)
+            .await?;
         Ok(clean(
             value,
             &[&session.access, &session.refresh],

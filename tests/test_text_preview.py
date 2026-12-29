@@ -7,7 +7,9 @@ import subprocess
 import sys
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 from typing import ClassVar
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -136,6 +138,30 @@ class Preview(unittest.TestCase):
 
     def post(self, **body):
         return self.server.request("POST", "/api/files/text", body=body)
+
+    def test_logout_between_info_and_link_stops_preview(self):
+        entered, resume = Event(), Event()
+        respond = self.cloud._respond
+
+        def pause_metadata(method, path, body):
+            if path.endswith('/get_info_by_file_id'):
+                entered.set()
+                resume.wait(5)
+            return respond(method, path, body)
+
+        self.cloud._respond = pause_metadata
+        self.start()
+        with ThreadPoolExecutor() as pool:
+            pending = pool.submit(self.post, remote_id='ok')
+            try:
+                self.assertTrue(entered.wait(3))
+                logout = self.server.request('POST', '/api/auth/logout', body={})
+                self.assertEqual(logout.status, 200)
+            finally:
+                resume.set()
+            self.assertEqual(pending.result().status, 401)
+        paths = [r['path'] for r in self.cloud.snapshot()]
+        self.assertFalse(any('/get_res_download_url' in p or '/blob/' in p for p in paths), paths)
 
     def test_web(self):
         self.start()
