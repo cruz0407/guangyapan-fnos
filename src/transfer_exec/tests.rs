@@ -3187,3 +3187,295 @@ async fn d80_same_path_pending_task_does_not_block_unrelated_queue_head() {
     assert_ne!(started[&c]["status"], "pending", "other path must start");
     exec.cancel_all();
 }
+
+#[tokio::test]
+async fn d90_download_diagnostics_log_fields_stop_when_paused_and_redact() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    const TOTAL: i64 = 2 * 1024 * 1024;
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let logs = guangyapan_hash::local_admin::LogStore::new();
+    let source = d53_source(TOTAL as usize, D53Mode::Normal, 0).await;
+    let url = format!("{}?token=SUPERSECRET&sig=HIDDEN", source.url);
+    let kbps = Arc::new(AtomicU64::new(512));
+    let read = kbps.clone();
+    let exec = Scheduler::new(q.clone(), 2, move |_| {
+        let url = url.clone();
+        async move { Some(url) }
+    })
+    .with_logs(logs.clone())
+    .with_download_limit_provider(move || {
+        let value = read.load(Ordering::Relaxed);
+        (value > 0).then_some(value * 1024)
+    })
+    .with_download_buffer_cap_provider(|| Some(256 * 1024))
+    .with_download_connections_provider(|| 1);
+    let id = exec.enqueue(
+        "diag-task",
+        "限速 测试.bin",
+        dir.path().to_str().unwrap().replace('\\', "/").as_str(),
+        TOTAL,
+    );
+    wait(&q, &id, "downloading").await;
+    // First 1 s sample + start event details.
+    sleep(Duration::from_millis(1300)).await;
+    kbps.store(1024, Ordering::Relaxed);
+    sleep(Duration::from_millis(1300)).await;
+    let samples = |logs: &guangyapan_hash::local_admin::LogStore| -> Vec<(String, String)> {
+        logs.get_logs(Some("download"), None, None, 400, 0)["logs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| {
+                (
+                    entry["message"].as_str().unwrap_or_default().to_owned(),
+                    entry["details"].as_str().unwrap_or_default().to_owned(),
+                )
+            })
+            .collect()
+    };
+    let entries = samples(&logs);
+    let diag_messages: Vec<&(String, String)> = entries
+        .iter()
+        .filter(|(message, _)| message.contains("下载诊断"))
+        .collect();
+    assert!(
+        diag_messages.iter().any(
+            |(_, details)| details.contains("event=sample") && details.contains("schema=d90v1")
+        ),
+        "expected periodic diagnostic sample: {diag_messages:?}"
+    );
+    assert!(
+        diag_messages
+            .iter()
+            .any(|(message, details)| message.contains("限速变化")
+                && details.contains("event=limit_change")
+                && details.contains("oldLimitKib=512")
+                && details.contains("newLimitKib=1024")),
+        "expected limit change event: {diag_messages:?}"
+    );
+    let sample = diag_messages
+        .iter()
+        .find(|(_, details)| details.contains("event=sample"))
+        .unwrap();
+    for field in [
+        "schema=d90v1",
+        "event=sample",
+        "taskId=",
+        "fileName=限速 测试.bin",
+        "status=downloading",
+        "downloadedBytes=",
+        "totalBytes=2097152",
+        "percent=",
+        "remainingBytes=",
+        "intervalMs=",
+        "intervalBytes=",
+        "intervalBytesPerSec=",
+        "attemptWrittenBytes=",
+        "avgBytesPerSec=",
+        "taskSpeedBytes=",
+        "limitMode=limited",
+        "limitKib=",
+        "connections=single",
+        "effectiveConnections=1",
+        "bufferKib=256",
+        "segMode=single",
+        "segments=1",
+        "segProgress=",
+        "slots=2",
+        "activeTasks=1",
+        "queueDownloading=1",
+        "queuePending=0",
+        "queuePaused=0",
+        "queueLockWaitUs=",
+        "topSpeedBytes=",
+        "summaryDownloadBytes=",
+        "summarySmoothedBytes=",
+        "summaryRemainingBytes=",
+        "etaSeconds=",
+        "activeSegments=",
+    ] {
+        assert!(
+            sample.1.contains(field),
+            "missing diagnostic field {field} in: {}",
+            sample.1
+        );
+    }
+    assert!(
+        entries
+            .iter()
+            .any(|(message, details)| message.contains("开始下载任务")
+                && details.contains("[DL_DIAG]")
+                && details.contains("event=start"))
+    );
+    // Pause: event + summary, then the 1 s sampler must stop completely.
+    assert!(exec.pause(&id));
+    d58_wait_inactive(&exec).await;
+    sleep(Duration::from_millis(400)).await;
+    let before_pause_wait = entries.len();
+    let pause_entries = samples(&logs);
+    assert!(
+        pause_entries
+            .iter()
+            .any(|(message, details)| message.contains("暂停下载任务")
+                && details.contains("event=pause")),
+        "missing pause event details"
+    );
+    assert!(
+        pause_entries
+            .iter()
+            .any(|(message, details)| message.contains("下载诊断汇总")
+                && details.contains("event=paused")
+                && details.contains("finalStatus=paused")
+                && details.contains("avgBytesPerSec=")
+                && details.contains("elapsedMs=")),
+        "missing pause summary: {pause_entries:?}"
+    );
+    assert!(
+        pause_entries
+            .iter()
+            .any(|(_, details)| details.contains("event=paused")
+                && details.contains("writtenBytes=1966080")
+                && details.contains("finalBytes=1966080")),
+        "pause summary must report bytes written in the attempt: {pause_entries:?}"
+    );
+    let paused_samples = pause_entries
+        .iter()
+        .filter(|(_, details)| details.contains("event=sample"))
+        .count();
+    sleep(Duration::from_millis(1600)).await;
+    let after_wait = samples(&logs);
+    assert_eq!(
+        after_wait
+            .iter()
+            .filter(|(_, details)| details.contains("event=sample"))
+            .count(),
+        paused_samples,
+        "paused task must not keep emitting periodic samples"
+    );
+    assert!(
+        after_wait.len() >= pause_entries.len() && before_pause_wait <= after_wait.len(),
+        "log store should stay append-only during pause"
+    );
+    // Resume and finish; completion summary includes average rate and elapsed.
+    assert!(exec.resume(&id));
+    let done = wait(&q, &id, "completed").await;
+    assert_eq!(done["downloadedBytes"], json!(TOTAL));
+    sleep(Duration::from_millis(1200)).await;
+    let finished = samples(&logs);
+    assert!(
+        finished
+            .iter()
+            .any(|(message, details)| message.contains("继续下载任务")
+                && details.contains("event=resume")),
+        "missing resume event details"
+    );
+    assert!(
+        finished
+            .iter()
+            .any(|(message, details)| message.contains("下载完成")
+                && details.contains("[DL_DIAG]")
+                && details.contains("event=complete")
+                && details.contains("finalStatus=completed")
+                && details.contains("elapsedMs=")
+                && details.contains("avgBytesPerSec=")
+                && details.contains("limitKib=1024")
+                && details.contains("connections=single")
+                && details.contains("writtenBytes=2097152")
+                && details.contains("segMode=")),
+        "missing completion summary: {finished:?}"
+    );
+    let completed_samples = finished
+        .iter()
+        .filter(|(_, details)| details.contains("event=sample"))
+        .count();
+    // ~2 s active at 512 KiB/s then ~1 s at 1 MiB/s: bounded, not spam.
+    assert!(
+        (2..=10).contains(&completed_samples),
+        "unexpected periodic sample count {completed_samples}"
+    );
+    sleep(Duration::from_millis(1300)).await;
+    assert_eq!(
+        samples(&logs)
+            .iter()
+            .filter(|(_, details)| details.contains("event=sample"))
+            .count(),
+        completed_samples,
+        "completed task must stop periodic samples"
+    );
+    // No URL, query token, account or body ever reaches the log export.
+    let exported = logs.export_text();
+    assert!(!exported.contains("SUPERSECRET"), "secret leaked");
+    assert!(!exported.contains("HIDDEN"), "signature leaked");
+    assert!(!exported.contains("http://"), "URL leaked");
+    assert!(!exported.contains("sig="), "query leaked");
+}
+
+#[tokio::test]
+async fn d90_diagnostics_report_segmented_progress_fields() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    const TOTAL: i64 = 8 * 1024 * 1024;
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let logs = guangyapan_hash::local_admin::LogStore::new();
+    let source = d53_source(TOTAL as usize, D53Mode::Normal, 0).await;
+    let url = source.url.clone();
+    let rate = Arc::new(AtomicU64::new(4 * 1024 * 1024));
+    let read = rate.clone();
+    let exec = Scheduler::new(q.clone(), 1, move |_| {
+        let url = url.clone();
+        async move { Some(url) }
+    })
+    .with_logs(logs.clone())
+    .with_download_limit_provider(move || Some(read.load(Ordering::Relaxed)))
+    .with_download_buffer_cap_provider(|| Some(512 * 1024))
+    .with_download_connections_provider(|| 4);
+    let id = exec.enqueue(
+        "seg-diag",
+        "segmented.bin",
+        dir.path().to_str().unwrap(),
+        TOTAL,
+    );
+    wait(&q, &id, "downloading").await;
+    let done = wait(&q, &id, "completed").await;
+    assert_eq!(done["downloadedBytes"], json!(TOTAL));
+    let entries = logs.get_logs(Some("download"), None, None, 200, 0);
+    let messages: Vec<(String, String)> = entries["logs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            (
+                entry["message"].as_str().unwrap_or_default().to_owned(),
+                entry["details"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect();
+    let sample = messages
+        .iter()
+        .find(|(_, details)| details.contains("event=sample"))
+        .expect("a 1 s sample while downloading");
+    assert!(sample.1.contains("segMode=segmented"), "{}", sample.1);
+    assert!(sample.1.contains("segments=4"), "{}", sample.1);
+    assert!(
+        sample.1.contains("segProgress=") && sample.1.matches('/').count() >= 4,
+        "{}",
+        sample.1
+    );
+    assert!(sample.1.contains("connections=4"), "{}", sample.1);
+    assert!(sample.1.contains("effectiveConnections=4"), "{}", sample.1);
+    let complete = messages
+        .iter()
+        .find(|(message, details)| {
+            message.contains("下载完成") && details.contains("event=complete")
+        })
+        .expect("completion diagnostics");
+    assert!(complete.1.contains("segMode=segmented"), "{}", complete.1);
+    assert!(
+        complete.1.contains("finalStatus=completed"),
+        "{}",
+        complete.1
+    );
+    assert!(complete.1.contains("avgBytesPerSec="), "{}", complete.1);
+    assert!(complete.1.contains("elapsedMs="), "{}", complete.1);
+}
