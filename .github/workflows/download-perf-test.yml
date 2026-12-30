@@ -1,0 +1,62 @@
+name: Download Performance Test (TEST ONLY)
+
+# TEST ONLY: real download-engine performance matrix for verifying the adaptive
+# Range dispatch change (09c56bb vs previous deca67f vs old fixed-4 6ef0961).
+# It runs src/download/d76_tests.rs::auto_dispatch_probe on one Ubuntu runner,
+# prints throughput/RSS/CPU/writes/saves/DispatchStats and uploads a 14-day
+# artifact. It is not a release workflow, uses read-only permissions, creates
+# no tag/Release, and must not be merged into main.
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: download-perf-test-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+  PYTHONIOENCODING: utf-8
+
+jobs:
+  download-perf:
+    name: real download perf matrix (same runner)
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - name: Checkout (full history for 6ef0961/deca67f/09c56bb)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Setup Rust 1.97.1
+        uses: dtolnay/rust-toolchain@da2b554c362a8fbda0a607a8a294b84449b1f5a4
+      - name: Show runner and toolchain info
+        run: |
+          uname -a
+          nproc
+          lscpu | sed -n '1,25p' || true
+          free -m
+          rustc --version
+          cargo --version
+          python3 --version
+          git rev-parse HEAD
+      - name: Run same-runner download perf matrix
+        run: |
+          python3 .github/scripts/download_perf_matrix.py \
+            --repo . \
+            --work-dir "$RUNNER_TEMP/download-perf" \
+            --out-dir download-perf-results \
+            --rounds 3 \
+            --old-patch .github/scripts/old_6ef0961_probe.patch
+      - name: Upload download perf results (artifact, not a release)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: download-perf-results
+          path: download-perf-results/
+          if-no-files-found: warn
+          retention-days: 14
