@@ -62,6 +62,8 @@ tokio-util = "0.7"
 thiserror = "2"
 tempfile = "3"
 serde_json = "1"
+getrandom = "0.3"
+httpdate = "1"
 """
 
 LIB_RS = "pub mod download;\n"
@@ -176,7 +178,16 @@ def sha256_file(path: Path) -> str:
 
 
 def export_module(repo: Path, commit: str, dest: Path) -> tuple[str, str]:
-    """Extract ``src/download/mod.rs`` (and optional ``segments.rs``/``limiter.rs``) from ``commit``."""
+    """Extract the whole ``src/download`` module tree from ``commit``.
+
+    The module keeps growing nested files (``segments/storage.rs``,
+    ``pressure.rs`` ...), so every non-test source file under
+    ``src/download/`` is exported instead of a fixed file list; otherwise
+    ``mod`` declarations inside the module fail to resolve in the bridge
+    crate.  Test-only modules (``*tests.rs`` and files inside a ``tests/``
+    directory) are skipped because the bridge crate is built without
+    ``cfg(test)``.
+    """
     rc, out, err = run(["git", "-C", str(repo), "rev-parse", commit + "^{commit}"])
     if rc != 0:
         raise SystemExit("cannot resolve commit %s in %s: %s" % (commit, repo, err.strip()))
@@ -186,29 +197,30 @@ def export_module(repo: Path, commit: str, dest: Path) -> tuple[str, str]:
         raise SystemExit("git archive failed: %s" % err.strip()[:400])
     module_dest = dest / "src" / "download" / "mod.rs"
     module_dest.parent.mkdir(parents=True, exist_ok=True)
+    mod_data: bytes | None = None
     with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:") as tf:
-        member = tf.extractfile("src/download/mod.rs")
-        if member is None:
-            raise SystemExit("commit %s has no src/download/mod.rs" % resolved)
-        data = member.read()
-        segments_member = None
-        try:
-            segments_member = tf.extractfile("src/download/segments.rs")
-        except KeyError:
-            segments_member = None
-        segments_data = segments_member.read() if segments_member is not None else None
-        limiter_member = None
-        try:
-            limiter_member = tf.extractfile("src/download/limiter.rs")
-        except KeyError:
-            limiter_member = None
-        limiter_data = limiter_member.read() if limiter_member is not None else None
-    module_dest.write_bytes(data)
-    if segments_data is not None:
-        (dest / "src" / "download" / "segments.rs").write_bytes(segments_data)
-    if limiter_data is not None:
-        (dest / "src" / "download" / "limiter.rs").write_bytes(limiter_data)
-    return resolved, hashlib.sha256(data).hexdigest()
+        for info in tf.getmembers():
+            if not info.isfile():
+                continue
+            name = info.name.lstrip("./")
+            if not name.startswith("src/download/") or not name.endswith(".rs"):
+                continue
+            rel = name[len("src/download/") :]
+            parts = rel.split("/")
+            if parts[-1].endswith("tests.rs") or "tests" in parts[:-1]:
+                continue
+            extracted = tf.extractfile(info)
+            if extracted is None:
+                continue
+            payload = extracted.read()
+            target = dest / "src" / "download" / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(payload)
+            if name == "src/download/mod.rs":
+                mod_data = payload
+    if mod_data is None:
+        raise SystemExit("commit %s has no src/download/mod.rs" % resolved)
+    return resolved, hashlib.sha256(mod_data).hexdigest()
 
 
 def build_bridge(crate: Path, target_dir: Path) -> tuple[Path, str]:

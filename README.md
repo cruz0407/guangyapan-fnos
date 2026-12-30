@@ -1,4 +1,4 @@
-# 光鸭网盘 fnOS 飞牛私有云原生适配版（Rust 1.3.36）
+# 光鸭网盘 fnOS 飞牛私有云原生适配版（Rust 1.3.37）
 
 <p align="center">
   <img src="ui/images/icon_256.png" width="128" height="128" alt="光鸭网盘 fnOS" style="border-radius: 24px;">
@@ -13,17 +13,17 @@
 
 | 项目 | 值 |
 | --- | --- |
-| 当前版本 | **1.3.36** |
+| 当前版本 | **1.3.37** |
 | 应用标识 (appid) | `guangyapan-rust` |
 | 默认端口 | `8999`（监听 `0.0.0.0`） |
 | 运行形态 | Rust 单二进制 `guangyapan-rs` + FPK 原生套件 |
 | 支持架构 | `x86_64`（Intel / AMD）、`arm`（ARM64 / aarch64，如 RK3588 / RK3568 / 斐讯 N1） |
-| 安装包 | `guangyapan-1.3.36-x86_64.fpk`、`guangyapan-1.3.36-arm.fpk` |
+| 安装包 | `guangyapan-1.3.37-x86_64.fpk`、`guangyapan-1.3.37-arm.fpk` |
 | 校验文件 | `SHA256SUMS.txt` |
 | GitHub Releases | [https://github.com/cruz0407/guangyapan-fnos/releases](https://github.com/cruz0407/guangyapan-fnos/releases) |
 | 发布说明 | [RELEASE_NOTES.md](RELEASE_NOTES.md) |
 
-> 📦 **发布规则**：每次对外发布必须先在 `packaging/rust/manifest` 递增版本号（如 `1.3.35` → `1.3.36`），同步更新 `packaging/rust/ui/config`、`RELEASE_NOTES.md` 与产物名（`guangyapan-<version>-x86_64.fpk` / `guangyapan-<version>-arm.fpk`），并创建新的 tag/Release；禁止复用或移动已发布 tag，禁止覆盖已有 Release 的资产或正文。`.github/workflows/release.yml` 在 push 到 `main` 时自动判定：manifest 版本严格高于现有最新发布且对应 tag/Release 不存在时自动构建并创建新 tag/Release；若该版本 Release 已存在或 manifest 版本未递增则自动跳过并成功结束（普通未递增推送不会失败）；若 tag 已存在但缺少对应 Release 则明确失败并提示人工处理；手动 `workflow_dispatch` 仍严格校验新版本（已有 tag/Release 或未递增直接失败）。应用内「检查更新」基于 GitHub `/releases/latest` 的版本号比较，因此递增版本号并发布新 Release 是更新提示生效的前提。
+> 📦 **发布规则**：每次对外发布必须先在 `packaging/rust/manifest` 递增版本号（如 `1.3.36` → `1.3.37`），同步更新 `packaging/rust/ui/config`、`RELEASE_NOTES.md` 与产物名（`guangyapan-<version>-x86_64.fpk` / `guangyapan-<version>-arm.fpk`），并创建新的 tag/Release；禁止复用或移动已发布 tag，禁止覆盖已有 Release 的资产或正文。`.github/workflows/release.yml` 在 push 到 `main` 时自动判定：manifest 版本严格高于现有最新发布且对应 tag/Release 不存在时自动构建并创建新 tag/Release；若该版本 Release 已存在或 manifest 版本未递增则自动跳过并成功结束（普通未递增推送不会失败）；若 tag 已存在但缺少对应 Release 则明确失败并提示人工处理；手动 `workflow_dispatch` 仍严格校验新版本（已有 tag/Release 或未递增直接失败）。应用内「检查更新」基于 GitHub `/releases/latest` 的版本号比较，因此递增版本号并发布新 Release 是更新提示生效的前提。
 
 > 🌐 **访问地址**
 > - 飞牛桌面：安装套件后在 fnOS 桌面点击「光鸭网盘」图标打开微应用窗口。
@@ -33,6 +33,12 @@
 ---
 
 ## 🧾 更新日志
+
+### v1.3.37 · 完整分段下载优化、来源退避与保留断点
+
+- 完整整合分段下载性能优化：同一文件由单写者串行合并写盘，分段记录在数据落盘后再原子提交，接近完成时不再反复保存；下载尾部分段改用独立暂存校验并覆盖写出，减少重复写入与空洞补零。带最终 MD5 校验的完整文件下载与 4 路稳态下载速度更稳定，进度按已完成写入的连续前缀计算，暂停、失败与完成的安全边界不变。
+- 远端返回 408、429 或 503 且本次尚未接收正文时，队列请求会按来源（scheme、主机、端口）在本进程内退避后重发，最多两次；`Retry-After` 的秒数与 HTTP 日期均被识别，退避只延长不缩短已有冷却，且不打断已成功接收的正文。退避与重试期间保留已校验的分段进度，只补缺失区间，不会从零重下；进程重启后不保留历史退避。
+- 下载详情诊断日志默认关闭，设置页可手动开关；支持直接删除下载中、排队与暂停中的活动任务，清理自身临时分片与分段记录，不误删已有目标文件与其他同路径任务。
 
 ### v1.3.36 · 写盘合并、诊断日志开关与活动任务删除
 
@@ -58,12 +64,6 @@
 - 手机首页常用操作分两行显示，选中文件后切换为两列批量操作。分类和导航增加选中标记。
 - 统一传输状态、设置数值和弹窗的排版，改善深浅主题下的文字对比度。
 
-### v1.3.32 · 文件整理、分享与文本预览
-
-- 在列表、网格或搜索结果中查看文件详情，批量重命名或复制到指定目录，逐项查看复制进度。
-- 勾选文件创建分享，设置有效期和提取码。打开分享后可按关键词搜索、跨页勾选并转存到指定目录。
-- 直接预览 UTF-8 文本，每次最多 10 项，不写入下载目录。退出登录后停止获取后续内容。
-
 [查看完整更新历史](RELEASE_NOTES.md)
 
 ---
@@ -71,7 +71,7 @@
 ## ⚡ Rust 版相比旧版 Python 的优势
 
 - **性能与资源占用**：`guangyapan-rs` 是单一原生二进制，无需 Python 运行时或 `pip` / `oss2` / `aria2c` 等外部依赖，无 GIL；毫秒级冷启动到 HTTP ready 中位 0.005450 s（旧版 0.163163 s，约 30x 更快），就绪 RSS 8.26 MiB、空闲 RSS 7.99 MiB（旧版 41.79 / 41.71 MiB，约 1/5），CLI `--help` 0.002398 s（旧版 0.171656 s，约 71.6x 更快）；原生哈希吞吐与 HTTP 并发吞吐同 runner 实测相对旧版领先（详见下表）。
-- **并发与下载传输**：基于 Tokio 异步运行时，多任务下载与多连接 Range 分片并发执行（`download_connections`：`0` 自动、`1` 单连接、`2..16` 手动）；同一调度器下的任务和连接共享下载额度，按 FIFO 预约、以定点虚拟时间计费。运行中提速只重算剩余等待量；大幅降速时保留已获额度，将剩余数据分片写入，避免进度卡在原有大批次；`max_concurrent_downloads` 动态并发槽保存后即时补位；短窗口 0.8 秒瞬时速度与约 4 秒 EMA 平滑 ETA；队列持久化 `transfer_queue.json`、断点续传（`.part` + `.segmeta`，分段落盘由单写者串行合并、分段记录在数据落盘后合并提交）、原子发布与大小/MD5 校验、HTTP 200 或非法 Range 自动回退单流。相比旧版 Python 限速时切换单流、依赖外部 `aria2c` 且限速无法统一覆盖 `aria2c` 多连接，Rust 版的并发、分片与全局限速在同一引擎内统一生效。
+- **并发与下载传输**：基于 Tokio 异步运行时，多任务下载与多连接 Range 分片并发执行（`download_connections`：`0` 自动、`1` 单连接、`2..16` 手动）；同一调度器下的任务和连接共享下载额度，按 FIFO 预约、以定点虚拟时间计费。运行中提速只重算剩余等待量；大幅降速时保留已获额度，将剩余数据分片写入，避免进度卡在原有大批次；`max_concurrent_downloads` 动态并发槽保存后即时补位；短窗口 0.8 秒瞬时速度与约 4 秒 EMA 平滑 ETA；队列持久化 `transfer_queue.json`、断点续传（`.part` + `.segmeta`，分段落盘由单写者串行合并、分段记录在数据落盘后合并提交，远端 408/429/503 拒绝按来源退避并保留已验证进度）、原子发布与大小/MD5 校验、HTTP 200 或非法 Range 自动回退单流。相比旧版 Python 限速时切换单流、依赖外部 `aria2c` 且限速无法统一覆盖 `aria2c` 多连接，Rust 版的并发、分片与全局限速在同一引擎内统一生效。
 - **上传、可靠性与安全**：官方 Skill 协议上传与 STS 签名 OSS 直传支持迅雷哈希秒传、整对象/分片上传、断点续传、取消 `abort` 与云端回执确认；生产请求直连 HTTPS 并保持严格 TLS 校验，下载直链进行 host 校验；Web 访问密码采用 `PBKDF2-HMAC-SHA256` + HMAC 会话 + 按来源 IP 限流；结构化日志覆盖下载/云端/STRM/系统事件并做敏感信息脱敏，同时提供权限修复与目录探测；前端采用 keyed 增量无感更新（云添加、文件、回收站、传输/上传队列、日志、STRM 均只更新变化节点），避免旧版整表重建造成的闪烁与滚动/勾选状态丢失。
 - **兼容与部署**：完整保留旧版 STRM 影视库与 302 网关、云离线任务、回收站、Web 密码、日志中心及通用联动下载接口（外部调度器）；使用独立应用标识 `guangyapan-rust` 与默认端口 `8999`，可与旧版 Python 套件 `guangyapan`（端口 `8998`）在同一台 fnOS 并存、数据目录互不覆盖；单二进制 FPK 提供 `x86_64` 与 `arm` 双架构，面向 Debian 12（GLIBC <= 2.36）构建，部署无需 Python 环境。
 
@@ -144,8 +144,8 @@
 
 ### fnOS 手动安装
 1. 从 [GitHub Releases](https://github.com/cruz0407/guangyapan-fnos/releases) 下载对应架构安装包：
-   - `guangyapan-1.3.36-x86_64.fpk`（Intel / AMD）
-   - `guangyapan-1.3.36-arm.fpk`（ARM / ARM64）
+   - `guangyapan-1.3.37-x86_64.fpk`（Intel / AMD）
+   - `guangyapan-1.3.37-arm.fpk`（ARM / ARM64）
    - `SHA256SUMS.txt`（可选校验）
 2. 打开飞牛 NAS 桌面 → **应用中心** → **手动安装**，选择对应 `.fpk` 文件并确认。
 3. 安装完成后桌面出现「光鸭网盘 (Rust 版)」图标；点击打开微应用窗口，或浏览器访问 `http://<NAS_IP>:8999`。
@@ -180,7 +180,7 @@
 环境要求：Rust 1.97.1、Linux（推荐 `ubuntu-22.04`，GLIBC <= 2.36 兼容 Debian 12）、交叉编译 arm64 需 `gcc-aarch64-linux-gnu` 与 `cmake`。
 
 ```bash
-# 编译 Rust 服务二进制（注入 packaging/rust/manifest 版本 1.3.36）
+# 编译 Rust 服务二进制（注入 packaging/rust/manifest 版本 1.3.37）
 ./packaging/build_fpk.sh build-rust --offline
 
 # 编译指定目标平台
@@ -198,7 +198,7 @@ mkdir -p dist
 ```
 
 - **CI 校验**（`.github/workflows/packaging-ci.yml`）：在 `ubuntu-22.04` 构建 x86_64 / arm64 二进制，检查 GLIBC 符号版本 <= 2.36，验证 FPK 布局/权限/manifest/入口与运行版本，并在 `debian:12` 容器（arm64 经 QEMU）执行二进制与 FPK 启停冒烟。
-- **正式发布**（`.github/workflows/release.yml`）：合并到 `main` 后自动触发 Release，同时保留手动 `workflow_dispatch`。工作流先运行只读校验任务 `.github/scripts/check_release_version.py` 读取 `packaging/rust/manifest` 版本（当前 `v1.3.36`）：push 到 `main` 时，若 manifest 版本已递增且对应 tag/Release 不存在，则继续构建两份 FPK、生成 `SHA256SUMS.txt`、从 `RELEASE_NOTES.md` 提取对应版本说明并**仅创建新 tag/Release（Latest）**；若该版本 Release 已存在或版本未递增，则跳过构建发布并成功结束（普通未递增推送不会失败）；若 tag 已存在但没有对应 Release，则明确失败并提示人工处理。手动 `workflow_dispatch` 仍严格校验，已有 tag/Release 或版本未递增时直接失败。每次发布前必须递增 manifest 版本并更新 `packaging/rust/ui/config`、`RELEASE_NOTES.md` 与产物名；禁止复用/移动已发布 tag 或覆盖已有 Release 资产/正文。
+- **正式发布**（`.github/workflows/release.yml`）：合并到 `main` 后自动触发 Release，同时保留手动 `workflow_dispatch`。工作流先运行只读校验任务 `.github/scripts/check_release_version.py` 读取 `packaging/rust/manifest` 版本（当前 `v1.3.37`）：push 到 `main` 时，若 manifest 版本已递增且对应 tag/Release 不存在，则继续构建两份 FPK、生成 `SHA256SUMS.txt`、从 `RELEASE_NOTES.md` 提取对应版本说明并**仅创建新 tag/Release（Latest）**；若该版本 Release 已存在或版本未递增，则跳过构建发布并成功结束（普通未递增推送不会失败）；若 tag 已存在但没有对应 Release，则明确失败并提示人工处理。手动 `workflow_dispatch` 仍严格校验，已有 tag/Release 或版本未递增时直接失败。每次发布前必须递增 manifest 版本并更新 `packaging/rust/ui/config`、`RELEASE_NOTES.md` 与产物名；禁止复用/移动已发布 tag 或覆盖已有 Release 资产/正文。
 - **本地开发/测试（Windows）**：`guangyapan-rs` 为兼容 fnOS 局域网访问默认监听 `0.0.0.0`；测试与基准脚本启动的本地进程已统一注入 `BIND_ADDR=127.0.0.1` 仅监听本机，避免 Windows 防火墙对每个新构建路径弹出网络授权提示。D64 起 `cargo test` 在 Windows 上也不再真正绑定 `0.0.0.0`：默认监听地址仅做纯函数断言，`0.0.0.0` 监听/接受本机地址测试仅在非 Windows（Linux CI/fnOS）编译运行；`detect_local_ip()` 在 Windows 仅走主机名解析与 `127.0.0.1` 回退，不创建 UDP 套接字。手动本地调试也可先设置 `BIND_ADDR=127.0.0.1`（PowerShell：`$env:BIND_ADDR="127.0.0.1"`）；该参数只影响本地进程，正式 fnOS 包与 `packaging/rust/cmd/main` 默认监听 `0.0.0.0`、Linux/fnOS 的 UDP 探测逻辑均保持不变。
 - 打包器说明见 [packaging/README.md](packaging/README.md) 与 [packaging/CI.md](packaging/CI.md)，部署细节见 [docs/部署说明.md](docs/部署说明.md)。
 
