@@ -15,6 +15,8 @@ const FINAL_WINDOW: u64 = 8 << 20;
 mod tests;
 
 struct Writer {
+    #[cfg(windows)]
+    alternate: bool,
     segments: Vec<Segment>,
     downloaded: u64,
     next_checkpoint: u64,
@@ -31,6 +33,8 @@ struct Checkpoint {
 pub(super) struct Shared {
     part: PathBuf,
     file: File,
+    #[cfg(windows)]
+    alternate: Option<File>,
     identity: PartIdentity,
     legacy: bool,
     // FIFO admission: waiting lanes must not occupy blocking threads.
@@ -88,6 +92,39 @@ pub(super) fn set_sparse(file: &File, enabled: bool) -> bool {
     }
 }
 
+// Flush on a synchronous Windows handle serializes writes on that handle.
+// ReOpenFile targets the original object, not a second path lookup or a
+// duplicated handle sharing the same file position. Failure is harmless:
+// fall back to serial writes and flushes on the original handle.
+#[cfg(windows)]
+fn reopen(file: &File) -> Option<File> {
+    use std::{
+        ffi::c_void,
+        os::windows::io::{AsRawHandle, FromRawHandle},
+    };
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn ReOpenFile(original: *mut c_void, access: u32, share: u32, flags: u32) -> *mut c_void;
+    }
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const SHARE_READ_WRITE_DELETE: u32 = 1 | 2 | 4;
+    // SAFETY: borrow a live file; requesting ordinary synchronous I/O and
+    // the same sharing policy as OpenOptions. Success transfers a new handle.
+    let handle = unsafe {
+        ReOpenFile(
+            file.as_raw_handle(),
+            GENERIC_WRITE,
+            SHARE_READ_WRITE_DELETE,
+            0,
+        )
+    };
+    if handle.is_null() || handle as isize == -1 {
+        return None;
+    }
+    // SAFETY: checked above; exactly one File takes ownership.
+    Some(unsafe { File::from_raw_handle(handle) })
+}
+
 #[cfg(unix)]
 fn write_at(file: &File, bytes: &[u8], offset: u64) -> io::Result<()> {
     use std::os::unix::fs::FileExt;
@@ -106,11 +143,15 @@ impl Shared {
         let downloaded = meta.segments.iter().map(|s| s.written).sum();
         Self {
             part,
+            #[cfg(windows)]
+            alternate: reopen(&file),
             file,
             identity: meta.part.clone(),
             legacy: meta.legacy,
             turn: tokio::sync::Mutex::new(()),
             writer: Mutex::new(Writer {
+                #[cfg(windows)]
+                alternate: false,
                 segments: meta.segments.clone(),
                 downloaded,
                 next_checkpoint: downloaded.saturating_add(STRIDE),
@@ -125,6 +166,16 @@ impl Shared {
             due: tokio::sync::Notify::new(),
             tail: tokio::sync::Notify::new(),
         }
+    }
+
+    fn data_file(&self, _writer: &Writer) -> &File {
+        #[cfg(windows)]
+        if _writer.alternate
+            && let Some(file) = &self.alternate
+        {
+            return file;
+        }
+        &self.file
     }
 
     // The mutex fences even previously queued spawn_blocking jobs after abort.
@@ -143,12 +194,13 @@ impl Shared {
         if w.closed || w.failed {
             return Err(io::Error::other("segment writer closed"));
         }
+        let file = self.data_file(&w);
         let segment = &mut w.segments[index];
         let n = bytes.len() as u64;
         if n > segment.length() - segment.written {
             return Err(io::Error::other("segment overflow"));
         }
-        if let Err(error) = write(&self.file, bytes, segment.start + segment.written) {
+        if let Err(error) = write(file, bytes, segment.start + segment.written) {
             // A delayed I/O error can also refer to a previous write. Keep
             // the last known safe checkpoint, not the in-memory watermark.
             w.failed = true;
@@ -224,7 +276,7 @@ impl Shared {
         // A temporary file never authorizes a resume, including after a crash.
         // A pause, discard, error or intervening checkpoint drops this template.
         let pending = gate.pending.take();
-        let (segments, done) = {
+        let (segments, done, file) = {
             let mut w = self.writer.lock().unwrap_or_else(|e| e.into_inner());
             let closed = w.closed;
             if matches!(mode, Commit::Finish | Commit::Discard) {
@@ -246,10 +298,18 @@ impl Shared {
                 }
                 return Ok(gate.durable.unwrap_or_default());
             }
+            // Snapshot and rotate atomically. This barrier always syncs the
+            // handle which wrote this epoch. The gate prevents reuse until
+            // its sync and metadata commit finish. A template is NOT a sync.
+            let file = self.data_file(&w);
             if mode != Commit::Prepare {
                 w.next_checkpoint = w.downloaded.saturating_add(STRIDE);
+                #[cfg(windows)]
+                if w.downloaded > 0 && w.downloaded < self.identity.len && !w.closed {
+                    w.alternate = !w.alternate;
+                }
             }
-            (w.segments.clone(), w.downloaded)
+            (w.segments.clone(), w.downloaded, file)
         };
         gate.failed = true;
         let mut meta = SegmentMeta {
@@ -270,11 +330,11 @@ impl Shared {
         let complete = done == self.identity.len && meta.is_complete();
         #[cfg(windows)]
         if complete {
-            set_sparse(&self.file, false);
+            set_sparse(file, false);
         }
         #[cfg(test)]
         let start = std::time::Instant::now();
-        sync(&self.file)?;
+        sync(file)?;
         #[cfg(test)]
         super::super::d76_tests::probe_sync(&self.part, start);
         self.check_identity()?;

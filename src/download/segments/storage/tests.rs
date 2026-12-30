@@ -190,6 +190,57 @@ fn checkpoint_short_write_then_enospc_keeps_prior_map() {
     assert_eq!(segment_progress(&shared.part), Some(4));
 }
 
+#[cfg(windows)]
+#[test]
+fn checkpoint_windows_rotates_handles_and_flushes_the_actual_writer() {
+    use std::os::windows::io::AsRawHandle;
+    let (_dir, shared) = fixture();
+    let mut last = None;
+    for mode in [Commit::Periodic, Commit::Periodic, Commit::Finish] {
+        let mut written = None;
+        shared
+            .append_with(0, b"data", |file, bytes, offset| {
+                written = Some(file.as_raw_handle());
+                write_at(file, bytes, offset)
+            })
+            .unwrap();
+        assert_ne!(last, written);
+        if mode == Commit::Finish {
+            shared
+                .commit_with(Commit::Prepare, |_| panic!("a template is not a barrier"))
+                .unwrap();
+        }
+        shared
+            .commit_with(mode, |file| {
+                assert_eq!(Some(file.as_raw_handle()), written);
+                file.sync_data()
+            })
+            .unwrap();
+        last = written;
+    }
+    assert_eq!(segment_progress(&shared.part), Some(12));
+    let mut bytes = [0; 12];
+    io::Read::read_exact(&mut File::open(&shared.part).unwrap(), &mut bytes).unwrap();
+    assert_eq!(&bytes, b"datadatadata");
+}
+
+#[cfg(windows)]
+#[test]
+fn checkpoint_windows_reopen_unavailable_uses_original_file() {
+    let (_dir, mut shared) = fixture();
+    Arc::get_mut(&mut shared).unwrap().alternate = None;
+    for mode in [Commit::Periodic, Commit::Finish] {
+        shared.append(0, b"more").unwrap();
+        shared
+            .commit_with(mode, |file| {
+                assert!(std::ptr::eq(file, &shared.file));
+                file.sync_data()
+            })
+            .unwrap();
+    }
+    assert_eq!(segment_progress(&shared.part), Some(8));
+}
+
 #[test]
 fn checkpoint_stalled_sync_allows_writes_but_commits_only_pre_sync_prefix() {
     let (_dir, shared) = fixture();
