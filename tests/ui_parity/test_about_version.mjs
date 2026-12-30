@@ -80,7 +80,7 @@ await check("loadSettings still renders the running version into the about row",
     aboutCurrentVersion: { id: "aboutCurrentVersion", innerText: "v1.2.8" },
     viewSettings: { id: "view-settings", classList: { contains: () => false } },
   };
-  const settingsPayload = { version: "1.3.37", web_password_enabled: true };
+  const settingsPayload = { version: "1.3.38", web_password_enabled: true };
   const sandbox = {
     document: { getElementById: (id) => els[id] ?? null },
     fetch: async (url) => {
@@ -109,7 +109,7 @@ await check("loadSettings still renders the running version into the about row",
   vm.runInContext(source, sandbox);
   await vm.runInContext("loadSettings()", sandbox);
   await flush();
-  assert.equal(els.aboutCurrentVersion.innerText, "v1.3.37");
+  assert.equal(els.aboutCurrentVersion.innerText, "v1.3.38");
   assert.ok(!els.aboutCurrentVersion.innerText.includes("chaos"));
 });
 
