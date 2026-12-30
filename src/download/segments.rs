@@ -654,8 +654,11 @@ async fn run_segment(job: SegmentJob) -> Result<(), WorkerFailure> {
         .and_then(|c| c.adjacent.back())
         .map_or(piece_end, |s| s.end);
     let segment_len = end - start + 1;
+    let lane_width = dispatch
+        .as_ref()
+        .map_or(AUTO_CONNECTIONS as usize, |d| d.lane_width());
     let mut connections = if claim.is_some() {
-        AUTO_CONNECTIONS as usize
+        lane_width
     } else {
         connections
     };
@@ -1057,6 +1060,8 @@ pub struct SegmentedRequest {
     pub part: PathBuf,
     pub resume: Option<SegmentMeta>,
     pub configured: u64,
+    /// Automatic mode on one rotational disk: one sequential lane, no probing.
+    pub sequential: bool,
     pub opt: PartOptions,
     pub token: CancellationToken,
     pub limit: Duration,
@@ -1071,6 +1076,7 @@ pub async fn fetch_segmented<F: FnMut(Progress)>(
         part,
         resume,
         configured,
+        sequential,
         opt,
         token,
         limit,
@@ -1162,11 +1168,16 @@ pub async fn fetch_segmented<F: FnMut(Progress)>(
                 &meta.segments,
                 limiter.limit(),
                 !resumed && opt.auto_hint == Some(2),
+                sequential,
                 opt.segment_observer.clone(),
             )
         });
     let workers = if dispatch.is_some() {
-        dispatch::CEILING
+        if sequential { 1 } else { dispatch::CEILING }
+    } else if sequential {
+        // A resumed automatic plan on one rotational disk finishes its
+        // remaining (at most four) ranges one at a time, in order.
+        1
     } else if resumed {
         let allowed = if configured == 1 {
             1

@@ -48,3 +48,26 @@ Windows debug 回环，旧→新、新→旧、旧→新，独立进程，以下
 `cargo test --offline --locked --lib dispatch`；单独运行 `cargo test --offline --locked --lib auto_dispatch_probe -- --ignored --nocapture`，可设 `AUTO_MIB=256`、`AUTO_PACE=100`（每 MiB 毫秒）、`AUTO_FIRST=130`（首区间）、`AUTO_RTT=70`、`AUTO_WRITE=10`、`AUTO_LANES=0`。整形设 `AUTO_MIB=640 AUTO_KIB=45000 AUTO_SYNC=120`。对比时每一轮启动新进程，避免计数污染；另外运行 `range_pressure_matrix`、`d76_probe_benchmarks`、`checkpoint_probe`。
 
 获授权后仅在独立测试目录复测同卷、同源 ≥8 GiB、自动与手动 1/2/4/6/16、限速和不限速，每组至少 180 秒稳态。示例只读采样：`iostat -dxm 1 200`、`pidstat -dur -p "$PID" 1 200`、`watch -n 1 'grep . /proc/pressure/io /proc/pressure/memory'`、`ss -tin`、`btrfs filesystem usage "$TEST_DIR"`，下载前后读取 `/sys/class/block/$DEV/stat` 并扣除并行负载，按设备实际写扇区 ×512 / 有效字节计算；不要公开地址或日志令牌。记录首写、连续秒窗、尾段、最终校验、发布、Jain、RSS、设备等待、Recv-Q、恢复后缺口和成品 `md5sum`。429/503/换实体仅在受控服务模拟；掉电仅在授权可丢弃环境中验证。
+
+## HDD 感知：自动在单块机械盘上改为顺序单流（本地提交，未发布）
+
+真机补测（24.44 GB 单任务，NAS `/vol1` 单盘 WD10EZEX 7200rpm → md0 → dm-1 → Btrfs；SSD 对照 `/vol2/test` 为 md1 → dm → sda3 → Btrfs）：v1.3.39 手动 1 连接 + 45000 KiB/s 的日志 90 个 sample 均值 43.53 MiB/s（限速 43.945 的 99%），不限速 67.43 MiB/s；限速开启的自动 4 路（16 段）在 HDD 上 45000/50000 KiB/s 下只有 31–38 MiB/s；同一 v1.3.39 自动 4 路 16 段在 SSD `/vol2/test` 50000 KiB/s 下 interval 均值 47.51 / task 均值 46.85（max 48.82），不限速 70.95 MiB/s，SSD 单流 45000 均值 44.12、50000 均值 47.88。即公共路径在 SSD 上已达限速 97%+，问题特定于单块 HDD 上多个远偏移写交错；不应把 HDD 策略套到 SSD。同源旧 Python 单流 50000 KiB/s 的 48.8 MiB/s 对应的是更高限速设定，**不是** Rust 单流的 10% 损耗（本机按 50000 KiB/s 回环复核：手动 1 单流整体 48.13–48.31 MiB/s，逐秒窗 48.0–49.0 MiB/s，约 99% 上限）。之前 `60c9430` 的 4→6→8 扩容基于被推翻的“源站每连接 9.2 MiB/s”假设，不用于本问题，也不发布。
+
+- **判定**：`src/download/device.rs` 只读解析 `/proc/self/mountinfo`（最长挂载点匹配；`\040` 等八进制转义）取目标目录所在文件系统设备；Btrfs 等匿名设备号（`0:N`）回退为 stat 挂载源（如 `/dev/mapper/...`）取 `rdev`；再查 `/sys/dev/block/<maj>:<min>`，沿 `slaves/` 追踪 dm/md，分区无 `queue/` 时继承父盘（`../queue/rotational`）。全部叶设备 `rotational=1` 才算 `Rotational`；全 0 为 `ssd`；混合、网络/overlay/tmpfs、缺失、非 Linux（Windows）均为 `Unknown`。
+- **路由**：`fetch_to_part` 仅在自动（`download_connections=0`）且 `Rotational`、且不是慢源提示（`auto_hint=Some(2)`）时，把新任务改走既有单流 `fetch_body`（顺序 512 KiB 批、无预分配、无 `.segmeta`、无周期 `sync_data`），与手动 1 完全同路径；SDD/`Unknown` 保持原 16 段自动计划；`auto_hint=Some(4)` 在机械盘上被忽略（昂贵建连仍不应把多个远偏移写交错到同一块盘）。已有自动分段断点在机械盘续传时保留段表，只把 `Dispatch` 钉为 1 路（`sequential=true`、无探测/回退到 2 路，批次按 `cap` 而非 `cap/N`，≤4 段时同样 1 路顺序），不丢进度、不重下。
+- **不采用**：不加大 GCRA burst（保留 1 MiB 上限，不用突发掩盖写停顿）；不放宽总速率；不删除 `.segmeta`/最终同步/校验/发布语义；不改手动 1–16 的默认与语义；`60c9430` 的限速自动扩容未进入本分支。
+- **诊断**：D90 诊断字段新增 `storageKind=rotational|ssd|unknown`；自动 + `Rotational` 报告 `effectiveConnections=1`，便于真机日志核对实际采用顺序单流。
+- **本地对照（Windows x64 回环，debug 探针，640 MiB + 13 B，独立进程；限速 45000 KiB/s = 43.945 MiB/s）**：
+
+|场景|模式 / 判定|探针写模型|整体 MiB/s|逐秒稳态|Dispatch|
+|---|---|---|---:|---|---|
+|旧自动 4 路，健康盘（无注入）|auto / unknown|无|43.71|42.5–44.5|target4 peak4|
+|新自动，机械盘（无注入）|auto / rotational|无|43.44|44.0|单流，无侧车|
+|旧自动 4 路，模拟 HDD（seq 70 / jump 34 MiB/s）|auto / unknown|跳偏移容量 34|34.84|34.0|target2 peak4 reductions1，仍受跳偏移限速|
+|新自动，模拟 HDD|auto / rotational|同上|43.44|44.0|单流顺序，无跳偏移惩罚|
+|手动 1，模拟 HDD|manual 1|同上|43.46|44.0|单流|
+|自动 4 路，SSD 模型（seq=jump=70）|auto / ssd|无跳偏移惩罚|43.73|约 43.8|target4 peak4，与基线一致|
+|旧自动 / 新自动，模拟 HDD，不限速|auto|seq 70 / jump 34|37.7 / 73.7|34.0 / 68.8–70|旧 4 路受限，新单流达到盘顺序上限|
+
+  模型说明：`AUTO_DISK_SEQ_MIB`/`AUTO_DISK_JUMP_MIB`/`AUTO_DISK_CACHE_MIB` 是测试用“页缓存 + 单盘顺序/跳偏移服务能力”模型，阻塞时间只等于超出设备能力部分（与真机 dirty 节流形态一致），不是 NAS 实测；它同时显示仅把自动并发从 4 降到 2 并不能恢复机械盘吞吐（批宽仍按 `BASE=4` 切碎在多个偏移上），必须避免多偏移交错写。
+- 确定性测试：`device.rs` 7 个解析/拓扑单测（Btrfs 匿名设备经 dm/md slaves、同卷 `/vol1` HDD 与 `/vol2` SSD 链分别判为 rotational/ssd、分区父盘继承、SSD、混合、NFS/overlay/tmpfs、缺失）；`dispatch/tests.rs` 5 个（机械盘新自动单流且无侧车/SSD 与未知保留 4 段、慢源提示 2 路保留而 setup 提示忽略、既有 16 段断点在机械盘 1 路顺序且无探测/回退、sequential 策略不可扩/不可回退到 2）。

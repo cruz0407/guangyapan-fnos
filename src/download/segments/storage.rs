@@ -207,7 +207,11 @@ impl Shared {
             return Err(error);
         }
         #[cfg(test)]
-        super::super::d76_tests::probe_write(&self.part, bytes.len());
+        super::super::d76_tests::probe_write(
+            &self.part,
+            segment.start + segment.written,
+            bytes.len(),
+        );
         segment.written += n;
         w.downloaded += n;
         let remaining = self.identity.len - w.downloaded;

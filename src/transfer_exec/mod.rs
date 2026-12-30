@@ -1270,6 +1270,9 @@ impl Scheduler {
                     connections: Some(configured),
                     auto_hint: (configured == 0 && lanes != 0).then_some(lanes),
                     connections_provider: None,
+                    // Probe the destination directory once so automatic mode can
+                    // pick the sequential single-stream path on one HDD.
+                    storage_kind: None,
                     verify_legacy_resume: md5.is_some(),
                     segment_observer: diag_sampler.as_ref().map(|s| s.segments.clone()),
                 },

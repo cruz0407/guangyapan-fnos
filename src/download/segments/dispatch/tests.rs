@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::atomic::Ordering;
 
 #[test]
 fn automatic_layout_is_balanced_aligned_compatible_and_manual_plans_are_unchanged() {
@@ -45,7 +46,7 @@ async fn grouped_truncation_preserves_individual_prefixes_then_resumes_byte_exac
     };
     let shared = Arc::new(Shared::new(part.clone(), file, &meta, false));
     shared.persist(Commit::Periodic).await.unwrap();
-    let queue = Dispatch::new(&map, None, false, None);
+    let queue = Dispatch::new(&map, None, false, false, None);
     queue.update(|s| {
         s.policy.ready(Instant::now());
         s.group = true;
@@ -127,7 +128,7 @@ async fn grouped_truncation_preserves_individual_prefixes_then_resumes_byte_exac
 #[test]
 fn only_fresh_fast_payloads_can_overlap_expensive_setup() {
     let map = layout(MIN_TOTAL, 0).unwrap();
-    let d = Dispatch::new(&map, None, false, None);
+    let d = Dispatch::new(&map, None, false, false, None);
     d.update(|s| {
         let mut pieces = vec![];
         for _ in 0..BASE {
@@ -152,11 +153,11 @@ fn only_fresh_fast_payloads_can_overlap_expensive_setup() {
         assert!(s.pending.is_empty());
     });
     for (limit, slow) in [(Some(45 << 20), false), (None, true)] {
-        let d = Dispatch::new(&map, limit, slow, None);
+        let d = Dispatch::new(&map, limit, slow, false, None);
         d.update(|s| assert!(!s.stagger));
     }
     for headers in [BASE - 1, BASE] {
-        Dispatch::new(&map, None, false, None).update(|s| {
+        Dispatch::new(&map, None, false, false, None).update(|s| {
             s.ready = BASE;
             s.slow_headers = headers;
             for _ in 0..BASE {
@@ -168,13 +169,13 @@ fn only_fresh_fast_payloads_can_overlap_expensive_setup() {
     }
     let mut resumed = map;
     resumed[1].written = 1;
-    Dispatch::new(&resumed, None, false, None).update(|s| assert!(!s.stagger));
+    Dispatch::new(&resumed, None, false, false, None).update(|s| assert!(!s.stagger));
 }
 
 #[test]
 fn gain_confirmation_plateau_limiter_and_disk_hysteresis() {
     let mut t = Instant::now();
-    let mut p = Policy::new(t, None, false);
+    let mut p = Policy::new(t, None, false, false);
     assert_eq!(p.target, BASE);
     t += Duration::from_secs(3);
     p.ready(t);
@@ -220,7 +221,7 @@ fn gain_confirmation_plateau_limiter_and_disk_hysteresis() {
 #[test]
 fn slow_origin_starts_narrow_and_only_measures_validated_width() {
     let mut now = Instant::now();
-    let mut p = Policy::new(now, None, true);
+    let mut p = Policy::new(now, None, true, false);
     p.ready(now);
     assert_eq!(p.target, 2);
     for _ in 0..2 {
@@ -246,7 +247,7 @@ async fn work_is_claimed_once_and_cancellation_never_assigns_a_waiting_piece() {
     map[0].written = 1;
     map[1].written = map[1].length();
     let observer = SegmentObserver::default();
-    let d = Dispatch::new(&map, None, false, Some(observer.clone()));
+    let d = Dispatch::new(&map, None, false, false, Some(observer.clone()));
     let stop = CancellationToken::new();
     let mut a = d.claim(&stop).await.unwrap().unwrap();
     let mut b = d.claim(&stop).await.unwrap().unwrap();
@@ -275,4 +276,205 @@ async fn work_is_claimed_once_and_cancellation_never_assigns_a_waiting_piece() {
     }
     assert_eq!(ids, vec![6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0]);
     assert_eq!(observer.dispatch_stats().unwrap().pending, 0);
+}
+
+#[test]
+fn sequential_policy_stays_one_lane_without_probing_or_backoff() {
+    let mut now = Instant::now();
+    let mut p = Policy::new(now, Some(45 << 20), false, true);
+    assert_eq!(p.target, 1);
+    p.ready(now);
+    for _ in 0..40 {
+        now += SAMPLE;
+        // Neither a healthy sub-limit rate nor a saturated writer may widen
+        // or halve a sequential HDD plan.
+        p.record(now, 1 << 20, Duration::from_millis(400), Some(45 << 20), 1);
+        assert_eq!(p.target, 1);
+        assert_eq!((p.probes, p.reductions), (0, 0));
+    }
+    p.record(now, 1 << 20, Duration::ZERO, None, 1);
+    assert_eq!(p.target, 1);
+    p.back_off(now, 4, Duration::from_secs(4));
+    assert_eq!(p.target, 1);
+    assert_eq!(Policy::new(now, None, false, true).target, 1);
+    assert_eq!(Policy::new(now, None, true, true).target, 1);
+}
+
+#[tokio::test]
+async fn sequential_dispatch_runs_one_lane_and_never_emits_tail_batches() {
+    let map = layout(MIN_TOTAL, 0).unwrap();
+    let observer = super::super::SegmentObserver::default();
+    let d = Dispatch::new(&map, Some(45 << 20), false, true, Some(observer.clone()));
+    assert_eq!(d.lane_width(), 1);
+    let stop = CancellationToken::new();
+    let mut first = d.claim(&stop).await.unwrap().unwrap();
+    assert_eq!(first.index, 0);
+    // The single lane holds the only claim: an observer / second worker sees
+    // target 1 and cannot start another range.
+    assert_eq!(observer.dispatch_stats().unwrap().target, 1);
+    first.ready(Duration::ZERO);
+    assert_eq!(observer.dispatch_stats().unwrap().peak, 1);
+    assert_eq!(first.record(256 << 10, Duration::ZERO, Some(45 << 20)), 1);
+    let blocked = tokio::time::timeout(Duration::from_millis(50), d.claim(&stop)).await;
+    assert!(
+        blocked.is_err(),
+        "a sequential plan must not start a second lane"
+    );
+    drop(first);
+    let mut next = d.claim(&stop).await.unwrap().unwrap();
+    assert_eq!(
+        next.index, 1,
+        "the next range starts only after the first ends"
+    );
+    next.ready(Duration::ZERO);
+    let stats = observer.dispatch_stats().unwrap();
+    assert_eq!(
+        (stats.target, stats.peak, stats.probes, stats.reductions),
+        (1, 1, 0, 0)
+    );
+    drop(next);
+}
+
+#[tokio::test]
+async fn rotational_auto_fresh_plan_uses_single_stream_while_ssd_and_unknown_keep_ranges() {
+    use crate::download::{PartOptions, StorageKind, fetch_to_part};
+    let total = (16u64 << 20) + 13;
+    for (storage, expected_segments) in [
+        (StorageKind::Rotational, 0usize),
+        (StorageKind::NonRotational, 4),
+        (StorageKind::Unknown, 4),
+    ] {
+        let source = super::super::super::d76_tests::fast_source(total).await;
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("storage-route.part");
+        let observer = super::super::SegmentObserver::default();
+        let n = fetch_to_part(
+            &source.url,
+            &part,
+            0,
+            PartOptions {
+                expected: Some(total),
+                connections: Some(0),
+                storage_kind: Some(storage),
+                segment_observer: Some(observer.clone()),
+                ..Default::default()
+            },
+            CancellationToken::new(),
+            Duration::from_secs(30),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(n, total);
+        assert!(std::fs::read(&part).unwrap().iter().all(|b| *b == 7));
+        match (expected_segments, load_meta(&part)) {
+            (0, MetaLoad::Absent) => {
+                assert_eq!(source.peak.load(Ordering::Relaxed), 1, "single stream only");
+                assert!(observer.snapshot().is_empty());
+                assert!(observer.dispatch_stats().is_none());
+            }
+            (count, MetaLoad::Valid(meta)) => {
+                assert_eq!(meta.segments.len(), count);
+                assert!(meta.is_complete());
+            }
+            (_, other) => panic!("unexpected sidecar state for {storage:?}: {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn rotational_auto_keeps_only_the_slow_origin_cautious_range_plan() {
+    use crate::download::{PartOptions, StorageKind, fetch_to_part};
+    let total = (16u64 << 20) + 13;
+    for (hint, expected_segments) in [(Some(2), 2usize), (Some(4), 0), (None, 0)] {
+        let source = super::super::super::d76_tests::fast_source(total).await;
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("hint-route.part");
+        let n = fetch_to_part(
+            &source.url,
+            &part,
+            0,
+            PartOptions {
+                expected: Some(total),
+                connections: Some(0),
+                auto_hint: hint,
+                storage_kind: Some(StorageKind::Rotational),
+                ..Default::default()
+            },
+            CancellationToken::new(),
+            Duration::from_secs(30),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(n, total);
+        assert!(std::fs::read(&part).unwrap().iter().all(|b| *b == 7));
+        match (expected_segments, load_meta(&part)) {
+            (0, MetaLoad::Absent) => assert_eq!(source.peak.load(Ordering::Relaxed), 1),
+            (count, MetaLoad::Valid(meta)) => assert_eq!(meta.segments.len(), count),
+            (_, other) => panic!("unexpected sidecar state for hint {hint:?}: {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn resumed_auto_plan_on_rotational_disk_runs_one_sequential_lane() {
+    use crate::download::{PartOptions, StorageKind, fetch_to_part};
+    let total = MIN_TOTAL;
+    let mut segments = layout(total, 0).unwrap();
+    assert_eq!(segments.len(), 16);
+    for (index, segment) in segments.iter_mut().enumerate() {
+        segment.written = if index == 15 {
+            segment.length() - (1 << 20)
+        } else {
+            segment.length()
+        };
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let part = dir.path().join("rotational-resume.part");
+    let file = std::fs::File::create_new(&part).unwrap();
+    file.set_len(total).unwrap();
+    drop(file);
+    let meta = SegmentMeta {
+        total,
+        part: part_identity(&part).unwrap(),
+        segments: segments.clone(),
+        legacy: false,
+    };
+    save_meta(&part, &meta, || {}).unwrap();
+    let source = super::super::super::d76_tests::fast_source(total).await;
+    let observer = super::super::SegmentObserver::default();
+    let n = fetch_to_part(
+        &source.url,
+        &part,
+        0,
+        PartOptions {
+            expected: Some(total),
+            connections: Some(0),
+            storage_kind: Some(StorageKind::Rotational),
+            segment_observer: Some(observer.clone()),
+            ..Default::default()
+        },
+        CancellationToken::new(),
+        Duration::from_secs(30),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(n, total);
+    assert_eq!(source.peak.load(Ordering::Relaxed), 1);
+    let stats = observer.dispatch_stats().expect("auto dispatch observer");
+    assert_eq!((stats.target, stats.peak, stats.probes), (1, 1, 0));
+    assert_eq!(stats.reductions, 0);
+    let mut file = std::fs::File::open(&part).unwrap();
+    use std::io::{Read, Seek, SeekFrom};
+    let mut head = [1u8; 4096];
+    file.read_exact(&mut head).unwrap();
+    assert!(head.iter().all(|b| *b == 0), "completed ranges untouched");
+    let tail = total - (1 << 20);
+    file.seek(SeekFrom::Start(tail)).unwrap();
+    let mut hole = vec![0u8; 1 << 20];
+    file.read_exact(&mut hole).unwrap();
+    assert!(hole.iter().all(|b| *b == 7));
+    assert_eq!(segment_progress(&part), Some(total));
 }

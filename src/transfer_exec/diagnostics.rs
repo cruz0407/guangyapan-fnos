@@ -84,10 +84,11 @@ pub(super) struct DiagSettings {
     pub connections: u64,
     pub effective_connections: usize,
     pub buffer_kb: u64,
+    pub storage: download::StorageKind,
 }
 
 impl Scheduler {
-    pub(super) fn diag_settings(&self, total: u64) -> DiagSettings {
+    pub(super) fn diag_settings(&self, total: u64, part: &Path) -> DiagSettings {
         let configured_limit = self
             .download_limit_provider
             .as_ref()
@@ -98,7 +99,13 @@ impl Scheduler {
             .as_ref()
             .map(|provider| provider())
             .unwrap_or(0);
-        let effective_connections = if total >= download::segments::MIN_MULTI_TOTAL {
+        let storage = download::storage_kind(part);
+        // Automatic mode on one rotational disk plans the sequential
+        // single-stream path, so report one effective connection there.
+        let auto_sequential = connections == 0 && storage == download::StorageKind::Rotational;
+        let effective_connections = if auto_sequential {
+            1
+        } else if total >= download::segments::MIN_MULTI_TOTAL {
             download::segments::effective_connections(total, connections)
         } else if connections <= 1 {
             1
@@ -118,6 +125,7 @@ impl Scheduler {
             connections,
             effective_connections,
             buffer_kb,
+            storage,
         }
     }
 
@@ -332,6 +340,7 @@ fn append_settings(out: &mut Vec<String>, settings: &DiagSettings) {
     }
     fmt_connections(out, settings.connections, settings.effective_connections);
     out.push(format!("bufferKib={}", settings.buffer_kb));
+    out.push(format!("storageKind={}", settings.storage.label()));
 }
 
 fn append_queue(out: &mut Vec<String>, snapshot: &DiagQueueSnapshot) {
@@ -370,7 +379,9 @@ pub(super) fn diag_start_details(
     existing: &str,
 ) -> String {
     let total = task["fileSize"].as_u64().unwrap_or(0);
-    let settings = scheduler.diag_settings(total);
+    let path = Path::new(task["path"].as_str().unwrap_or_default());
+    let part = part_path(path, id, task["fileId"].as_str().unwrap_or_default());
+    let settings = scheduler.diag_settings(total, &part);
     let mut fields = vec![format!("schema={DIAG_SCHEMA}"), "event=start".into()];
     base_state_fields(
         &mut fields,
@@ -422,7 +433,7 @@ pub(super) fn diag_event_details(
 ) -> String {
     let snapshot = scheduler.diag_queue_snapshot(id);
     let total = snapshot.as_ref().and_then(|s| s.total).unwrap_or(0);
-    let settings = scheduler.diag_settings(total);
+    let settings = scheduler.diag_settings(total, part);
     let downloaded = snapshot.as_ref().map_or(0, |s| s.downloaded);
     let mut fields = vec![format!("schema={DIAG_SCHEMA}"), format!("event={event}")];
     base_state_fields(&mut fields, id, name, status, snapshot.as_ref());
@@ -482,7 +493,7 @@ pub(super) fn diag_summary_details(scheduler: &Scheduler, summary: DiagSummary<'
         .unwrap_or_else(|| event.to_owned());
     let final_bytes = snapshot.as_ref().map_or(0, |s| s.downloaded);
     let total = snapshot.as_ref().and_then(|s| s.total).unwrap_or(0);
-    let settings = scheduler.diag_settings(total);
+    let settings = scheduler.diag_settings(total, part);
     let elapsed_ms = elapsed_ms.max(1);
     let delta = written_bytes.unwrap_or_else(|| final_bytes.saturating_sub(start_bytes));
     let avg_bps = delta as f64 * 1000.0 / elapsed_ms as f64;
@@ -606,7 +617,9 @@ impl Scheduler {
         let name = name.to_owned();
         let part = part.to_path_buf();
         let token = token.clone();
-        let initial_limit = self.diag_settings(total.unwrap_or(0)).configured_limit;
+        let initial_limit = self
+            .diag_settings(total.unwrap_or(0), &part)
+            .configured_limit;
         let segments = download::segments::SegmentObserver::default();
         let live = segments.clone();
         let handle = tokio::spawn(async move {
@@ -644,7 +657,7 @@ impl Scheduler {
                     .unwrap_or(window.written_bytes);
                 let avg_bps = attempt_written as f64 * 1000.0 / elapsed_ms as f64;
                 let task_total = snapshot.total.or(total).unwrap_or(0);
-                let settings = scheduler.diag_settings(task_total);
+                let settings = scheduler.diag_settings(task_total, &part);
                 // The durable sidecar intentionally trails live progress. Don't
                 // turn that lag into false one-second stalls in diagnostics.
                 let current = live.snapshot();
