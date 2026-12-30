@@ -590,9 +590,6 @@ async fn run_segment(job: SegmentJob) -> Result<(), WorkerFailure> {
             _ = tokio::time::sleep(Duration::from_millis((index / 2 * 3) as u64)) => (),
         }
     }
-    let _http = http_slot(&RANGE_HTTP, &token)
-        .await
-        .map_err(WorkerFailure::error)?;
     let request_start = start + written;
     let remaining = segment_len - written;
     let request = client
@@ -600,9 +597,7 @@ async fn run_segment(job: SegmentJob) -> Result<(), WorkerFailure> {
         .header("User-Agent", "GuangShanYun/1.0.0")
         .header("Accept-Encoding", "identity")
         .header("Range", format!("bytes={request_start}-{end}"));
-    let mut response = network(&token, request.send())
-        .await
-        .map_err(WorkerFailure::error)?;
+    let (mut response, _http) = pressure::send(&url, request, &RANGE_HTTP, &token).await?;
     let status = response.status().as_u16();
     if status == 200 {
         // The server ignored Range: never splice a full body into one segment.
@@ -619,7 +614,11 @@ async fn run_segment(job: SegmentJob) -> Result<(), WorkerFailure> {
     else {
         return Err(WorkerFailure::fallback());
     };
-    if range_start != request_start || range_end != end || range_total != total {
+    if response.headers().get_all("content-range").iter().count() != 1
+        || range_start != request_start
+        || range_end != end
+        || range_total != total
+    {
         return Err(WorkerFailure::fallback());
     }
     if response.content_length() != Some(remaining) {
