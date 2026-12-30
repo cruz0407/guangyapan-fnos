@@ -165,3 +165,10 @@
   值整体替换为 `<redacted>`；详情不写签名 URL、token、Cookie 或任何凭据，也不写绝对下载路径（只用分段序号与字节数）。
 - **无锁阻塞**：采样器只用 `diag_queue_snapshot` 短时读队列状态、`diag_written` 独立互斥量取本次尝试写入量，读取分段 sidecar 与拼接字段全部在
   队列锁之外完成，格式化与写日志不在临界区内。
+
+## 1.3.36 下载诊断开关、活动任务删除与分段断点保存
+
+- **诊断开关**：`src/web.rs` 新增 Rust-only 设置 `download_diagnostics_enabled`（默认 `false`，`/api/settings` GET 回显 / POST 归一化为 JSON 布尔并持久化；`true/1/"true"/"1"/"on"` 为真，其余非法值回落 `false`）。`transfer_host` 把它注入 `Scheduler::with_download_diagnostics_provider`，`Scheduler::diagnostics_enabled()` 在每次采样 tick 与开始/限速变化/暂停/继续/完成/失败/取消汇总前实时读取。关闭时不写 `schema=d90v1` 采样与任何 `[DL_DIAG]` 汇总，只保留普通开始/暂停/继续/完成/取消基础日志；设置页开关 `#settingDownloadDiagnosticsInput` 保存失败回滚，不改变既有 12 个设置字段契约。
+- **活动任务删除**：`Scheduler::remove(Some(id))` 在队列锁内取消该任务的活动令牌并移除任务行，再清理该任务自身的确定性 `.part` 与 `.segmeta`（`deleteFile` 为真时）及无其他活动同路径任务时的旧控制文件；不删除未发布的目标路径，不影响同路径其他任务或联动任务，`remove(None)`（clear-completed）仍只选择终态任务。取消后迟到的下载线程不会写回队列，删除结果会持久化提交，重启后不恢复；删除不存在的 id 不写空名称日志。
+- **分段断点保存**：`src/download/segments/storage.rs` 为每个分段文件提供单写者串行写入与合并提交：写锁内只取已完成写入的连续前缀，释放写锁后 `sync_data`，复核 `.part` 身份，再以同目录临时文件 `sync_all` + rename 原子替换 `.segmeta`；协调器约每 3 秒或新增约 128 MiB 触发提交，最后 8 MiB 只由时间与退出触发。诊断采样在开启时从本次尝试的内存副本（`PartOptions.segment_observer`）计算秒级分段进度，不复用延后的 sidecar 作为进度或恢复依据；`.segmeta` `version=2` 不再把 v1 前缀提升为 v2，v1 仅在存在强制最终 MD5 校验时按缺口续传，否则按段起点重取。
+- **失败边界**：`resumable_failure` 仅在 `ENOSPC`/配额耗尽、任务拥有目标且原有可信分段记录确有推进时保留分片文件，其他清理与回退单流规则不变；写入或同步失败后不再以重试同一 fsync 作为成功依据。
