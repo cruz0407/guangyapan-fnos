@@ -1,5 +1,9 @@
 //! D90: low-noise, redacted download diagnostics.
 //!
+//! D91: opt-in via the persisted `download_diagnostics_enabled` switch (default
+//! off, read live). When off no samples, limit-change events or detailed
+//! pause/resume/completion summaries are emitted; base transfer logs remain.
+//!
 //! Emits one `INFO download` line per active downloading task about once per
 //! second with pacing, settings, segment and queue state, plus start / limit
 //! change / pause / resume / completion summaries. The sampler never holds the
@@ -614,6 +618,12 @@ impl Scheduler {
                 tokio::select! { biased;
                     _ = token.cancelled() => break,
                     _ = interval.tick() => {}
+                }
+                // D91: the detailed sampler is opt-in and read live on every
+                // tick. Disabled ticks do no queue/sidecar work and emit
+                // nothing; re-enabling resumes at the next scheduled tick.
+                if !scheduler.diagnostics_enabled() {
+                    continue;
                 }
                 let Some(snapshot) = scheduler.diag_queue_snapshot(&id) else {
                     break;

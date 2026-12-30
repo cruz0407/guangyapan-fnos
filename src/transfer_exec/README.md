@@ -122,3 +122,8 @@ Windows 临时导出基线 Cargo.toml、Cargo.lock、assets 和 src，复制本�
 - 前端（`assets/web/index.html`）：下载中/pending/getting_url 显示「⏸️ 暂停」，`paused` 显示「已暂停」徽标 +「▶️ 继续」，取消/删除仍可用；暂停卡片不显示速度/ETA；`renderTransfers` 将 `paused` 保留在活动页（计数包含），继续使用 D50 keyed 增量补丁（`pauseTransfer`/`resumeTransfer` 先原地更新该卡片再静默刷新）。`static_assets.rs` 钉死新长度 488_665 / sha256 `e9b5b3d1…` 并新增 D58 静态契约测试；`tests/ui_parity/test_d58_pause_resume.mjs` 5 项通过。
 - 单测（`cargo test --offline --locked --bin guangyapan-rs d58_`）：单流暂停保留前缀/身份 + 恢复 Range 且 MD5 发布会正确；多连接暂停保留 `.segmeta` + 恢复只请求缺失区间且最终校验发布正确；queued 暂停/恢复与槽位释放后下一任务启动；暂停状态跨重启保持并可续传；取消/删除 paused 清理 `.part`/`.segmeta`；2 任务×4 连接稳态合计平均 ≤ 限速 ×1.05、0.8 s 采样不尖峰且任务均衡；`web::tests::d58_pause_resume_routes_auth_idempotent_and_summary_excludes_paused` 覆盖 HTTP 鉴权/错误信封/幂等/摘要排除 paused。
 - 未验证：真实云直链与真实 fnOS/NAS 浏览器暂停/继续交互、断电级持久化（仅进程终止/落盘文件重开模拟）。
+
+## D91 诊断日志开关与活动任务删除
+
+- 详细下载诊断日志由持久化设置 `download_diagnostics_enabled` 控制，默认关闭，设置页开关即时生效/失败回滚；关闭时仅保留普通下载基础事件日志，开启时恢复约每秒脱敏采样与事件汇总。
+- 显式 `remove(Some(id))` 可删除活动（排队/获取直链/下载中）、暂停与终态任务：在同一队列锁内取消下载令牌并移除任务行，清理该任务未完成的 `.part`/`.segmeta`/旧控制文件，不删除未发布目标文件、不破坏同路径其他任务；`clear-completed` 仍只选择终态任务；删除不存在的 id 不再写空名称日志，活动任务删除会持久化提交，迟到退出的线程不会将其写回。

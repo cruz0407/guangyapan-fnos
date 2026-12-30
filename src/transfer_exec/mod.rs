@@ -150,6 +150,9 @@ pub struct Scheduler {
     download_buffer_cap_provider: Option<download::LimitProvider>,
     /// D53: live `download_connections` reader (0 auto, 1 single, 2..=16 manual).
     download_connections_provider: Option<download::ConnectionProvider>,
+    /// D91: live reader for the opt-in detailed download diagnostics switch.
+    /// `None` or `false` keeps detailed diagnostics off (base events stay).
+    download_diagnostics_provider: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     fetch_budget: Duration,
     sources: Arc<Mutex<adaptive::Sources>>,
     /// D90: bytes written by each running attempt, maintained by the sampler.
@@ -195,6 +198,7 @@ impl Scheduler {
             download_limit_provider: None,
             download_buffer_cap_provider: None,
             download_connections_provider: None,
+            download_diagnostics_provider: None,
             fetch_budget: Duration::from_secs(86400),
             sources: Default::default(),
             diag_written: Arc::new(Mutex::new(HashMap::new())),
@@ -235,6 +239,7 @@ impl Scheduler {
             download_limit_provider: None,
             download_buffer_cap_provider: None,
             download_connections_provider: None,
+            download_diagnostics_provider: None,
             fetch_budget: Duration::from_secs(86400),
             sources: Default::default(),
             diag_written: Arc::new(Mutex::new(HashMap::new())),
@@ -271,6 +276,23 @@ impl Scheduler {
     {
         self.download_connections_provider = Some(Arc::new(provider));
         self
+    }
+    /// D91: opt-in detailed download diagnostics (`download_diagnostics_enabled`,
+    /// default off). Read on each diagnostic opportunity so toggling applies to
+    /// running tasks without blocking the transfer hot path.
+    pub fn with_download_diagnostics_provider<F>(mut self, provider: F) -> Self
+    where
+        F: Fn() -> bool + Send + Sync + 'static,
+    {
+        self.download_diagnostics_provider = Some(Arc::new(provider));
+        self
+    }
+    pub(super) fn diagnostics_enabled(&self) -> bool {
+        self.logs.is_some()
+            && self
+                .download_diagnostics_provider
+                .as_ref()
+                .is_some_and(|provider| provider())
     }
     /// Legacy `/api/transfers/summary`: download queue + upload/folder snapshots
     /// aggregated with the shared 4 s EMA. Pure reads, never invents progress.
@@ -609,7 +631,7 @@ impl Scheduler {
             }
         };
         if changed {
-            let details = if self.logs.is_some() {
+            let details = if self.diagnostics_enabled() {
                 let part = self.diag_part_for(id).unwrap_or_default();
                 diagnostics::diag_event_details(self, "pause", id, &name, "paused", &part)
             } else {
@@ -657,7 +679,7 @@ impl Scheduler {
             }
         };
         if changed {
-            let details = if self.logs.is_some() {
+            let details = if self.diagnostics_enabled() {
                 let part = self.diag_part_for(id).unwrap_or_default();
                 diagnostics::diag_event_details(self, "resume", id, &name, "pending", &part)
             } else {
@@ -745,7 +767,7 @@ impl Scheduler {
                 task["taskId"].as_str().unwrap_or_default(),
                 task["path"].as_str().unwrap_or_default()
             );
-            let start_details = if self.logs.is_some() {
+            let start_details = if self.diagnostics_enabled() {
                 diagnostics::diag_start_details(
                     self,
                     &task,
@@ -779,7 +801,7 @@ impl Scheduler {
         let diag_name = task["fileName"].as_str().unwrap_or_default().to_owned();
         let result = self.stage(&task, id, path, &part, &token).await;
         // Capture the segment sidecar before publish/cleanup removes the part.
-        let diag_segments = if self.logs.is_some() {
+        let diag_segments = if self.diagnostics_enabled() {
             Some(diagnostics::diag_segment_fields(
                 &part,
                 task["downloadedBytes"].as_u64().unwrap_or(0),
@@ -845,7 +867,12 @@ impl Scheduler {
                         }
                     }
                 }
-                if !state.commit_change(Some(id)) && state.tasks[id]["status"] == "completed" {
+                if !state.commit_change(Some(id))
+                    && state
+                        .tasks
+                        .get(id)
+                        .is_some_and(|t| t["status"] == "completed")
+                {
                     // The durable publish intent is sufficient to recover the file.
                     completion_log = Some((
                         "WARN",
@@ -905,7 +932,7 @@ impl Scheduler {
         let diag_event = diagnostics::diag_event_for_status(&final_status);
         let had_completion_log = completion_log.is_some();
         if let Some((level, message, details)) = completion_log {
-            let details = if self.logs.is_some() {
+            let details = if self.diagnostics_enabled() {
                 let elapsed_ms =
                     diag_started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
                 let diag = diagnostics::diag_summary_details(
@@ -932,7 +959,7 @@ impl Scheduler {
             self.log(level, "download", &message, &details);
         }
         if !had_completion_log
-            && self.logs.is_some()
+            && self.diagnostics_enabled()
             && matches!(final_status.as_str(), "paused" | "pending" | "cancelled")
         {
             let elapsed_ms = diag_started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
@@ -1267,7 +1294,7 @@ impl Scheduler {
                         p.downloaded
                     };
                     diag_last_downloaded = p.downloaded;
-                    if advanced > 0 {
+                    if advanced > 0 && self.diagnostics_enabled() {
                         let mut written = self
                             .diag_written
                             .lock()
@@ -1278,7 +1305,11 @@ impl Scheduler {
                     if token.is_cancelled() {
                         return;
                     }
-                    let t = &mut state.tasks[id];
+                    // A task can be removed while its worker unwinds; never
+                    // recreate or index a deleted task row from progress.
+                    let Some(t) = state.tasks.get_mut(id) else {
+                        return;
+                    };
                     if let Some(percent) = p.percent {
                         t["percent"] = json!(percent.min(99));
                     }

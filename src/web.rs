@@ -1799,6 +1799,27 @@ pub(crate) fn download_connections(data: &Map<String, Value>) -> u64 {
             .and_then(parse_connections_value),
     )
 }
+/// D91 (Rust-only setting): opt-in detailed download diagnostics (d90v1
+/// samples and event summaries). Default off; any non-boolean/invalid value
+/// falls back to off. Reads only this field on the hot path.
+pub const DOWNLOAD_DIAGNOSTICS_DEFAULT: bool = false;
+
+fn normalize_download_diagnostics_enabled(value: Option<&Value>) -> bool {
+    match value {
+        Some(Value::Bool(flag)) => *flag,
+        Some(Value::Number(number)) => number.as_i64() == Some(1),
+        Some(Value::String(text)) => match text.trim().to_ascii_lowercase().as_str() {
+            "true" | "1" | "on" => true,
+            "false" | "0" | "off" | "" => false,
+            _ => DOWNLOAD_DIAGNOSTICS_DEFAULT,
+        },
+        _ => DOWNLOAD_DIAGNOSTICS_DEFAULT,
+    }
+}
+
+pub(crate) fn download_diagnostics_enabled(data: &Map<String, Value>) -> bool {
+    normalize_download_diagnostics_enabled(data.get("download_diagnostics_enabled"))
+}
 
 fn parse_limit(value: Option<&Value>) -> i64 {
     let parsed = match value {
@@ -1854,6 +1875,8 @@ fn settings_payload_with_version(
         "download_buffer_kb": download_buffer_kb(data),
         // D53 (Rust-only): parallel Range connections (0 auto, 1 single, 2..=16).
         "download_connections": download_connections(data),
+        // D91 (Rust-only): opt-in detailed download diagnostics, default off.
+        "download_diagnostics_enabled": download_diagnostics_enabled(data),
         "use_aria2": configured_aria2 && aria2_available,
         "web_password_enabled": web_password_enabled,
         "config_path": path,
@@ -1933,6 +1956,15 @@ fn apply_settings(store: &mut ConfigStore, body: &Map<String, Value>) -> io::Res
         updates.insert(
             "download_connections".to_string(),
             Value::from(normalized as i64),
+        );
+    }
+    // D91 (Rust-only): persist the opt-in diagnostics switch as a JSON boolean
+    // (missing/invalid values normalize to false, the default).
+    if let Some(value) = body.get("download_diagnostics_enabled") {
+        let normalized = normalize_download_diagnostics_enabled(Some(value));
+        updates.insert(
+            "download_diagnostics_enabled".to_string(),
+            Value::Bool(normalized),
         );
     }
     if updates.is_empty() {
@@ -2053,6 +2085,7 @@ async fn post_settings(
             "upload_limit_kbps": payload["upload_limit_kbps"],
             "download_buffer_kb": payload["download_buffer_kb"],
             "download_connections": payload["download_connections"],
+            "download_diagnostics_enabled": payload["download_diagnostics_enabled"],
         }),
         None,
     )
@@ -4929,5 +4962,180 @@ mod tests {
             confirmed.status
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn d91_download_diagnostics_defaults_and_normalizes_bool() {
+        let cases: Vec<(Option<Value>, bool)> = vec![
+            (None, false),
+            (Some(json!(true)), true),
+            (Some(json!(false)), false),
+            (Some(json!("true")), true),
+            (Some(json!("TRUE")), true),
+            (Some(json!("1")), true),
+            (Some(json!("on")), true),
+            (Some(json!("false")), false),
+            (Some(json!("0")), false),
+            (Some(json!("off")), false),
+            (Some(json!("")), false),
+            (Some(json!("bad")), false),
+            (Some(json!(1)), true),
+            (Some(json!(0)), false),
+            (Some(json!(2)), false),
+            (Some(json!(null)), false),
+            (Some(json!([])), false),
+            (Some(json!({})), false),
+        ];
+        for (stored, expected) in cases {
+            let dir = std::env::temp_dir().join(format!(
+                "gyp-d91-diag-{}-{}",
+                std::process::id(),
+                SEQ.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("config.json");
+            let mut stored_value = json!({});
+            if let Some(value) = stored.clone() {
+                stored_value["download_diagnostics_enabled"] = value;
+            }
+            fs::write(&path, serde_json::to_string_pretty(&stored_value).unwrap()).unwrap();
+            let store = ConfigStore::initialize(path).unwrap();
+            let payload = settings_payload_with_aria2(&store, false);
+            assert_eq!(
+                payload["download_diagnostics_enabled"],
+                json!(expected),
+                "stored={stored_value}"
+            );
+            assert_eq!(payload["download_buffer_kb"], json!(512));
+            for key in [
+                "download_dir",
+                "max_concurrent_downloads",
+                "max_concurrent_uploads",
+                "file_page_size",
+                "download_limit_kbps",
+                "upload_limit_kbps",
+                "download_connections",
+                "use_aria2",
+                "web_password_enabled",
+                "config_path",
+                "version",
+                "github_url",
+            ] {
+                assert!(payload.get(key).is_some(), "missing legacy field {key}");
+            }
+            fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn d91_apply_settings_persists_and_normalizes_download_diagnostics() {
+        let (dir, mut store) = temp_config(
+            "d91-apply",
+            Some(json!({
+                "web_session_secret": "s".repeat(64),
+                "download_limit_kbps": 100,
+                "download_buffer_kb": 1024,
+                "download_connections": 4
+            })),
+        );
+        assert_eq!(
+            settings_payload(&store)["download_diagnostics_enabled"],
+            json!(false)
+        );
+        for (sent, expected) in [
+            (json!(true), true),
+            (json!("true"), true),
+            (json!(1), true),
+            (json!("on"), true),
+            (json!(false), false),
+            (json!("false"), false),
+            (json!(0), false),
+            (json!("bad"), false),
+            (json!(null), false),
+        ] {
+            let mut body = Map::new();
+            body.insert("download_diagnostics_enabled".into(), sent.clone());
+            apply_settings(&mut store, &body).unwrap();
+            let saved: Value =
+                serde_json::from_str(&fs::read_to_string(store.path()).unwrap()).unwrap();
+            assert_eq!(
+                saved["download_diagnostics_enabled"],
+                json!(expected),
+                "posted={sent}"
+            );
+            assert_eq!(
+                settings_payload(&store)["download_diagnostics_enabled"],
+                json!(expected)
+            );
+            assert!(saved["download_diagnostics_enabled"].is_boolean());
+            // Unrelated settings keep their values.
+            assert_eq!(saved["download_limit_kbps"], json!(100));
+            assert_eq!(saved["download_buffer_kb"], json!(1024));
+            assert_eq!(saved["download_connections"], json!(4));
+        }
+        // True survives a simulated process restart (fresh ConfigStore::initialize).
+        let mut body = Map::new();
+        body.insert("download_diagnostics_enabled".into(), json!(true));
+        apply_settings(&mut store, &body).unwrap();
+        let restarted = ConfigStore::initialize(store.path().to_path_buf()).unwrap();
+        assert_eq!(
+            settings_payload(&restarted)["download_diagnostics_enabled"],
+            json!(true)
+        );
+        assert!(download_diagnostics_enabled(restarted.data()));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn d91_settings_route_exposes_and_persists_download_diagnostics() {
+        let (dir, store) = temp_config(
+            "d91-route",
+            Some(json!({"web_session_secret": "s".repeat(64)})),
+        );
+        let state = test_state(store);
+        let addr = spawn_routes(state).await;
+        let settings = request(addr, "GET", "/api/settings", &[], None).await;
+        assert_eq!(settings.status, 200);
+        assert_eq!(
+            settings.json()["download_diagnostics_enabled"],
+            json!(false)
+        );
+        let saved = request(
+            addr,
+            "POST",
+            "/api/settings",
+            &[],
+            Some(r#"{"download_diagnostics_enabled": true}"#),
+        )
+        .await;
+        assert_eq!(saved.status, 200);
+        assert_eq!(saved.json()["success"], json!(true));
+        assert_eq!(saved.json()["download_diagnostics_enabled"], json!(true));
+        let after = request(addr, "GET", "/api/settings", &[], None).await;
+        assert_eq!(after.json()["download_diagnostics_enabled"], json!(true));
+        let persisted: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
+        assert_eq!(persisted["download_diagnostics_enabled"], json!(true));
+        // Invalid non-boolean input normalizes back to false instead of storing junk.
+        let invalid = request(
+            addr,
+            "POST",
+            "/api/settings",
+            &[],
+            Some(r#"{"download_diagnostics_enabled": "yes"}"#),
+        )
+        .await;
+        assert_eq!(invalid.status, 200);
+        assert_eq!(invalid.json()["download_diagnostics_enabled"], json!(false));
+        let after_invalid = request(addr, "GET", "/api/settings", &[], None).await;
+        assert_eq!(
+            after_invalid.json()["download_diagnostics_enabled"],
+            json!(false)
+        );
+        let persisted: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
+        assert_eq!(persisted["download_diagnostics_enabled"], json!(false));
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

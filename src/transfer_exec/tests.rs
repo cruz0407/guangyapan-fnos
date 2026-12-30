@@ -1087,18 +1087,24 @@ async fn d46_terminal_clear_retry_delete_boundaries_and_aria2_rename() {
     assert_eq!(cleared["cleared"], json!(2), "{cleared}");
     assert!(queue.snapshot().as_object().unwrap().is_empty());
 
-    // An active task can never be removed.
+    // D91: an explicit delete can remove a queued/getting_url/downloading task;
+    // clear-completed (id None) still never selects an active task.
     let queue2 = Arc::new(TransferQueue::new());
     let active = queue2.enqueue("a1", "active.bin", &base, 1);
     let live = Scheduler::new(queue2.clone(), 1, |_| async {
         std::future::pending::<Option<String>>().await
     });
     assert_eq!(
-        live.remove(Some(&active), false)["cleared"],
+        live.remove(None, false)["cleared"],
         json!(0),
-        "active task stays protected"
+        "clear-completed must not select an active task"
     );
-    assert!(queue2.snapshot().get(active.as_str()).is_some());
+    let removed = live.remove(Some(&active), false);
+    assert_eq!(removed["success"], json!(true));
+    assert_eq!(removed["deleted"], json!(true));
+    assert_eq!(removed["cleared"], json!(1), "{removed}");
+    assert!(queue2.snapshot().get(active.as_str()).is_none());
+    d58_wait_inactive(&live).await;
 }
 
 #[tokio::test]
@@ -3210,6 +3216,7 @@ async fn d90_download_diagnostics_log_fields_stop_when_paused_and_redact() {
         async move { Some(url) }
     })
     .with_logs(logs.clone())
+    .with_download_diagnostics_provider(|| true)
     .with_download_limit_provider(move || {
         let value = read.load(Ordering::Relaxed);
         (value > 0).then_some(value * 1024)
@@ -3433,6 +3440,7 @@ async fn d90_diagnostics_report_segmented_progress_fields() {
         async move { Some(url) }
     })
     .with_logs(logs.clone())
+    .with_download_diagnostics_provider(|| true)
     .with_download_limit_provider(move || Some(read.load(Ordering::Relaxed)))
     .with_download_buffer_cap_provider(|| Some(512 * 1024))
     .with_download_connections_provider(|| 4);
@@ -3486,4 +3494,431 @@ async fn d90_diagnostics_report_segmented_progress_fields() {
     );
     assert!(complete.1.contains("avgBytesPerSec="), "{}", complete.1);
     assert!(complete.1.contains("elapsedMs="), "{}", complete.1);
+}
+
+#[tokio::test]
+async fn d91_diagnostics_default_off_keeps_base_events_without_samples() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    const TOTAL: i64 = 2 * 1024 * 1024;
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let logs = guangyapan_hash::local_admin::LogStore::new();
+    let source = d53_source(TOTAL as usize, D53Mode::Normal, 0).await;
+    let url = source.url.clone();
+    let kbps = Arc::new(AtomicU64::new(512));
+    let read = kbps.clone();
+    let exec = Scheduler::new(q.clone(), 1, move |_| {
+        let url = url.clone();
+        async move { Some(url) }
+    })
+    .with_logs(logs.clone())
+    .with_download_limit_provider(move || {
+        let value = read.load(Ordering::Relaxed);
+        (value > 0).then_some(value * 1024)
+    })
+    .with_download_connections_provider(|| 1);
+    let id = exec.enqueue(
+        "diag-off",
+        "off.bin",
+        dir.path().to_str().unwrap().replace('\\', "/").as_str(),
+        TOTAL,
+    );
+    wait(&q, &id, "downloading").await;
+    sleep(Duration::from_millis(1300)).await;
+    kbps.store(1024, Ordering::Relaxed);
+    sleep(Duration::from_millis(400)).await;
+    assert!(exec.pause(&id));
+    d58_wait_inactive(&exec).await;
+    assert!(exec.resume(&id));
+    let done = wait(&q, &id, "completed").await;
+    assert_eq!(done["downloadedBytes"], json!(TOTAL));
+    let entries: Vec<(String, String)> =
+        logs.get_logs(Some("download"), None, None, 400, 0)["logs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| {
+                (
+                    entry["message"].as_str().unwrap_or_default().to_owned(),
+                    entry["details"].as_str().unwrap_or_default().to_owned(),
+                )
+            })
+            .collect();
+    assert!(
+        entries
+            .iter()
+            .any(|(message, _)| message.contains("开始下载任务")),
+        "base start log must stay: {entries:?}"
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|(message, _)| message.contains("暂停下载任务")),
+        "base pause log must stay: {entries:?}"
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|(message, _)| message.contains("继续下载任务")),
+        "base resume log must stay: {entries:?}"
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|(message, _)| message.contains("下载完成")),
+        "base completion log must stay: {entries:?}"
+    );
+    for (message, details) in &entries {
+        assert!(
+            !message.contains("下载诊断"),
+            "disabled diagnostics emitted a message: {message} | {details}"
+        );
+        for forbidden in [
+            "[DL_DIAG]",
+            "schema=d90v1",
+            "event=sample",
+            "event=start",
+            "event=pause",
+            "event=resume",
+            "event=complete",
+            "event=limit_change",
+        ] {
+            assert!(
+                !details.contains(forbidden),
+                "disabled diagnostics emitted {forbidden}: {message} | {details}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn d91_diagnostics_toggle_applies_live_on_running_task() {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    const TOTAL: i64 = 32 * 1024 * 1024;
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let logs = guangyapan_hash::local_admin::LogStore::new();
+    let source = d53_source(TOTAL as usize, D53Mode::Normal, 0).await;
+    let url = source.url.clone();
+    let kbps = Arc::new(AtomicU64::new(1024));
+    let read = kbps.clone();
+    let enabled = Arc::new(AtomicBool::new(false));
+    let enabled_read = enabled.clone();
+    let exec = Scheduler::new(q.clone(), 1, move |_| {
+        let url = url.clone();
+        async move { Some(url) }
+    })
+    .with_logs(logs.clone())
+    .with_download_diagnostics_provider(move || enabled_read.load(Ordering::Relaxed))
+    .with_download_limit_provider(move || {
+        let value = read.load(Ordering::Relaxed);
+        (value > 0).then_some(value * 1024)
+    })
+    .with_download_connections_provider(|| 1);
+    let id = exec.enqueue(
+        "diag-live",
+        "live.bin",
+        dir.path().to_str().unwrap().replace('\\', "/").as_str(),
+        TOTAL,
+    );
+    wait(&q, &id, "downloading").await;
+    let diag_count = |logs: &guangyapan_hash::local_admin::LogStore| -> usize {
+        logs.get_logs(Some("download"), None, None, 400, 0)["logs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|entry| {
+                let message = entry["message"].as_str().unwrap_or_default();
+                let details = entry["details"].as_str().unwrap_or_default();
+                message.contains("下载诊断") || details.contains("schema=d90v1")
+            })
+            .count()
+    };
+    sleep(Duration::from_millis(1300)).await;
+    assert_eq!(diag_count(&logs), 0, "off at start emits no diagnostics");
+    enabled.store(true, Ordering::Relaxed);
+    sleep(Duration::from_millis(1400)).await;
+    assert!(
+        diag_count(&logs) >= 1,
+        "enabling starts the next sample tick"
+    );
+    kbps.store(2048, Ordering::Relaxed);
+    sleep(Duration::from_millis(1300)).await;
+    let entries = logs.get_logs(Some("download"), None, None, 400, 0)["logs"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert!(
+        entries.iter().any(|entry| {
+            entry["details"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("event=limit_change")
+        }),
+        "enabled diagnostics records limit changes: {entries:?}"
+    );
+    enabled.store(false, Ordering::Relaxed);
+    sleep(Duration::from_millis(150)).await;
+    let paused_count = diag_count(&logs);
+    sleep(Duration::from_millis(1500)).await;
+    assert_eq!(
+        diag_count(&logs),
+        paused_count,
+        "disabling must stop subsequent diagnostics immediately"
+    );
+    enabled.store(true, Ordering::Relaxed);
+    sleep(Duration::from_millis(1400)).await;
+    assert!(
+        diag_count(&logs) > paused_count,
+        "re-enabling resumes diagnostics on the next tick"
+    );
+    assert!(exec.cancel(&id));
+    d58_wait_inactive(&exec).await;
+}
+
+#[tokio::test]
+async fn d91_remove_active_single_download_cancels_worker_and_keeps_target() {
+    const TOTAL: usize = 4 * 1024 * 1024;
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let logs = guangyapan_hash::local_admin::LogStore::new();
+    let source = d58_source(TOTAL, 65536, 20).await;
+    let url = source.url.clone();
+    let exec = Scheduler::new(q.clone(), 1, move |_| {
+        let url = url.clone();
+        async move { Some(url) }
+    })
+    .with_logs(logs.clone())
+    .with_download_connections_provider(|| 1);
+    let target = dir.path().join("active.bin");
+    fs::write(&target, b"KEEP").unwrap();
+    let id = exec.enqueue(
+        "active-single",
+        "active.bin",
+        dir.path().to_str().unwrap().replace('\\', "/").as_str(),
+        TOTAL as i64,
+    );
+    wait(&q, &id, "downloading").await;
+    let part = timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(part) = d58_part_in(dir.path()) {
+                return part;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("part was never created");
+    sleep(Duration::from_millis(80)).await;
+    let removed = exec.remove(Some(&id), true);
+    assert_eq!(removed["success"], json!(true));
+    assert_eq!(removed["deleted"], json!(true));
+    assert_eq!(removed["cleared"], json!(1), "{removed}");
+    assert!(q.snapshot().get(id.as_str()).is_none());
+    d58_wait_inactive(&exec).await;
+    sleep(Duration::from_millis(100)).await;
+    assert!(!part.exists(), "active single part must be cleaned");
+    assert!(!meta_path(&part).exists());
+    assert_eq!(
+        fs::read(&target).unwrap(),
+        b"KEEP",
+        "deleting an unpublished active task must never delete an existing target"
+    );
+    assert!(
+        q.snapshot().as_object().unwrap().is_empty(),
+        "deleted active task must not be resurrected by the late worker exit"
+    );
+    let entries: Vec<(String, String)> =
+        logs.get_logs(Some("download"), None, None, 200, 0)["logs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| {
+                (
+                    entry["message"].as_str().unwrap_or_default().to_owned(),
+                    entry["details"].as_str().unwrap_or_default().to_owned(),
+                )
+            })
+            .collect();
+    assert!(
+        entries
+            .iter()
+            .any(|(message, _)| message.contains("移除下载任务") && message.contains("active.bin")),
+        "removal log must carry the task name: {entries:?}"
+    );
+    assert!(
+        !entries
+            .iter()
+            .any(|(message, _)| message.trim_end() == "🗑️ 移除下载任务:"),
+        "must not log an empty task name: {entries:?}"
+    );
+}
+
+#[tokio::test]
+async fn d91_remove_active_multi_download_cleans_part_and_segmeta() {
+    const TOTAL: usize = 9 * 1024 * 1024;
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let source = d58_source(TOTAL, 65536, 8).await;
+    let url = source.url.clone();
+    let exec = Scheduler::new(q.clone(), 1, move |_| {
+        let url = url.clone();
+        async move { Some(url) }
+    })
+    .with_download_connections_provider(|| 4);
+    let id = exec.enqueue(
+        "active-multi",
+        "multi.bin",
+        dir.path().to_str().unwrap().replace('\\', "/").as_str(),
+        TOTAL as i64,
+    );
+    wait(&q, &id, "downloading").await;
+    let part = timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(part) = d58_part_in(dir.path())
+                && meta_path(&part).exists()
+            {
+                return part;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("multi part sidecar was never created");
+    sleep(Duration::from_millis(80)).await;
+    let removed = exec.remove(Some(&id), true);
+    assert_eq!(removed["deleted"], json!(true), "{removed}");
+    assert_eq!(removed["cleared"], json!(1), "{removed}");
+    assert!(q.snapshot().get(id.as_str()).is_none());
+    d58_wait_inactive(&exec).await;
+    sleep(Duration::from_millis(100)).await;
+    assert!(!part.exists(), "active multi part must be cleaned");
+    assert!(!meta_path(&part).exists(), "active segmeta must be cleaned");
+    assert!(!dir.path().join("multi.bin").exists());
+    assert!(q.snapshot().as_object().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn d91_remove_pending_and_getting_url_tasks_never_start_or_ghost() {
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().to_str().unwrap().replace('\\', "/");
+    // First task holds the only slot in getting_url; second is pending.
+    let first = q.enqueue("slow-first", "first.bin", &base, 1);
+    let exec = Scheduler::new(q.clone(), 1, move |_| async {
+        std::future::pending::<Option<String>>().await
+    });
+    exec.schedule();
+    wait(&q, &first, "getting_url").await;
+    let pending_id = {
+        let mut s = exec.lock();
+        let second = TransferQueue::insert(&mut s, "pending-second", "second.bin", &base, 1);
+        s.mark_ready(&second);
+        s.commit();
+        second
+    };
+    assert_eq!(q.snapshot()[&pending_id]["status"], json!("pending"));
+    let removed_pending = exec.remove(Some(&pending_id), true);
+    assert_eq!(removed_pending["deleted"], json!(true), "{removed_pending}");
+    assert!(q.snapshot().get(pending_id.as_str()).is_none());
+    // Removing the getting_url task cancels its resolver without a ghost row.
+    let removed_active = exec.remove(Some(&first), false);
+    assert_eq!(removed_active["deleted"], json!(true), "{removed_active}");
+    assert!(q.snapshot().get(first.as_str()).is_none());
+    d58_wait_inactive(&exec).await;
+    sleep(Duration::from_millis(100)).await;
+    assert!(
+        q.snapshot().as_object().unwrap().is_empty(),
+        "neither removed task may reappear: {:?}",
+        q.snapshot()
+    );
+    // A later enqueue still schedules normally (ready queue did not keep ghosts).
+    let third = exec.enqueue("third", "third.bin", &base, 1);
+    wait(&q, &third, "getting_url").await;
+    assert_eq!(exec.cancel_all(), 1);
+    d58_wait_inactive(&exec).await;
+}
+
+#[tokio::test]
+async fn d91_remove_missing_id_does_not_log_empty_name() {
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let logs = guangyapan_hash::local_admin::LogStore::new();
+    let exec = Scheduler::unavailable(q.clone(), 1).with_logs(logs.clone());
+    let removed = exec.remove(Some("missing-id"), true);
+    assert_eq!(removed["success"], json!(true));
+    assert_eq!(removed["deleted"], json!(false));
+    assert_eq!(removed["cleared"], json!(0));
+    let entries = logs.get_logs(Some("download"), None, None, 100, 0)["logs"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert!(
+        entries.is_empty(),
+        "missing id must not write an empty-name log line: {entries:?}"
+    );
+    let _ = dir;
+}
+
+#[tokio::test]
+async fn d91_remove_active_task_does_not_persist_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("queue.json");
+    let queue = Arc::new(TransferQueue::open(store.clone()));
+    let base = dir.path().to_str().unwrap().replace('\\', "/");
+    let exec = Scheduler::new(queue.clone(), 1, move |_| async {
+        std::future::pending::<Option<String>>().await
+    });
+    let id = exec.enqueue("active-persist", "persist.bin", &base, 1);
+    wait(&queue, &id, "getting_url").await;
+    let removed = exec.remove(Some(&id), true);
+    assert_eq!(removed["deleted"], json!(true), "{removed}");
+    assert!(queue.snapshot().get(id.as_str()).is_none());
+    d58_wait_inactive(&exec).await;
+    drop(exec);
+    drop(queue);
+    let reopened = TransferQueue::open(store);
+    assert!(
+        reopened.snapshot().get(id.as_str()).is_none(),
+        "removed active task must stay deleted after restart: {:?}",
+        reopened.snapshot()
+    );
+    assert!(reopened.snapshot().as_object().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn d91_remove_active_task_keeps_other_same_path_task_running() {
+    const SLOW: usize = 4 * 1024 * 1024;
+    const FAST: usize = 1024 * 1024;
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().to_str().unwrap().replace('\\', "/");
+    let slow = d58_source(SLOW, 65536, 20).await;
+    let fast = d58_source(FAST, 65536, 0).await;
+    let (slow_url, fast_url) = (slow.url.clone(), fast.url.clone());
+    let exec = Scheduler::new(q.clone(), 1, move |id| {
+        let url = if id == "first" {
+            slow_url.clone()
+        } else {
+            fast_url.clone()
+        };
+        async move { Some(url) }
+    })
+    .with_download_connections_provider(|| 1);
+    let first = exec.enqueue("first", "same.bin", &base, SLOW as i64);
+    let second = exec.enqueue("second", "same.bin", &base, FAST as i64);
+    wait(&q, &first, "downloading").await;
+    assert_eq!(q.snapshot()[&second]["status"], json!("pending"));
+    sleep(Duration::from_millis(120)).await;
+    let removed = exec.remove(Some(&first), true);
+    assert_eq!(removed["deleted"], json!(true), "{removed}");
+    assert!(q.snapshot().get(first.as_str()).is_none());
+    // The same-path pending task must still run and deliver its own file.
+    let done = wait(&q, &second, "completed").await;
+    assert_eq!(done["downloadedBytes"], json!(FAST as u64));
+    assert_eq!(
+        fs::read(dir.path().join("same.bin")).unwrap(),
+        fast.body.as_ref().clone()
+    );
+    assert!(q.snapshot().get(first.as_str()).is_none());
 }
