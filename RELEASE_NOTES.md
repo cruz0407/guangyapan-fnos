@@ -4,6 +4,29 @@
 - 禁止复用或移动已发布 tag，禁止覆盖/刷新已有 Release 的资产或正文；`.github/workflows/release.yml` 在合并到 `main` 后自动触发发布：manifest 版本已递增且目标 tag/Release 不存在时自动创建新 tag/Release（Latest，含 x86_64 + arm FPK 与 `SHA256SUMS.txt`）；若该版本 Release 已存在或 manifest 版本未高于现有最新发布，则自动跳过并成功结束（普通未递增推送不失败）；若 tag 已存在但缺少对应 Release，则明确失败并提示人工处理。手动 `workflow_dispatch` 仍严格校验新版本，已有 tag/Release 或未递增时直接失败并提示递增版本号。
 - 应用内「检查更新」基于 GitHub `/releases/latest` 与当前版本号比较，只有递增版本号并发布新 Release 才能让已安装旧版发现更新。
 
+## 光鸭网盘 fnOS 原生适配版 v1.3.40（Rust 正式版）
+
+### 机械盘自动单流顺序下载
+
+- 自动连接（`download_connections=0`）新增存储介质判定（`src/download/device.rs`）：仅 Linux 下读 `/proc/self/mountinfo` 按最长挂载点定位目标目录所在文件系统，只对已知本地块文件系统白名单（btrfs、ext2/3/4、xfs、f2fs、jfs、reiserfs、nilfs2、bcachefs、vfat/exfat/ntfs 系、hfsplus、udf、iso9660）参与判定；再沿 `/sys/dev/block/<maj>:<min>` 的 `slaves/` 递归解析 dm/md（不信任 dm/md 自身标志，只有分区才回查父盘 `queue/rotational`），Btrfs 匿名设备号仅在能证明为单设备时才使用挂载源块设备。
+- 只有能证明「恰好一个旋转叶设备」时才判为 `rotational`；全部非旋转判 `ssd`；多盘 md/RAID、多设备 Btrfs、HDD+SSD 混合、任何不可读或非法标记、超深或超扇出、符号链接别名、overlay/fuse/网络文件系统/内存文件系统与非 Linux 一律 `unknown`，保持原有 Range 自动调度。
+- 判定为 `rotational` 的自动任务改走与手动 1 完全相同的顺序单流路径（顺序写入、无预分配、无分段记录、无周期整文件同步），SSD 与 `unknown` 维持 v1.3.39 的 16 区间多路自适应调度；手动 1–16 路、小文件、未知大小、HTTP 200/非法 206 回退、429/502/503 退避、GCRA 限速、5 秒滑动窗显示速度与断点续传语义全部不变。
+- 机械盘上已有的分段断点在续传时保留原段表不重下：不再按剩余缺口降序领取，改为按文件偏移递增顺序单路补齐，写入批宽按整块而不是按多路切碎；慢源提示仍保留谨慎的两路计划并可按实测增益扩大。
+- 下载诊断（默认关闭）新增 `storageKind=rotational|ssd|unknown` 与本次尝试实际使用的 `effectiveConnections`；存储类型每次尝试只探测一次，每秒采样只读记录、不再重复读挂载与块设备信息。
+
+### 删除下载任务时可靠清理 NAS 文件
+
+- 删除任务并勾选同时删除 NAS 文件时，只清理该任务自有的临时分片（`.part`）与其回执校验通过、已发布的交付目标；先移除 `.part` 再移除分段记录，避免运行中的写入方在清理后重新落盘。
+- 活动、暂停与失败任务不会盲删从未发布过的已存在目标文件（可能是先前就存在的文件或覆盖目标），同路径仍有其他活动任务时保留共享临时文件；取消并发删除、已被工作线程清理、部分清理与失败情形分别给出状态与具体中文原因，界面按结果提示清理数量与原因。
+- 删除接口在保持原有字段兼容的前提下新增 `fileDeleted`/`filesDeleted` 计数与 `fileDeleteStatus`（`deleted`/`cleaned`/`partial`/`none`/`skipped`/`failed`/`not_requested`）和 `fileDeleteReason` 字段，旧客户端仍可按原字段读取。
+
+### 安装包
+
+- Intel / AMD x86_64：`guangyapan-1.3.40-x86_64.fpk`
+- ARM64：`guangyapan-1.3.40-arm.fpk`
+
+---
+
 ## 光鸭网盘 fnOS 原生适配版 v1.3.39（Rust 正式版）
 
 ### 显示速度的 5 秒滑动窗平滑
