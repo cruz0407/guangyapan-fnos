@@ -382,51 +382,103 @@ pub fn remove_segment_metadata(part: &Path) {
     let _ = std::fs::remove_file(meta_path(part));
 }
 
-fn save_meta(part: &Path, meta: &SegmentMeta, staged: impl FnOnce()) -> std::io::Result<()> {
-    let path = meta_path(part);
-    let mut tmp_name = path.as_os_str().to_owned();
-    tmp_name.push(".tmp");
-    let tmp = PathBuf::from(tmp_name);
-    let data = serde_json::to_vec(&meta.to_json())
-        .map_err(|error| std::io::Error::other(error.to_string()))?;
-    let write_result = (|| {
-        let mut options = OpenOptions::new();
-        // Stale staging files can survive a crash. Never truncate a link.
-        match std::fs::remove_file(&tmp) {
-            Ok(()) => (),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-            Err(e) => return Err(e),
+/// A synced temporary file has no authority. Only publish() can advance
+/// resume coverage; error paths discard the temporary file.
+struct PendingMeta {
+    tmp: PathBuf,
+    path: PathBuf,
+    published: bool,
+    identity: PartIdentity,
+}
+
+impl Drop for PendingMeta {
+    fn drop(&mut self) {
+        if !self.published {
+            let _ = std::fs::remove_file(&self.tmp);
         }
-        options.write(true).create_new(true);
+    }
+}
+
+impl PendingMeta {
+    fn prepare(part: &Path, meta: &SegmentMeta, staged: impl FnOnce()) -> std::io::Result<Self> {
+        let path = meta_path(part);
+        let mut tmp_name = path.as_os_str().to_owned();
+        tmp_name.push(".tmp");
+        let tmp = PathBuf::from(tmp_name);
+        let data = serde_json::to_vec(&meta.to_json())
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
+        let write_result = (|| {
+            let mut options = OpenOptions::new();
+            // Stale staging files can survive a crash. Never truncate a link.
+            match std::fs::remove_file(&tmp) {
+                Ok(()) => (),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e),
+            }
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut file = options.open(&tmp)?;
+            file.write_all(&data)?;
+            staged();
+            #[cfg(test)]
+            super::d76_tests::probe_save(part, data.len());
+            file.sync_all()
+        })();
+        if let Err(error) = write_result {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(error);
+        }
+        let identity = part_identity(&tmp)
+            .ok_or_else(|| std::io::Error::other("temporary checkpoint missing"))?;
+        Ok(Self {
+            tmp,
+            path,
+            identity,
+            published: false,
+        })
+    }
+
+    fn validate(&self, meta: &SegmentMeta) -> std::io::Result<()> {
+        use std::io::Read;
+        let expected = serde_json::to_vec(&meta.to_json()).map_err(std::io::Error::other)?;
+        let info = std::fs::symlink_metadata(&self.tmp)?;
+        if !info.is_file()
+            || info.len() != expected.len() as u64
+            || part_identity(&self.tmp).as_ref() != Some(&self.identity)
+        {
+            return Err(std::io::Error::other("checkpoint template replaced"));
+        }
+        let mut actual = vec![0; expected.len()];
+        std::fs::File::open(&self.tmp)?.read_exact(&mut actual)?;
+        if actual != expected {
+            return Err(std::io::Error::other("checkpoint template mismatch"));
+        }
+        Ok(())
+    }
+
+    fn publish(mut self) -> std::io::Result<()> {
+        std::fs::rename(&self.tmp, &self.path)?;
+        self.published = true;
         #[cfg(unix)]
         {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
+            let parent = self
+                .path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            std::fs::File::open(parent)?.sync_all()?;
         }
-        let mut file = options.open(&tmp)?;
-        file.write_all(&data)?;
-        staged();
-        #[cfg(test)]
-        super::d76_tests::probe_save(part, data.len());
-        file.sync_all()
-    })();
-    if let Err(error) = write_result {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(error);
+        Ok(())
     }
-    if let Err(error) = std::fs::rename(&tmp, &path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(error);
-    }
-    #[cfg(unix)]
-    {
-        let parent = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        std::fs::File::open(parent)?.sync_all()?;
-    }
-    Ok(())
+}
+
+#[cfg(test)]
+fn save_meta(part: &Path, meta: &SegmentMeta, staged: impl FnOnce()) -> std::io::Result<()> {
+    PendingMeta::prepare(part, meta, staged)?.publish()
 }
 
 fn validate_segment_url(url: &str) -> Result<(), DownloadError> {
@@ -804,13 +856,21 @@ impl Coordinator {
                     tokio::select! {
                         _ = &mut timer => Commit::Periodic,
                         _ = shared.due.notified() => Commit::Bytes,
+                        _ = shared.tail.notified() => Commit::Prepare,
                     }
                 }, if failure.is_none() => {
+                    // Only pre-stage a final map when the shaped tail can
+                    // plausibly overlap its sync. Keep the normal timer live.
+                    if mode == Commit::Prepare && limiter.limit().is_none_or(|rate| rate < 8 << 20) {
+                        continue;
+                    }
                     if let Err(error) = shared.persist(mode).await {
                         failure = Some(WorkerFailure::error(DownloadError::Io(error)));
                         workers_token.cancel();
                     }
-                    timer.as_mut().reset(tokio::time::Instant::now() + storage::INTERVAL);
+                    if mode != Commit::Prepare {
+                        timer.as_mut().reset(tokio::time::Instant::now() + storage::INTERVAL);
+                    }
                     continue;
                 }
             };
@@ -946,6 +1006,8 @@ pub async fn fetch_segmented<F: FnMut(Progress)>(
                     DownloadError::Io(error)
                 }
             })?;
+            #[cfg(windows)]
+            storage::set_sparse(&std_file, true); // Unsupported volumes retain normal allocation.
             if let Err(error) = std_file.set_len(total) {
                 drop(std_file);
                 let _ = std::fs::remove_file(part);

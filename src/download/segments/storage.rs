@@ -24,6 +24,7 @@ struct Writer {
 
 struct Checkpoint {
     durable: Option<u64>,
+    pending: Option<PendingMeta>,
     failed: bool,
 }
 
@@ -37,14 +38,54 @@ pub(super) struct Shared {
     writer: Mutex<Writer>,
     gate: Mutex<Checkpoint>,
     pub(super) due: tokio::sync::Notify,
+    pub(super) tail: tokio::sync::Notify,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Commit {
     Periodic,
+    Prepare,
     Bytes,
     Finish,
     Discard,
+}
+
+/// Windows can otherwise zero-fill everything up to the first high-offset
+/// Range write. Only use documented sparse allocation on our newly created
+/// part, never SetFileValidData (which can expose previous disk contents).
+#[cfg(windows)]
+pub(super) fn set_sparse(file: &File, enabled: bool) -> bool {
+    use std::{ffi::c_void, os::windows::io::AsRawHandle, ptr};
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn DeviceIoControl(
+            handle: *mut c_void,
+            code: u32,
+            input: *mut c_void,
+            input_size: u32,
+            output: *mut c_void,
+            output_size: u32,
+            returned: *mut u32,
+            overlapped: *mut c_void,
+        ) -> i32;
+    }
+    const FSCTL_SET_SPARSE: u32 = 0x0009_00c4;
+    let mut flag = u8::from(enabled);
+    let mut returned = 0;
+    // SAFETY: synchronous file handle, one-byte FILE_SET_SPARSE_BUFFER
+    // (BOOLEAN), no output, live pointers until DeviceIoControl returns.
+    unsafe {
+        DeviceIoControl(
+            file.as_raw_handle(),
+            FSCTL_SET_SPARSE,
+            ptr::from_mut(&mut flag).cast(),
+            1,
+            ptr::null_mut(),
+            0,
+            &mut returned,
+            ptr::null_mut(),
+        ) != 0
+    }
 }
 
 #[cfg(unix)]
@@ -78,9 +119,11 @@ impl Shared {
             }),
             gate: Mutex::new(Checkpoint {
                 durable: resumed.then_some(downloaded),
+                pending: None,
                 failed: false,
             }),
             due: tokio::sync::Notify::new(),
+            tail: tokio::sync::Notify::new(),
         }
     }
 
@@ -115,7 +158,14 @@ impl Shared {
         super::super::d76_tests::probe_write(&self.part, bytes.len());
         segment.written += n;
         w.downloaded += n;
-        if w.downloaded >= w.next_checkpoint && self.identity.len - w.downloaded > FINAL_WINDOW {
+        let remaining = self.identity.len - w.downloaded;
+        if self.identity.len >= 32 << 20
+            && remaining <= FINAL_WINDOW
+            && remaining + n > FINAL_WINDOW
+        {
+            self.tail.notify_one();
+        }
+        if w.downloaded >= w.next_checkpoint && remaining > FINAL_WINDOW {
             w.next_checkpoint = u64::MAX;
             self.due.notify_one();
         }
@@ -171,6 +221,9 @@ impl Shared {
         staged: impl FnOnce(),
     ) -> io::Result<u64> {
         let mut gate = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+        // A temporary file never authorizes a resume, including after a crash.
+        // A pause, discard, error or intervening checkpoint drops this template.
+        let pending = gate.pending.take();
         let (segments, done) = {
             let mut w = self.writer.lock().unwrap_or_else(|e| e.into_inner());
             let closed = w.closed;
@@ -193,26 +246,51 @@ impl Shared {
                 }
                 return Ok(gate.durable.unwrap_or_default());
             }
-            w.next_checkpoint = w.downloaded.saturating_add(STRIDE);
+            if mode != Commit::Prepare {
+                w.next_checkpoint = w.downloaded.saturating_add(STRIDE);
+            }
             (w.segments.clone(), w.downloaded)
         };
         gate.failed = true;
+        let mut meta = SegmentMeta {
+            total: self.identity.len,
+            part: self.identity.clone(),
+            segments,
+            legacy: self.legacy,
+        };
+        if mode == Commit::Prepare {
+            self.check_identity()?;
+            for segment in &mut meta.segments {
+                segment.written = segment.length();
+            }
+            gate.pending = Some(PendingMeta::prepare(&self.part, &meta, staged)?);
+            gate.failed = false;
+            return Ok(gate.durable.unwrap_or_default());
+        }
+        let complete = done == self.identity.len && meta.is_complete();
+        #[cfg(windows)]
+        if complete {
+            set_sparse(&self.file, false);
+        }
         #[cfg(test)]
         let start = std::time::Instant::now();
         sync(&self.file)?;
         #[cfg(test)]
         super::super::d76_tests::probe_sync(&self.part, start);
         self.check_identity()?;
-        save_meta(
-            &self.part,
-            &SegmentMeta {
-                total: self.identity.len,
-                part: self.identity.clone(),
-                segments,
-                legacy: self.legacy,
-            },
-            staged,
-        )?;
+        let prepared = match pending {
+            Some(pending) if complete => {
+                // Match the staged bytes against the real post-sync coverage.
+                pending.validate(&meta)?;
+                pending
+            }
+            other => {
+                drop(other);
+                PendingMeta::prepare(&self.part, &meta, staged)?
+            }
+        };
+        self.check_identity()?;
+        prepared.publish()?;
         gate.durable = Some(done);
         gate.failed = false;
         Ok(done)

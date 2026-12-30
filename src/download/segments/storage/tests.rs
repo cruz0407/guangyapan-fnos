@@ -22,6 +22,93 @@ fn fixture() -> (tempfile::TempDir, Arc<Shared>) {
 }
 
 #[test]
+fn checkpoint_final_sync_failure_cannot_publish_prepared_complete_map() {
+    let (_dir, shared) = fixture();
+    let block = vec![7; (MIN_MULTI_TOTAL / 4) as usize];
+    for index in 0..3 {
+        shared.append(index, &block).unwrap();
+    }
+    shared.commit(Commit::Prepare).unwrap();
+    assert_eq!(segment_progress(&shared.part), Some(0));
+    shared.append(3, &block).unwrap();
+    let tmp = shared.part.with_extension("part.segmeta.tmp");
+    let mut prepared = false;
+    let result = shared.commit_with(Commit::Finish, |_| {
+        prepared = tmp.exists();
+        assert_eq!(segment_progress(&shared.part), Some(0));
+        Err(io::Error::other("failed final data sync"))
+    });
+    assert!(result.is_err());
+    assert!(
+        prepared,
+        "temporary metadata preparation must overlap final sync"
+    );
+    assert!(!tmp.exists());
+    assert_eq!(segment_progress(&shared.part), Some(0));
+}
+
+#[test]
+fn checkpoint_prepared_template_is_not_coverage_and_tampering_is_rejected() {
+    for finish in [false, true] {
+        let (_dir, shared) = fixture();
+        let block = vec![7; (MIN_MULTI_TOTAL / 4) as usize];
+        shared.append(0, &block).unwrap();
+        shared.commit(Commit::Prepare).unwrap();
+        let tmp = shared.part.with_extension("part.segmeta.tmp");
+        assert!(tmp.exists());
+        assert_eq!(segment_progress(&shared.part), Some(0));
+        if finish {
+            let mut content = std::fs::read(&tmp).unwrap();
+            content[0] ^= 1;
+            std::fs::write(&tmp, content).unwrap();
+            for i in 1..4 {
+                shared.append(i, &block).unwrap();
+            }
+            assert!(shared.commit(Commit::Finish).is_err());
+            assert_eq!(segment_progress(&shared.part), Some(0));
+        } else {
+            shared.commit(Commit::Finish).unwrap();
+            assert_eq!(segment_progress(&shared.part), Some(block.len() as u64));
+        }
+        assert!(!tmp.exists());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn checkpoint_windows_sparse_stage_is_dense_after_full_coverage() {
+    use std::os::windows::fs::MetadataExt;
+    const SPARSE: u32 = 0x200;
+    let dir = tempfile::tempdir().unwrap();
+    let part = dir.path().join("fresh.part");
+    let total = MIN_MULTI_TOTAL + 13;
+    let file = File::create_new(&part).unwrap();
+    if !set_sparse(&file, true) {
+        return;
+    }
+    file.set_len(total).unwrap();
+    let meta = SegmentMeta {
+        total,
+        segments: plan_segments(total, 4).unwrap(),
+        part: part_identity(&part).unwrap(),
+        legacy: false,
+    };
+    let shared = Shared::new(part.clone(), file, &meta, false);
+    for i in (0..4).rev() {
+        shared
+            .append(i, &vec![7; meta.segments[i].length() as usize])
+            .unwrap();
+    }
+    assert_eq!(shared.commit(Commit::Finish).unwrap(), total);
+    drop(shared);
+    assert_eq!(
+        std::fs::metadata(&part).unwrap().file_attributes() & SPARSE,
+        0
+    );
+    assert!(std::fs::read(&part).unwrap().iter().all(|b| *b == 7));
+}
+
+#[test]
 fn checkpoint_window_alignment_keeps_tails_and_limits() {
     for lanes in 1..=16 {
         let window = write_window(None, DEFAULT_BUFFER_CAP, lanes);
@@ -238,6 +325,9 @@ fn checkpoint_reopens_after_process_exit() {
         shared.append(0, b"next").unwrap();
         match phase.as_str() {
             "write" => (),
+            "template" => {
+                shared.commit(Commit::Prepare).unwrap();
+            }
             "sync" => {
                 shared
                     .commit_with(Commit::Periodic, |file| {
@@ -253,7 +343,7 @@ fn checkpoint_reopens_after_process_exit() {
         }
         std::process::exit(85);
     }
-    for phase in ["initial", "write", "sync", "rename"] {
+    for phase in ["initial", "write", "template", "sync", "rename"] {
         let (dir, shared) = fixture();
         if phase != "initial" {
             shared.append(0, b"good").unwrap();
