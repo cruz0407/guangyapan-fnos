@@ -3473,6 +3473,13 @@
                   <span style="font-size: 12.5px; color: var(--text-secondary);">连接</span>
                 </div>
               </div>
+              <div style="margin-top: 8px; padding: 10px 12px; background: var(--bg-input); border-radius: var(--radius-sm); border: 1px solid var(--border-subtle); display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;">
+                <div style="min-width: 0; flex: 1 1 220px;">
+                  <label for="settingDownloadDiagnosticsInput" style="font-size: 13px; font-weight: 600; color: var(--text-main); cursor: pointer; display: flex; align-items: center; gap: 6px;">📝 下载详情诊断日志（调试）</label>
+                  <div id="settingDownloadDiagnosticsHint" style="font-size: 11.5px; color: var(--text-muted); margin-top: 2px;">默认关闭。开启后仅为进行中的下载任务在日志中心每秒记录一条脱敏诊断，并在限速变化、暂停、继续、完成、失败与取消时追加汇总，便于排查速度波动；不记录下载地址或凭据。关闭时仍保留普通下载开始/完成/暂停/取消日志。</div>
+                </div>
+                <input type="checkbox" id="settingDownloadDiagnosticsInput" role="switch" aria-label="下载详情诊断日志" aria-describedby="settingDownloadDiagnosticsHint" onchange="toggleDownloadDiagnostics(this)" style="width: 20px; height: 20px; flex-shrink: 0; cursor: pointer; accent-color: var(--brand);">
+              </div>
               <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 8px; gap: 8px; flex-wrap: wrap;">
                 <span id="settingTransferLimitStatus" style="font-size: 11.5px; color: var(--text-muted);">当前：下载不限速 · 上传不限速</span>
                 <button class="btn-primary btn-sm" onclick="saveTransferLimitSetting()">保存限速</button>
@@ -5431,6 +5438,9 @@
     const DOWNLOAD_CONNECTIONS_MAX = 16;
     const DOWNLOAD_CONNECTIONS_DEFAULT = 0;
     let downloadConnections = DOWNLOAD_CONNECTIONS_DEFAULT;
+    // D91 UI: opt-in detailed download diagnostics (default off).
+    let downloadDiagnosticsEnabled = false;
+    let downloadDiagnosticsBusy = false;
 
     function getTotalFilePages() {
       if (!filePageSize || filePageSize <= 0) return 1;
@@ -9224,6 +9234,13 @@
           : DOWNLOAD_CONNECTIONS_DEFAULT;
         const connEl = document.getElementById("settingDownloadConnectionsInput");
         if (connEl) connEl.value = downloadConnections;
+        // D91: missing/invalid download_diagnostics_enabled falls back to off.
+        downloadDiagnosticsEnabled = d.download_diagnostics_enabled === true;
+        const diagEl = document.getElementById("settingDownloadDiagnosticsInput");
+        if (diagEl) {
+          diagEl.checked = downloadDiagnosticsEnabled;
+          diagEl.disabled = false;
+        }
         if (d.download_limit_kbps !== undefined || d.upload_limit_kbps !== undefined) {
           syncTransferLimitInputs(d.download_limit_kbps, d.upload_limit_kbps);
         }
@@ -9655,6 +9672,43 @@
       const connEl = document.getElementById("settingDownloadConnectionsInput");
       if (connEl) connEl.value = downloadConnections;
       updateTransferLimitStatus();
+    }
+
+    // D91: manually enable/disable detailed download diagnostics. The switch
+    // saves immediately, keeps the previous state while saving, and rolls back
+    // on HTTP/validation failure so UI and persisted setting never diverge.
+    async function toggleDownloadDiagnostics(input) {
+      const el = document.getElementById("settingDownloadDiagnosticsInput");
+      if (!el) return;
+      if (downloadDiagnosticsBusy) {
+        el.checked = downloadDiagnosticsEnabled;
+        return;
+      }
+      const desired = !!(input && input.checked === true);
+      const previous = downloadDiagnosticsEnabled;
+      downloadDiagnosticsBusy = true;
+      el.disabled = true;
+      try {
+        const res = await fetch("/api/settings", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ download_diagnostics_enabled: desired })
+        });
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok || d.success === false || d.error) {
+          throw new Error(d.error || `保存失败 (HTTP ${res.status})`);
+        }
+        downloadDiagnosticsEnabled = d.download_diagnostics_enabled === true;
+        el.checked = downloadDiagnosticsEnabled;
+        showToast(downloadDiagnosticsEnabled ? "已开启下载详情诊断日志" : "已关闭下载详情诊断日志");
+      } catch (e) {
+        downloadDiagnosticsEnabled = previous;
+        el.checked = previous;
+        showToast("保存下载详情诊断开关失败: " + (e.message || e));
+      } finally {
+        downloadDiagnosticsBusy = false;
+        el.disabled = false;
+      }
     }
 
     function openTransferLimitModal() {

@@ -313,59 +313,77 @@ impl Scheduler {
 
     /// D46/G-04/G-07: `None` clears every terminal status (completed, failed,
     /// cancelled), matching legacy `clear_completed_tasks`. Active tasks stay
-    /// protected. D58: `paused` tasks are removable by explicit id even though
-    /// they are non-terminal, and their resumable half-product is always
-    /// cleaned. Never take a path from a deletion request: only the task's
-    /// own recorded path is considered.
+    /// protected from clear-completed. Explicit `Some(id)` can now delete any
+    /// existing task: queued, getting_url, downloading, paused, completed,
+    /// failed or cancelled. D58: paused tasks always remove their resumable
+    /// half-product. D91: deleting an active task cancels its worker token and
+    /// removes the row under the same queue lock so a late worker exit cannot
+    /// resurrect it or touch another task; `deleteFile` cleans only this task's
+    /// unpublished temporary artifacts, never an unrelated target file.
     pub fn remove(&self, id: Option<&str>, delete_file: bool) -> Value {
         let mut s = self.lock();
-        let keys: Vec<_> =
-            s.tasks
-                .iter()
-                .filter(|(k, t)| {
+        let keys: Vec<_> = s
+            .tasks
+            .iter()
+            .filter(|(k, t)| match id {
+                Some(id) => *k == id,
+                None => {
                     !s.active.contains_key(*k)
-                        && match id {
-                            Some(id) => {
-                                *k == id && (!live(t) || t["status"].as_str() == Some("paused"))
-                            }
-                            None => TERMINAL_STATUSES
-                                .contains(&t["status"].as_str().unwrap_or_default()),
-                        }
-                })
-                .map(|(k, _)| k.clone())
-                .collect();
+                        && TERMINAL_STATUSES.contains(&t["status"].as_str().unwrap_or_default())
+                }
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
         let mut files = 0;
         let mut removed_names: Vec<String> = Vec::new();
         for key in &keys {
+            let active_token = s.active.get(key).cloned();
+            let status = s
+                .tasks
+                .get(key)
+                .and_then(|t| t["status"].as_str())
+                .unwrap_or_default()
+                .to_owned();
+            let active = matches!(status.as_str(), "pending" | "getting_url" | "downloading")
+                || active_token.is_some();
+            // Forget the ready entry before dropping the row (it reads the
+            // task's persisted sequence). A queued task must never be started
+            // after the user deleted it.
+            s.forget_ready(key);
             let task = s.tasks.remove(key).expect("selected under queue lock");
             removed_names.push(task["fileName"].as_str().unwrap_or(key).to_string());
+            s.pausing.remove(key);
+            if let Some(token) = active_token {
+                token.cancel();
+            }
             s.protected.remove(key);
             let managed = s.managed.remove(key);
             s.publishing.remove(key);
             let receipt = s.delivered.remove(key);
-            let status = task["status"].as_str().unwrap_or_default();
             if managed && status == "completed" {
                 s.detached.insert(key.clone(), false);
             }
-            // D58: deleting a paused task always removes its resumable
-            // half-product (`.part` + `.part.segmeta`), independent of the
-            // `deleteFile` flag which only governs already-published targets.
-            if status == "paused"
-                && let Some(path) = task["path"].as_str().map(Path::new)
-                && !s
-                    .tasks
-                    .values()
-                    .any(|t| live(t) && t["path"] == task["path"])
-            {
-                let file_id = task["fileId"].as_str().unwrap_or_default();
-                let part = part_path(path, key, file_id);
-                let base = path.to_string_lossy().to_string();
+            let Some(path) = task["path"].as_str().map(Path::new) else {
+                continue;
+            };
+            let other_live_same_path = s
+                .tasks
+                .values()
+                .any(|t| live(t) && t["path"] == task["path"]);
+            let file_id = task["fileId"].as_str().unwrap_or_default();
+            let part = part_path(path, key, file_id);
+            let base = path.to_string_lossy().to_string();
+            // Remove this task's own deterministic `.part` + sidecar and any
+            // legacy aria2/tmp control files. Never delete the target path for
+            // an unpublished active/paused/failed/cancelled task.
+            let remove_artifacts = |include_legacy: bool| {
                 let mut removed = false;
-                for artifact in [
-                    part.clone(),
-                    PathBuf::from(format!("{base}.aria2")),
-                    PathBuf::from(format!("{base}.tmp")),
-                ] {
+                let mut artifacts = vec![part.clone()];
+                if include_legacy {
+                    artifacts.push(PathBuf::from(format!("{base}.aria2")));
+                    artifacts.push(PathBuf::from(format!("{base}.tmp")));
+                }
+                for artifact in artifacts {
                     if fs::symlink_metadata(&artifact)
                         .map(|m| m.file_type().is_file() || m.file_type().is_symlink())
                         .unwrap_or(false)
@@ -375,16 +393,22 @@ impl Scheduler {
                     }
                 }
                 download::segments::remove_segment_metadata(&part);
-                if removed {
+                removed
+            };
+            if status == "paused" {
+                // Always clean paused half-product regardless of `delete_file`.
+                if !other_live_same_path && remove_artifacts(true) {
                     files += 1;
                 }
-            } else if delete_file
-                && let Some(path) = task["path"].as_str().map(Path::new)
-                && !s
-                    .tasks
-                    .values()
-                    .any(|t| live(t) && t["path"] == task["path"])
-            {
+            } else if active {
+                // The cancelled worker also cleans up when it unwinds; doing
+                // the task-owned cleanup here makes deletion deterministic and
+                // never touches shared legacy files while another live task
+                // uses the same target path.
+                if delete_file && remove_artifacts(!other_live_same_path) {
+                    files += 1;
+                }
+            } else if delete_file && !other_live_same_path {
                 if status == "completed" {
                     // Completed: only a receipt-verified delivered file.
                     if receipt.is_some()
@@ -396,62 +420,44 @@ impl Scheduler {
                         }
                         files += 1;
                     }
-                } else {
+                } else if remove_artifacts(true) {
                     // Failed/cancelled: delete only managed half-product
-                    // artifacts (staging `.part`, `.aria2` control, `.tmp`),
+                    // artifacts (staging `.part`, `.segmeta`, `.aria2`, `.tmp`),
                     // never the target path itself — a pre-existing file at
                     // that path may still be intact (overwrite never published).
-                    let file_id = task["fileId"].as_str().unwrap_or_default();
-                    let part = part_path(path, key, file_id);
-                    let base = path.to_string_lossy().to_string();
-                    let mut removed = false;
-                    for artifact in [
-                        part.clone(),
-                        PathBuf::from(format!("{base}.aria2")),
-                        PathBuf::from(format!("{base}.tmp")),
-                    ] {
-                        if fs::symlink_metadata(&artifact)
-                            .map(|m| m.file_type().is_file() || m.file_type().is_symlink())
-                            .unwrap_or(false)
-                            && fs::remove_file(&artifact).is_ok()
-                        {
-                            removed = true;
-                        }
-                    }
-                    download::segments::remove_segment_metadata(&part);
-                    if removed {
-                        files += 1;
-                    }
+                    files += 1;
                 }
             }
         }
         if !keys.is_empty() && !s.commit() {
             return json!({"success":false,"error":"下载队列保存失败","cleared":keys.len(),"filesDeleted":files});
         }
-        match id {
-            Some(_) => self.log(
-                "INFO",
-                "download",
-                &format!(
-                    "🗑️ 移除下载任务: {}",
-                    removed_names.first().cloned().unwrap_or_default()
+        if !keys.is_empty() {
+            match id {
+                Some(_) => self.log(
+                    "INFO",
+                    "download",
+                    &format!(
+                        "🗑️ 移除下载任务: {}",
+                        removed_names.first().cloned().unwrap_or_default()
+                    ),
+                    if files > 0 {
+                        "已同步删除本地文件"
+                    } else {
+                        ""
+                    },
                 ),
-                if files > 0 {
-                    "已同步删除本地文件"
-                } else {
-                    ""
-                },
-            ),
-            None => self.log(
-                "INFO",
-                "download",
-                &format!("🧹 清理已结束下载任务: 共 {} 项", keys.len()),
-                &if files > 0 {
-                    format!("删除本地文件 {files} 个")
-                } else {
-                    String::new()
-                },
-            ),
+                None => self.log(
+                    "INFO",
+                    "download",
+                    &format!("🧹 清理已结束下载任务: 共 {} 项", keys.len()),
+                    &if files > 0 {
+                        format!("删除本地文件 {files} 个")
+                    } else {
+                        String::new()
+                    },
+                ),
+            }
         }
         json!({"success":true,"deleted":!keys.is_empty(),"fileDeleted":files>0,"cleared":keys.len(),"filesDeleted":files})
     }

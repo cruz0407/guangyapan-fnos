@@ -106,11 +106,15 @@ fn build(
         let config = limit_config.clone();
         let cap_config = limit_config.clone();
         let connections_config = limit_config.clone();
+        let diagnostics_config = limit_config.clone();
         scheduler
             .with_download_limit_provider(move || download_limit_bps(&config))
             .with_download_buffer_cap_provider(move || download_buffer_cap_bps(&cap_config))
             .with_download_connections_provider(move || {
                 download_connections_count(&connections_config)
+            })
+            .with_download_diagnostics_provider(move || {
+                download_diagnostics_enabled(&diagnostics_config)
             })
     };
     let with_logs = |scheduler: Scheduler| match &logs {
@@ -174,6 +178,14 @@ fn download_buffer_cap_bps(config: &Arc<Mutex<ConfigStore>>) -> Option<u64> {
 fn download_connections_count(config: &Arc<Mutex<ConfigStore>>) -> u64 {
     let store = config.lock().unwrap_or_else(|error| error.into_inner());
     web::download_connections(store.data())
+}
+
+/// D91: opt-in detailed download diagnostics switch (`download_diagnostics_enabled`,
+/// default false). Reads one config field per diagnostic opportunity; used live
+/// so toggling applies to running downloads without blocking them.
+fn download_diagnostics_enabled(config: &Arc<Mutex<ConfigStore>>) -> bool {
+    let store = config.lock().unwrap_or_else(|error| error.into_inner());
+    web::download_diagnostics_enabled(store.data())
 }
 
 /// Explicit test/isolation fixture detection (mirrors the integration
@@ -416,6 +428,49 @@ mod tests {
         assert!(
             start.elapsed() < std::time::Duration::from_millis(500),
             "download connections provider is too slow: {:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn d91_download_diagnostics_provider_defaults_off_and_reads_cheaply() {
+        assert!(!download_diagnostics_enabled(&store_with(json!({}))));
+        for value in [
+            json!(false),
+            json!(0),
+            json!(""),
+            json!("false"),
+            json!("bad"),
+            json!(null),
+            json!([]),
+        ] {
+            let config = store_with(json!({"download_diagnostics_enabled": value}));
+            assert!(
+                !download_diagnostics_enabled(&config),
+                "download_diagnostics_enabled={value}"
+            );
+        }
+        for value in [
+            json!(true),
+            json!(1),
+            json!("true"),
+            json!("1"),
+            json!("on"),
+        ] {
+            let config = store_with(json!({"download_diagnostics_enabled": value}));
+            assert!(
+                download_diagnostics_enabled(&config),
+                "download_diagnostics_enabled={value}"
+            );
+        }
+        let config = store_with(json!({"download_diagnostics_enabled": true}));
+        let start = std::time::Instant::now();
+        for _ in 0..2000 {
+            assert!(download_diagnostics_enabled(&config));
+        }
+        assert!(
+            start.elapsed() < std::time::Duration::from_millis(500),
+            "download diagnostics provider is too slow: {:?}",
             start.elapsed()
         );
     }

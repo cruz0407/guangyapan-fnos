@@ -25,10 +25,13 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
 ///   terminal task, including a previously completed one, can be retried);
 /// - `pause`/`resume` (D58) are idempotent and answer `{"success": <changed>}`
 ///   for unknown/terminal ids and `true` for already-paused/already-active ones;
-/// - `delete` removes terminal tasks only (active tasks stay protected) and
-///   `deleteFile` removes safe, receipt-verified completed deliveries or
-///   managed half-products of failed/cancelled tasks;
-/// - `clear-completed` clears `completed`, `failed` and `cancelled`.
+/// - `delete` removes any task by id, including active (pending/getting_url/
+///   downloading) tasks after cancelling their worker, plus paused/terminal
+///   tasks; `deleteFile` removes safe, receipt-verified completed deliveries or
+///   managed half-products of failed/cancelled/active tasks (never an unrelated
+///   target file);
+/// - `clear-completed` clears `completed`, `failed` and `cancelled` and never
+///   selects active tasks.
 async fn control(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
