@@ -146,7 +146,7 @@ impl Shared {
     }
 
     fn check_identity(&self) -> io::Result<()> {
-        if part_identity(&self.part).as_ref() != Some(&self.identity) {
+        if !self.owns_path() {
             return Err(io::Error::other("segment part replaced"));
         }
         Ok(())
@@ -160,6 +160,15 @@ impl Shared {
         &self,
         mode: Commit,
         sync: impl FnOnce(&File) -> io::Result<()>,
+    ) -> io::Result<u64> {
+        self.commit_staged(mode, sync, || {})
+    }
+
+    fn commit_staged(
+        &self,
+        mode: Commit,
+        sync: impl FnOnce(&File) -> io::Result<()>,
+        staged: impl FnOnce(),
     ) -> io::Result<u64> {
         let mut gate = self.gate.lock().unwrap_or_else(|e| e.into_inner());
         let (segments, done) = {
@@ -188,7 +197,11 @@ impl Shared {
             (w.segments.clone(), w.downloaded)
         };
         gate.failed = true;
+        #[cfg(test)]
+        let start = std::time::Instant::now();
         sync(&self.file)?;
+        #[cfg(test)]
+        super::super::d76_tests::probe_sync(&self.part, start);
         self.check_identity()?;
         save_meta(
             &self.part,
@@ -198,10 +211,35 @@ impl Shared {
                 segments,
                 legacy: self.legacy,
             },
+            staged,
         )?;
         gate.durable = Some(done);
         gate.failed = false;
         Ok(done)
+    }
+
+    /// The initial snapshot contains zero payload bytes. Once the full logical
+    /// length is durable, identity is checked and the temporary map written,
+    /// workers may write while the empty map is synced. A crash before rename
+    /// leaves a full-length part without coverage, never a usable prefix.
+    pub(super) async fn initialize(
+        self: &Arc<Self>,
+        lanes: Arc<tokio::sync::Semaphore>,
+        workers: usize,
+    ) -> io::Result<()> {
+        let this = self.clone();
+        tokio::task::spawn_blocking(move || {
+            this.commit_staged(Commit::Periodic, File::sync_data, || {
+                lanes.add_permits(workers)
+            })
+        })
+        .await
+        .map_err(io::Error::other)??;
+        Ok(())
+    }
+
+    pub(super) fn owns_path(&self) -> bool {
+        part_identity(&self.part).as_ref() == Some(&self.identity)
     }
 
     pub(super) async fn persist(self: &Arc<Self>, mode: Commit) -> io::Result<u64> {

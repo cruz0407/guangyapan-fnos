@@ -382,7 +382,7 @@ pub fn remove_segment_metadata(part: &Path) {
     let _ = std::fs::remove_file(meta_path(part));
 }
 
-fn save_meta(part: &Path, meta: &SegmentMeta) -> std::io::Result<()> {
+fn save_meta(part: &Path, meta: &SegmentMeta, staged: impl FnOnce()) -> std::io::Result<()> {
     let path = meta_path(part);
     let mut tmp_name = path.as_os_str().to_owned();
     tmp_name.push(".tmp");
@@ -405,6 +405,7 @@ fn save_meta(part: &Path, meta: &SegmentMeta) -> std::io::Result<()> {
         }
         let mut file = options.open(&tmp)?;
         file.write_all(&data)?;
+        staged();
         #[cfg(test)]
         super::d76_tests::probe_save(part, data.len());
         file.sync_all()
@@ -710,6 +711,7 @@ struct Coordinator {
     url: String,
     part: PathBuf,
     segments: Vec<Segment>,
+    resumed: bool,
     workers: usize,
     opt: PartOptions,
     limiter: Arc<RateLimiter>,
@@ -725,6 +727,7 @@ impl Coordinator {
             url,
             part,
             segments,
+            resumed,
             workers,
             opt,
             limiter,
@@ -735,7 +738,13 @@ impl Coordinator {
         } = self;
         let total = opt.expected.ok_or(DownloadError::Range)?;
         let mut persist_guard = PersistGuard(Some(shared.clone()));
-        let semaphore = Arc::new(tokio::sync::Semaphore::new(workers.max(1)));
+        // Fresh workers wait until the initial zero-coverage snapshot and
+        // part length barrier. The metadata sync then overlaps the first GETs.
+        let semaphore = Arc::new(tokio::sync::Semaphore::new(if resumed {
+            workers
+        } else {
+            0
+        }));
         let mut tasks = JoinSet::new();
         let workers_token = token.child_token();
         if let Some(observer) = &opt.segment_observer {
@@ -768,6 +777,20 @@ impl Coordinator {
             tasks.spawn(async move { run_segment(job).await });
         }
 
+        if !resumed && let Err(error) = shared.initialize(semaphore, workers).await {
+            workers_token.cancel();
+            while tasks.join_next().await.is_some() {}
+            // All writes have exited, including any submitted while the first
+            // sidecar was in flight. The failed checkpoint must not be retried.
+            persist_guard.0 = None;
+            let owned = shared.owns_path();
+            drop(shared);
+            if owned {
+                let _ = std::fs::remove_file(&part);
+                remove_segment_metadata(&part);
+            }
+            return Err(DownloadError::Io(error));
+        }
         let mut failure: Option<WorkerFailure> = None;
         // Only this owner schedules saves. Workers continue receiving and
         // writing during sync, with no pending queue of checkpoint jobs.
@@ -955,27 +978,13 @@ pub async fn fetch_segmented<F: FnMut(Progress)>(
     };
     let initially_done: u64 = meta.segments.iter().map(|segment| segment.written).sum();
     let shared = Arc::new(Shared::new(part.to_path_buf(), file, &meta, resumed));
-    if !resumed {
-        // Keep initial barriers off the runtime worker too. Abrupt drop fences
-        // the same gate as all subsequent checkpoints.
-        let mut guard = PersistGuard(Some(shared.clone()));
-        let initial = shared.persist(Commit::Periodic).await;
-        guard.0 = None;
-        if let Err(error) = initial {
-            drop(shared);
-            if part_identity(part).as_ref() == Some(&meta.part) {
-                let _ = std::fs::remove_file(part);
-                remove_segment_metadata(part);
-            }
-            return Err(DownloadError::Io(error));
-        }
-    }
     let (tx, mut rx) = tokio::sync::watch::channel((initially_done, expected_total));
     let attempt = token.child_token();
     let transfer = Coordinator {
         url: url.to_owned(),
         part: part.to_path_buf(),
         segments: meta.segments.clone(),
+        resumed,
         workers,
         opt,
         limiter,

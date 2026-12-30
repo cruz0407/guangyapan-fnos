@@ -17,7 +17,7 @@ fn fixture() -> (tempfile::TempDir, Arc<Shared>) {
         segments: plan_segments(total, 4).unwrap(),
         legacy: false,
     };
-    save_meta(&path, &meta).unwrap();
+    save_meta(&path, &meta, || {}).unwrap();
     (dir, Arc::new(Shared::new(path, file, &meta, true)))
 }
 
@@ -222,6 +222,17 @@ fn checkpoint_reopens_after_process_exit() {
             panic!("missing child fixture")
         };
         let file = OpenOptions::new().write(true).open(&part).unwrap();
+        if phase == "initial" {
+            remove_segment_metadata(&part);
+            let fresh = Shared::new(part, file, &meta, false);
+            fresh
+                .commit_staged(Commit::Periodic, File::sync_data, || {
+                    fresh.append(3, b"not coverage").unwrap();
+                    std::process::exit(85);
+                })
+                .unwrap();
+            unreachable!();
+        }
         let shared = Arc::new(Shared::new(part, file, &meta, true));
         let _guard = PersistGuard(Some(shared.clone()));
         shared.append(0, b"next").unwrap();
@@ -242,9 +253,11 @@ fn checkpoint_reopens_after_process_exit() {
         }
         std::process::exit(85);
     }
-    for phase in ["write", "sync", "rename"] {
+    for phase in ["initial", "write", "sync", "rename"] {
         let (dir, shared) = fixture();
-        shared.append(0, b"good").unwrap();
+        if phase != "initial" {
+            shared.append(0, b"good").unwrap();
+        }
         shared.commit(Commit::Finish).unwrap();
         let part = shared.part.clone();
         drop(shared);
@@ -255,6 +268,14 @@ fn checkpoint_reopens_after_process_exit() {
             .status()
             .unwrap();
         assert_eq!(status.code(), Some(85));
+        if phase == "initial" {
+            // D87 must see an unproven full-length part, not the staged JSON
+            // or a sequential prefix. The scheduler refetches this state.
+            assert_eq!(std::fs::metadata(&part).unwrap().len(), MIN_MULTI_TOTAL);
+            assert!(part.with_extension("part.segmeta.tmp").exists());
+            assert_eq!(resume_state(&part, false), (SegmentState::Absent, None));
+            continue;
+        }
         let MetaLoad::Valid(meta) = load_meta(&part) else {
             panic!("lost map at {phase}")
         };
@@ -279,7 +300,7 @@ fn checkpoint_legacy_requires_digest_and_never_promotes_unverified_prefixes() {
         unreachable!()
     };
     meta.legacy = true;
-    save_meta(&shared.part, &meta).unwrap();
+    save_meta(&shared.part, &meta, || {}).unwrap();
     assert_eq!(resume_state(&shared.part, false).1, Some(0));
     assert_eq!(resume_state(&shared.part, true).1, Some(4));
     let MetaLoad::Valid(meta) = load_for_resume(&shared.part, true) else {
