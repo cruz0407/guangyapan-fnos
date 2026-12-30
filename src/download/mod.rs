@@ -1,12 +1,19 @@
 //! Queue owns attempts and destination reservations. Busy GETs may be
 //! re-admitted before accepting a body, within the same attempt deadline.
+mod device;
 mod limiter;
 mod pressure;
+pub use device::StorageKind;
 use gosh_dl::{
     EngineConfig, EngineError, NetworkErrorKind,
     http::{ConnectionPool, HttpDownloader},
 };
 pub use limiter::RateLimiter;
+
+/// Destination storage class for a `.part` path (read-only, cached by caller).
+pub fn storage_kind(part: &Path) -> StorageKind {
+    device::classify_target(part)
+}
 use std::{path::Path, sync::Arc, time::Duration};
 use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
@@ -96,6 +103,9 @@ pub struct PartOptions {
     /// Called once after the deterministic `.part` is created or opened, so
     /// the queue can record that this task owned an on-disk temp artifact.
     pub part_created: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Destination storage class. `None` probes the part's directory once;
+    /// tests inject a value to exercise rotational/SSD routing deterministically.
+    pub storage_kind: Option<StorageKind>,
 }
 
 /// Book a writable prefix once across refresh ticks. Unbooked bytes stay in
@@ -204,6 +214,27 @@ pub async fn fetch_to_part(
         .map(|provider| provider())
         .or(opt.connections)
         .unwrap_or(0);
+    // One rotational disk writes one sequential stream far faster than
+    // several distant ranges interleaved into the same file. Automatic mode
+    // therefore plans the sequential single-stream path for a fresh HDD
+    // target, matching manual 1. A slow-origin hint (2) stays on the cautious
+    // two-lane plan: that case is latency bound, not disk bound. SSD, unknown
+    // and non-Linux targets keep the existing automatic Range plan.
+    let storage = match opt.storage_kind {
+        Some(kind) => kind,
+        None => {
+            // Direct library callers/tests that do not inject a value: keep
+            // the probe off the async worker thread as well.
+            let probe = part.to_path_buf();
+            tokio::task::spawn_blocking(move || device::classify_target(&probe))
+                .await
+                .unwrap_or(StorageKind::Unknown)
+        }
+    };
+    let hdd_auto = configured == 0 && storage == StorageKind::Rotational;
+    let auto_sequential = hdd_auto && opt.auto_hint != Some(2);
+    let wants_segmented =
+        |total: u64| !auto_sequential && segments::plan_segments(total, configured).is_some();
     // D53: a `.segmeta` sidecar owns the deterministic part whenever present.
     // Valid incomplete plans resume missing ranges; corrupt or mismatched
     // metadata is discarded together with the part so data is never spliced
@@ -213,10 +244,7 @@ pub async fn fetch_to_part(
     let mut segmented_fresh = false;
     match segments::load_for_resume(part, opt.verify_legacy_resume) {
         segments::MetaLoad::Absent => {
-            if resume_from == 0
-                && expected
-                    .is_some_and(|total| segments::plan_segments(total, configured).is_some())
-            {
+            if resume_from == 0 && expected.is_some_and(wants_segmented) {
                 segmented_fresh = true;
             }
         }
@@ -237,9 +265,7 @@ pub async fn fetch_to_part(
                 segments::remove_segment_metadata(part);
                 discard_part(part)?;
                 effective_resume = 0;
-                if expected
-                    .is_some_and(|total| segments::plan_segments(total, configured).is_some())
-                {
+                if expected.is_some_and(wants_segmented) {
                     segmented_fresh = true;
                 }
             }
@@ -248,18 +274,20 @@ pub async fn fetch_to_part(
             segments::remove_segment_metadata(part);
             discard_part(part)?;
             effective_resume = 0;
-            if expected.is_some_and(|total| segments::plan_segments(total, configured).is_some()) {
+            if expected.is_some_and(wants_segmented) {
                 segmented_fresh = true;
             }
         }
     }
     if segmented_fresh || segmented_resume.is_some() {
+        let sequential = hdd_auto && opt.auto_hint != Some(2);
         return segments::fetch_segmented(
             segments::SegmentedRequest {
                 url: url.to_owned(),
                 part: part.to_path_buf(),
                 resume: segmented_resume,
                 configured,
+                sequential,
                 opt,
                 token,
                 limit,
@@ -597,6 +625,8 @@ async fn fetch_body(
                 )
                 .await?;
                 file.write_all(&pending[consumed..consumed + take]).await?;
+                #[cfg(test)]
+                d76_tests::probe_write(part, offset + received, take);
                 consumed += take;
                 received += take as u64;
                 let _ = tx.send((offset + received, expected));

@@ -473,6 +473,7 @@ async fn fetch_to_part_default_is_unlimited() {
         0,
         PartOptions {
             expected: Some(SIZE as u64),
+            storage_kind: Some(StorageKind::Unknown),
             ..Default::default()
         },
         CancellationToken::new(),
@@ -510,6 +511,7 @@ async fn fetch_to_part_shared_limiter_caps_aggregate_and_cancels_promptly() {
                 PartOptions {
                     expected: Some(SIZE as u64),
                     limiter: Some(limiter),
+                    storage_kind: Some(StorageKind::Unknown),
                     ..Default::default()
                 },
                 token,
@@ -546,6 +548,7 @@ async fn fetch_to_part_shared_limiter_caps_aggregate_and_cancels_promptly() {
             PartOptions {
                 expected: Some(SIZE as u64),
                 limiter: Some(slow),
+                storage_kind: Some(StorageKind::Unknown),
                 ..Default::default()
             },
             child,
@@ -589,6 +592,7 @@ async fn fetch_to_part_limit_provider_applies_live_and_zero_lifts() {
                 expected: Some(SIZE as u64),
                 limiter: Some(limiter),
                 limit_provider: Some(provider),
+                storage_kind: Some(StorageKind::Unknown),
                 ..Default::default()
             },
             token,
@@ -727,6 +731,7 @@ async fn fetch_to_part_raising_limit_mid_run_reaches_new_rate() {
                 expected: Some(TOTAL as u64),
                 limiter: Some(limiter),
                 limit_provider: Some(provider),
+                storage_kind: Some(StorageKind::Unknown),
                 ..Default::default()
             },
             token,
@@ -816,6 +821,7 @@ async fn fetch_to_part_buffer_cap_sizes_batches_and_applies_live() {
                 limiter: Some(limiter),
                 limit_provider: Some(limit_provider),
                 buffer_cap_provider: Some(cap_provider),
+                storage_kind: Some(StorageKind::Unknown),
                 ..Default::default()
             },
             token,
@@ -1067,6 +1073,7 @@ async fn conflicting_strong_entities_are_not_spliced_or_left_as_resumable_covera
         0,
         PartOptions {
             expected: Some(total as u64),
+            storage_kind: Some(StorageKind::Unknown),
             ..Default::default()
         },
         CancellationToken::new(),
@@ -1101,6 +1108,7 @@ async fn auto_dispatch_uses_immutable_pieces_and_never_reslices_on_manual_resume
         PartOptions {
             expected: Some(total),
             connections: Some(0),
+            storage_kind: Some(StorageKind::Unknown),
             ..Default::default()
         },
         stop.clone(),
@@ -1129,6 +1137,7 @@ async fn auto_dispatch_uses_immutable_pieces_and_never_reslices_on_manual_resume
         PartOptions {
             expected: Some(total),
             connections: Some(1),
+            storage_kind: Some(StorageKind::Unknown),
             ..Default::default()
         },
         stop.clone(),
@@ -1260,6 +1269,7 @@ async fn d53_segmented_download_uses_parallel_ranges_and_aggregates_progress() {
         PartOptions {
             expected: Some(TOTAL as u64),
             connections: Some(4),
+            storage_kind: Some(StorageKind::Unknown),
             ..Default::default()
         },
         CancellationToken::new(),
@@ -1322,6 +1332,7 @@ async fn d53_segmented_shared_limiter_caps_aggregate_and_dynamic_raise_applies()
             expected: Some(TOTAL as u64),
             connections: Some(4),
             limiter: Some(limiter),
+            storage_kind: Some(StorageKind::Unknown),
             ..Default::default()
         },
         CancellationToken::new(),
@@ -1362,6 +1373,7 @@ async fn d53_segmented_shared_limiter_caps_aggregate_and_dynamic_raise_applies()
                 connections: Some(4),
                 limiter: Some(limiter),
                 limit_provider: Some(provider),
+                storage_kind: Some(StorageKind::Unknown),
                 ..Default::default()
             },
             CancellationToken::new(),
@@ -1403,6 +1415,7 @@ async fn d53_segmented_falls_back_to_single_stream_on_200_or_invalid_206() {
         PartOptions {
             expected: Some(TOTAL as u64),
             connections: Some(4),
+            storage_kind: Some(StorageKind::Unknown),
             ..Default::default()
         },
         CancellationToken::new(),
@@ -1439,6 +1452,7 @@ async fn d53_segmented_falls_back_to_single_stream_on_200_or_invalid_206() {
         PartOptions {
             expected: Some(TOTAL as u64),
             connections: Some(4),
+            storage_kind: Some(StorageKind::Unknown),
             ..Default::default()
         },
         CancellationToken::new(),
@@ -1475,6 +1489,7 @@ async fn d53_interrupted_segments_resume_only_missing_ranges() {
     let options = || PartOptions {
         expected: Some(TOTAL as u64),
         connections: Some(4),
+        storage_kind: Some(StorageKind::Unknown),
         ..Default::default()
     };
     let error = fetch_to_part(
@@ -1561,6 +1576,7 @@ async fn d53_corrupt_or_mismatched_segmeta_restarts_without_splicing() {
     let options = || PartOptions {
         expected: Some(TOTAL as u64),
         connections: Some(4),
+        storage_kind: Some(StorageKind::Unknown),
         ..Default::default()
     };
     assert!(
@@ -1620,6 +1636,7 @@ async fn d53_small_file_unknown_size_and_single_connection_use_single_stream() {
         PartOptions {
             expected: Some(SMALL as u64),
             connections: Some(4),
+            storage_kind: Some(StorageKind::Unknown),
             ..Default::default()
         },
         CancellationToken::new(),
@@ -1646,6 +1663,7 @@ async fn d53_small_file_unknown_size_and_single_connection_use_single_stream() {
         PartOptions {
             expected: None,
             connections: Some(4),
+            storage_kind: Some(StorageKind::Unknown),
             ..Default::default()
         },
         CancellationToken::new(),
@@ -1673,6 +1691,7 @@ async fn d53_small_file_unknown_size_and_single_connection_use_single_stream() {
         PartOptions {
             expected: Some(TOTAL as u64),
             connections: Some(1),
+            storage_kind: Some(StorageKind::Unknown),
             ..Default::default()
         },
         CancellationToken::new(),
@@ -1706,6 +1725,7 @@ async fn d53_segmented_cancel_is_prompt() {
             PartOptions {
                 expected: Some(TOTAL as u64),
                 connections: Some(4),
+                storage_kind: Some(StorageKind::Unknown),
                 ..Default::default()
             },
             child,

@@ -49,6 +49,9 @@ pub struct DispatchStats {
 
 struct Policy {
     target: usize,
+    /// Automatic mode on one rotational disk: pinned to one sequential lane.
+    /// No sampling, probing or back-off may widen it or hoist it to two.
+    sequential: bool,
     awaiting_baseline: bool,
     limit: Option<u64>,
     last: Instant,
@@ -69,13 +72,18 @@ fn shaped_width(rate: u64) -> usize {
 }
 
 impl Policy {
-    fn new(now: Instant, limit: Option<u64>, conservative: bool) -> Self {
+    fn new(now: Instant, limit: Option<u64>, conservative: bool, sequential: bool) -> Self {
         Self {
             // Start baseline requests concurrently. Only speculative lanes
             // wait for measured gains; retain the slow-origin and rate caps.
-            target: limit
-                .map_or(BASE, shaped_width)
-                .min(if conservative { 2 } else { BASE }),
+            target: if sequential {
+                1
+            } else {
+                limit
+                    .map_or(BASE, shaped_width)
+                    .min(if conservative { 2 } else { BASE })
+            },
+            sequential,
             awaiting_baseline: true,
             limit,
             last: now,
@@ -122,6 +130,9 @@ impl Policy {
         rate: Option<u64>,
         active: usize,
     ) {
+        if self.sequential {
+            return;
+        }
         if rate != self.limit {
             self.limit = rate;
             let target = rate.map_or(BASE, shaped_width);
@@ -273,6 +284,7 @@ impl State {
 pub(super) struct Dispatch {
     state: Mutex<State>,
     changed: Notify,
+    sequential: bool,
     observer: Option<SegmentObserver>,
 }
 
@@ -281,6 +293,7 @@ impl Dispatch {
         segments: &[Segment],
         limit: Option<u64>,
         conservative: bool,
+        sequential: bool,
         observer: Option<SegmentObserver>,
     ) -> Arc<Self> {
         let mut pending: Vec<_> = segments
@@ -291,17 +304,20 @@ impl Dispatch {
             .collect();
         // Fresh plans walk forward. On resume tackle large outstanding
         // ranges before small tails, while keeping equal-size holes ordered.
-        if segments.iter().any(|s| s.written > 0) {
+        // A sequential (single rotational disk) plan always keeps file offset
+        // order so resume writes contiguously instead of seeking backwards.
+        if !sequential && segments.iter().any(|s| s.written > 0) {
             pending.sort_by_key(|(_, s)| (std::cmp::Reverse(s.length() - s.written), s.start));
         }
         Arc::new(Self {
             state: Mutex::new(State {
-                policy: Policy::new(Instant::now(), limit, conservative),
+                policy: Policy::new(Instant::now(), limit, conservative, sequential),
                 slow_headers: 0,
                 quick_bodies: 0,
                 // Bound speculative grouping to small pieces. Larger pieces
                 // already amortize setup and should stay independently movable.
-                stagger: limit.is_none()
+                stagger: !sequential
+                    && limit.is_none()
                     && !conservative
                     && pending.len() == MAX_CONNECTIONS as usize
                     && segments
@@ -315,8 +331,19 @@ impl Dispatch {
                 grouped: 0,
             }),
             changed: Notify::new(),
+            sequential,
             observer,
         })
+    }
+
+    /// Base write/read width for a claimed piece. A sequential plan uses one
+    /// lane so write batches keep the full user buffer instead of cap / N.
+    pub(super) fn lane_width(&self) -> usize {
+        if self.sequential {
+            1
+        } else {
+            AUTO_CONNECTIONS as usize
+        }
     }
 
     fn update<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
@@ -427,7 +454,11 @@ impl Claim {
             }
             // When a cap is enabled during an upward probe, size subsequent
             // grants for all draining lanes, not only the new target.
-            s.assigned.max(s.policy.target).max(BASE)
+            if s.policy.sequential {
+                1
+            } else {
+                s.assigned.max(s.policy.target).max(BASE)
+            }
         })
     }
 }

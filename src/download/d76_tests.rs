@@ -19,8 +19,69 @@ static WRITES: AtomicU64 = AtomicU64::new(0);
 static PAYLOAD: AtomicU64 = AtomicU64::new(0);
 static DELAY: AtomicU64 = AtomicU64::new(0);
 static SLOW_WRITE: AtomicU64 = AtomicU64::new(0);
+// Injected HDD-like seek delay for every write that does not continue the
+// previous file offset (test-only simulation of interleaved multi-range IO).
+static SEEK_MS: AtomicU64 = AtomicU64::new(0);
+static LAST_END: std::sync::LazyLock<Mutex<std::collections::HashMap<std::path::PathBuf, u64>>> =
+    std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+// Test-only HDD model: a single device drains writes at `DISK_SEQ_BPS` when the
+// next offset continues the previous write, and at `DISK_JUMP_BPS` otherwise.
+// Writes enter page cache instantly and block only while the device backlog is
+// ahead of now, so blocked time equals the excess over device capacity (the
+// dirty-throttle shape seen on a real disk) instead of 100% of every write.
+static DISK_SEQ_BPS: AtomicU64 = AtomicU64::new(0);
+static DISK_JUMP_BPS: AtomicU64 = AtomicU64::new(0);
+static DISK_CACHE_BYTES: AtomicU64 = AtomicU64::new(0);
+struct DiskModel {
+    free_at: std::time::Instant,
+    last_end: Option<u64>,
+    /// Dirty-page allowance: writes run ahead of the device until it fills.
+    credit: u64,
+}
+static DISK: std::sync::LazyLock<Mutex<std::collections::HashMap<std::path::PathBuf, DiskModel>>> =
+    std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+
+fn probe_disk(part: &std::path::Path, offset: u64, bytes: usize) {
+    let sequential = DISK_SEQ_BPS.load(Ordering::Relaxed);
+    let jumping = DISK_JUMP_BPS.load(Ordering::Relaxed);
+    if sequential == 0 && jumping == 0 {
+        return;
+    }
+    let now = std::time::Instant::now();
+    let wait = {
+        let mut map = DISK.lock().unwrap();
+        let credit_start = DISK_CACHE_BYTES.load(Ordering::Relaxed);
+        let entry = map.entry(part.to_path_buf()).or_insert_with(|| DiskModel {
+            free_at: now,
+            last_end: None,
+            credit: credit_start,
+        });
+        let contiguous = entry.last_end == Some(offset);
+        let capacity = if contiguous { sequential } else { jumping }.max(1);
+        entry.last_end = Some(offset + bytes as u64);
+        let bytes = bytes as u64;
+        let billed = if entry.credit >= bytes {
+            entry.credit -= bytes;
+            0
+        } else {
+            let rest = bytes - entry.credit;
+            entry.credit = 0;
+            rest
+        };
+        if billed == 0 {
+            entry.free_at = entry.free_at.max(now);
+            return;
+        }
+        let start = entry.free_at.max(now);
+        entry.free_at = start + Duration::from_secs_f64(billed as f64 / capacity as f64);
+        start.saturating_duration_since(now)
+    };
+    if !wait.is_zero() {
+        std::thread::sleep(wait);
+    }
+}
 static FINAL_SAVES: AtomicU64 = AtomicU64::new(0);
-static TRACE: Mutex<Vec<(std::time::Instant, usize)>> = Mutex::new(Vec::new());
+static TRACE: Mutex<Vec<(std::time::Instant, u64, usize)>> = Mutex::new(Vec::new());
 static SYNC_TIMES: Mutex<Vec<(std::time::Instant, Duration)>> = Mutex::new(Vec::new());
 static FIRST_DELAY_END: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
@@ -63,7 +124,7 @@ pub(super) fn probe_save(part: &std::path::Path, bytes: usize) {
     }
 }
 
-pub(super) fn probe_write(part: &std::path::Path, bytes: usize) {
+pub(super) fn probe_write(part: &std::path::Path, offset: u64, bytes: usize) {
     if part.ends_with("checkpoint-overlap.part") {
         *FIRST_WRITE.0.lock().unwrap() = true;
         FIRST_WRITE.1.notify_one();
@@ -73,10 +134,23 @@ pub(super) fn probe_write(part: &std::path::Path, bytes: usize) {
         if delay > 0 {
             std::thread::sleep(Duration::from_millis(delay));
         }
+        let seek = SEEK_MS.load(Ordering::Relaxed);
+        if seek > 0 {
+            let jump = {
+                let mut last = LAST_END.lock().unwrap();
+                let jump = last.get(part).is_none_or(|end| *end != offset);
+                last.insert(part.to_path_buf(), offset + bytes as u64);
+                jump
+            };
+            if jump {
+                std::thread::sleep(Duration::from_millis(seek));
+            }
+        }
+        probe_disk(part, offset, bytes);
         TRACE
             .lock()
             .unwrap()
-            .push((std::time::Instant::now(), bytes));
+            .push((std::time::Instant::now(), offset, bytes));
         WRITES.fetch_add(1, Ordering::Relaxed);
         PAYLOAD.fetch_add(bytes as u64, Ordering::Relaxed);
     }
@@ -112,6 +186,7 @@ async fn checkpoint_probe() {
             connections: Some(4),
             rate_bps: (rate > 0).then_some(rate * 1024),
             buffer_cap_provider: Some(Arc::new(|| Some(1 << 20))),
+            storage_kind: Some(StorageKind::Unknown),
             ..Default::default()
         },
         CancellationToken::new(),
@@ -141,7 +216,7 @@ async fn checkpoint_probe() {
     let mut sync_gaps = Vec::new();
     let mut non_sync = Duration::ZERO;
     let mut prior = trace[0].0;
-    for (at, bytes) in trace {
+    for (at, _offset, bytes) in trace {
         actual[at.duration_since(start).as_secs() as usize] += bytes as u64;
         let gap = at.duration_since(prior);
         longest = longest.max(gap);
@@ -251,6 +326,7 @@ async fn checkpoint_first_write_overlaps_empty_map_but_completion_requires_commi
             PartOptions {
                 expected: Some(total),
                 connections: Some(4),
+                storage_kind: Some(StorageKind::Unknown),
                 ..Default::default()
             },
             CancellationToken::new(),
@@ -297,6 +373,7 @@ async fn checkpoint_concurrent_tails_commit_once_and_legacy_holes_are_not_truste
             PartOptions {
                 expected: Some(total),
                 connections: Some(if pass == 0 { 4 } else { 1 }),
+                storage_kind: Some(StorageKind::Unknown),
                 ..Default::default()
             },
             CancellationToken::new(),
@@ -469,6 +546,13 @@ async fn auto_dispatch_probe() {
     let rate = arg("AUTO_KIB", 0);
     let connections = arg("AUTO_LANES", 0);
     let delay = arg("AUTO_SYNC", 0);
+    // Deterministic default: only an explicit AUTO_STORAGE env chooses a
+    // non-unknown class; the probe never depends on the host disk.
+    let storage = match std::env::var("AUTO_STORAGE").ok().as_deref() {
+        Some("rotational") => StorageKind::Rotational,
+        Some("ssd") => StorageKind::NonRotational,
+        _ => StorageKind::Unknown,
+    };
     let source = paced_source(
         total,
         Duration::from_millis(arg("AUTO_RTT", 0)),
@@ -481,6 +565,12 @@ async fn auto_dispatch_probe() {
     let part = dir.path().join("checkpoint-probe.part");
     DELAY.store(delay, Ordering::Relaxed);
     SLOW_WRITE.store(arg("AUTO_WRITE", 0), Ordering::Relaxed);
+    SEEK_MS.store(arg("AUTO_SEEK", 0), Ordering::Relaxed);
+    DISK_SEQ_BPS.store(arg("AUTO_DISK_SEQ_MIB", 0) << 20, Ordering::Relaxed);
+    DISK_JUMP_BPS.store(arg("AUTO_DISK_JUMP_MIB", 0) << 20, Ordering::Relaxed);
+    DISK_CACHE_BYTES.store(arg("AUTO_DISK_CACHE_MIB", 0) << 20, Ordering::Relaxed);
+    LAST_END.lock().unwrap().clear();
+    DISK.lock().unwrap().clear();
     let start = std::time::Instant::now();
     let mut prev = 0;
     let observer = segments::SegmentObserver::default();
@@ -492,6 +582,7 @@ async fn auto_dispatch_probe() {
             expected: Some(total),
             connections: Some(connections),
             auto_hint: std::env::var("AUTO_HINT").ok().and_then(|s| s.parse().ok()),
+            storage_kind: Some(storage),
             rate_bps: (rate > 0).then_some(rate * 1024),
             buffer_cap_provider: Some(Arc::new(|| Some(1 << 20))),
             segment_observer: Some(observer.clone()),
@@ -510,11 +601,17 @@ async fn auto_dispatch_probe() {
     assert_eq!(n, total);
     assert_eq!(prev, total);
     assert_eq!(PAYLOAD.load(Ordering::Relaxed), total);
-    assert_eq!(segments::segment_progress(&part), Some(total));
+    // A sequential single-stream plan has no sidecar; a Range plan proves its
+    // complete v2 map.
+    let progress = segments::segment_progress(&part);
+    assert!(
+        progress == Some(total) || (progress.is_none() && !segments::meta_path(&part).exists()),
+        "unexpected segment progress: {progress:?}"
+    );
     let trace = std::mem::take(&mut *TRACE.lock().unwrap());
     let end = trace.last().unwrap().0.duration_since(start).as_secs_f64();
     let mut bins = vec![0u64; end as usize + 1];
-    for (t, b) in &trace {
+    for (t, _offset, b) in &trace {
         bins[t.duration_since(start).as_secs() as usize] += *b as u64;
     }
     let max_gap = trace
@@ -530,7 +627,7 @@ async fn auto_dispatch_probe() {
     let milestones: Vec<_> = trace
         .iter()
         .step_by((trace.len() / 8).max(1))
-        .map(|(t, _)| t.duration_since(start).as_millis())
+        .map(|(t, _, _)| t.duration_since(start).as_millis())
         .collect();
     eprintln!("auto-timing first_ms={first_ms} tail_ms={tail_ms} milestones={milestones:?}");
     eprintln!(
@@ -573,6 +670,7 @@ async fn delayed_tail_and_slow_receiver_keep_final_progress_and_coverage() {
         PartOptions {
             expected: Some(total),
             connections: Some(4),
+            storage_kind: Some(StorageKind::Unknown),
             ..Default::default()
         },
         CancellationToken::new(),
@@ -615,6 +713,7 @@ async fn range_pressure_matrix() {
                         PartOptions {
                             expected: Some(total),
                             connections: Some(connections),
+                            storage_kind: Some(StorageKind::Unknown),
                             ..Default::default()
                         },
                         CancellationToken::new(),
@@ -680,6 +779,7 @@ async fn downgrade_then_raise_preserves_buffered_single_and_range_data() {
                 connections: Some(connections),
                 limit_provider: Some(Arc::new(move || Some(read.load(Ordering::Relaxed)))),
                 limiter: Some(limiter.clone()),
+                storage_kind: Some(StorageKind::Unknown),
                 ..Default::default()
             },
             CancellationToken::new(),
@@ -826,6 +926,7 @@ async fn measure(spec: RunSpec) -> RunResult {
                 limit_provider: Some(provider),
                 buffer_cap_provider: Some(cap_provider),
                 connections: Some(spec.connections),
+                storage_kind: Some(StorageKind::Unknown),
                 ..Default::default()
             },
             CancellationToken::new(),
@@ -955,6 +1056,7 @@ async fn loopback_capacity_bps() -> f64 {
         0,
         PartOptions {
             expected: Some(SAMPLE),
+            storage_kind: Some(StorageKind::Unknown),
             ..Default::default()
         },
         CancellationToken::new(),
@@ -1093,6 +1195,7 @@ async fn d76_two_tasks_share_one_aggregate_limit_at_high_rate() {
                     limiter: Some(limiter),
                     limit_provider: Some(provider),
                     connections: Some(connections),
+                    storage_kind: Some(StorageKind::Unknown),
                     ..Default::default()
                 },
                 CancellationToken::new(),
