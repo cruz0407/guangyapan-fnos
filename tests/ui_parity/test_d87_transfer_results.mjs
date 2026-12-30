@@ -43,5 +43,14 @@ for (const action of ['clear', 'delete', 'cancelAllTransfers', 'cancelTransfer']
 }
 assert.doesNotMatch(await run('delete', 200, { ...success, fileDeleted: false }, true), /及 NAS/);
 assert.match(await run('delete', 200, { ...success, fileDeleted: true }, true), /及 NAS/);
+assert.match(await run('delete', 200, { ...success, fileDeleted: true, fileDeleteStatus: 'deleted' }, true), /及 NAS 本地文件$/);
+assert.match(await run('delete', 200, { ...success, fileDeleted: true, fileDeleteStatus: 'cleaned' }, true), /临时文件已清理/);
+const skipped = await run('delete', 200, { ...success, fileDeleted: false, fileDeleteStatus: 'skipped', fileDeleteReason: '目标文件已被修改或替换，无法确认归属，未删除' }, true);
+assert.match(skipped, /未删除.*原因.*修改或替换/);
+assert.doesNotMatch(skipped, /及 NAS/);
+assert.match(await run('delete', 200, { ...success, fileDeleted: false, fileDeleteStatus: 'none', fileDeleteReason: '未发现可删除的本地文件' }, true), /未发现可删除的本地文件/);
+assert.match(await run('delete', 200, { ...success, fileDeleted: true, fileDeleteStatus: 'partial', fileDeleteReason: '目标路径存在既有文件，未删除' }, true), /部分.*原因/);
+assert.match(await run('delete', 200, { ...success, fileDeleted: false, fileDeleteStatus: 'failed', fileDeleteReason: '权限不足' }, true), /删除失败.*权限不足/);
 assert.match(await run('clear', 200, { ...success, cleared: 3, filesDeleted: 2 }, true), /2 个/);
+assert.match(await run('clear', 200, { ...success, cleared: 2, filesDeleted: 1, fileDeleteStatus: 'partial', fileDeleteReason: '缺少已交付文件校验凭据' }, true), /1 个.*校验凭据/);
 console.log('D87 transfer results OK');
