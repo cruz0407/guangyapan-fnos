@@ -409,7 +409,7 @@ def write_summary(summary, records, info_text, out_dir: Path, workdir: Path, arg
             stats = (
                 f"{fmt(entry['stats_target']['median'],0)}/{fmt(entry['stats_peak']['median'],0)}"
                 if entry["stats_target"]["n"]
-                else "n/a (old)"
+                else ("n/a (old)" if variant == "old_fixed4" else "n/a (compact/static)")
             )
             lines.append(
                 f"| {variant} | {entry['records']} | {fmt(m['median'])} | "
@@ -520,7 +520,12 @@ def main():
         started = time.time()
         proc = run_with_rusage(cmd, env, log_path, timeout_s=240)
         text = log_path.read_text(encoding="utf-8", errors="replace")
-        auto_lines = [ln for ln in text.splitlines() if ln.startswith("auto ")]
+        # The Rust test harness may print `test <name> ... ` without a newline
+        # before stderr eprintln! output, so match the probe line anywhere.
+        auto_lines = [
+            m.strip()
+            for m in re.findall(r"(?:^|\s)(auto stats=.*?bins=\[[0-9,\s]*\])", text, re.M)
+        ]
         passed_marker = "test result: ok. 1 passed; 0 failed" in text
         parsed = parse_auto_line(auto_lines[-1]) if auto_lines else {}
         ok = proc["exit_code"] == 0 and not proc["timed_out"] and passed_marker and "mibps" in parsed
