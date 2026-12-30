@@ -313,13 +313,23 @@ impl Scheduler {
 
     /// D46/G-04/G-07: `None` clears every terminal status (completed, failed,
     /// cancelled), matching legacy `clear_completed_tasks`. Active tasks stay
-    /// protected from clear-completed. Explicit `Some(id)` can now delete any
+    /// protected from clear-completed. Explicit `Some(id)` can delete any
     /// existing task: queued, getting_url, downloading, paused, completed,
     /// failed or cancelled. D58: paused tasks always remove their resumable
     /// half-product. D91: deleting an active task cancels its worker token and
     /// removes the row under the same queue lock so a late worker exit cannot
     /// resurrect it or touch another task; `deleteFile` cleans only this task's
     /// unpublished temporary artifacts, never an unrelated target file.
+    ///
+    /// `deleteFile` result contract: `fileDeleted`/`filesDeleted` count tasks
+    /// whose owned temporary artifact or receipt-verified delivered target was
+    /// actually removed (or provably existed and was already cleaned by the
+    /// cancelled worker). `fileDeleteStatus` distinguishes `deleted`, `cleaned`,
+    /// `partial`, `none`, `skipped`, `failed` and `not_requested`, and
+    /// `fileDeleteReason`/`reason` carries a concrete Chinese reason whenever
+    /// the requested deletion did not fully happen. Unsafe targets (pre-existing
+    /// active/failed targets, receipt mismatch/missing, another live task on the
+    /// same path, permission/type errors) are never blindly removed.
     pub fn remove(&self, id: Option<&str>, delete_file: bool) -> Value {
         let mut s = self.lock();
         let keys: Vec<_> = s
@@ -334,7 +344,19 @@ impl Scheduler {
             })
             .map(|(k, _)| k.clone())
             .collect();
-        let mut files = 0;
+        let multi = keys.len() > 1;
+        let mut files = 0usize;
+        let mut artifacts_deleted = 0usize;
+        let mut targets_deleted = 0usize;
+        let mut cleaned_tasks = 0usize;
+        let mut missing_tasks = 0usize;
+        let mut failed_tasks = 0usize;
+        let mut skipped_tasks = 0usize;
+        let mut partial_tasks = 0usize;
+        let mut any_physical_deleted = false;
+        let mut cleanup_occurred = false;
+        let mut reasons: Vec<String> = Vec::new();
+        let mut errors: Vec<String> = Vec::new();
         let mut removed_names: Vec<String> = Vec::new();
         for key in &keys {
             let active_token = s.active.get(key).cloned();
@@ -344,14 +366,13 @@ impl Scheduler {
                 .and_then(|t| t["status"].as_str())
                 .unwrap_or_default()
                 .to_owned();
-            let active = matches!(status.as_str(), "pending" | "getting_url" | "downloading")
-                || active_token.is_some();
             // Forget the ready entry before dropping the row (it reads the
             // task's persisted sequence). A queued task must never be started
             // after the user deleted it.
             s.forget_ready(key);
             let task = s.tasks.remove(key).expect("selected under queue lock");
-            removed_names.push(task["fileName"].as_str().unwrap_or(key).to_string());
+            let task_name = task["fileName"].as_str().unwrap_or(key).to_string();
+            removed_names.push(task_name.clone());
             s.pausing.remove(key);
             if let Some(token) = active_token {
                 token.cancel();
@@ -373,66 +394,229 @@ impl Scheduler {
             let file_id = task["fileId"].as_str().unwrap_or_default();
             let part = part_path(path, key, file_id);
             let base = path.to_string_lossy().to_string();
-            // Remove this task's own deterministic `.part` + sidecar and any
-            // legacy aria2/tmp control files. Never delete the target path for
-            // an unpublished active/paused/failed/cancelled task.
-            let remove_artifacts = |include_legacy: bool| {
-                let mut removed = false;
-                let mut artifacts = vec![part.clone()];
-                if include_legacy {
-                    artifacts.push(PathBuf::from(format!("{base}.aria2")));
-                    artifacts.push(PathBuf::from(format!("{base}.tmp")));
-                }
-                for artifact in artifacts {
-                    if fs::symlink_metadata(&artifact)
-                        .map(|m| m.file_type().is_file() || m.file_type().is_symlink())
-                        .unwrap_or(false)
-                        && fs::remove_file(&artifact).is_ok()
-                    {
-                        removed = true;
-                    }
-                }
-                download::segments::remove_segment_metadata(&part);
-                removed
-            };
-            if status == "paused" {
-                // Always clean paused half-product regardless of `delete_file`.
-                if !other_live_same_path && remove_artifacts(true) {
-                    files += 1;
-                }
-            } else if active {
-                // The cancelled worker also cleans up when it unwinds; doing
-                // the task-owned cleanup here makes deletion deterministic and
-                // never touches shared legacy files while another live task
-                // uses the same target path.
-                if delete_file && remove_artifacts(!other_live_same_path) {
-                    files += 1;
-                }
-            } else if delete_file && !other_live_same_path {
-                if status == "completed" {
-                    // Completed: only a receipt-verified delivered file.
-                    if receipt.is_some()
-                        && Receipt::capture(path) == receipt
-                        && fs::remove_file(path).is_ok()
-                    {
-                        if managed {
-                            s.detached.insert(key.clone(), true);
+            let part_seen = s.part_seen.remove(key);
+            let had_part_evidence = task_had_part_evidence(&task, &status, part_seen);
+
+            let mut cleanup = CleanupOutcome::default();
+            let include_legacy = !other_live_same_path;
+            // Only the task's deterministic `.part` + sidecar are always safe
+            // to remove. Shared legacy `.aria2`/`.tmp` siblings are withheld
+            // while another live task owns the same target path. D58: paused
+            // tasks always clean their half-product regardless of `deleteFile`
+            // (the task row is gone and cannot resume).
+            let needs_cleanup = status == "paused" || delete_file;
+            if needs_cleanup {
+                cleanup_occurred = true;
+                cleanup_task_artifacts(&part, &base, include_legacy, &mut cleanup);
+            }
+
+            let mut owned_deleted = cleanup.artifacts_removed > 0;
+            let mut cleaned_before = false;
+            let mut target_deleted_here = false;
+            let mut target_preserved = false;
+            let mut skipped_unsafe = false;
+            let mut had_missing_target = false;
+            let mut shared_legacy_preserved = false;
+            let mut task_reasons: Vec<String> = Vec::new();
+            let mut task_errors = cleanup.errors.clone();
+
+            if needs_cleanup
+                && cleanup.artifacts_existed == 0
+                && cleanup.failed == 0
+                && had_part_evidence
+            {
+                // The cancelled worker (or a previous cleanup) unlinked the
+                // task-owned part first: it provably existed and is now clean.
+                cleaned_before = true;
+            }
+            artifacts_deleted += cleanup.artifacts_removed;
+            any_physical_deleted |= cleanup.artifacts_removed > 0;
+            if cleanup.legacy_skipped && other_live_same_path && delete_file {
+                shared_legacy_preserved = true;
+                task_reasons
+                    .push("存在其它使用相同目标路径的任务，已保留共享的旧版控制文件".into());
+            }
+
+            if status == "completed" && delete_file {
+                if other_live_same_path {
+                    skipped_unsafe = true;
+                    task_reasons.push("存在其它使用相同目标路径的任务，未删除目标文件".into());
+                } else {
+                    match receipt {
+                        None => {
+                            skipped_unsafe = true;
+                            task_reasons.push(
+                                "缺少已交付文件校验凭据，无法确认目标文件归属，未删除".into(),
+                            );
                         }
-                        files += 1;
+                        Some(receipt) => match fs::symlink_metadata(path) {
+                            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                                had_missing_target = true;
+                                task_reasons.push("目标文件已不存在，无可删除的已交付文件".into());
+                            }
+                            Err(error) => {
+                                task_errors.push(format!(
+                                    "读取目标文件信息失败: {}",
+                                    describe_io_error(&error)
+                                ));
+                            }
+                            Ok(meta) if !meta.file_type().is_file() => {
+                                skipped_unsafe = true;
+                                task_reasons
+                                    .push("目标路径不是普通文件，无法确认归属，未删除".into());
+                            }
+                            Ok(_) => match Receipt::capture(path) {
+                                Some(current) if current == receipt => {
+                                    match fs::remove_file(path) {
+                                        Ok(()) => {
+                                            target_deleted_here = true;
+                                            targets_deleted += 1;
+                                            any_physical_deleted = true;
+                                            if managed {
+                                                s.detached.insert(key.clone(), true);
+                                            }
+                                        }
+                                        Err(error) => task_errors.push(format!(
+                                            "删除目标文件失败: {}",
+                                            describe_io_error(&error)
+                                        )),
+                                    }
+                                }
+                                Some(_) => {
+                                    skipped_unsafe = true;
+                                    task_reasons.push(
+                                        "目标文件已被修改或替换，无法确认归属，未删除".into(),
+                                    );
+                                }
+                                None => task_errors
+                                    .push("读取目标文件信息失败，无法确认归属，未删除".into()),
+                            },
+                        },
                     }
-                } else if remove_artifacts(true) {
-                    // Failed/cancelled: delete only managed half-product
-                    // artifacts (staging `.part`, `.segmeta`, `.aria2`, `.tmp`),
-                    // never the target path itself — a pre-existing file at
-                    // that path may still be intact (overwrite never published).
-                    files += 1;
+                }
+            } else if delete_file && status != "completed" {
+                // An unpublished active/paused/failed/cancelled task never owns
+                // the visible target path: it may be a pre-existing file or an
+                // overwrite destination that was never published. Never delete
+                // it blindly; report why when the user asked for it.
+                match fs::symlink_metadata(path) {
+                    Ok(meta) if meta.file_type().is_file() => {
+                        target_preserved = true;
+                        task_reasons
+                            .push("目标路径存在未交付的既有文件，无法确认归属，未删除".into());
+                    }
+                    Ok(_) => {
+                        target_preserved = true;
+                        task_reasons.push("目标路径已存在且不是普通文件，未删除".into());
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => task_errors.push(format!(
+                        "读取目标文件信息失败: {}",
+                        describe_io_error(&error)
+                    )),
                 }
             }
+
+            owned_deleted |= target_deleted_here;
+            let task_has_owned = owned_deleted || cleaned_before;
+            let task_partial_note = target_preserved
+                || skipped_unsafe
+                || shared_legacy_preserved
+                || (had_missing_target && task_has_owned);
+            let task_failed = !task_errors.is_empty();
+            let task_status = if !needs_cleanup && !target_deleted_here {
+                DeleteFileState::NotRequested
+            } else if task_failed {
+                if task_has_owned {
+                    DeleteFileState::Partial
+                } else {
+                    DeleteFileState::Failed
+                }
+            } else if task_has_owned && task_partial_note {
+                DeleteFileState::Partial
+            } else if task_has_owned {
+                if cleaned_before && !owned_deleted {
+                    DeleteFileState::Cleaned
+                } else {
+                    DeleteFileState::Deleted
+                }
+            } else if skipped_unsafe || target_preserved || shared_legacy_preserved {
+                DeleteFileState::Skipped
+            } else {
+                DeleteFileState::None
+            };
+            if task_status == DeleteFileState::None
+                && needs_cleanup
+                && task_reasons.is_empty()
+                && task_errors.is_empty()
+            {
+                task_reasons.push("未发现可删除的本地文件".into());
+            }
+            if task_has_owned {
+                files += 1;
+            }
+            match task_status {
+                DeleteFileState::Cleaned => cleaned_tasks += 1,
+                DeleteFileState::None => missing_tasks += 1,
+                DeleteFileState::Failed => failed_tasks += 1,
+                DeleteFileState::Skipped => skipped_tasks += 1,
+                DeleteFileState::Partial => partial_tasks += 1,
+                _ => {}
+            }
+            if multi {
+                for text in &mut task_reasons {
+                    *text = format!("{task_name}: {text}");
+                }
+                for text in &mut task_errors {
+                    *text = format!("{task_name}: {text}");
+                }
+            }
+            for text in task_reasons {
+                push_unique(&mut reasons, text);
+            }
+            for text in task_errors {
+                push_unique(&mut errors, text);
+            }
         }
+        let aggregate = if keys.is_empty() {
+            DeleteFileState::None
+        } else if !delete_file && !cleanup_occurred {
+            DeleteFileState::NotRequested
+        } else if files > 0 {
+            if failed_tasks > 0 || partial_tasks > 0 || files < keys.len() {
+                DeleteFileState::Partial
+            } else if any_physical_deleted {
+                DeleteFileState::Deleted
+            } else {
+                DeleteFileState::Cleaned
+            }
+        } else if failed_tasks > 0 {
+            DeleteFileState::Failed
+        } else if skipped_tasks > 0 {
+            DeleteFileState::Skipped
+        } else {
+            DeleteFileState::None
+        };
+        let combined_reason = if !errors.is_empty() && !reasons.is_empty() {
+            Some(format!("{}；{}", errors.join("；"), reasons.join("；")))
+        } else if !errors.is_empty() {
+            Some(errors.join("；"))
+        } else if !reasons.is_empty() {
+            Some(reasons.join("；"))
+        } else {
+            None
+        };
         if !keys.is_empty() && !s.commit() {
             return json!({"success":false,"error":"下载队列保存失败","cleared":keys.len(),"filesDeleted":files});
         }
         if !keys.is_empty() {
+            let log_details = if files > 0 {
+                "已同步删除本地文件".to_owned()
+            } else if let Some(reason) = &combined_reason {
+                format!("未删除本地文件: {reason}")
+            } else {
+                String::new()
+            };
             match id {
                 Some(_) => self.log(
                     "INFO",
@@ -441,11 +625,7 @@ impl Scheduler {
                         "🗑️ 移除下载任务: {}",
                         removed_names.first().cloned().unwrap_or_default()
                     ),
-                    if files > 0 {
-                        "已同步删除本地文件"
-                    } else {
-                        ""
-                    },
+                    &log_details,
                 ),
                 None => self.log(
                     "INFO",
@@ -454,12 +634,181 @@ impl Scheduler {
                     &if files > 0 {
                         format!("删除本地文件 {files} 个")
                     } else {
-                        String::new()
+                        log_details
                     },
                 ),
             }
         }
-        json!({"success":true,"deleted":!keys.is_empty(),"fileDeleted":files>0,"cleared":keys.len(),"filesDeleted":files})
+        let status_text = aggregate.as_str();
+        let mut out = json!({
+            "success": true,
+            "deleted": !keys.is_empty(),
+            "fileDeleted": files > 0,
+            "cleared": keys.len(),
+            "filesDeleted": files,
+            "fileDeleteStatus": status_text,
+        });
+        let object = out.as_object_mut().expect("json object");
+        object.insert(
+            "fileDelete".into(),
+            json!({
+                "requested": delete_file,
+                "status": status_text,
+                "deletedTasks": files,
+                "artifactsDeleted": artifacts_deleted,
+                "targetsDeleted": targets_deleted,
+                "cleanedTasks": cleaned_tasks,
+                "missingTasks": missing_tasks,
+                "failedTasks": failed_tasks,
+                "skippedTasks": skipped_tasks,
+                "partialTasks": partial_tasks,
+                "reason": combined_reason,
+                "reasons": reasons,
+                "errors": errors,
+            }),
+        );
+        if let Some(reason) = &combined_reason {
+            object.insert("fileDeleteReason".into(), json!(reason));
+            object.insert("reason".into(), json!(reason));
+            if matches!(
+                aggregate,
+                DeleteFileState::Failed | DeleteFileState::Partial | DeleteFileState::Skipped
+            ) {
+                object.insert("error".into(), json!(reason));
+            }
+        }
+        out
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DeleteFileState {
+    Deleted,
+    Cleaned,
+    Partial,
+    None,
+    Skipped,
+    Failed,
+    NotRequested,
+}
+
+impl DeleteFileState {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Deleted => "deleted",
+            Self::Cleaned => "cleaned",
+            Self::Partial => "partial",
+            Self::None => "none",
+            Self::Skipped => "skipped",
+            Self::Failed => "failed",
+            Self::NotRequested => "not_requested",
+        }
+    }
+}
+
+#[derive(Default)]
+struct CleanupOutcome {
+    artifacts_removed: usize,
+    artifacts_existed: usize,
+    failed: usize,
+    errors: Vec<String>,
+    legacy_skipped: bool,
+}
+
+fn describe_io_error(error: &io::Error) -> String {
+    match error.kind() {
+        io::ErrorKind::PermissionDenied => format!("权限不足 ({error})"),
+        io::ErrorKind::NotFound => "文件不存在".to_owned(),
+        _ => error.to_string(),
+    }
+}
+
+fn push_unique(list: &mut Vec<String>, text: String) {
+    if !list.contains(&text) {
+        list.push(text);
+    }
+}
+
+fn task_had_part_evidence(task: &Value, status: &str, part_seen: bool) -> bool {
+    if status == "completed" {
+        return false;
+    }
+    part_seen
+        || task["partIdentity"].is_object()
+        || task["downloadedBytes"].as_u64().unwrap_or(0) > 0
+        || task["percent"].as_u64().unwrap_or(0) > 0
+}
+
+/// Remove one task-owned artifact. Symlinks are unlinked themselves (never
+/// followed); directories/other types are refused with an explicit failure so
+/// an unrelated file can never be deleted by a mismatched path.
+fn remove_owned_artifact(path: &Path, label: &str, outcome: &mut CleanupOutcome) -> bool {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_file() || meta.file_type().is_symlink() => {
+            outcome.artifacts_existed += 1;
+            match fs::remove_file(path) {
+                Ok(()) => {
+                    outcome.artifacts_removed += 1;
+                    true
+                }
+                Err(error) => {
+                    outcome.failed += 1;
+                    outcome
+                        .errors
+                        .push(format!("删除{label}失败: {}", describe_io_error(&error)));
+                    false
+                }
+            }
+        }
+        Ok(_) => {
+            outcome.artifacts_existed += 1;
+            outcome.failed += 1;
+            outcome
+                .errors
+                .push(format!("{label}路径不是普通文件，未删除"));
+            false
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(error) => {
+            outcome.failed += 1;
+            outcome.errors.push(format!(
+                "读取{label}信息失败: {}",
+                describe_io_error(&error)
+            ));
+            false
+        }
+    }
+}
+
+fn cleanup_task_artifacts(
+    part: &Path,
+    base: &str,
+    include_legacy: bool,
+    outcome: &mut CleanupOutcome,
+) {
+    // Unlink `.part` first: once its identity disappears, an active segmented
+    // worker's `owns_path()` checkpoint fence cannot publish a fresh `.segmeta`.
+    remove_owned_artifact(part, "临时分片", outcome);
+    let meta = download::segments::meta_path(part);
+    remove_owned_artifact(&meta, "分片索引", outcome);
+    let mut meta_tmp = meta.as_os_str().to_os_string();
+    meta_tmp.push(".tmp");
+    remove_owned_artifact(&PathBuf::from(meta_tmp), "分片索引临时文件", outcome);
+    if include_legacy {
+        remove_owned_artifact(
+            &PathBuf::from(format!("{base}.aria2")),
+            "旧版控制文件",
+            outcome,
+        );
+        remove_owned_artifact(
+            &PathBuf::from(format!("{base}.tmp")),
+            "旧版临时文件",
+            outcome,
+        );
+    } else {
+        outcome.legacy_skipped = [format!("{base}.aria2"), format!("{base}.tmp")]
+            .iter()
+            .any(|candidate| fs::symlink_metadata(candidate).is_ok());
     }
 }
 

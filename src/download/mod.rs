@@ -93,6 +93,9 @@ pub struct PartOptions {
     /// A short-lived hint for fresh automatic plans only: 2 for a cautious
     /// start, 4 for a compact layout after expensive request setup.
     pub auto_hint: Option<u64>,
+    /// Called once after the deterministic `.part` is created or opened, so
+    /// the queue can record that this task owned an on-disk temp artifact.
+    pub part_created: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 /// Book a writable prefix once across refresh ticks. Unbooked bytes stay in
@@ -220,6 +223,9 @@ pub async fn fetch_to_part(
         segments::MetaLoad::Valid(meta) => {
             if expected == Some(meta.total) {
                 if meta.is_complete() {
+                    if let Some(created) = &opt.part_created {
+                        created();
+                    }
                     notify(Progress {
                         downloaded: meta.total,
                         percent: Some(100),
@@ -446,6 +452,9 @@ async fn fetch_body(
         }
         other => return Err(DownloadError::Status(other)),
     }
+    if token.is_cancelled() {
+        return Err(DownloadError::Cancelled);
+    }
     let mut file = if append {
         let meta = std::fs::symlink_metadata(part).map_err(|_| DownloadError::PartConflict)?;
         if !meta.file_type().is_file() || meta.len() != offset {
@@ -487,6 +496,7 @@ async fn fetch_body(
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
+        let created_new = !append && resume_from == 0;
         let std_file = options.open(part).map_err(|error| {
             if error.kind() == std::io::ErrorKind::AlreadyExists {
                 DownloadError::PartConflict
@@ -494,8 +504,20 @@ async fn fetch_body(
                 DownloadError::Io(error)
             }
         })?;
+        if token.is_cancelled() {
+            drop(std_file);
+            // Only unlink a part this attempt just created; an existing
+            // resume file is owned by the caller's cancellation cleanup.
+            if created_new {
+                let _ = std::fs::remove_file(part);
+            }
+            return Err(DownloadError::Cancelled);
+        }
         tokio::fs::File::from_std(std_file)
     };
+    if let Some(created) = &opt.part_created {
+        created();
+    }
     let mut received = 0u64;
     let mut pending: Vec<u8> = Vec::new();
     let mut eof = false;

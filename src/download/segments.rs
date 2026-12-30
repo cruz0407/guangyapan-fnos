@@ -1097,6 +1097,9 @@ pub async fn fetch_segmented<F: FnMut(Progress)>(
     let pool = ConnectionPool::with_limits(&config.http, None, None)?;
     let client = pool.client().clone();
 
+    if token.is_cancelled() {
+        return Err(DownloadError::Cancelled);
+    }
     let (meta, file) = match resume {
         Some(meta) => {
             if meta.total != total || part_identity(part).as_ref() != Some(&meta.part) {
@@ -1132,6 +1135,11 @@ pub async fn fetch_segmented<F: FnMut(Progress)>(
                     DownloadError::Io(error)
                 }
             })?;
+            if token.is_cancelled() {
+                drop(std_file);
+                let _ = std::fs::remove_file(part);
+                return Err(DownloadError::Cancelled);
+            }
             #[cfg(windows)]
             storage::set_sparse(&std_file, true); // Unsupported volumes retain normal allocation.
             if let Err(error) = std_file.set_len(total) {
@@ -1153,6 +1161,9 @@ pub async fn fetch_segmented<F: FnMut(Progress)>(
             (meta, std_file)
         }
     };
+    if let Some(created) = &opt.part_created {
+        created();
+    }
 
     let dispatch = (configured == 0
         && total >= dispatch::MIN_TOTAL

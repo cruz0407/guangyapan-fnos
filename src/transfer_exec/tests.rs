@@ -3137,6 +3137,7 @@ async fn d58_cancel_and_delete_paused_multi_connection_clean_part_and_segmeta() 
     // Delete the other paused task (deleteFile=false still cleans half-product).
     let removed = exec.remove(Some(&second), false);
     assert_eq!(removed["deleted"], json!(true));
+    assert_eq!(removed["fileDeleted"], json!(true), "{removed}");
     assert!(
         d58_part_in(dir.path()).is_none(),
         "delete must remove paused part"
@@ -3784,6 +3785,14 @@ async fn d91_remove_active_single_download_cancels_worker_and_keeps_target() {
     let removed = exec.remove(Some(&id), true);
     assert_eq!(removed["success"], json!(true));
     assert_eq!(removed["deleted"], json!(true));
+    assert_eq!(removed["fileDeleted"], json!(true), "{removed}");
+    assert_eq!(removed["fileDeleteStatus"], json!("partial"), "{removed}");
+    assert!(
+        removed["fileDeleteReason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("既有文件")),
+        "{removed}"
+    );
     assert_eq!(removed["cleared"], json!(1), "{removed}");
     assert!(q.snapshot().get(id.as_str()).is_none());
     d58_wait_inactive(&exec).await;
@@ -3859,6 +3868,12 @@ async fn d91_remove_active_multi_download_cleans_part_and_segmeta() {
     sleep(Duration::from_millis(80)).await;
     let removed = exec.remove(Some(&id), true);
     assert_eq!(removed["deleted"], json!(true), "{removed}");
+    assert_eq!(removed["fileDeleted"], json!(true), "{removed}");
+    assert_eq!(removed["fileDeleteStatus"], json!("deleted"), "{removed}");
+    assert!(
+        removed["fileDelete"]["artifactsDeleted"].as_u64().unwrap() >= 2,
+        "{removed}"
+    );
     assert_eq!(removed["cleared"], json!(1), "{removed}");
     assert!(q.snapshot().get(id.as_str()).is_none());
     d58_wait_inactive(&exec).await;
@@ -3992,4 +4007,630 @@ async fn d91_remove_active_task_keeps_other_same_path_task_running() {
         fast.body.as_ref().clone()
     );
     assert!(q.snapshot().get(first.as_str()).is_none());
+}
+
+// ---------------------------------------------------------------------------
+// deleteFile contract regressions (task-owned artifacts, receipts, reasons)
+// ---------------------------------------------------------------------------
+
+fn manual_task(
+    q: &TransferQueue,
+    file_id: &str,
+    name: &str,
+    dir: &str,
+    size: i64,
+) -> (String, PathBuf) {
+    let id = q.enqueue(file_id, name, dir, size);
+    (id.clone(), Path::new(dir).join(name))
+}
+
+fn set_status(exec: &Scheduler, id: &str, status: &str) {
+    let mut s = exec.lock();
+    if let Some(task) = s.tasks.get_mut(id) {
+        task["status"] = json!(status);
+    }
+}
+
+async fn delayed_header_source(
+    total: usize,
+) -> (String, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/delayed", listener.local_addr().unwrap());
+    let seen = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let seen_task = seen.clone();
+    let release_task = release.clone();
+    tokio::spawn(async move {
+        let Ok((mut socket, _)) = listener.accept().await else {
+            return;
+        };
+        let mut head = Vec::new();
+        let mut buf = [0u8; 1024];
+        while !head.ends_with(b"\r\n\r\n") && head.len() < 16384 {
+            match socket.read(&mut buf).await {
+                Ok(0) | Err(_) => return,
+                Ok(n) => head.extend_from_slice(&buf[..n]),
+            }
+        }
+        seen_task.notify_one();
+        release_task.notified().await;
+        let body = d58_payload(total);
+        let header = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let _ = socket.write_all(header.as_bytes()).await;
+        let _ = socket.write_all(&body).await;
+    });
+    (url, seen, release)
+}
+
+#[tokio::test]
+async fn delete_file_active_without_target_reports_deleted() {
+    const TOTAL: usize = 2 * 1024 * 1024;
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().to_str().unwrap().replace('\\', "/");
+    let source = d58_source(TOTAL, 65536, 20).await;
+    let url = source.url.clone();
+    let exec = Scheduler::new(q.clone(), 1, move |_| {
+        let url = url.clone();
+        async move { Some(url) }
+    })
+    .with_download_connections_provider(|| 1);
+    let id = exec.enqueue("active-plain", "plain.bin", &base, TOTAL as i64);
+    wait(&q, &id, "downloading").await;
+    let part = timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(part) = d58_part_in(dir.path()) {
+                return part;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("part was never created");
+    sleep(Duration::from_millis(60)).await;
+    let removed = exec.remove(Some(&id), true);
+    assert_eq!(removed["fileDeleted"], json!(true), "{removed}");
+    assert_eq!(removed["filesDeleted"], json!(1), "{removed}");
+    assert_eq!(removed["fileDeleteStatus"], json!("deleted"), "{removed}");
+    assert!(
+        removed["fileDelete"]["artifactsDeleted"].as_u64().unwrap() >= 1,
+        "{removed}"
+    );
+    assert!(removed.get("error").is_none(), "{removed}");
+    d58_wait_inactive(&exec).await;
+    sleep(Duration::from_millis(80)).await;
+    assert!(!part.exists());
+    assert!(!meta_path(&part).exists());
+    assert!(!dir.path().join("plain.bin").exists());
+}
+
+#[tokio::test]
+async fn delete_file_active_part_already_cleaned_reports_cleaned() {
+    const TOTAL: usize = 2 * 1024 * 1024;
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().to_str().unwrap().replace('\\', "/");
+    let source = d58_source(TOTAL, 65536, 20).await;
+    let url = source.url.clone();
+    let exec = Scheduler::new(q.clone(), 1, move |_| {
+        let url = url.clone();
+        async move { Some(url) }
+    })
+    .with_download_connections_provider(|| 1);
+    let id = exec.enqueue("active-cleaned", "cleaned.bin", &base, TOTAL as i64);
+    wait(&q, &id, "downloading").await;
+    // Wait until progress proves the task-owned part existed on disk.
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if q.snapshot()[&id]["downloadedBytes"].as_u64().unwrap_or(0) > 0 {
+                break;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("no progress");
+    let part = d58_part_in(dir.path()).expect("part exists");
+    // Simulate the cancelled worker winning the cleanup race before remove().
+    fs::remove_file(&part).unwrap();
+    let removed = exec.remove(Some(&id), true);
+    assert_eq!(removed["fileDeleted"], json!(true), "{removed}");
+    assert_eq!(removed["filesDeleted"], json!(1), "{removed}");
+    assert_eq!(removed["fileDeleteStatus"], json!("cleaned"), "{removed}");
+    assert!(removed.get("error").is_none(), "{removed}");
+    d58_wait_inactive(&exec).await;
+    sleep(Duration::from_millis(80)).await;
+    assert!(!part.exists());
+    assert!(!meta_path(&part).exists());
+}
+
+#[tokio::test]
+async fn delete_file_active_before_part_created_reports_none_and_leaves_no_artifacts() {
+    const TOTAL: usize = 2 * 1024 * 1024;
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().to_str().unwrap().replace('\\', "/");
+    let (url, seen, release) = delayed_header_source(TOTAL).await;
+    let exec = Scheduler::new(q.clone(), 1, move |_| {
+        let url = url.clone();
+        async move { Some(url) }
+    })
+    .with_download_connections_provider(|| 1);
+    let id = exec.enqueue("active-race", "race.bin", &base, TOTAL as i64);
+    wait(&q, &id, "downloading").await;
+    timeout(Duration::from_secs(5), seen.notified())
+        .await
+        .expect("worker never reached the HTTP request");
+    assert!(!dir.path().join("race.bin").exists());
+    let removed = exec.remove(Some(&id), true);
+    assert_eq!(removed["fileDeleted"], json!(false), "{removed}");
+    assert_eq!(removed["filesDeleted"], json!(0), "{removed}");
+    assert_eq!(removed["fileDeleteStatus"], json!("none"), "{removed}");
+    assert!(
+        removed["fileDeleteReason"]
+            .as_str()
+            .is_some_and(|r| r.contains("未发现可删除的本地文件")),
+        "{removed}"
+    );
+    // Let the cancelled request finish so the worker unwinds.
+    release.notify_one();
+    d58_wait_inactive(&exec).await;
+    sleep(Duration::from_millis(100)).await;
+    let leftovers: Vec<String> = fs::read_dir(dir.path())
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "cancelled worker recreated artifacts: {leftovers:?}"
+    );
+}
+
+#[tokio::test]
+async fn delete_file_paused_cleans_part_and_reports_preserved_target() {
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().to_str().unwrap().replace('\\', "/");
+    let exec = Scheduler::unavailable(q.clone(), 1);
+    let (id, target) = manual_task(&q, "p1", "paused.bin", &base, 1024);
+    set_status(&exec, &id, "paused");
+    fs::write(&target, b"KEEP").unwrap();
+    let part = part_path(&target, &id, "p1");
+    fs::write(&part, b"half").unwrap();
+    fs::write(meta_path(&part), b"{}").unwrap();
+    let removed = exec.remove(Some(&id), true);
+    assert_eq!(removed["fileDeleted"], json!(true), "{removed}");
+    assert_eq!(removed["filesDeleted"], json!(1), "{removed}");
+    assert_eq!(removed["fileDeleteStatus"], json!("partial"), "{removed}");
+    assert!(
+        removed["fileDeleteReason"]
+            .as_str()
+            .is_some_and(|r| r.contains("未交付的既有文件") && r.contains("未删除")),
+        "{removed}"
+    );
+    assert!(!part.exists());
+    assert!(!meta_path(&part).exists());
+    assert_eq!(fs::read(&target).unwrap(), b"KEEP");
+    assert_eq!(removed["fileDelete"]["artifactsDeleted"], json!(2));
+}
+
+#[tokio::test]
+async fn delete_file_paused_same_path_other_task_keeps_other_part() {
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().to_str().unwrap().replace('\\', "/");
+    let exec = Scheduler::unavailable(q.clone(), 1);
+    let (first, target) = manual_task(&q, "p1", "shared.bin", &base, 1024);
+    let (second, _) = manual_task(&q, "p2", "shared.bin", &base, 1024);
+    set_status(&exec, &first, "paused");
+    set_status(&exec, &second, "paused");
+    let first_part = part_path(&target, &first, "p1");
+    let second_part = part_path(&target, &second, "p2");
+    fs::write(&first_part, b"one").unwrap();
+    fs::write(meta_path(&first_part), b"{}").unwrap();
+    fs::write(&second_part, b"two").unwrap();
+    fs::write(meta_path(&second_part), b"{}").unwrap();
+    let removed = exec.remove(Some(&first), true);
+    assert_eq!(removed["fileDeleteStatus"], json!("deleted"), "{removed}");
+    assert!(!first_part.exists());
+    assert!(!meta_path(&first_part).exists());
+    assert!(second_part.exists());
+    assert!(meta_path(&second_part).exists());
+    assert!(q.snapshot().get(second.as_str()).is_some());
+}
+
+#[tokio::test]
+async fn delete_file_cancelled_after_progress_reports_cleaned() {
+    const TOTAL: usize = 2 * 1024 * 1024;
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().to_str().unwrap().replace('\\', "/");
+    let source = d58_source(TOTAL, 65536, 20).await;
+    let url = source.url.clone();
+    let exec = Scheduler::new(q.clone(), 1, move |_| {
+        let url = url.clone();
+        async move { Some(url) }
+    })
+    .with_download_connections_provider(|| 1);
+    let id = exec.enqueue(
+        "cancel-progress",
+        "cancel-progress.bin",
+        &base,
+        TOTAL as i64,
+    );
+    wait(&q, &id, "downloading").await;
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if q.snapshot()[&id]["downloadedBytes"].as_u64().unwrap_or(0) > 0 {
+                break;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("no progress");
+    assert!(exec.cancel(&id));
+    wait(&q, &id, "cancelled").await;
+    d58_wait_inactive(&exec).await;
+    assert!(d58_part_in(dir.path()).is_none());
+    let removed = exec.remove(Some(&id), true);
+    assert_eq!(removed["fileDeleted"], json!(true), "{removed}");
+    assert_eq!(removed["fileDeleteStatus"], json!("cleaned"), "{removed}");
+    assert!(removed.get("error").is_none(), "{removed}");
+}
+
+#[tokio::test]
+async fn delete_file_failed_cleans_artifacts_and_preserves_target() {
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().to_str().unwrap().replace('\\', "/");
+    let exec = Scheduler::unavailable(q.clone(), 1);
+    let (id, target) = manual_task(&q, "f1", "half.bin", &base, 1024);
+    set_status(&exec, &id, "failed");
+    fs::write(&target, b"KEEP").unwrap();
+    let part = part_path(&target, &id, "f1");
+    fs::write(&part, b"partial").unwrap();
+    fs::write(meta_path(&part), b"{}").unwrap();
+    fs::write(dir.path().join("half.bin.aria2"), b"ctrl").unwrap();
+    fs::write(dir.path().join("half.bin.tmp"), b"tmp").unwrap();
+    let removed = exec.remove(Some(&id), true);
+    assert_eq!(removed["fileDeleted"], json!(true), "{removed}");
+    assert_eq!(removed["filesDeleted"], json!(1), "{removed}");
+    assert_eq!(removed["fileDeleteStatus"], json!("partial"), "{removed}");
+    assert_eq!(removed["fileDelete"]["artifactsDeleted"], json!(4));
+    assert!(!part.exists());
+    assert!(!meta_path(&part).exists());
+    assert!(!dir.path().join("half.bin.aria2").exists());
+    assert!(!dir.path().join("half.bin.tmp").exists());
+    assert_eq!(fs::read(&target).unwrap(), b"KEEP");
+    assert!(
+        removed["fileDeleteReason"]
+            .as_str()
+            .is_some_and(|r| r.contains("既有文件")),
+        "{removed}"
+    );
+}
+
+#[tokio::test]
+async fn delete_file_failed_pre_existing_target_only_reports_skipped() {
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().to_str().unwrap().replace('\\', "/");
+    let exec = Scheduler::unavailable(q.clone(), 1);
+    let (id, target) = manual_task(&q, "f2", "keep.bin", &base, 1024);
+    set_status(&exec, &id, "failed");
+    fs::write(&target, b"KEEP").unwrap();
+    let removed = exec.remove(Some(&id), true);
+    assert_eq!(removed["fileDeleted"], json!(false), "{removed}");
+    assert_eq!(removed["filesDeleted"], json!(0), "{removed}");
+    assert_eq!(removed["fileDeleteStatus"], json!("skipped"), "{removed}");
+    assert!(
+        removed["fileDeleteReason"]
+            .as_str()
+            .is_some_and(|r| r.contains("未交付的既有文件") && r.contains("未删除")),
+        "{removed}"
+    );
+    assert_eq!(removed["error"], removed["fileDeleteReason"]);
+    assert_eq!(fs::read(&target).unwrap(), b"KEEP");
+}
+
+#[tokio::test]
+async fn delete_file_failed_same_path_other_live_preserves_shared_files() {
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().to_str().unwrap().replace('\\', "/");
+    let exec = Scheduler::unavailable(q.clone(), 1);
+    let (failed_id, target) = manual_task(&q, "f3", "same.bin", &base, 1024);
+    let (live_id, _) = manual_task(&q, "f4", "same.bin", &base, 1024);
+    set_status(&exec, &failed_id, "failed");
+    set_status(&exec, &live_id, "paused");
+    fs::write(&target, b"KEEP").unwrap();
+    let part = part_path(&target, &failed_id, "f3");
+    fs::write(&part, b"partial").unwrap();
+    fs::write(meta_path(&part), b"{}").unwrap();
+    fs::write(dir.path().join("same.bin.aria2"), b"ctrl").unwrap();
+    let removed = exec.remove(Some(&failed_id), true);
+    assert_eq!(removed["fileDeleted"], json!(true), "{removed}");
+    assert_eq!(removed["fileDeleteStatus"], json!("partial"), "{removed}");
+    assert!(!part.exists());
+    assert!(!meta_path(&part).exists());
+    assert!(
+        dir.path().join("same.bin.aria2").exists(),
+        "another live task owns the shared legacy control file"
+    );
+    assert_eq!(fs::read(&target).unwrap(), b"KEEP");
+    assert!(
+        removed["fileDeleteReason"]
+            .as_str()
+            .is_some_and(|r| r.contains("相同目标路径")),
+        "{removed}"
+    );
+    assert!(q.snapshot().get(live_id.as_str()).is_some());
+}
+
+#[tokio::test]
+async fn delete_file_completed_deletes_receipt_verified_target_and_legacy() {
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().to_str().unwrap().replace('\\', "/");
+    let exec = Scheduler::unavailable(q.clone(), 1);
+    let (id, target) = manual_task(&q, "c1", "done.bin", &base, 4);
+    fs::write(&target, b"done").unwrap();
+    let receipt = Receipt::capture(&target).unwrap();
+    {
+        let mut s = exec.lock();
+        s.delivered.insert(id.clone(), receipt);
+        s.tasks.get_mut(&id).unwrap()["status"] = json!("completed");
+    }
+    fs::write(dir.path().join("done.bin.aria2"), b"ctrl").unwrap();
+    fs::write(dir.path().join("done.bin.tmp"), b"tmp").unwrap();
+    let removed = exec.remove(Some(&id), true);
+    assert_eq!(removed["fileDeleted"], json!(true), "{removed}");
+    assert_eq!(removed["filesDeleted"], json!(1), "{removed}");
+    assert_eq!(removed["fileDeleteStatus"], json!("deleted"), "{removed}");
+    assert_eq!(removed["fileDelete"]["targetsDeleted"], json!(1));
+    assert_eq!(removed["fileDelete"]["artifactsDeleted"], json!(2));
+    assert!(!target.exists());
+    assert!(!dir.path().join("done.bin.aria2").exists());
+    assert!(!dir.path().join("done.bin.tmp").exists());
+}
+
+#[tokio::test]
+async fn delete_file_completed_rejects_replaced_target_with_reason() {
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().to_str().unwrap().replace('\\', "/");
+    let exec = Scheduler::unavailable(q.clone(), 1);
+    let (id, target) = manual_task(&q, "c2", "replaced.bin", &base, 4);
+    fs::write(&target, b"done").unwrap();
+    let receipt = Receipt::capture(&target).unwrap();
+    {
+        let mut s = exec.lock();
+        s.delivered.insert(id.clone(), receipt);
+        s.tasks.get_mut(&id).unwrap()["status"] = json!("completed");
+    }
+    fs::write(&target, b"other-content").unwrap();
+    let removed = exec.remove(Some(&id), true);
+    assert_eq!(removed["fileDeleted"], json!(false), "{removed}");
+    assert_eq!(removed["fileDeleteStatus"], json!("skipped"), "{removed}");
+    assert!(
+        removed["fileDeleteReason"]
+            .as_str()
+            .is_some_and(|r| r.contains("修改或替换")),
+        "{removed}"
+    );
+    assert_eq!(fs::read(&target).unwrap(), b"other-content");
+}
+
+#[tokio::test]
+async fn delete_file_completed_without_receipt_reports_skipped_reason() {
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().to_str().unwrap().replace('\\', "/");
+    let exec = Scheduler::unavailable(q.clone(), 1);
+    let (id, target) = manual_task(&q, "c3", "noreceipt.bin", &base, 4);
+    fs::write(&target, b"done").unwrap();
+    set_status(&exec, &id, "completed");
+    let removed = exec.remove(Some(&id), true);
+    assert_eq!(removed["fileDeleted"], json!(false), "{removed}");
+    assert_eq!(removed["fileDeleteStatus"], json!("skipped"), "{removed}");
+    assert!(
+        removed["fileDeleteReason"]
+            .as_str()
+            .is_some_and(|r| r.contains("校验凭据")),
+        "{removed}"
+    );
+    assert_eq!(fs::read(&target).unwrap(), b"done");
+}
+
+#[tokio::test]
+async fn delete_file_completed_target_missing_reports_none() {
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().to_str().unwrap().replace('\\', "/");
+    let exec = Scheduler::unavailable(q.clone(), 1);
+    let (id, target) = manual_task(&q, "c4", "gone.bin", &base, 4);
+    fs::write(&target, b"done").unwrap();
+    let receipt = Receipt::capture(&target).unwrap();
+    {
+        let mut s = exec.lock();
+        s.delivered.insert(id.clone(), receipt);
+        s.tasks.get_mut(&id).unwrap()["status"] = json!("completed");
+    }
+    fs::remove_file(&target).unwrap();
+    let removed = exec.remove(Some(&id), true);
+    assert_eq!(removed["fileDeleted"], json!(false), "{removed}");
+    assert_eq!(removed["fileDeleteStatus"], json!("none"), "{removed}");
+    assert!(
+        removed["fileDeleteReason"]
+            .as_str()
+            .is_some_and(|r| r.contains("目标文件已不存在")),
+        "{removed}"
+    );
+}
+
+#[tokio::test]
+async fn delete_file_completed_same_path_live_task_blocks_target_delete() {
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().to_str().unwrap().replace('\\', "/");
+    let exec = Scheduler::unavailable(q.clone(), 1);
+    let (done_id, target) = manual_task(&q, "c5", "shared.bin", &base, 4);
+    let (live_id, _) = manual_task(&q, "c6", "shared.bin", &base, 4);
+    fs::write(&target, b"done").unwrap();
+    let receipt = Receipt::capture(&target).unwrap();
+    {
+        let mut s = exec.lock();
+        s.delivered.insert(done_id.clone(), receipt);
+        s.tasks.get_mut(&done_id).unwrap()["status"] = json!("completed");
+        s.tasks.get_mut(&live_id).unwrap()["status"] = json!("paused");
+    }
+    let removed = exec.remove(Some(&done_id), true);
+    assert_eq!(removed["fileDeleted"], json!(false), "{removed}");
+    assert_eq!(removed["fileDeleteStatus"], json!("skipped"), "{removed}");
+    assert!(
+        removed["fileDeleteReason"]
+            .as_str()
+            .is_some_and(|r| r.contains("相同目标路径")),
+        "{removed}"
+    );
+    assert_eq!(fs::read(&target).unwrap(), b"done");
+    assert!(q.snapshot().get(live_id.as_str()).is_some());
+}
+
+#[tokio::test]
+async fn delete_file_completed_artifact_error_reports_partial() {
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().to_str().unwrap().replace('\\', "/");
+    let exec = Scheduler::unavailable(q.clone(), 1);
+    let (id, target) = manual_task(&q, "c7", "partial.bin", &base, 4);
+    fs::write(&target, b"done").unwrap();
+    let receipt = Receipt::capture(&target).unwrap();
+    {
+        let mut s = exec.lock();
+        s.delivered.insert(id.clone(), receipt);
+        s.tasks.get_mut(&id).unwrap()["status"] = json!("completed");
+    }
+    let part = part_path(&target, &id, "c7");
+    fs::create_dir(&part).unwrap();
+    let removed = exec.remove(Some(&id), true);
+    assert_eq!(removed["fileDeleted"], json!(true), "{removed}");
+    assert_eq!(removed["fileDeleteStatus"], json!("partial"), "{removed}");
+    assert!(!target.exists());
+    assert!(part.is_dir(), "non-file artifact path must not be deleted");
+    assert!(
+        removed["fileDeleteReason"]
+            .as_str()
+            .is_some_and(|r| r.contains("不是普通文件")),
+        "{removed}"
+    );
+    assert!(
+        removed["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("不是普通文件"))
+    );
+}
+
+#[tokio::test]
+async fn delete_file_failed_non_regular_artifact_reports_failed_reason() {
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().to_str().unwrap().replace('\\', "/");
+    let exec = Scheduler::unavailable(q.clone(), 1);
+    let (id, target) = manual_task(&q, "f5", "blocked.bin", &base, 4);
+    set_status(&exec, &id, "failed");
+    let part = part_path(&target, &id, "f5");
+    fs::create_dir(&part).unwrap();
+    let removed = exec.remove(Some(&id), true);
+    assert_eq!(removed["fileDeleted"], json!(false), "{removed}");
+    assert_eq!(removed["fileDeleteStatus"], json!("failed"), "{removed}");
+    assert!(
+        removed["fileDeleteReason"]
+            .as_str()
+            .is_some_and(|r| r.contains("不是普通文件")),
+        "{removed}"
+    );
+    assert!(part.is_dir());
+}
+
+#[tokio::test]
+async fn delete_file_clear_completed_aggregates_deleted_and_skipped() {
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().to_str().unwrap().replace('\\', "/");
+    let exec = Scheduler::unavailable(q.clone(), 1);
+    let (done_id, done_target) = manual_task(&q, "cl1", "clear-done.bin", &base, 4);
+    fs::write(&done_target, b"done").unwrap();
+    let receipt = Receipt::capture(&done_target).unwrap();
+    let (skip_id, skip_target) = manual_task(&q, "cl2", "clear-skip.bin", &base, 4);
+    fs::write(&skip_target, b"KEEP").unwrap();
+    {
+        let mut s = exec.lock();
+        s.delivered.insert(done_id.clone(), receipt);
+        s.tasks.get_mut(&done_id).unwrap()["status"] = json!("completed");
+        s.tasks.get_mut(&skip_id).unwrap()["status"] = json!("completed");
+        // Remove the receipt so the second completed target is unsafe.
+        s.delivered.remove(&skip_id);
+    }
+    let removed = exec.remove(None, true);
+    assert_eq!(removed["cleared"], json!(2), "{removed}");
+    assert_eq!(removed["fileDeleted"], json!(true), "{removed}");
+    assert_eq!(removed["filesDeleted"], json!(1), "{removed}");
+    assert_eq!(removed["fileDeleteStatus"], json!("partial"), "{removed}");
+    assert!(!done_target.exists());
+    assert_eq!(fs::read(&skip_target).unwrap(), b"KEEP");
+    assert!(
+        removed["fileDeleteReason"]
+            .as_str()
+            .is_some_and(|r| r.contains("校验凭据")),
+        "{removed}"
+    );
+}
+
+#[tokio::test]
+async fn delete_file_completed_unchecked_keeps_target_and_reports_not_requested() {
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().to_str().unwrap().replace('\\', "/");
+    let exec = Scheduler::unavailable(q.clone(), 1);
+    let (id, target) = manual_task(&q, "c8", "keep-completed.bin", &base, 4);
+    fs::write(&target, b"done").unwrap();
+    let receipt = Receipt::capture(&target).unwrap();
+    {
+        let mut s = exec.lock();
+        s.delivered.insert(id.clone(), receipt);
+        s.tasks.get_mut(&id).unwrap()["status"] = json!("completed");
+    }
+    let removed = exec.remove(Some(&id), false);
+    assert_eq!(removed["fileDeleted"], json!(false), "{removed}");
+    assert_eq!(
+        removed["fileDeleteStatus"],
+        json!("not_requested"),
+        "{removed}"
+    );
+    assert_eq!(fs::read(&target).unwrap(), b"done");
+}
+
+#[tokio::test]
+async fn delete_file_cancelled_zero_byte_part_seen_reports_cleaned() {
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().to_str().unwrap().replace('\\', "/");
+    let exec = Scheduler::unavailable(q.clone(), 1);
+    let (id, target) = manual_task(&q, "z1", "zero.bin", &base, 1024);
+    set_status(&exec, &id, "cancelled");
+    // The downloader created the task-owned part even though no byte progress
+    // was reported; the worker's cancel cleanup already unlinked it.
+    exec.lock().part_seen.insert(id.clone());
+    let removed = exec.remove(Some(&id), true);
+    assert_eq!(removed["fileDeleted"], json!(true), "{removed}");
+    assert_eq!(removed["filesDeleted"], json!(1), "{removed}");
+    assert_eq!(removed["fileDeleteStatus"], json!("cleaned"), "{removed}");
+    assert!(removed.get("error").is_none(), "{removed}");
+    assert!(!target.exists());
 }
