@@ -8,17 +8,12 @@ use std::{
     fs::OpenOptions,
     io::Write,
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
-    time::{Duration, Instant},
+    sync::{Arc, Mutex},
+    time::Duration,
 };
-use tokio::{
-    io::{AsyncSeekExt, AsyncWriteExt},
-    sync::watch::Sender,
-    task::JoinSet,
-};
+use tokio::{sync::watch::Sender, task::JoinSet};
+mod storage;
+use storage::{Commit, PersistGuard, Shared};
 
 /// Hard ceiling for parallel Range connections (matches the setting clamp).
 pub const MAX_CONNECTIONS: u64 = 16;
@@ -29,8 +24,24 @@ pub const AUTO_CONNECTIONS: u64 = 4;
 pub const MIN_SEGMENT: u64 = 1024 * 1024;
 /// Files smaller than this always use the single-stream path.
 pub const MIN_MULTI_TOTAL: u64 = 8 * 1024 * 1024;
-/// How often already-written segment offsets are persisted while running.
-const PERSIST_INTERVAL: Duration = Duration::from_millis(250);
+/// Internal unlimited write window, independent of the throttled D50 setting.
+const WRITE_WINDOW: usize = 1 << 20;
+
+fn write_window(limit: Option<u64>, cap: u64, connections: usize) -> usize {
+    match limit {
+        Some(_) => segment_batch_budget(limit, cap, connections),
+        None => WRITE_WINDOW.min((4 << 20) / connections.max(1)),
+    }
+}
+
+// After the first unaligned prefix, avoid modifying the last filesystem
+// block of one checkpoint again in the next. Never enlarge a rate grant.
+fn aligned_take(offset: u64, quantum: usize, remaining: usize) -> usize {
+    if quantum < 64 << 10 || remaining < quantum {
+        return remaining.min(quantum);
+    }
+    quantum - ((offset as usize).wrapping_add(quantum) & 4095)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Segment {
@@ -40,6 +51,17 @@ pub struct Segment {
     pub end: u64,
     /// Bytes already written for this segment starting at `start`.
     pub written: u64,
+}
+
+/// Optional in-memory counters for the active diagnostics sampler. These
+/// prefixes are never passed to recovery or used as evidence of durability.
+#[derive(Clone, Default)]
+pub struct SegmentObserver(Arc<Mutex<Vec<Segment>>>);
+
+impl SegmentObserver {
+    pub fn snapshot(&self) -> Vec<Segment> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
 }
 
 impl Segment {
@@ -206,12 +228,14 @@ pub struct SegmentMeta {
     pub total: u64,
     pub part: PartIdentity,
     pub segments: Vec<Segment>,
+    // v1 only synced metadata. Never promote inherited prefixes to v2.
+    legacy: bool,
 }
 
 impl SegmentMeta {
     fn to_json(&self) -> Value {
         json!({
-            "version": 1,
+            "version": if self.legacy { 1 } else { 2 },
             "total": self.total,
             "part": self.part.to_json(),
             "segments": self.segments.iter().map(|segment| json!({
@@ -224,9 +248,11 @@ impl SegmentMeta {
 
     fn from_json(value: &Value) -> Option<Self> {
         let object = value.as_object()?;
-        if object.get("version")?.as_u64()? != 1 {
-            return None;
-        }
+        let legacy = match object.get("version")?.as_u64()? {
+            1 => true,
+            2 => false,
+            _ => return None,
+        };
         let total = object.get("total")?.as_u64()?;
         if total == 0 {
             return None;
@@ -236,7 +262,7 @@ impl SegmentMeta {
             return None;
         }
         let items = object.get("segments")?.as_array()?;
-        if items.is_empty() {
+        if items.is_empty() || items.len() > MAX_CONNECTIONS as usize {
             return None;
         }
         let mut segments = Vec::with_capacity(items.len());
@@ -266,10 +292,11 @@ impl SegmentMeta {
             total,
             part,
             segments,
+            legacy,
         })
     }
 
-    fn is_complete(&self) -> bool {
+    pub(super) fn is_complete(&self) -> bool {
         self.segments
             .iter()
             .all(|segment| segment.written == segment.length())
@@ -291,6 +318,10 @@ pub fn meta_path(part: &Path) -> PathBuf {
 
 /// Read and validate the sidecar against the current part identity.
 pub fn load_meta(part: &Path) -> MetaLoad {
+    load_for_resume(part, false)
+}
+
+pub(super) fn load_for_resume(part: &Path, will_verify: bool) -> MetaLoad {
     let path = meta_path(part);
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
@@ -304,26 +335,45 @@ pub fn load_meta(part: &Path) -> MetaLoad {
         return MetaLoad::Invalid;
     };
     match SegmentMeta::from_json(&value) {
-        Some(meta) if meta.part == identity => MetaLoad::Valid(meta),
+        Some(mut meta) if meta.part == identity => {
+            if meta.legacy && !will_verify {
+                // Retain the old plan, but without a mandatory whole-file hash
+                // no v1 prefix is proof against holes left by power loss.
+                for segment in &mut meta.segments {
+                    segment.written = 0;
+                }
+                meta.legacy = false;
+            }
+            MetaLoad::Valid(meta)
+        }
         _ => MetaLoad::Invalid,
     }
 }
 
 pub fn segment_state(part: &Path) -> SegmentState {
-    match load_meta(part) {
-        MetaLoad::Absent => SegmentState::Absent,
-        MetaLoad::Invalid => SegmentState::Invalid,
-        MetaLoad::Valid(meta) if meta.is_complete() => SegmentState::Complete,
-        MetaLoad::Valid(_) => SegmentState::Incomplete,
+    resume_state(part, false).0
+}
+
+/// Use inherited v1 offsets only with a mandatory digest check at publication.
+pub fn resume_state(part: &Path, will_verify: bool) -> (SegmentState, Option<u64>) {
+    match load_for_resume(part, will_verify) {
+        MetaLoad::Absent => (SegmentState::Absent, None),
+        MetaLoad::Invalid => (SegmentState::Invalid, None),
+        MetaLoad::Valid(meta) => {
+            let done = meta.segments.iter().map(|s| s.written).sum();
+            let state = if meta.is_complete() {
+                SegmentState::Complete
+            } else {
+                SegmentState::Incomplete
+            };
+            (state, Some(done))
+        }
     }
 }
 
 /// Bytes already written across all segments of a valid sidecar.
 pub fn segment_progress(part: &Path) -> Option<u64> {
-    match load_meta(part) {
-        MetaLoad::Valid(meta) => Some(meta.segments.iter().map(|segment| segment.written).sum()),
-        _ => None,
-    }
+    resume_state(part, false).1
 }
 
 /// Remove the sidecar (best effort); used wherever the host discards or
@@ -341,7 +391,13 @@ fn save_meta(part: &Path, meta: &SegmentMeta) -> std::io::Result<()> {
         .map_err(|error| std::io::Error::other(error.to_string()))?;
     let write_result = (|| {
         let mut options = OpenOptions::new();
-        options.write(true).create(true).truncate(true);
+        // Stale staging files can survive a crash. Never truncate a link.
+        match std::fs::remove_file(&tmp) {
+            Ok(()) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
+        }
+        options.write(true).create_new(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
@@ -349,6 +405,8 @@ fn save_meta(part: &Path, meta: &SegmentMeta) -> std::io::Result<()> {
         }
         let mut file = options.open(&tmp)?;
         file.write_all(&data)?;
+        #[cfg(test)]
+        super::d76_tests::probe_save(part, data.len());
         file.sync_all()
     })();
     if let Err(error) = write_result {
@@ -358,6 +416,14 @@ fn save_meta(part: &Path, meta: &SegmentMeta) -> std::io::Result<()> {
     if let Err(error) = std::fs::rename(&tmp, &path) {
         let _ = std::fs::remove_file(&tmp);
         return Err(error);
+    }
+    #[cfg(unix)]
+    {
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        std::fs::File::open(parent)?.sync_all()?;
     }
     Ok(())
 }
@@ -374,7 +440,9 @@ fn validate_segment_url(url: &str) -> Result<(), DownloadError> {
 }
 
 /// Per-connection throttled batch budget: `min(cap / N, rate / (4 N))`.
-/// Each connection can overshoot its target by one whole HTTP chunk. This
+/// `None` returns the legacy no-throttle sentinel; `write_window` chooses
+/// the independent unlimited disk window. Each connection can overshoot its
+/// target by one whole HTTP chunk. This
 /// limits logical batching, not allocation capacity or network buffers.
 pub fn segment_batch_budget(limit: Option<u64>, cap_bytes: u64, connections: usize) -> usize {
     let connections = connections.max(1) as u64;
@@ -383,112 +451,6 @@ pub fn segment_batch_budget(limit: Option<u64>, cap_bytes: u64, connections: usi
     match limit {
         Some(rate) => ((rate / 4 / connections).max(1)).min(per_connection_cap) as usize,
         None => 1,
-    }
-}
-
-struct Shared {
-    total: u64,
-    bounds: Vec<(u64, u64)>,
-    identity: PartIdentity,
-    written: Mutex<Vec<u64>>,
-    downloaded: AtomicU64,
-    save_gate: tokio::sync::Mutex<()>,
-    last_save: Mutex<Instant>,
-}
-
-impl Shared {
-    fn snapshot_segments(&self) -> Vec<Segment> {
-        let written = self.written.lock().unwrap_or_else(|e| e.into_inner());
-        self.bounds
-            .iter()
-            .zip(written.iter())
-            .map(|(&(start, end), &written)| Segment {
-                start,
-                end,
-                written,
-            })
-            .collect()
-    }
-
-    fn downloaded(&self) -> u64 {
-        self.downloaded.load(Ordering::Relaxed)
-    }
-
-    fn record(&self, index: usize, new_written: u64, delta: u64) {
-        {
-            let mut written = self.written.lock().unwrap_or_else(|e| e.into_inner());
-            written[index] = new_written;
-        }
-        self.downloaded.fetch_add(delta, Ordering::Relaxed);
-    }
-
-    async fn persist(&self, part: &Path) -> std::io::Result<()> {
-        let _gate = self.save_gate.lock().await;
-        let meta = SegmentMeta {
-            total: self.total,
-            part: self.identity.clone(),
-            segments: self.snapshot_segments(),
-        };
-        let part = part.to_path_buf();
-        let result = tokio::task::spawn_blocking(move || save_meta(&part, &meta))
-            .await
-            .map_err(|error| std::io::Error::other(error.to_string()))?;
-        *self.last_save.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
-        if result.is_err() {
-            eprintln!("WARN SEGMENT_SAVE_FAILED: 下载分段记录保存失败");
-        }
-        result
-    }
-
-    async fn persist_if_due(&self, part: &Path) {
-        let due = self
-            .last_save
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .elapsed()
-            >= PERSIST_INTERVAL;
-        if due {
-            let _ = self.persist(part).await;
-        }
-    }
-}
-
-/// D58: keeps the durable `.segmeta` in sync even when the segmented run is
-/// dropped abruptly by an outer `CancellationToken` select (pause/cancel).
-/// Normal exit paths persist explicitly and disarm it first.
-struct PersistGuard {
-    shared: Arc<Shared>,
-    part: PathBuf,
-    armed: bool,
-}
-
-impl PersistGuard {
-    fn new(shared: Arc<Shared>, part: PathBuf) -> Self {
-        Self {
-            shared,
-            part,
-            armed: true,
-        }
-    }
-
-    fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for PersistGuard {
-    fn drop(&mut self) {
-        if !self.armed {
-            return;
-        }
-        let meta = SegmentMeta {
-            total: self.shared.total,
-            part: self.shared.identity.clone(),
-            segments: self.shared.snapshot_segments(),
-        };
-        if save_meta(&self.part, &meta).is_err() {
-            eprintln!("WARN SEGMENT_SAVE_FAILED: 下载分段记录保存失败");
-        }
     }
 }
 
@@ -517,7 +479,6 @@ impl From<DownloadError> for WorkerFailure {
 
 struct SegmentJob {
     url: String,
-    part: PathBuf,
     total: u64,
     index: usize,
     start: u64,
@@ -528,7 +489,6 @@ struct SegmentJob {
     limiter: Arc<RateLimiter>,
     client: reqwest::Client,
     shared: Arc<Shared>,
-    file: Arc<tokio::sync::Mutex<tokio::fs::File>>,
     semaphore: Arc<tokio::sync::Semaphore>,
     token: CancellationToken,
     tx: Sender<(u64, Option<u64>)>,
@@ -537,7 +497,6 @@ struct SegmentJob {
 async fn run_segment(job: SegmentJob) -> Result<(), WorkerFailure> {
     let SegmentJob {
         url,
-        part,
         total,
         index,
         start,
@@ -548,7 +507,6 @@ async fn run_segment(job: SegmentJob) -> Result<(), WorkerFailure> {
         limiter,
         client,
         shared,
-        file,
         semaphore,
         token,
         tx,
@@ -571,6 +529,14 @@ async fn run_segment(job: SegmentJob) -> Result<(), WorkerFailure> {
     refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     refresh.tick().await;
 
+    // Admit a small first wave per file before wide manual plans fill the
+    // global HTTP queue. A lone 1–4 lane plan has no startup delay.
+    if connections > 4 && index >= 2 {
+        tokio::select! {
+            _ = token.cancelled() => return Err(DownloadError::Cancelled.into()),
+            _ = tokio::time::sleep(Duration::from_millis((index / 2 * 3) as u64)) => (),
+        }
+    }
     let _http = http_slot(&RANGE_HTTP, &token)
         .await
         .map_err(WorkerFailure::error)?;
@@ -612,12 +578,26 @@ async fn run_segment(job: SegmentJob) -> Result<(), WorkerFailure> {
     let mut eof = false;
     loop {
         let cap = current_buffer_cap(opt.buffer_cap_provider.as_ref());
-        let mut budget = segment_batch_budget(limiter.limit(), cap, connections);
+        let target = |limit| write_window(limit, cap, connections);
+        let mut budget = target(limiter.limit());
+        let mut flush_tail = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(100);
         while !eof && pending.len() < budget {
-            match network(&token, response.chunk()).await {
+            let read = network(&token, response.chunk());
+            let result = if pending.is_empty() || limiter.limit().is_some() {
+                read.await
+            } else {
+                match tokio::time::timeout_at(deadline, read).await {
+                    Ok(result) => result,
+                    Err(_) => {
+                        flush_tail = true;
+                        break;
+                    }
+                }
+            };
+            match result {
                 Ok(Some(chunk)) => {
                     if token.is_cancelled() {
-                        let _ = shared.persist(&part).await;
                         return Err(WorkerFailure::error(DownloadError::Cancelled));
                     }
                     let next = written + pending.len() as u64 + chunk.len() as u64;
@@ -628,8 +608,7 @@ async fn run_segment(job: SegmentJob) -> Result<(), WorkerFailure> {
                     pending.extend_from_slice(&chunk);
                     if let Some(provider) = &opt.limit_provider {
                         limiter.refresh_limit(provider.as_ref());
-                        budget =
-                            budget.min(segment_batch_budget(limiter.limit(), cap, connections));
+                        budget = budget.min(target(limiter.limit()));
                     }
                 }
                 Ok(None) => {
@@ -647,7 +626,6 @@ async fn run_segment(job: SegmentJob) -> Result<(), WorkerFailure> {
         }
         if pending.is_empty() {
             if read_error {
-                let _ = shared.persist(&part).await;
                 return Err(WorkerFailure::error(DownloadError::Transfer));
             }
             if eof {
@@ -656,7 +634,6 @@ async fn run_segment(job: SegmentJob) -> Result<(), WorkerFailure> {
             continue;
         }
         if token.is_cancelled() {
-            let _ = shared.persist(&part).await;
             return Err(WorkerFailure::error(DownloadError::Cancelled));
         }
         // D58: slice oversized coalesced chunks by the per-connection budget so
@@ -664,22 +641,32 @@ async fn run_segment(job: SegmentJob) -> Result<(), WorkerFailure> {
         let mut consumed = 0usize;
         while consumed < pending.len() {
             if token.is_cancelled() {
-                let _ = shared.persist(&part).await;
                 return Err(WorkerFailure::error(DownloadError::Cancelled));
             }
             if let Some(provider) = &opt.limit_provider {
                 limiter.refresh_limit(provider.as_ref());
             }
-            let take = match limiter.limit() {
-                Some(_) => (pending.len() - consumed).min(
-                    segment_batch_budget(
-                        limiter.limit(),
-                        current_buffer_cap(opt.buffer_cap_provider.as_ref()),
-                        connections,
-                    )
-                    .max(1),
-                ),
-                None => pending.len() - consumed,
+            let quantum = write_window(
+                limiter.limit(),
+                current_buffer_cap(opt.buffer_cap_provider.as_ref()),
+                connections,
+            );
+            let remaining = pending.len() - consumed;
+            // Keep HTTP chunk overshoot for the next batch rather than issuing
+            // a second tiny seek. Always drain the last/truncated/timed batch.
+            if consumed != 0
+                && remaining < quantum
+                && !eof
+                && !read_error
+                && !flush_tail
+                && written + (remaining as u64) < segment_len
+            {
+                break;
+            }
+            let take = if written + remaining as u64 == segment_len && remaining <= quantum {
+                remaining
+            } else {
+                aligned_take(start + written, quantum, remaining)
             };
             let take = acquire_with_limit(
                 &limiter,
@@ -691,39 +678,31 @@ async fn run_segment(job: SegmentJob) -> Result<(), WorkerFailure> {
             )
             .await
             .map_err(WorkerFailure::from)?;
-            let offset = start + written;
-            {
-                let mut handle = file.lock().await;
-                handle
-                    .seek(std::io::SeekFrom::Start(offset))
-                    .await
-                    .map_err(|error| WorkerFailure::error(DownloadError::Io(error)))?;
-                handle
-                    .write_all(&pending[consumed..consumed + take])
-                    .await
-                    .map_err(|error| WorkerFailure::error(DownloadError::Io(error)))?;
-            }
+            let done;
+            (pending, done) = shared
+                .write(index, pending, consumed..consumed + take, &token)
+                .await?;
             written += take as u64;
+            if let Some(observer) = &opt.segment_observer {
+                let mut counters = observer.0.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(segment) = counters.get_mut(index) {
+                    segment.written = written;
+                }
+            }
             consumed += take;
-            shared.record(index, written, take as u64);
-            let _ = tx.send((shared.downloaded(), Some(total)));
+            let _ = tx.send((done, Some(total)));
         }
-        pending.clear();
+        pending.drain(..consumed);
         if read_error {
-            let _ = shared.persist(&part).await;
             return Err(WorkerFailure::error(DownloadError::Transfer));
         }
         if written >= segment_len {
             break;
         }
-        shared.persist_if_due(&part).await;
     }
     if written < segment_len {
-        // Short/truncated body: keep the durable segment offsets for resume.
-        let _ = shared.persist(&part).await;
         return Err(WorkerFailure::error(DownloadError::Transfer));
     }
-    let _ = shared.persist(&part).await;
     Ok(())
 }
 
@@ -736,7 +715,6 @@ struct Coordinator {
     limiter: Arc<RateLimiter>,
     client: reqwest::Client,
     shared: Arc<Shared>,
-    file: Arc<tokio::sync::Mutex<tokio::fs::File>>,
     token: CancellationToken,
     tx: Sender<(u64, Option<u64>)>,
 }
@@ -752,21 +730,27 @@ impl Coordinator {
             limiter,
             client,
             shared,
-            file,
             token,
             tx,
         } = self;
-        let total = shared.total;
-        let mut persist_guard = PersistGuard::new(shared.clone(), part.clone());
+        let total = opt.expected.ok_or(DownloadError::Range)?;
+        let mut persist_guard = PersistGuard(Some(shared.clone()));
         let semaphore = Arc::new(tokio::sync::Semaphore::new(workers.max(1)));
         let mut tasks = JoinSet::new();
+        let workers_token = token.child_token();
+        if let Some(observer) = &opt.segment_observer {
+            observer
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone_from(&segments);
+        }
         for (index, segment) in segments.iter().enumerate() {
             if segment.written >= segment.length() {
                 continue;
             }
             let job = SegmentJob {
                 url: url.clone(),
-                part: part.clone(),
                 total,
                 index,
                 start: segment.start,
@@ -777,83 +761,87 @@ impl Coordinator {
                 limiter: limiter.clone(),
                 client: client.clone(),
                 shared: shared.clone(),
-                file: file.clone(),
                 semaphore: semaphore.clone(),
-                token: token.clone(),
+                token: workers_token.clone(),
                 tx: tx.clone(),
             };
             tasks.spawn(async move { run_segment(job).await });
         }
 
         let mut failure: Option<WorkerFailure> = None;
-        while let Some(joined) = tasks.join_next().await {
+        // Only this owner schedules saves. Workers continue receiving and
+        // writing during sync, with no pending queue of checkpoint jobs.
+        let timer = tokio::time::sleep(storage::INTERVAL);
+        tokio::pin!(timer);
+        while !tasks.is_empty() {
+            let joined = tokio::select! {
+                biased;
+                joined = tasks.join_next() => joined,
+                mode = async {
+                    tokio::select! {
+                        _ = &mut timer => Commit::Periodic,
+                        _ = shared.due.notified() => Commit::Bytes,
+                    }
+                }, if failure.is_none() => {
+                    if let Err(error) = shared.persist(mode).await {
+                        failure = Some(WorkerFailure::error(DownloadError::Io(error)));
+                        workers_token.cancel();
+                    }
+                    timer.as_mut().reset(tokio::time::Instant::now() + storage::INTERVAL);
+                    continue;
+                }
+            };
+            let Some(joined) = joined else { break };
             match joined {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => {
                     if failure.is_none() {
                         failure = Some(error);
                     }
-                    tasks.abort_all();
+                    workers_token.cancel();
                 }
                 Err(error) => {
                     if !error.is_cancelled() && failure.is_none() {
                         failure = Some(WorkerFailure::error(DownloadError::Transfer));
                     }
-                    tasks.abort_all();
+                    workers_token.cancel();
                 }
             }
         }
 
+        let mode = if matches!(failure, Some(WorkerFailure::Fallback)) {
+            Commit::Discard
+        } else {
+            Commit::Finish
+        };
+        let result = shared.persist(mode).await;
+        persist_guard.0 = None;
+        drop(shared);
+        if let Some(WorkerFailure::Error(DownloadError::Io(error))) = failure {
+            return Err(DownloadError::Io(error));
+        }
+        let downloaded = result?;
         match failure {
             None => {
-                let segments = shared.snapshot_segments();
-                if segments
-                    .iter()
-                    .any(|segment| segment.written < segment.length())
-                {
-                    let downloaded = shared.downloaded();
+                if downloaded != total {
                     return Err(DownloadError::Length {
                         expected: total,
                         actual: downloaded,
                     });
                 }
-                {
-                    let mut handle = file.lock().await;
-                    handle.flush().await.map_err(DownloadError::Io)?;
-                    handle.sync_data().await.map_err(DownloadError::Io)?;
-                }
-                shared.persist(&part).await.map_err(DownloadError::Io)?;
-                persist_guard.disarm();
                 let _ = tx.send((total, Some(total)));
                 Ok(total)
             }
             Some(WorkerFailure::Fallback) => {
-                // Every segment has been aborted and joined: discard the partial
-                // multi-connection part and restart the existing single stream.
-                persist_guard.disarm();
-                drop(tasks);
-                drop(file);
-                let _ = std::fs::remove_file(&part);
-                remove_segment_metadata(&part);
-                if part.try_exists().unwrap_or(false) {
-                    return Err(DownloadError::PartConflict);
+                // Every worker, including its last blocking write, has exited.
+                if let Some(observer) = &opt.segment_observer {
+                    observer.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
                 }
+                discard_part(&part)?;
+                remove_segment_metadata(&part);
                 fetch_body(&url, &part, 0, opt, token, tx).await
             }
-            Some(WorkerFailure::Error(error)) => {
-                // D58: flush verified bytes and persist the exact segment offsets
-                // even on cancellation (pause keeps `.part` + `.segmeta`). For a
-                // real cancel the host deletes both afterwards, so the extra
-                // fsync is harmless.
-                {
-                    let mut handle = file.lock().await;
-                    handle.flush().await?;
-                    handle.sync_data().await?;
-                }
-                shared.persist(&part).await?;
-                persist_guard.disarm();
-                Err(error)
-            }
+            Some(WorkerFailure::Error(error)) => Err(error),
         }
     }
 }
@@ -917,7 +905,7 @@ pub async fn fetch_segmented<F: FnMut(Progress)>(
             if part_identity(part).as_ref() != Some(&meta.part) {
                 return Err(DownloadError::PartConflict);
             }
-            (meta, tokio::fs::File::from_std(std_file))
+            (meta, std_file)
         }
         None => {
             let segments = plan_segments(total, configured).ok_or(DownloadError::Range)?;
@@ -949,14 +937,9 @@ pub async fn fetch_segmented<F: FnMut(Progress)>(
                 total,
                 part: identity,
                 segments,
+                legacy: false,
             };
-            if let Err(error) = save_meta(part, &meta) {
-                drop(std_file);
-                let _ = std::fs::remove_file(part);
-                remove_segment_metadata(part);
-                return Err(DownloadError::Io(error));
-            }
-            (meta, tokio::fs::File::from_std(std_file))
+            (meta, std_file)
         }
     };
 
@@ -971,25 +954,22 @@ pub async fn fetch_segmented<F: FnMut(Progress)>(
         meta.segments.len()
     };
     let initially_done: u64 = meta.segments.iter().map(|segment| segment.written).sum();
-    let shared = Arc::new(Shared {
-        total,
-        bounds: meta
-            .segments
-            .iter()
-            .map(|segment| (segment.start, segment.end))
-            .collect(),
-        identity: meta.part.clone(),
-        written: Mutex::new(
-            meta.segments
-                .iter()
-                .map(|segment| segment.written)
-                .collect(),
-        ),
-        downloaded: AtomicU64::new(initially_done),
-        save_gate: tokio::sync::Mutex::new(()),
-        last_save: Mutex::new(Instant::now()),
-    });
-    let file = Arc::new(tokio::sync::Mutex::new(file));
+    let shared = Arc::new(Shared::new(part.to_path_buf(), file, &meta, resumed));
+    if !resumed {
+        // Keep initial barriers off the runtime worker too. Abrupt drop fences
+        // the same gate as all subsequent checkpoints.
+        let mut guard = PersistGuard(Some(shared.clone()));
+        let initial = shared.persist(Commit::Periodic).await;
+        guard.0 = None;
+        if let Err(error) = initial {
+            drop(shared);
+            if part_identity(part).as_ref() == Some(&meta.part) {
+                let _ = std::fs::remove_file(part);
+                remove_segment_metadata(part);
+            }
+            return Err(DownloadError::Io(error));
+        }
+    }
     let (tx, mut rx) = tokio::sync::watch::channel((initially_done, expected_total));
     let attempt = token.child_token();
     let transfer = Coordinator {
@@ -1001,7 +981,6 @@ pub async fn fetch_segmented<F: FnMut(Progress)>(
         limiter,
         client,
         shared,
-        file,
         token: attempt.clone(),
         tx,
     }

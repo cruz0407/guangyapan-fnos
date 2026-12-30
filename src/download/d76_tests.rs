@@ -12,6 +12,145 @@ use tokio::{
 
 const MIB: f64 = 1024.0 * 1024.0;
 
+// Isolated opt-in checkpoint latency probe. Never delay ordinary tests.
+static SAVES: AtomicU64 = AtomicU64::new(0);
+static META_BYTES: AtomicU64 = AtomicU64::new(0);
+static WRITES: AtomicU64 = AtomicU64::new(0);
+static PAYLOAD: AtomicU64 = AtomicU64::new(0);
+static DELAY: AtomicU64 = AtomicU64::new(0);
+static FINAL_SAVES: AtomicU64 = AtomicU64::new(0);
+
+pub(super) fn probe_save(part: &std::path::Path, bytes: usize) {
+    if part.ends_with("checkpoint-final.part") {
+        FINAL_SAVES.fetch_add(1, Ordering::Relaxed);
+    }
+    if part.ends_with("checkpoint-probe.part") {
+        SAVES.fetch_add(1, Ordering::Relaxed);
+        META_BYTES.fetch_add(bytes as u64, Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(DELAY.load(Ordering::Relaxed)));
+    }
+}
+
+pub(super) fn probe_write(part: &std::path::Path, bytes: usize) {
+    if part.ends_with("checkpoint-probe.part") {
+        WRITES.fetch_add(1, Ordering::Relaxed);
+        PAYLOAD.fetch_add(bytes as u64, Ordering::Relaxed);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "manual isolated checkpoint latency comparison"]
+async fn checkpoint_probe() {
+    let arg = |name, default| {
+        std::env::var(name)
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(default)
+    };
+    let delay = arg("PROBE_DELAY_MS", 120);
+    let rate = arg("PROBE_KIB", 45000);
+    let total = (arg("PROBE_MIB", 384) << 20) + 13;
+    let source = fast_source(total).await;
+    let dir = tempfile::tempdir().unwrap();
+    let part = dir.path().join("checkpoint-probe.part");
+    DELAY.store(delay, Ordering::Relaxed);
+    let start = std::time::Instant::now();
+    let mut bins = Vec::new();
+    let mut prev = 0;
+    let mut last = Duration::ZERO;
+    let mut gap = Duration::ZERO;
+    let n = fetch_to_part(
+        &source.url,
+        &part,
+        0,
+        PartOptions {
+            expected: Some(total),
+            connections: Some(4),
+            rate_bps: (rate > 0).then_some(rate * 1024),
+            buffer_cap_provider: Some(Arc::new(|| Some(1 << 20))),
+            ..Default::default()
+        },
+        CancellationToken::new(),
+        Duration::from_secs(180),
+        |p| {
+            let now = start.elapsed();
+            let slot = now.as_secs() as usize;
+            bins.resize(slot + 1, 0u64);
+            bins[slot] += p.downloaded - prev;
+            gap = gap.max(now - last);
+            prev = p.downloaded;
+            last = now;
+        },
+    )
+    .await
+    .unwrap();
+    let elapsed = start.elapsed().as_secs_f64();
+    assert_eq!(n, total);
+    assert_eq!(PAYLOAD.load(Ordering::Relaxed), total);
+    assert_eq!(segments::segment_progress(&part), Some(total));
+    eprintln!(
+        "probe delay={delay} rate={rate} elapsed={elapsed:.3} avg={:.2} gap={gap:?} saves={} meta={} writes={} bins={bins:?}",
+        total as f64 / MIB / elapsed,
+        SAVES.load(Ordering::Relaxed),
+        META_BYTES.load(Ordering::Relaxed),
+        WRITES.load(Ordering::Relaxed)
+    );
+    let mut f = std::fs::File::open(part).unwrap();
+    let mut buf = vec![0; 1 << 20];
+    loop {
+        let read = std::io::Read::read(&mut f, &mut buf).unwrap();
+        if read == 0 {
+            break;
+        }
+        assert!(buf[..read].iter().all(|b| *b == 7));
+    }
+}
+
+#[tokio::test]
+async fn checkpoint_concurrent_tails_commit_once_and_legacy_holes_are_not_trusted() {
+    let total = (9 << 20) + 37;
+    let source = fast_source(total).await;
+    let dir = tempfile::tempdir().unwrap();
+    let part = dir.path().join("checkpoint-final.part");
+    for pass in 0..2 {
+        let result = fetch_to_part(
+            &source.url,
+            &part,
+            0,
+            PartOptions {
+                expected: Some(total),
+                connections: Some(if pass == 0 { 4 } else { 1 }),
+                ..Default::default()
+            },
+            CancellationToken::new(),
+            Duration::from_secs(10),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(result, total);
+        assert!(std::fs::read(&part).unwrap().iter().all(|b| *b == 7));
+        if pass == 0 {
+            assert_eq!(
+                FINAL_SAVES.load(Ordering::Relaxed),
+                2,
+                "initial + one final commit"
+            );
+            let path = segments::meta_path(&part);
+            let mut meta: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            meta["version"] = serde_json::json!(1);
+            std::fs::write(path, serde_json::to_vec(&meta).unwrap()).unwrap();
+            let file = std::fs::File::create(&part).unwrap();
+            file.set_len(total).unwrap();
+            assert_ne!(
+                segments::segment_state(&part),
+                segments::SegmentState::Complete
+            );
+        }
+    }
+}
+
 struct FastRangeSource {
     url: String,
     peak: Arc<AtomicU64>,

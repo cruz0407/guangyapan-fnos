@@ -1110,7 +1110,7 @@ impl Scheduler {
             }
         }
         use download::segments::SegmentState;
-        let coverage = download::segments::segment_state(part);
+        let (coverage, segment_bytes) = download::segments::resume_state(part, md5.is_some());
         // A full-length part may be sparse. Only a complete identity-bound map
         // proves coverage; without one restart even a just-finished single stream.
         if owned
@@ -1185,7 +1185,7 @@ impl Scheduler {
         }
         // D53: resume the speed meter from bytes actually written across
         // segments instead of the preallocated part length.
-        let mut downloaded = download::segments::segment_progress(part).unwrap_or(resume_from);
+        let mut downloaded = segment_bytes.unwrap_or(resume_from);
         if need_fetch {
             let url = resolved
                 .as_ref()
@@ -1246,6 +1246,8 @@ impl Scheduler {
                     buffer_cap_provider,
                     connections: Some(lanes),
                     connections_provider: None,
+                    verify_legacy_resume: md5.is_some(),
+                    segment_observer: diag_sampler.as_ref().map(|s| s.segments.clone()),
                 },
                 token.clone(),
                 self.fetch_budget,
@@ -1347,7 +1349,7 @@ impl Scheduler {
                                 state.commit_change(Some(id));
                             }
                         }
-                    } else if resumable_failure(&error, part, total) {
+                    } else if resumable_failure(&error, part, total, checkpoint.as_ref()) {
                         let mut state = self.lock();
                         if let Some(t) = state.tasks.get_mut(id) {
                             t["partIdentity"] = receipt_json(part);
@@ -1526,7 +1528,26 @@ impl Scheduler {
 /// D53: a preallocated multi-connection part already has its full length, so
 /// the durable `.segmeta` (valid identity, missing ranges) also makes the
 /// failure resumable.
-fn resumable_failure(error: &download::DownloadError, part: &Path, total: Option<u64>) -> bool {
+fn resumable_failure(
+    error: &download::DownloadError,
+    part: &Path,
+    total: Option<u64>,
+    checkpoint: Option<&Receipt>,
+) -> bool {
+    if let download::DownloadError::Io(io) = error {
+        // A failed write/sync is not proof of any new bytes. On ENOSPC only
+        // retain an owned part with a previous nonempty durable v2 checkpoint.
+        return matches!(
+            io.kind(),
+            std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
+        ) && checkpoint.is_some_and(|old| {
+            Receipt::capture(part)
+                .is_some_and(|current| total == Some(current.len()) && old.advanced(&current, true))
+        }) && matches!(
+            download::segments::resume_state(part, false),
+            (download::segments::SegmentState::Incomplete, Some(1..))
+        );
+    }
     matches!(
         error,
         download::DownloadError::Length { .. } | download::DownloadError::Transfer
