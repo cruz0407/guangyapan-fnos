@@ -125,11 +125,60 @@ async fn grouped_truncation_preserves_individual_prefixes_then_resumes_byte_exac
 }
 
 #[test]
+fn only_fresh_fast_payloads_can_overlap_expensive_setup() {
+    let map = layout(MIN_TOTAL, 0).unwrap();
+    let d = Dispatch::new(&map, None, false, None);
+    d.update(|s| {
+        let mut pieces = vec![];
+        for _ in 0..BASE {
+            let (i, _, more) = s.take().unwrap();
+            pieces.push((i, more.len() + 1));
+        }
+        assert_eq!(pieces, [(0, 1), (1, 3), (4, 3), (7, 3)]);
+        assert!(s.take().is_none());
+        s.ready = BASE;
+        s.slow_headers = BASE;
+        assert_eq!(s.policy.target, BASE);
+        for (expected, start) in [(5, 10), (6, 12)] {
+            s.observe_body(true);
+            s.observe_body(true);
+            assert_eq!(s.policy.target, expected);
+            let (i, _, more) = s.take().unwrap();
+            assert_eq!((i, more.len()), (start, 1));
+        }
+        s.assigned -= 1;
+        let (i, _, more) = s.take().unwrap();
+        assert_eq!((i, more.len()), (14, 1));
+        assert!(s.pending.is_empty());
+    });
+    for (limit, slow) in [(Some(45 << 20), false), (None, true)] {
+        let d = Dispatch::new(&map, limit, slow, None);
+        d.update(|s| assert!(!s.stagger));
+    }
+    for headers in [BASE - 1, BASE] {
+        Dispatch::new(&map, None, false, None).update(|s| {
+            s.ready = BASE;
+            s.slow_headers = headers;
+            for _ in 0..BASE {
+                s.observe_body(headers < BASE);
+            }
+            assert_eq!(s.policy.target, BASE);
+            assert_eq!(s.policy.probes, 0);
+        });
+    }
+    let mut resumed = map;
+    resumed[1].written = 1;
+    Dispatch::new(&resumed, None, false, None).update(|s| assert!(!s.stagger));
+}
+
+#[test]
 fn gain_confirmation_plateau_limiter_and_disk_hysteresis() {
     let mut t = Instant::now();
     let mut p = Policy::new(t, None, false);
-    assert_eq!(p.target, 2);
+    assert_eq!(p.target, BASE);
+    t += Duration::from_secs(3);
     p.ready(t);
+    assert_eq!(p.last, t);
     assert_eq!(p.target, 4);
     let mut window = |p: &mut Policy, mb: u64, busy: u64, limit: Option<u64>| {
         t += SAMPLE;
@@ -202,12 +251,15 @@ async fn work_is_claimed_once_and_cancellation_never_assigns_a_waiting_piece() {
     let mut a = d.claim(&stop).await.unwrap().unwrap();
     let mut b = d.claim(&stop).await.unwrap().unwrap();
     assert_eq!((a.index, b.index), (2, 3));
-    a.ready();
-    assert_eq!(observer.dispatch_stats().unwrap().target, 2);
-    b.ready();
+    // No response headers yet: four independent GETs, but not a fifth.
     assert_eq!(observer.dispatch_stats().unwrap().target, 4);
-    let c = d.claim(&stop).await.unwrap();
-    let e = d.claim(&stop).await.unwrap();
+    let c = d.claim(&stop).await.unwrap().unwrap();
+    let e = d.claim(&stop).await.unwrap().unwrap();
+    assert_eq!((c.index, e.index), (4, 5));
+    assert!(d.update(|s| s.take().is_none()));
+    a.ready(Duration::ZERO);
+    b.ready(Duration::ZERO);
+    assert_eq!(observer.dispatch_stats().unwrap().target, 4);
     d.refused();
     assert_eq!(observer.dispatch_stats().unwrap().target, 1);
     let cancelled = stop.child_token();

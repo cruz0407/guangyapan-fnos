@@ -40,8 +40,12 @@ impl Sources {
             .filter(|s| now.duration_since(s.observed) < Duration::from_secs(60));
         // Two slow observations before reducing fan-out. If the reduction
         // hurts useful throughput or the origin recovers, return to auto.
+        // A long wait for the first progress event can be entirely setup.
+        // Use post-start transfer time for the slow-source classification;
+        // still compare whole attempts for regression and layout selection.
+        let body_time = elapsed.saturating_sub(first).as_secs_f64();
         let slow = if first >= Duration::from_secs(1)
-            && bps < 1024.0 * 1024.0
+            && (bytes as f64) < body_time * 1024.0 * 1024.0
             && !(lanes == 2 && previous.is_some_and(|s| bps < 0.95 * s.bps))
         {
             previous.map_or(1, |s| (s.slow + 1).min(2))
@@ -95,6 +99,21 @@ fn costly_setup_selects_a_single_compact_trial_before_reprobing() {
             0
         );
     }
+}
+
+#[test]
+fn expensive_setup_does_not_make_a_fast_body_a_slow_source() {
+    let mut sources = Sources::default();
+    for _ in 0..2 {
+        sources.observe(
+            "a".into(),
+            0,
+            8 << 20,
+            Duration::from_secs(10),
+            Duration::from_secs(11),
+        );
+    }
+    assert_eq!(sources.plan("a", Instant::now()), 0);
 }
 
 #[test]

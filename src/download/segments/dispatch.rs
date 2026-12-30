@@ -49,7 +49,7 @@ pub struct DispatchStats {
 
 struct Policy {
     target: usize,
-    warm: bool,
+    awaiting_baseline: bool,
     limit: Option<u64>,
     last: Instant,
     bytes: u64,
@@ -71,8 +71,12 @@ fn shaped_width(rate: u64) -> usize {
 impl Policy {
     fn new(now: Instant, limit: Option<u64>, conservative: bool) -> Self {
         Self {
-            target: limit.map_or(2, |r| shaped_width(r).min(2)),
-            warm: !conservative,
+            // Start baseline requests concurrently. Only speculative lanes
+            // wait for measured gains; retain the slow-origin and rate caps.
+            target: limit
+                .map_or(BASE, shaped_width)
+                .min(if conservative { 2 } else { BASE }),
+            awaiting_baseline: true,
             limit,
             last: now,
             bytes: 0,
@@ -97,14 +101,15 @@ impl Policy {
     }
 
     fn ready(&mut self, now: Instant) {
-        if self.warm {
-            self.warm = false;
-            self.set(now, self.limit.map_or(BASE, shaped_width));
+        if self.awaiting_baseline {
+            // Admission and first response latency are not payload service.
+            self.awaiting_baseline = false;
+            self.set(now, self.target);
         }
     }
 
     fn back_off(&mut self, now: Instant, width: usize, quiet: Duration) {
-        self.warm = false;
+        self.awaiting_baseline = false;
         self.next_probe = self.next_probe.max(now + quiet);
         self.set(now, width.min(self.target));
     }
@@ -185,25 +190,68 @@ struct State {
     pending: VecDeque<(usize, Segment)>,
     assigned: usize,
     ready: usize,
+    slow_headers: usize,
+    quick_bodies: usize,
+    stagger: bool,
     group: bool,
     grouped: usize,
 }
 
+const COSTLY_SETUP: Duration = Duration::from_millis(40);
+const GROUP: usize = 3;
+const FIRST_WAVE: usize = 1 + (BASE - 1) * GROUP;
+
 impl State {
+    // A short leading request frees a lane while the other three keep
+    // streaming. Leave six descriptors available for work sharing. When
+    // setup dominates, refill with shorter pairs to avoid a single long tail.
+    fn group_size(&self, index: usize) -> usize {
+        if self.stagger && index < FIRST_WAVE {
+            if index == 0 { 1 } else { GROUP }
+        } else if self.group {
+            if self.stagger { 2 } else { GROUP }
+        } else {
+            1
+        }
+    }
+
+    // The first requests can finish before the normal throughput sampler
+    // even ticks. Permit one bounded refill per pair of fast independent
+    // bodies, only when *all four* paid real setup latency. Never grant a
+    // standing width increase for a large file or a queued/retried origin.
+    fn observe_body(&mut self, quick: bool) {
+        self.quick_bodies += usize::from(quick);
+        let p = &mut self.policy;
+        if self.stagger
+            && self.slow_headers == BASE
+            && self.ready >= BASE
+            && p.limit.is_none()
+            && p.reductions == 0
+            && p.target >= BASE
+            && p.target < CEILING.min(BASE + self.quick_bodies / 2)
+            && self.pending.len() >= 2
+        {
+            self.group = true;
+            p.target += 1;
+            p.probes += 1;
+        }
+    }
+
     fn take(&mut self) -> Option<(usize, Segment, VecDeque<Segment>)> {
         if self.assigned >= self.policy.target {
             return None;
         }
         let (index, segment) = self.pending.pop_front()?;
         let mut adjacent = VecDeque::new();
-        if self.group
+        let count = self.group_size(index);
+        if count > 1
             && segment.written == 0
             && self.policy.target >= BASE
             && self.policy.limit.is_none()
         {
             // Amortize expensive HTTP setup across only consecutive, untouched
             // descriptors. Preserve enough independent work for other lanes.
-            while adjacent.len() < 2
+            while adjacent.len() + 1 < count
                 && self.pending.len() > self.policy.target.saturating_sub(self.assigned + 1)
             {
                 let Some(&(i, next)) = self.pending.front() else {
@@ -249,6 +297,17 @@ impl Dispatch {
         Arc::new(Self {
             state: Mutex::new(State {
                 policy: Policy::new(Instant::now(), limit, conservative),
+                slow_headers: 0,
+                quick_bodies: 0,
+                // Bound speculative grouping to small pieces. Larger pieces
+                // already amortize setup and should stay independently movable.
+                stagger: limit.is_none()
+                    && !conservative
+                    && pending.len() == MAX_CONNECTIONS as usize
+                    && segments
+                        .iter()
+                        .all(|s| s.written == 0 && s.length() <= 32 << 20)
+                    && segments.last().is_some_and(|s| s.end >= MIN_TOTAL - 1),
                 pending: pending.into(),
                 assigned: 0,
                 ready: 0,
@@ -298,7 +357,8 @@ impl Dispatch {
                     segment,
                     adjacent,
                     ready: false,
-                    start: Instant::now(),
+                    setup: Duration::ZERO,
+                    sampled: false,
                     header: None,
                 }));
             }
@@ -323,15 +383,20 @@ pub(super) struct Claim {
     pub(super) segment: Segment,
     pub(super) adjacent: VecDeque<Segment>,
     ready: bool,
-    start: Instant,
+    setup: Duration,
+    sampled: bool,
     header: Option<Instant>,
 }
 
 impl Claim {
-    pub(super) fn ready(&mut self) {
+    pub(super) fn ready(&mut self, setup: Duration) {
         self.ready = true;
+        self.setup = setup;
         self.header = Some(Instant::now());
         self.owner.update(|s| {
+            if self.index < FIRST_WAVE && setup >= COSTLY_SETUP {
+                s.slow_headers += 1;
+            }
             s.ready += 1;
             s.policy.peak = s.policy.peak.max(s.ready);
             if s.ready >= s.policy.target {
@@ -340,17 +405,26 @@ impl Claim {
         });
     }
     pub(super) fn finished(&self) {
-        if let Some(header) = self.header {
-            let setup = header.duration_since(self.start);
-            if setup >= Duration::from_millis(40) && header.elapsed() <= setup.saturating_mul(2) {
-                self.owner.update(|s| s.group = true);
-            }
+        if let Some(header) = self.header
+            && self.setup >= COSTLY_SETUP
+            && header.elapsed() <= self.setup.saturating_mul(2)
+        {
+            self.owner.update(|s| s.group = true);
         }
     }
-    pub(super) fn record(&self, bytes: usize, disk: Duration, rate: Option<u64>) -> usize {
+    pub(super) fn record(&mut self, bytes: usize, disk: Duration, rate: Option<u64>) -> usize {
         self.owner.update(|s| {
             s.policy
                 .record(Instant::now(), bytes as u64, disk, rate, s.ready);
+            if s.stagger && !self.sampled && self.index < FIRST_WAVE {
+                self.sampled = true;
+                let budget = self.setup.min(COSTLY_SETUP) / 2;
+                s.observe_body(
+                    bytes >= 256 << 10
+                        && disk < budget / 2
+                        && self.header.is_some_and(|h| h.elapsed() <= budget),
+                );
+            }
             // When a cap is enabled during an upward probe, size subsequent
             // grants for all draining lanes, not only the new target.
             s.assigned.max(s.policy.target).max(BASE)

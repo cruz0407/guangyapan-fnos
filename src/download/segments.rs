@@ -677,7 +677,7 @@ async fn run_segment(job: SegmentJob) -> Result<(), WorkerFailure> {
         .header("User-Agent", "GuangShanYun/1.0.0")
         .header("Accept-Encoding", "identity")
         .header("Range", format!("bytes={request_start}-{end}"));
-    let (mut response, _http) = if automatic {
+    let (mut response, http_lease) = if automatic {
         let refused = || {
             if let Some(d) = &dispatch {
                 d.refused();
@@ -690,7 +690,7 @@ async fn run_segment(job: SegmentJob) -> Result<(), WorkerFailure> {
     validate_response(&response, &representation, request_start, end, total)?;
 
     if let Some(c) = &mut claim {
-        c.ready();
+        c.ready(http_lease.setup);
     }
     // Adaptive lanes may briefly drain at six after a hot rate change.
     // Bound each of those reusable buffers independently, even with an
@@ -835,7 +835,7 @@ async fn run_segment(job: SegmentJob) -> Result<(), WorkerFailure> {
             (pending, done, service) = shared
                 .write(index, pending, consumed..consumed + take, &token)
                 .await?;
-            if let Some(c) = &claim {
+            if let Some(c) = &mut claim {
                 let limit = limiter.limit();
                 let width = c.record(take, service, limit);
                 connections = if limit.is_some() {

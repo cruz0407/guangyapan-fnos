@@ -522,6 +522,17 @@ async fn auto_dispatch_probe() {
         .map(|w| (w[1].0 - w[0].0).as_millis())
         .max()
         .unwrap_or(0);
+    let first_ms = trace[0].0.duration_since(start).as_millis();
+    let tail_ms = start
+        .elapsed()
+        .saturating_sub(trace.last().unwrap().0.duration_since(start))
+        .as_millis();
+    let milestones: Vec<_> = trace
+        .iter()
+        .step_by((trace.len() / 8).max(1))
+        .map(|(t, _)| t.duration_since(start).as_millis())
+        .collect();
+    eprintln!("auto-timing first_ms={first_ms} tail_ms={tail_ms} milestones={milestones:?}");
     eprintln!(
         "auto stats={:?} pace={pace} first={first} rate={rate} n={connections} seconds={elapsed:.5} mibps={:.5} peak={} pieces={} writes={} saves={} json={} max_gap_ms={max_gap} bins={bins:?}",
         observer.dispatch_stats(),

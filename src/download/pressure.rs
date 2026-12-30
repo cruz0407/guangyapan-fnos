@@ -155,6 +155,7 @@ impl Origin {
                     origin: self.clone(),
                     _slot: slot,
                     _auto: None,
+                    setup: Duration::ZERO,
                 });
             }
         }
@@ -162,6 +163,8 @@ impl Origin {
 }
 
 pub(super) struct Lease {
+    // Only the accepted GET, excluding FIFO admission and retry sleeps.
+    pub(super) setup: Duration,
     origin: Arc<Origin>,
     _slot: SemaphorePermit<'static>,
     _auto: Option<tokio::sync::OwnedSemaphorePermit>,
@@ -212,7 +215,9 @@ pub(super) async fn send_controlled(
         };
         lease._auto = auto;
         let get = request.try_clone().ok_or(DownloadError::Transfer)?;
+        let sent = Instant::now();
         let response = network(token, get.send()).await?;
+        lease.setup = sent.elapsed();
         let status = response.status().as_u16();
         if !transient(status) {
             return Ok((response, lease));
