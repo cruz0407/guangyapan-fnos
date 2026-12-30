@@ -2498,6 +2498,7 @@ impl UploadRuntime {
             task["stage"] = json!("cancelled");
             task["stageText"] = json!("任务已被用户取消");
             task["finishTime"] = json!(now_secs());
+            reset_task_speed(task, "0 KB/s");
             found = true;
         }
         drop(folder);
@@ -2513,6 +2514,7 @@ impl UploadRuntime {
             task["stage"] = json!("cancelled");
             task["stageText"] = json!("上传已取消");
             task["finishTime"] = json!(now_secs());
+            reset_task_speed(task, "0 KB/s");
             found = true;
         }
         found
@@ -2581,32 +2583,67 @@ fn now_secs() -> f64 {
         .unwrap_or(0.0)
 }
 
-/// Legacy incremental speed sampling: first progress only seeds the baseline,
-/// later samples update `speedBytes` once `min_dt` has elapsed.
-fn update_progress_speed(task: &mut Value, done_bytes: f64, min_dt: f64, now: f64) {
-    let prev = task
-        .get("_last_speed_check")
+/// Internal rolling sample buffer kept on upload tasks (stripped by
+/// `filter_internal`). Entries are `[timestamp_secs, cumulative_bytes]`.
+const UPLOAD_SPEED_SAMPLES_KEY: &str = "_speed_samples";
+
+fn task_speed_samples(task: &Value) -> Vec<(f64, f64)> {
+    task.get(UPLOAD_SPEED_SAMPLES_KEY)
         .and_then(Value::as_array)
-        .and_then(|pair| {
-            if pair.len() == 2 {
-                Some((pair[0].as_f64()?, pair[1].as_f64()?))
-            } else {
-                None
-            }
-        });
-    match prev {
-        None => {
-            task["_last_speed_check"] = json!([now, done_bytes]);
-        }
-        Some((last_ts, last_bytes)) => {
-            let dt = now - last_ts;
-            if dt >= min_dt {
-                let speed = ((done_bytes - last_bytes) / dt).max(0.0);
-                task["speedBytes"] = json!(speed);
-                task["speed"] = json!(crate::transfers::format_speed(speed));
-                task["_last_speed_check"] = json!([now, done_bytes]);
-            }
-        }
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    let pair = row.as_array()?;
+                    Some((pair.first()?.as_f64()?, pair.get(1)?.as_f64()?))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn last_speed_sample(task: &Value) -> Option<(f64, f64)> {
+    let rows = task.get(UPLOAD_SPEED_SAMPLES_KEY)?.as_array()?;
+    let pair = rows.last()?.as_array()?;
+    Some((pair.first()?.as_f64()?, pair.get(1)?.as_f64()?))
+}
+
+fn store_speed_samples(task: &mut Value, sampler: &crate::speed::SpeedSampler) {
+    let rows: Vec<Value> = sampler
+        .points()
+        .map(|(timestamp, bytes)| json!([timestamp, bytes]))
+        .collect();
+    task[UPLOAD_SPEED_SAMPLES_KEY] = Value::Array(rows);
+}
+
+/// Stop a finished/paused/cancelled upload from contributing speed and clear
+/// its sample history so a later attempt starts a fresh window.
+fn reset_task_speed(task: &mut Value, speed_text: &str) {
+    task["speedBytes"] = json!(0.0);
+    task["speed"] = json!(speed_text);
+    if let Some(object) = task.as_object_mut() {
+        object.remove(UPLOAD_SPEED_SAMPLES_KEY);
+    }
+}
+
+/// Smoothed upload speed: same bounded 5 s sliding window as download task
+/// cards and the top summary. Samples are gated by `min_dt` (0.8-1.0 s); the
+/// displayed value is window bytes / elapsed window, never a single delta.
+fn update_progress_speed(task: &mut Value, done_bytes: f64, min_dt: f64, now: f64) {
+    if let Some((last_ts, last_bytes)) = last_speed_sample(task)
+        && now - last_ts + 1e-9 < min_dt.max(0.0)
+        && done_bytes >= last_bytes
+    {
+        return;
+    }
+    let mut sampler = crate::speed::SpeedSampler::from_points(
+        task_speed_samples(task),
+        crate::speed::SPEED_WINDOW_SECS,
+    );
+    let speed = sampler.observe(now, done_bytes, min_dt);
+    store_speed_samples(task, &sampler);
+    if let Some(speed) = speed {
+        task["speedBytes"] = json!(speed);
+        task["speed"] = json!(crate::transfers::format_speed(speed));
     }
 }
 
@@ -2690,6 +2727,7 @@ async fn run_file_upload(
                 task["error"] = task["stageText"].clone();
             }
             task["finishTime"] = json!(now_secs());
+            reset_task_speed(task, "0 KB/s");
         });
         runtime
             .cancels
@@ -2819,8 +2857,7 @@ async fn run_file_upload(
                 task["status"] = json!("completed");
                 task["percent"] = json!(100);
                 task["uploadedBytes"] = json!(file_size);
-                task["speedBytes"] = json!(0.0);
-                task["speed"] = json!("完成");
+                reset_task_speed(task, "完成");
                 task["finishTime"] = json!(now_secs());
                 task["result"] = value;
                 if task["isInstant"] != true {
@@ -2843,6 +2880,7 @@ async fn run_file_upload(
                 task["stage"] = json!("cancelled");
                 task["stageText"] = json!("⏹️ 上传任务已取消");
                 task["finishTime"] = json!(now_secs());
+                reset_task_speed(task, "0 KB/s");
             });
         }
         Err(err) => {
@@ -2917,6 +2955,7 @@ fn finish_file_failure(
             task["stageText"] = json!(format!("❌ 上传失败: {display_message}"));
         }
         task["finishTime"] = json!(now_secs());
+        reset_task_speed(task, "0 KB/s");
     });
 }
 
@@ -3078,6 +3117,7 @@ async fn run_folder_upload(
             task["stage"] = json!("cancelled");
             task["stageText"] = json!("文件夹上传已取消");
             task["finishTime"] = json!(now_secs());
+            reset_task_speed(task, "0 KB/s");
         });
         runtime
             .cancels
@@ -3219,6 +3259,7 @@ async fn run_folder_upload(
             task["status"] = json!("cancelled");
             task["stageText"] = json!("任务已被用户取消");
             task["finishTime"] = json!(now_secs());
+            reset_task_speed(task, "0 KB/s");
         });
         logging::system(
             &logs,
@@ -3237,8 +3278,6 @@ async fn run_folder_upload(
         task["status"] = json!("running");
         task["stage"] = json!("uploading");
         task["stageText"] = json!("文件夹层级同步就绪，正在传输文件...");
-        task["_last_speed_check"] =
-            json!([now_secs(), task["finishedBytes"].as_f64().unwrap_or(0.0)]);
     });
     let mut finished_files = 0usize;
     let mut finished_bytes = 0u64;
@@ -3349,7 +3388,7 @@ async fn run_folder_upload(
         let mut status = "completed";
         runtime.update_folder(&id, |task| {
             task["finishTime"] = json!(now_secs());
-            task["speed"] = json!("0 KB/s");
+            reset_task_speed(task, "0 KB/s");
             if cancel.is_cancelled() {
                 task["status"] = json!("cancelled");
                 task["stageText"] = json!("任务已被用户取消");
@@ -3408,6 +3447,7 @@ fn finish_folder_failure(
         task["status"] = json!("failed");
         task["finishTime"] = json!(now_secs());
         task["stageText"] = json!(format!("❌ 文件夹上传异常: {message}"));
+        reset_task_speed(task, "0 KB/s");
         let mut errors = task["errors"].as_array().cloned().unwrap_or_default();
         errors.push(json!({"file": "ROOT", "error": message}));
         task["errors"] = Value::Array(errors);
@@ -4023,8 +4063,7 @@ async fn post_upload_browser_init(
         "startTime": now_secs(),
         "finishTime": null,
         "errors": [],
-        "_dir_map": dir_map.clone(),
-        "_last_speed_check": [now_secs(), 0]
+        "_dir_map": dir_map.clone()
     });
     runtime.insert_folder(&id, task, cancel);
     logging::system(
@@ -4295,18 +4334,7 @@ async fn post_upload_browser_file(
                     format_size(total)
                 ));
                 let now = now_secs();
-                if let Some(pair) = task.get("_last_speed_check").and_then(Value::as_array)
-                    && pair.len() == 2
-                    && let (Some(last_ts), Some(last_bytes)) = (pair[0].as_f64(), pair[1].as_f64())
-                {
-                    let dt = now - last_ts;
-                    if dt >= 1.0 {
-                        let speed = ((finished_bytes as f64 - last_bytes) / dt).max(0.0);
-                        task["speed"] = json!(crate::transfers::format_speed(speed));
-                        task["speedBytes"] = json!(speed);
-                        task["_last_speed_check"] = json!([now, finished_bytes as f64]);
-                    }
-                }
+                update_progress_speed(task, finished_bytes as f64, 0.8, now);
             });
             logging::system(
                 &logs,
@@ -4325,6 +4353,7 @@ async fn post_upload_browser_file(
                 task["status"] = json!("cancelled");
                 task["stage"] = json!("cancelled");
                 task["stageText"] = json!("任务已被用户取消");
+                reset_task_speed(task, "0 KB/s");
             });
             logging::system(
                 &logs,
@@ -4401,7 +4430,7 @@ async fn post_upload_browser_finish(
         }
         task_name = task["name"].as_str().unwrap_or("").to_owned();
         task["finishTime"] = json!(now_secs());
-        task["speed"] = json!("0 KB/s");
+        reset_task_speed(task, "0 KB/s");
         let cancelled = cancel.as_ref().is_some_and(|token| token.is_cancelled());
         let failed = task["failedFiles"].as_u64().unwrap_or(0);
         if cancelled {
@@ -4604,25 +4633,44 @@ mod tests {
     }
 
     #[test]
-    fn upload_progress_speed_sampling_matches_legacy() {
+    fn upload_progress_speed_uses_sliding_window_instead_of_single_delta() {
         let mut task = json!({"speed": "0 KB/s", "speedBytes": 0});
+        // First progress only seeds the baseline.
         update_progress_speed(&mut task, 100.0, 0.8, 1000.0);
         assert_eq!(task["speedBytes"], json!(0));
-        assert_eq!(task["_last_speed_check"], json!([1000.0, 100.0]));
-
+        // Faster than the 0.8 s cadence does not emit or record.
         update_progress_speed(&mut task, 150.0, 0.8, 1000.5);
         assert_eq!(task["speedBytes"], json!(0));
-        assert_eq!(task["_last_speed_check"], json!([1000.0, 100.0]));
 
         update_progress_speed(&mut task, 200.0, 0.8, 1001.0);
         assert_eq!(task["speedBytes"], json!(100.0));
         assert_eq!(task["speed"], json!("100 B/s"));
-        assert_eq!(task["_last_speed_check"], json!([1001.0, 200.0]));
 
-        update_progress_speed(&mut task, 150.0, 0.8, 1002.0);
+        update_progress_speed(&mut task, 400.0, 0.8, 1002.0);
+        // Window covers the whole 2 s task: 300 B / 2 s = 150 B/s.
+        assert_eq!(task["speedBytes"], json!(150.0));
+        assert_eq!(task["speed"], json!("150 B/s"));
+
+        // A stall must not drop the displayed speed to zero or a single
+        // spike: the smoothed average eases from 100 B/s to 75 B/s.
+        update_progress_speed(&mut task, 400.0, 0.8, 1003.0);
+        assert_eq!(task["speedBytes"], json!(100.0));
+        assert_eq!(task["speed"], json!("100 B/s"));
+        update_progress_speed(&mut task, 400.0, 0.8, 1004.0);
+        assert_eq!(task["speedBytes"], json!(75.0));
+        assert_eq!(task["speed"], json!("75 B/s"));
+
+        // A zero-byte HTTP 200 reset restarts the window instead of producing
+        // a negative/absurd average.
+        update_progress_speed(&mut task, 0.0, 0.8, 1005.0);
         assert_eq!(task["speedBytes"], json!(0.0));
         assert_eq!(task["speed"], json!("0 KB/s"));
-        assert_eq!(task["_last_speed_check"], json!([1002.0, 150.0]));
+
+        // Completed/cancelled jobs clear both display speed and history.
+        reset_task_speed(&mut task, "完成");
+        assert_eq!(task["speedBytes"], json!(0.0));
+        assert_eq!(task["speed"], json!("完成"));
+        assert!(task.get(UPLOAD_SPEED_SAMPLES_KEY).is_none());
     }
 
     #[test]
@@ -4635,7 +4683,7 @@ mod tests {
         );
         runtime.insert_folder(
             "f1",
-            json!({"status": "running", "speedBytes": 100.0, "_last_speed_check": [1.0, 2.0]}),
+            json!({"status": "running", "speedBytes": 100.0, "_speed_samples": [[1.0, 2.0]]}),
             CancelToken::new(),
         );
         let (files, folders) = runtime.summary_tasks();
@@ -4643,7 +4691,7 @@ mod tests {
         assert_eq!(folders["f1"]["speedBytes"], json!(100.0));
         let all = runtime.all_tasks();
         assert!(all["u1"].get("_private").is_none());
-        assert!(all["f1"].get("_last_speed_check").is_none());
+        assert!(all["f1"].get("_speed_samples").is_none());
     }
 }
 

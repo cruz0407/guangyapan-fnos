@@ -29,16 +29,17 @@ type Resolver = Arc<dyn Fn(String, Option<String>) -> Resolution + Send + Sync>;
 type FolderListing = Pin<Box<dyn Future<Output = Result<Vec<Value>, String>> + Send>>;
 type FolderLister = Arc<dyn Fn(String) -> FolderListing + Send + Sync>;
 
-/// D49: legacy `downloader.py` speed cadence — recompute bytes/second from the
-/// delta since the previous sample once at least 0.8 s elapsed. A cumulative
-/// average from task start would keep showing the old (throttled) rate long
-/// after the configured limit is raised.
-const SPEED_SAMPLE: Duration = Duration::from_millis(800);
+/// D49/D52: displayed speeds use the shared bounded 5 s sliding window
+/// (`crate::speed`) instead of the single latest 0.8 s delta. The cadence
+/// stays 0.8 s so a limiter change still converges within one window, while
+/// short spikes and zero ticks are averaged out. Byte accounting, limiters,
+/// scheduling and concurrency are untouched: only `speedBytes`/`speed` change.
+use crate::speed::{SPEED_SAMPLE_SECS, SPEED_WINDOW_SECS, SpeedSampler};
 
 /// Short-window download speed meter (bytes/second).
 struct SpeedMeter {
-    sampled_at: Instant,
-    sampled_bytes: u64,
+    sampler: SpeedSampler,
+    origin: Instant,
 }
 
 impl SpeedMeter {
@@ -47,26 +48,21 @@ impl SpeedMeter {
     /// counted from `downloaded` at start time.
     fn new(downloaded: u64) -> Self {
         Self {
-            sampled_at: Instant::now(),
-            sampled_bytes: downloaded,
+            sampler: SpeedSampler::seeded(0.0, downloaded as f64, SPEED_WINDOW_SECS),
+            origin: Instant::now(),
         }
     }
 
-    /// `Some(bytes_per_second)` when a new sample window elapsed; `None` keeps
-    /// the previously displayed value until the window is due.
+    /// `Some(bytes_per_second)` when a new smoothed sample is due; `None` keeps
+    /// the previously displayed value until the 0.8 s cadence is due again.
     fn sample(&mut self, downloaded: u64) -> Option<f64> {
         self.sample_at(downloaded, Instant::now())
     }
 
     fn sample_at(&mut self, downloaded: u64, now: Instant) -> Option<f64> {
-        let elapsed = now.saturating_duration_since(self.sampled_at);
-        if elapsed < SPEED_SAMPLE {
-            return None;
-        }
-        let delta = downloaded.saturating_sub(self.sampled_bytes) as f64;
-        self.sampled_at = now;
-        self.sampled_bytes = downloaded;
-        Some((delta / elapsed.as_secs_f64().max(0.001)).max(0.0))
+        let at = now.saturating_duration_since(self.origin).as_secs_f64();
+        self.sampler
+            .observe(at, downloaded as f64, SPEED_SAMPLE_SECS)
     }
 }
 

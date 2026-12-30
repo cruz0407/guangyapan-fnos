@@ -3,6 +3,7 @@ mod cli;
 mod config;
 mod crypto;
 mod integration;
+mod speed;
 mod static_assets;
 mod transfer_host;
 mod transfers;

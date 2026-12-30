@@ -57,16 +57,16 @@ Windows 临时导出基线 Cargo.toml、Cargo.lock、assets 和 src，复制本�
 
 - 本地下载页每 1.5 秒请求一次，响应在原九个字段的基础上增加 `downloads` 任务表。顶栏与列表共同使用这份响应；序号较小的迟到响应不会覆盖它。其他视图沿用独立的摘要轮询。
 - `downloadedBytes` 是实际写入的累计字节（包括已恢复的分段），与 `downloaded` 显示文本、`percent` 进度条来自同一事件。旧任务缺少该字段时才按百分比估算；分段预分配长度不计入进度。
-- 下载速度按至少 800 毫秒的字节增量计算，顶栏合计各下载任务的原始字节速率后再格式化。限速值按每秒 1024 字节为一单位，50000 对应界面 48.8 MB/s，是所有下载任务共享的上限。调速期间一个样本可能跨越调整时刻。
-- 快照中的 `eta` 按任务剩余字节与当前速度计算；`etaSeconds`、`etaText` 按所有传输的剩余量和合计速度计算。未知大小或无有效速度时不估算时间。`smoothedSpeedBytes` 保留四秒平滑值，不参与该快照的预计时间计算。无参数的摘要仍按下述平滑规则估算。
+- 下载速度使用共享的 5 秒滑动时间窗（`src/speed.rs`）平滑：任务每 800 ms 采样一次，写入 `speedBytes` 的是窗口内字节 / 窗口时长，而不是最近一次 800 ms 增量；下载/上传任务卡与顶栏合计同口径。限速值按每秒 1024 字节为一单位，50000 对应界面 48.8 MB/s，是所有下载任务共享的上限。
+- 快照中的 `eta` 按任务剩余字节与当前平滑速度计算；`etaSeconds`、`etaText` 按所有传输的剩余量和合计平滑速度计算。未知大小或无有效速度时不估算时间。`smoothedSpeedBytes` 保留旧版四秒 EMA 仅作兼容遥测，不再作为快照 ETA 除数。
 
 ## D29 · `GET /api/transfers/summary`（顶栏速度 / ETA）
 
 - 旧版基线 `a422a06`：`guangyapan/web_server.py::get_global_speeds`（1625-1651）、`_format_eta`（1653-1667）、`get_transfer_eta`（1722-1806）、路由（12241-12250）与 `guangyapan/downloader.py::format_speed/format_size`；前端轮询见 `assets/web/index.html::updateGlobalSpeed`（每 1200ms 读取 `downloadSpeed` / `uploadSpeed` / `etaText`，三字段均由本接口提供）。
 - 响应逐字段复刻：`downloadBytes`、`uploadBytes`、`downloadSpeed`、`uploadSpeed`、`remainingBytes`、`remainingText`、`etaSeconds`、`etaText`、`smoothedSpeedBytes`（共 9 字段）；沿用 `is_authenticated`（`X-Web-Session` / Cookie / `?web_session=`）与 `401 {"error":"需要验证 Web 访问密码","web_auth_required":true}`，成功响应 `Cache-Control: no-store`。
 - 汇总口径：下载 `downloading` 计速度、`downloading/pending/getting_url` 计剩余；单文件上传 `running/pending` 计速度与剩余（`totalBytes` 缺失时回退 `fileSize`）；文件夹上传仅 `running` 计入（NAS 与浏览器文件夹），剩余 = `totalBytes - finishedBytes - currentFileUploaded`；终态（completed/failed/cancelled/partially_failed）与非 running 的 scanning 不参与。下载/上传/文件夹速度采样补充旧版阈值（文件/浏览器文件夹 0.8s、NAS 文件夹 1.0s；完成时单文件清零）。
-- EMA 与 ETA：合计瞬时速度按旧版约 4s 时间常数 `alpha = 1 - exp(-dt/4)`（`dt >= 0.5s` 才更新，首次调用直接置位）平滑，`< 1` 归零；仅当 `remaining > 0 && smoothed > 0` 才给 `etaSeconds`，否则 `null` 并显示「预计计算中…」；`> 7 天` 显示「预计时间过长」；空/终态队列显示「当前无进行中的任务」且不伪造速度或 ETA。重启后中断任务由队列恢复为 `failed`，EMA 随宿主重建为 0，不会携带上次进程速度。
-- 自测（`cargo test --offline`）：`transfers::tests` 覆盖空队列、下载中、排队/上传/文件夹部分进度混合、完成/取消/失败/scanning 排除、重启恢复后归零、EMA 4s 序列与 `<0.5s` 快照复用、衰减到 0、`>7天` 边界、`format_speed/format_eta/format_size` 边界（期望值取自旧版真实运行）；`web::cloud_routes::tests` 覆盖上传/文件夹速度采样阈值与内部字段过滤；`web::tests::transfers_summary_route_matches_legacy_shape_auth_and_queue_state` 覆盖 HTTP 鉴权、`no-store`、9 字段、排队任务与取消后空队列。`cargo fmt --check`、`cargo clippy --offline --all-targets -- -D warnings` 通过。
+- 平滑与 ETA：下载与上传（文件/文件夹）均在采样源写入 5 秒时间窗平滑值；顶栏 `downloadSpeed`/`uploadSpeed` 为活动任务 `speedBytes` 之和，`etaSeconds`/`etaText` 使用同一合计平滑速度；`smoothedSpeedBytes` 仍按旧版约 4s 时间常数 `alpha = 1 - exp(-dt/4)`（`dt >= 0.5s` 才更新）计算以兼容旧客户端，`< 1` 归零。暂停/排队/完成/失败/取消立即将任务速度清零并清空窗口样本，恢复/重试重新起算；空/终态队列显示「当前无进行中的任务」且不伪造速度或 ETA。重启后中断任务由队列恢复为 `failed`，平滑状态随宿主重建，不会携带上次进程速度。
+- 自测（`cargo test --offline`）：`speed::tests` 覆盖稳定速率、周期性尖峰/归零压制、窗口阶跃收敛与空闲衰减、长空窗/计数重置与有界缓冲；`transfers::tests` 覆盖空队列、下载中、排队/上传/文件夹部分进度混合、完成/取消/失败/scanning 排除、多任务加入/退出合计、ETA 使用平滑速度、旧 EMA 遥测、`>7天` 边界、`format_speed/format_eta/format_size` 边界；`web::cloud_routes::tests` 覆盖上传平滑窗口、状态重置与内部字段过滤；`web::tests::transfers_summary_route_matches_legacy_shape_auth_and_queue_state` 覆盖 HTTP 鉴权、`no-store`、9 字段、排队任务与取消后空队列。
 
 ## D48 Web 队列下载限速（下载限速不生效修复）
 
@@ -79,10 +79,10 @@ Windows 临时导出基线 Cargo.toml、Cargo.lock、assets 和 src，复制本�
 ## D49 任务速度显示与限速刷新（基线 2ff999f / D48）
 
 - 根因：`stage` 的进度回调把速度算成 `p.downloaded / start.elapsed()`（任务开始以来的累计平均），运行中把限速从 5 MB 调到 50 MB 后，任务卡与 `/api/transfers/summary`（按 `speedBytes` 合计）会长时间停留在旧平均值（截图 24.3/24.6 MB/s）。
-- 现改为旧版 `downloader.py` 的短窗口采样：`SpeedMeter` 以任务开始（续传时为 `resume_from` 前缀）为基线，只有距上次采样 ≥0.8s 才用 `delta bytes / delta time` 计算新速度并写入 `speedBytes` 与 `speed`（`transfers::format_speed`，与旧版文案一致）；窗口未到保留上一次数值，首包/暂停恢复/续传初始不再虚高；完成/取消/失败仍按原逻辑清零或改写。
-- 汇总接口口径不变：`downloadSpeed` 为 `downloading` 任务 `speedBytes` 之和，因此采样一更新即反映提速；4s EMA 的 `smoothedSpeedBytes` 仅用于 ETA。
+- 现改为共享的均衡平滑层（`src/speed.rs`）：下载任务复用 `SpeedMeter` 在 0.8 s 采样节奏上维护一个有界 5 s 时间窗，窗口内字节 / 窗口时长写入 `speedBytes` 与 `speed`；上传任务在进度回调中用同一窗口与 0.8/1.0 s 门限写入 `speedBytes`，内部样本数组以 `_speed_samples` 保存并在 API 输出时过滤。以任务开始（续传时为 `resume_from` 前缀）为基线，首包/暂停恢复/续传初始不虚高；暂停/完成/取消/失败/重试会清零并清空样本；空闲样本在窗口内衰减至 0。
+- 汇总接口口径：`downloadSpeed`/`uploadSpeed` 为活动任务平滑 `speedBytes` 之和，任务卡 `speed`/`eta` 与顶栏合计/ETA 使用同一平滑速度；4s EMA 的 `smoothedSpeedBytes` 仅作为旧客户端兼容遥测保留。
 - `transfer_host::download_limit_bps` 改用 `web::download_limit_kbps` 轻量读取（见 `src/download/README.md` D49），去掉每 chunk 的 `settings_payload` + 目录探测热点。
-- 单测：`speed_meter_samples_short_window_deltas_and_never_inflates_resume`、`d49_task_speed_follows_raised_limit_instead_of_cumulative_average`（回环 16 MiB：256 KiB/s 运行 4s 后提升到 4 MiB/s，2s 内 `speedBytes` 达到 ≥3 MiB/s；旧累计平均在同样时刻只有约 2 MiB/s）、`download_limit_bps_matches_settings_payload_for_edge_values`、`download_limit_bps_reads_are_cheap_enough_for_per_chunk_refresh`（2000 次读取 <500ms，旧实现 2.59s）。
+- 单测：`speed_meter_window_smooths_deltas_and_never_inflates_resume`、`speed::tests::*`（稳定速率/尖峰压制/阶跃收敛/空闲衰减/重置/有界缓冲/周期噪声）、`d49_task_speed_follows_raised_limit_instead_of_cumulative_average`（回环 32 MiB：256 KiB/s 运行 4s 后提升到 4 MiB/s，5s 窗口内 `speedBytes` 达到 ≥3 MiB/s；旧累计平均在同样时刻只有约 2.3 MiB/s）、`d76_task_speed_follows_raised_limit_and_stays_stable`（5 → 16 MB/s 抬速后在稳定窗口内均值/波动带验收）、`download_limit_bps_matches_settings_payload_for_edge_values`、`download_limit_bps_reads_are_cheap_enough_for_per_chunk_refresh`（2000 次读取 <500ms，旧实现 2.59s）。
 - 未验证：真实云直链与 NAS 真机（回环与单测全部离线完成）。
 
 ## D50 下载缓冲上限接线（`download_buffer_kb`）

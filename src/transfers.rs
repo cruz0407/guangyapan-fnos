@@ -1041,8 +1041,10 @@ fn eta_label(seconds: f64) -> String {
     }
 }
 
-/// Opt-in response: cards and header are derived from one queue clone. The
-/// legacy EMA remains available as telemetry, not the displayed ETA divisor.
+/// Opt-in response: cards and header are derived from one queue clone. Task
+/// `speedBytes` are already smoothed by the shared speed window, so `speed`
+/// and both card/total ETAs use the same smoothed value. The legacy 4 s EMA
+/// remains as `smoothedSpeedBytes` telemetry for API compatibility only.
 fn compute_download_snapshot(
     mut downloads: Map<String, Value>,
     upload_tasks: &Map<String, Value>,
@@ -1165,14 +1167,16 @@ fn transfer_totals(
         smoothed = 0.0;
     }
 
+    // `downloadBytes`/`uploadBytes` sum the per-task smoothed `speedBytes`, so
+    // the displayed totals, card speeds and ETA divisor share one definition.
     let eta_seconds = if live {
         if unknown_size {
             None
         } else {
             live_eta(remaining, instantaneous)
         }
-    } else if remaining > 0.0 && smoothed > 0.0 {
-        Some(remaining / smoothed)
+    } else if remaining > 0.0 && instantaneous > 0.0 {
+        live_eta(remaining, instantaneous)
     } else {
         None
     };
@@ -1608,20 +1612,25 @@ mod tests {
         downloads["a"]["speedBytes"] = json!(300.0);
         let second = snap(&downloads, &mut ema, 1001.0);
         assert_eq!(second["downloadBytes"], json!(300));
+        // The legacy 4 s EMA stays available as telemetry...
         assert_eq!(second["smoothedSpeedBytes"], json!(144));
-        assert_eq!(second["etaSeconds"], json!(693));
-        assert_eq!(second["etaText"], json!("剩余 97.7 KB · 预计 11 分 33 秒"));
+        // ...while the displayed ETA uses the same smoothed speed as the
+        // displayed total/cards (`speedBytes` is already window smoothed).
+        assert_eq!(second["etaSeconds"], json!(333));
+        assert_eq!(second["etaText"], json!("剩余 97.7 KB · 预计 5 分 33 秒"));
 
-        // Polls faster than 0.5 s reuse the previous estimate unchanged.
+        // Polls faster than 0.5 s reuse the legacy EMA value, but the visible
+        // speed (and therefore the ETA) never invents progress from stale data.
         downloads["a"]["speedBytes"] = json!(0.0);
         let rapid = snap(&downloads, &mut ema, 1001.2);
         assert_eq!(rapid["downloadBytes"], json!(0));
         assert_eq!(rapid["smoothedSpeedBytes"], json!(144));
-        assert_eq!(rapid["etaSeconds"], json!(693));
+        assert_eq!(rapid["etaSeconds"], Value::Null);
+        assert_eq!(rapid["etaText"], json!("剩余 97.7 KB · 预计计算中…"));
 
         let decayed = snap(&downloads, &mut ema, 1002.2);
         assert_eq!(decayed["smoothedSpeedBytes"], json!(106));
-        assert_eq!(decayed["etaSeconds"], json!(935));
+        assert_eq!(decayed["etaSeconds"], Value::Null);
 
         let mut zero = None;
         for step in 0..20 {
@@ -1664,6 +1673,63 @@ mod tests {
         );
         assert_eq!(over["remainingText"], json!("931.32 GB"));
         assert_eq!(over["etaText"], json!("剩余 931.32 GB · 预计时间过长"));
+    }
+
+    #[test]
+    fn summary_totals_share_smoothed_task_speeds_across_membership_changes() {
+        let mut ema = EtaState::default();
+        let mut downloads = object_map(json!({
+            "a": {"status": "downloading", "fileSize": 10240, "downloadedBytes": 0, "speedBytes": 2048.0},
+            "b": {"status": "downloading", "fileSize": 10240, "downloadedBytes": 0, "speedBytes": 3072.0}
+        }));
+        let snapshot = |downloads: &Map<String, Value>, ema: &mut EtaState, now: f64| {
+            compute_download_snapshot(downloads.clone(), &Map::new(), &Map::new(), ema, now)
+        };
+        let first = snapshot(&downloads, &mut ema, 1000.0);
+        // Top total = sum of the already-smoothed card speeds (same口径).
+        assert_eq!(first["downloadBytes"], json!(5120));
+        assert_eq!(first["downloadSpeed"], json!("5.0 KB/s"));
+        assert_eq!(first["downloads"]["a"]["speed"], json!("2.0 KB/s"));
+        assert_eq!(first["downloads"]["b"]["speed"], json!("3.0 KB/s"));
+        assert_eq!(first["downloads"]["a"]["eta"], json!("5 秒"));
+        assert_eq!(first["downloads"]["b"]["eta"], json!("3 秒"));
+        assert_eq!(first["etaSeconds"], json!(4));
+        assert_eq!(first["etaText"], json!("剩余 20.0 KB · 预计 4 秒"));
+
+        // Joining task c raises both the card sum and ETA divisor.
+        downloads.insert(
+            "c".to_owned(),
+            json!({"status": "downloading", "fileSize": 10240, "downloadedBytes": 0, "speedBytes": 1024.0}),
+        );
+        let joined = snapshot(&downloads, &mut ema, 1001.5);
+        assert_eq!(joined["downloadBytes"], json!(6144));
+        assert_eq!(joined["downloadSpeed"], json!("6.0 KB/s"));
+        assert_eq!(joined["etaSeconds"], json!(5));
+
+        // Pausing b immediately removes its contribution (no stale speed).
+        downloads["b"]["status"] = json!("paused");
+        downloads["b"]["speed"] = json!("已暂停");
+        downloads["b"]["speedBytes"] = json!(0.0);
+        let paused = snapshot(&downloads, &mut ema, 1003.0);
+        assert_eq!(paused["downloadBytes"], json!(3072));
+        assert_eq!(paused["downloadSpeed"], json!("3.0 KB/s"));
+        assert_eq!(paused["downloads"]["b"]["eta"], json!("--"));
+        assert_eq!(paused["etaSeconds"], json!(6));
+
+        // Completing c leaves a only, then all inactive drops to zero.
+        downloads["c"]["status"] = json!("completed");
+        downloads["c"]["speedBytes"] = json!(0.0);
+        let completed = snapshot(&downloads, &mut ema, 1004.5);
+        assert_eq!(completed["downloadBytes"], json!(2048));
+        assert_eq!(completed["downloadSpeed"], json!("2.0 KB/s"));
+        assert_eq!(completed["etaSeconds"], json!(5));
+        downloads["a"]["status"] = json!("cancelled");
+        downloads["a"]["speedBytes"] = json!(0.0);
+        let idle = snapshot(&downloads, &mut ema, 1006.0);
+        assert_eq!(idle["downloadBytes"], json!(0));
+        assert_eq!(idle["downloadSpeed"], json!("0 KB/s"));
+        assert_eq!(idle["etaSeconds"], Value::Null);
+        assert_eq!(idle["etaText"], json!("当前无进行中的任务"));
     }
 
     #[test]

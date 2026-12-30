@@ -1366,7 +1366,7 @@ async fn fast_source(total: usize) -> String {
 }
 
 #[test]
-fn speed_meter_samples_short_window_deltas_and_never_inflates_resume() {
+fn speed_meter_window_smooths_deltas_and_never_inflates_resume() {
     let base = Instant::now();
     let resume_from = 100 * 1024 * 1024;
     let mut meter = SpeedMeter::new(resume_from);
@@ -1379,27 +1379,48 @@ fn speed_meter_samples_short_window_deltas_and_never_inflates_resume() {
     let first = meter
         .sample_at(resume_from + 500 * 1024, base + Duration::from_secs(1))
         .expect("sample due");
-    assert!((first - 500.0 * 1024.0).abs() < 1.0, "{first}");
-    // A short window keeps the previous value instead of dividing by ~0 s.
+    assert!((first - 500.0 * 1024.0).abs() < 1024.0, "{first}");
+    // A short interval keeps the previous value instead of dividing by ~0 s.
     assert_eq!(
         meter.sample_at(resume_from + 900 * 1024, base + Duration::from_millis(1200)),
         None
     );
-    // The next window uses only its own delta, so a mid-run limit raise shows
-    // up within one window instead of being diluted by the whole task average.
+    // The displayed speed is the sliding-window average, not the latest 1 s
+    // delta: (0.5 MiB + 8 MiB) over 2 s = 4.25 MiB/s.
     let second = meter
         .sample_at(
             resume_from + 500 * 1024 + 8 * 1024 * 1024,
             base + Duration::from_secs(2),
         )
         .expect("sample due");
-    assert!((second - 8.0 * 1024.0 * 1024.0).abs() < 1.0, "{second}");
+    let expected = (0.5 * 1024.0 * 1024.0 + 8.0 * 1024.0 * 1024.0) / 2.0;
+    assert!(
+        (second - expected).abs() < 8.0 * 1024.0,
+        "{second} vs {expected}"
+    );
+    // Continuing at the new rate converges to it once older window bytes age out.
+    let steady = 8.0 * 1024.0 * 1024.0;
+    let mut downloaded = resume_from + 500 * 1024 + 8 * 1024 * 1024;
+    let mut last = second;
+    for step in 0..10 {
+        let at = base + Duration::from_millis(2800 + step * 800);
+        downloaded += (steady * 0.8) as u64;
+        if let Some(speed) = meter.sample_at(downloaded, at) {
+            last = speed;
+        }
+    }
+    assert!(
+        (last - steady).abs() < steady * 0.05,
+        "window did not converge to the new rate: {last}"
+    );
 }
 
 #[tokio::test]
 async fn d49_task_speed_follows_raised_limit_instead_of_cumulative_average() {
     use std::sync::atomic::{AtomicU64, Ordering};
-    const TOTAL: i64 = 16 * 1024 * 1024;
+    // The 5 s smoothing window needs enough runway after the raise to flush
+    // the old limit and then show the new rate.
+    const TOTAL: i64 = 32 * 1024 * 1024;
     let q = Arc::new(TransferQueue::new());
     let dir = tempfile::tempdir().unwrap();
     let url = fast_source(TOTAL as usize).await;
@@ -1425,10 +1446,10 @@ async fn d49_task_speed_follows_raised_limit_instead_of_cumulative_average() {
     kbps.store(4096, Ordering::Relaxed); // 4 MiB/s
     // Poll instead of sampling one instant: CI runners share the loopback and
     // CPU with the rest of the suite. A cumulative average would only show
-    // ~2 MiB/s here (every byte ever downloaded / ~6 s task lifetime), while
-    // the short-window sample reaches the new 4 MiB/s limit within one window.
+    // ~2.3 MiB/s here (every byte ever downloaded / ~9 s task lifetime), while
+    // the 5 s sliding window converges to the new 4 MiB/s within one window.
     let mut after = 0.0;
-    while raised_at.elapsed() < Duration::from_secs(2) {
+    while raised_at.elapsed() < Duration::from_secs(7) {
         let snap = q.snapshot()[&id].clone();
         let speed = snap["speedBytes"].as_f64().unwrap_or(0.0);
         assert!(
@@ -1468,15 +1489,17 @@ async fn d49_task_speed_follows_raised_limit_instead_of_cumulative_average() {
 async fn d76_task_speed_follows_raised_limit_and_stays_stable() {
     use std::sync::atomic::{AtomicU64, Ordering};
     // D76: a running task limited to 5 MB/s that is raised while running must
-    // report the new rate within one 0.8 s window, never inflate above the
-    // limit and keep the displayed samples tight instead of swinging. 16 MB/s
-    // is high enough for the short-window speed display and stays far below
-    // loopback capacity, so the assertion measures the speed feedback rather
-    // than CI CPU contention (the exact 5 -> 50 MB/s throughput contract is
-    // covered by `download::d76_tests`).
-    const TOTAL: i64 = 64 * 1024 * 1024;
+    // report the new rate within one 5 s smoothing window, never inflate above
+    // the limit and keep the displayed samples tight instead of swinging.
+    // 16 MB/s stays far below loopback capacity, so the assertion measures the
+    // speed feedback rather than CI CPU contention (the exact 5 -> 50 MB/s
+    // throughput contract is covered by `download::d76_tests`). The payload is
+    // large enough to flush the old window and still collect steady samples.
+    const TOTAL: i64 = 192 * 1024 * 1024;
     const LOW_KBPS: u64 = 5 * 1024;
     const HIGH_KBPS: u64 = 16 * 1024;
+    // One full smoothing window plus margin for sampling alignment.
+    const SETTLE_SECS: f64 = 6.5;
     let q = Arc::new(TransferQueue::new());
     let dir = tempfile::tempdir().unwrap();
     let url = fast_source(TOTAL as usize).await;
@@ -1492,8 +1515,8 @@ async fn d76_task_speed_follows_raised_limit_and_stays_stable() {
     });
     let id = exec.enqueue("f", "movie", dir.path().to_str().unwrap(), TOTAL);
     wait(&q, &id, "downloading").await;
-    // Old rate steady: at least one 0.8 s sample after the initial burst window.
-    sleep(Duration::from_millis(1900)).await;
+    // Old rate steady: let the full window cover only limited traffic.
+    sleep(Duration::from_millis(6000)).await;
     let before = q.snapshot()[&id]["speedBytes"].as_f64().unwrap_or(0.0);
     let low = LOW_KBPS as f64 * 1024.0;
     assert!(
@@ -1523,12 +1546,10 @@ async fn d76_task_speed_follows_raised_limit_and_stays_stable() {
             samples.push((at, speed));
         }
         if status == "completed" {
-            // The first post-raise sample straddles the switch; steady samples
-            // start one full 0.8 s window later.
             steady_since.get_or_insert(at);
             break;
         }
-        if at > 12.0 {
+        if at > 25.0 {
             panic!("task did not finish after raising the limit");
         }
         sleep(Duration::from_millis(50)).await;
@@ -1537,10 +1558,11 @@ async fn d76_task_speed_follows_raised_limit_and_stays_stable() {
     assert_eq!(done["speed"], json!("完成"));
     assert_eq!(done["speedBytes"], json!(0.0));
     assert_eq!(
-        fs::read(dir.path().join("movie")).unwrap().len(),
-        TOTAL as usize
+        fs::metadata(dir.path().join("movie")).unwrap().len(),
+        TOTAL as u64
     );
-    // Ignore the transition sample that contains the limit switch.
+    // Keep one sample per ~0.8 s update, then ignore the transition window
+    // that still contains bytes from the old 5 MB/s limit.
     let mut window_values: Vec<(f64, f64)> = Vec::new();
     let mut prev = 0.0;
     for &(at, speed) in &samples {
@@ -1551,7 +1573,7 @@ async fn d76_task_speed_follows_raised_limit_and_stays_stable() {
     }
     let steady: Vec<f64> = window_values
         .iter()
-        .skip(1)
+        .filter(|(at, _)| *at >= SETTLE_SECS)
         .map(|&(_, speed)| speed)
         .filter(|speed| *speed > 0.0)
         .collect();
