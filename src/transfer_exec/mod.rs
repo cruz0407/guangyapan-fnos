@@ -1565,6 +1565,23 @@ fn resumable_failure(
     total: Option<u64>,
     checkpoint: Option<&Receipt>,
 ) -> bool {
+    if error.is_busy_response() {
+        use download::segments::SegmentState;
+        // A refused GET did not write a body. Retain only the original
+        // verified prefix or durable coverage from other successful lanes.
+        let Some((old, current)) = checkpoint.zip(Receipt::capture(part)) else {
+            return false;
+        };
+        return match download::segments::resume_state(part, true) {
+            (SegmentState::Incomplete, Some(1..)) => {
+                total == Some(current.len()) && old.advanced(&current, true)
+            }
+            (SegmentState::Absent, _) => {
+                old == &current && current.len() > 0 && total.is_none_or(|n| current.len() < n)
+            }
+            _ => false,
+        };
+    }
     if let download::DownloadError::Io(io) = error {
         // A failed write/sync is not proof of any new bytes. On ENOSPC only
         // retain an owned part with a previous nonempty durable v2 checkpoint.

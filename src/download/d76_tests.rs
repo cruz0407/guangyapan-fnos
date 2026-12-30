@@ -19,8 +19,38 @@ static WRITES: AtomicU64 = AtomicU64::new(0);
 static PAYLOAD: AtomicU64 = AtomicU64::new(0);
 static DELAY: AtomicU64 = AtomicU64::new(0);
 static FINAL_SAVES: AtomicU64 = AtomicU64::new(0);
+static TRACE: Mutex<Vec<(std::time::Instant, usize)>> = Mutex::new(Vec::new());
+static SYNC_TIMES: Mutex<Vec<(std::time::Instant, Duration)>> = Mutex::new(Vec::new());
+static FIRST_DELAY_END: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+pub(super) fn probe_sync(part: &std::path::Path, start: std::time::Instant) {
+    if part.ends_with("checkpoint-probe.part") {
+        SYNC_TIMES.lock().unwrap().push((start, start.elapsed()));
+    }
+}
+
+// The first empty checkpoint may not finish until a real range write has
+// completed. This checks ordering rather than assuming any fixed startup time.
+static FIRST_WRITE: (Mutex<bool>, std::sync::Condvar) =
+    (Mutex::new(false), std::sync::Condvar::new());
 
 pub(super) fn probe_save(part: &std::path::Path, bytes: usize) {
+    if part.ends_with("checkpoint-overlap.part") && !segments::meta_path(part).exists() {
+        let (wrote, _) = FIRST_WRITE
+            .1
+            .wait_timeout_while(
+                FIRST_WRITE.0.lock().unwrap(),
+                Duration::from_secs(5),
+                |done| !*done,
+            )
+            .unwrap();
+        assert!(*wrote, "initial sync is blocking the first payload write");
+        if part.with_extension("fail-rename").exists() {
+            // Inject an error after the first write, but before the initial
+            // map becomes visible, without replacing the part itself.
+            std::fs::create_dir(segments::meta_path(part)).unwrap();
+        }
+    }
     if part.ends_with("checkpoint-final.part") {
         FINAL_SAVES.fetch_add(1, Ordering::Relaxed);
     }
@@ -28,11 +58,20 @@ pub(super) fn probe_save(part: &std::path::Path, bytes: usize) {
         SAVES.fetch_add(1, Ordering::Relaxed);
         META_BYTES.fetch_add(bytes as u64, Ordering::Relaxed);
         std::thread::sleep(Duration::from_millis(DELAY.load(Ordering::Relaxed)));
+        FIRST_DELAY_END.get_or_init(std::time::Instant::now);
     }
 }
 
 pub(super) fn probe_write(part: &std::path::Path, bytes: usize) {
+    if part.ends_with("checkpoint-overlap.part") {
+        *FIRST_WRITE.0.lock().unwrap() = true;
+        FIRST_WRITE.1.notify_one();
+    }
     if part.ends_with("checkpoint-probe.part") {
+        TRACE
+            .lock()
+            .unwrap()
+            .push((std::time::Instant::now(), bytes));
         WRITES.fetch_add(1, Ordering::Relaxed);
         PAYLOAD.fetch_add(bytes as u64, Ordering::Relaxed);
     }
@@ -85,6 +124,70 @@ async fn checkpoint_probe() {
     .await
     .unwrap();
     let elapsed = start.elapsed().as_secs_f64();
+    // Record actual successful write_all(_at) completions, not the coalesced
+    // watch channel. Include every full second after [0,1), excluding only
+    // the partial second containing the last write (not the final sync).
+    let trace = std::mem::take(&mut *TRACE.lock().unwrap());
+    let first = trace.first().unwrap().0.duration_since(start).as_secs_f64();
+    let end = trace.last().unwrap().0.duration_since(start).as_secs_f64();
+    let mut actual = vec![0u64; end as usize + 1];
+    let mut longest = Duration::ZERO;
+    let syncs = std::mem::take(&mut *SYNC_TIMES.lock().unwrap());
+    let mut sync_gaps = Vec::new();
+    let mut non_sync = Duration::ZERO;
+    let mut prior = trace[0].0;
+    for (at, bytes) in trace {
+        actual[at.duration_since(start).as_secs() as usize] += bytes as u64;
+        let gap = at.duration_since(prior);
+        longest = longest.max(gap);
+        if syncs
+            .iter()
+            .any(|(begin, duration)| *begin <= at && *begin + *duration >= prior)
+        {
+            sync_gaps.push(gap.as_millis());
+        } else {
+            non_sync = non_sync.max(gap);
+        }
+        prior = at;
+    }
+    assert_eq!(actual.iter().sum::<u64>(), total);
+    let mut steady: Vec<f64> = actual
+        .iter()
+        .skip(1)
+        .take(actual.len().saturating_sub(2))
+        .map(|n| *n as f64 / MIB)
+        .collect();
+    steady.sort_by(f64::total_cmp);
+    let count = steady.len();
+    let mean = steady.iter().sum::<f64>() / count.max(1) as f64;
+    let median = if count == 0 {
+        0.0
+    } else {
+        (steady[(count - 1) / 2] + steady[count / 2]) / 2.0
+    };
+    let cv = if mean > 0.0 {
+        (steady.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / count as f64).sqrt() / mean
+    } else {
+        0.0
+    };
+    eprintln!(
+        "sync data_ms={:?} overlap_gaps_ms={sync_gaps:?} other_max_ms={} ",
+        syncs.iter().map(|(_, d)| d.as_millis()).collect::<Vec<_>>(),
+        non_sync.as_millis()
+    );
+    eprintln!(
+        "actual first_ms={:.3} first_delay_ms={:.3} tail_ms={:.3} stall_ms={:.3} span={:.5} steady={mean:.5} median={median:.5} cv={cv:.5} actual_bins={actual:?}",
+        first * 1000.0,
+        FIRST_DELAY_END
+            .get()
+            .unwrap()
+            .duration_since(start)
+            .as_secs_f64()
+            * 1000.0,
+        (elapsed - end) * 1000.0,
+        longest.as_secs_f64() * 1000.0,
+        end - first
+    );
     assert_eq!(n, total);
     assert_eq!(PAYLOAD.load(Ordering::Relaxed), total);
     assert_eq!(segments::segment_progress(&part), Some(total));
@@ -95,6 +198,17 @@ async fn checkpoint_probe() {
         META_BYTES.load(Ordering::Relaxed),
         WRITES.load(Ordering::Relaxed)
     );
+    if rate == 45000 && delay == 120 && total >= 384 << 20 {
+        let floor = rate as f64 / 1024.0 * 0.99;
+        assert!(
+            count >= 6 && mean >= floor && median >= floor,
+            "actual steady-state throughput below 99%: {steady:?}"
+        );
+        assert!(
+            longest < Duration::from_secs(1),
+            "one second without any write: {longest:?}"
+        );
+    }
     let mut f = std::fs::File::open(part).unwrap();
     let mut buf = vec![0; 1 << 20];
     loop {
@@ -103,6 +217,64 @@ async fn checkpoint_probe() {
             break;
         }
         assert!(buf[..read].iter().all(|b| *b == 7));
+    }
+}
+
+#[tokio::test]
+async fn checkpoint_first_write_overlaps_empty_map_but_completion_requires_commit() {
+    let total = (9 << 20) + 13;
+    let source = fast_source(total).await;
+    let dir = tempfile::tempdir().unwrap();
+    for phase in ["stage", "rename", "success"] {
+        let part = dir.path().join("checkpoint-overlap.part");
+        *FIRST_WRITE.0.lock().unwrap() = false;
+        let path = segments::meta_path(&part);
+        let mut seen = 0;
+        // A directory at the temporary path fails staging, before any worker
+        // receives a permit. No request or orphan part may survive the error.
+        let tmp = part.with_extension("part.segmeta.tmp");
+        let marker = part.with_extension("fail-rename");
+        if phase == "stage" {
+            std::fs::create_dir(&tmp).unwrap();
+        } else if phase == "rename" {
+            std::fs::write(&marker, []).unwrap();
+        }
+        let result = fetch_to_part(
+            &source.url,
+            &part,
+            0,
+            PartOptions {
+                expected: Some(total),
+                connections: Some(4),
+                ..Default::default()
+            },
+            CancellationToken::new(),
+            Duration::from_secs(10),
+            |p| {
+                if p.percent == Some(100) {
+                    assert_eq!(segments::segment_progress(&part), Some(total));
+                }
+                seen = p.downloaded;
+            },
+        )
+        .await;
+        if phase == "rename" {
+            assert!(matches!(result, Err(DownloadError::Io(_))));
+            assert!(*FIRST_WRITE.0.lock().unwrap());
+            assert!(!part.exists() && !tmp.exists());
+            std::fs::remove_dir(path).unwrap();
+            std::fs::remove_file(marker).unwrap();
+        } else if phase == "stage" {
+            assert!(matches!(result, Err(DownloadError::Io(_))));
+            assert_eq!(source.peak.load(Ordering::Relaxed), 0);
+            assert_eq!(seen, 0);
+            assert!(!part.exists() && !path.exists());
+            std::fs::remove_dir(tmp).unwrap();
+        } else {
+            assert_eq!(result.unwrap(), total);
+            assert_eq!(seen, total);
+            assert_eq!(segments::segment_progress(&part), Some(total));
+        }
     }
 }
 

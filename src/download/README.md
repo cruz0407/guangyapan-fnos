@@ -72,6 +72,10 @@ serde_json = "1" # 仅探针
 - 缓冲估算：配置稳定且限速时，单任务逻辑待写量按 `download_buffer_kb` 加每条连接各一个完整 HTTP chunk 估算；多任务分别累加。`Vec` 的容量、客户端、网络栈和文件缓存另计，不是进程内存硬上界。
 - 单测：`batch_budget_is_rate_quarter_bounded_by_user_buffer_cap`（默认/上下限 clamp、cap 不放大低速率、高限速下 cap 增大 batch、不限速忽略 cap）、`fetch_to_part_buffer_cap_sizes_batches_and_applies_live`（回环 16 MiB/s：64 KiB cap 起步，运行中提升到 4 MiB cap，批量粒度随之从 ≤1 MiB 变为 ≥3 MiB 且不超 cap）；`transfer_host::tests::download_buffer_cap_defaults_to_512_kib_and_clamps_to_range`；`web::tests::d50_*` 覆盖 GET/POST 与持久化。
 
+## 繁忙来源的准入与恢复
+
+队列 GET 收到 408、429、503 时，在接受正文前按 `Retry-After` 和指数退避决定是否原样重试，最多两次。退避不占全局 HTTP 许可；同源在途流继续，冷却后暂时串行探测，安静期结束恢复正常并发。不更改配置、段表或 GCRA；耗尽仍返回原状态，调度器只保留身份验证通过的有效断点。见[实现边界和验证](../../docs/audit/download-origin-pressure.md)。
+
 ## D53 可配置多连接 Range 分片下载（Rust-only `download_connections`）
 
 - 新设置 `download_connections`：整数 `0..16`，默认 `0`。`0` = 自动（大文件默认 **4** 连接），`1` = 单连接（走既有 `fetch_body` 单流路径，不发 Range），`2..=16` = 手动连接数；缺失/非数字/负数回落 `0`，`>16` 钳制为 `16`。`GET/POST /api/settings` 读写并回显，`apply_settings` 持久化归一化值；旧版 11 字段与 D49/D50 设置语义不变。`web::download_connections(data)` 只读单字段（不构造 `settings_payload`、不探测目录），`transfer_host` 注入 `Scheduler::with_download_connections_provider`。

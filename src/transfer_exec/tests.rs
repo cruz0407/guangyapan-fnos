@@ -1881,6 +1881,7 @@ fn d53_payload(total: usize) -> Vec<u8> {
 #[derive(Clone, Copy)]
 enum D53Mode {
     Normal,
+    BusyTail,
     BadRange,
     Truncate(usize),
 }
@@ -1984,7 +1985,11 @@ async fn d53_source(total: usize, mode: D53Mode, delay_ms: u64) -> D53Source {
                         let _ = socket.write_all(header.as_bytes()).await;
                         let _ = socket.write_all(&body).await;
                     }
-                    D53Mode::Normal | D53Mode::Truncate(_) => {
+                    D53Mode::BusyTail if range.is_some_and(|(_, end)| end + 1 == total as u64) => {
+                        sleep(Duration::from_millis(250)).await;
+                        let _=socket.write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 180\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+                    }
+                    D53Mode::BusyTail | D53Mode::Normal | D53Mode::Truncate(_) => {
                         let (slice, header) = match range {
                             Some((start, end)) if start <= end && end < total as u64 => {
                                 let len = end - start + 1;
@@ -2029,6 +2034,50 @@ async fn d53_source(total: usize, mode: D53Mode, delay_ms: u64) -> D53Source {
         max_active,
         task,
     }
+}
+
+#[tokio::test]
+async fn busy_origin_keeps_durable_ranges_across_queue_restart_and_refreshed_url() {
+    let dir = tempfile::tempdir().unwrap();
+    let queue = dir.path().join("tasks.json");
+    let q = Arc::new(TransferQueue::open(queue.clone()));
+    let busy = d53_source(D53_TOTAL, D53Mode::BusyTail, 0).await;
+    let url = busy.url.clone();
+    let exec = Scheduler::new(q.clone(), 1, move |_| {
+        let url = url.clone();
+        async move { Some(url) }
+    });
+    let name = "busy.bin";
+    let id = exec.enqueue("busy", name, dir.path().to_str().unwrap(), D53_TOTAL as i64);
+    let failed = wait(&q, &id, "failed").await;
+    let path = dir.path().join(name);
+    let part = part_path(&path, &id, "busy");
+    assert!(!path.exists());
+    assert_eq!(busy.requests().len(), 4);
+    assert!(failed["partIdentity"].is_object(), "{failed}");
+    let covered = download::segments::segment_progress(&part).unwrap();
+    assert!(covered > 0 && covered < D53_TOTAL as u64);
+    drop(exec);
+    drop(q);
+    let ready = d53_source(D53_TOTAL, D53Mode::Normal, 0).await;
+    let url = ready.url.clone();
+    let q = Arc::new(TransferQueue::open(queue));
+    let exec = Scheduler::new(q.clone(), 1, move |_| {
+        let url = url.clone();
+        async move { Some(url) }
+    });
+    assert!(exec.retry(&id));
+    wait(&q, &id, "completed").await;
+    let requested: u64 = ready
+        .requests()
+        .iter()
+        .map(|r| {
+            let (a, b) = d53_req_range(r).unwrap();
+            b - a + 1
+        })
+        .sum();
+    assert_eq!(requested + covered, D53_TOTAL as u64);
+    assert_eq!(fs::read(path).unwrap(), d53_payload(D53_TOTAL));
 }
 
 #[tokio::test]

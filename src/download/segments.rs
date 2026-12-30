@@ -382,50 +382,103 @@ pub fn remove_segment_metadata(part: &Path) {
     let _ = std::fs::remove_file(meta_path(part));
 }
 
-fn save_meta(part: &Path, meta: &SegmentMeta) -> std::io::Result<()> {
-    let path = meta_path(part);
-    let mut tmp_name = path.as_os_str().to_owned();
-    tmp_name.push(".tmp");
-    let tmp = PathBuf::from(tmp_name);
-    let data = serde_json::to_vec(&meta.to_json())
-        .map_err(|error| std::io::Error::other(error.to_string()))?;
-    let write_result = (|| {
-        let mut options = OpenOptions::new();
-        // Stale staging files can survive a crash. Never truncate a link.
-        match std::fs::remove_file(&tmp) {
-            Ok(()) => (),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-            Err(e) => return Err(e),
+/// A synced temporary file has no authority. Only publish() can advance
+/// resume coverage; error paths discard the temporary file.
+struct PendingMeta {
+    tmp: PathBuf,
+    path: PathBuf,
+    published: bool,
+    identity: PartIdentity,
+}
+
+impl Drop for PendingMeta {
+    fn drop(&mut self) {
+        if !self.published {
+            let _ = std::fs::remove_file(&self.tmp);
         }
-        options.write(true).create_new(true);
+    }
+}
+
+impl PendingMeta {
+    fn prepare(part: &Path, meta: &SegmentMeta, staged: impl FnOnce()) -> std::io::Result<Self> {
+        let path = meta_path(part);
+        let mut tmp_name = path.as_os_str().to_owned();
+        tmp_name.push(".tmp");
+        let tmp = PathBuf::from(tmp_name);
+        let data = serde_json::to_vec(&meta.to_json())
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
+        let write_result = (|| {
+            let mut options = OpenOptions::new();
+            // Stale staging files can survive a crash. Never truncate a link.
+            match std::fs::remove_file(&tmp) {
+                Ok(()) => (),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e),
+            }
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut file = options.open(&tmp)?;
+            file.write_all(&data)?;
+            staged();
+            #[cfg(test)]
+            super::d76_tests::probe_save(part, data.len());
+            file.sync_all()
+        })();
+        if let Err(error) = write_result {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(error);
+        }
+        let identity = part_identity(&tmp)
+            .ok_or_else(|| std::io::Error::other("temporary checkpoint missing"))?;
+        Ok(Self {
+            tmp,
+            path,
+            identity,
+            published: false,
+        })
+    }
+
+    fn validate(&self, meta: &SegmentMeta) -> std::io::Result<()> {
+        use std::io::Read;
+        let expected = serde_json::to_vec(&meta.to_json()).map_err(std::io::Error::other)?;
+        let info = std::fs::symlink_metadata(&self.tmp)?;
+        if !info.is_file()
+            || info.len() != expected.len() as u64
+            || part_identity(&self.tmp).as_ref() != Some(&self.identity)
+        {
+            return Err(std::io::Error::other("checkpoint template replaced"));
+        }
+        let mut actual = vec![0; expected.len()];
+        std::fs::File::open(&self.tmp)?.read_exact(&mut actual)?;
+        if actual != expected {
+            return Err(std::io::Error::other("checkpoint template mismatch"));
+        }
+        Ok(())
+    }
+
+    fn publish(mut self) -> std::io::Result<()> {
+        std::fs::rename(&self.tmp, &self.path)?;
+        self.published = true;
         #[cfg(unix)]
         {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
+            let parent = self
+                .path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            std::fs::File::open(parent)?.sync_all()?;
         }
-        let mut file = options.open(&tmp)?;
-        file.write_all(&data)?;
-        #[cfg(test)]
-        super::d76_tests::probe_save(part, data.len());
-        file.sync_all()
-    })();
-    if let Err(error) = write_result {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(error);
+        Ok(())
     }
-    if let Err(error) = std::fs::rename(&tmp, &path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(error);
-    }
-    #[cfg(unix)]
-    {
-        let parent = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        std::fs::File::open(parent)?.sync_all()?;
-    }
-    Ok(())
+}
+
+#[cfg(test)]
+fn save_meta(part: &Path, meta: &SegmentMeta, staged: impl FnOnce()) -> std::io::Result<()> {
+    PendingMeta::prepare(part, meta, staged)?.publish()
 }
 
 fn validate_segment_url(url: &str) -> Result<(), DownloadError> {
@@ -537,9 +590,6 @@ async fn run_segment(job: SegmentJob) -> Result<(), WorkerFailure> {
             _ = tokio::time::sleep(Duration::from_millis((index / 2 * 3) as u64)) => (),
         }
     }
-    let _http = http_slot(&RANGE_HTTP, &token)
-        .await
-        .map_err(WorkerFailure::error)?;
     let request_start = start + written;
     let remaining = segment_len - written;
     let request = client
@@ -547,9 +597,7 @@ async fn run_segment(job: SegmentJob) -> Result<(), WorkerFailure> {
         .header("User-Agent", "GuangShanYun/1.0.0")
         .header("Accept-Encoding", "identity")
         .header("Range", format!("bytes={request_start}-{end}"));
-    let mut response = network(&token, request.send())
-        .await
-        .map_err(WorkerFailure::error)?;
+    let (mut response, _http) = pressure::send(&url, request, &RANGE_HTTP, &token).await?;
     let status = response.status().as_u16();
     if status == 200 {
         // The server ignored Range: never splice a full body into one segment.
@@ -566,7 +614,11 @@ async fn run_segment(job: SegmentJob) -> Result<(), WorkerFailure> {
     else {
         return Err(WorkerFailure::fallback());
     };
-    if range_start != request_start || range_end != end || range_total != total {
+    if response.headers().get_all("content-range").iter().count() != 1
+        || range_start != request_start
+        || range_end != end
+        || range_total != total
+    {
         return Err(WorkerFailure::fallback());
     }
     if response.content_length() != Some(remaining) {
@@ -710,6 +762,7 @@ struct Coordinator {
     url: String,
     part: PathBuf,
     segments: Vec<Segment>,
+    resumed: bool,
     workers: usize,
     opt: PartOptions,
     limiter: Arc<RateLimiter>,
@@ -725,6 +778,7 @@ impl Coordinator {
             url,
             part,
             segments,
+            resumed,
             workers,
             opt,
             limiter,
@@ -735,7 +789,13 @@ impl Coordinator {
         } = self;
         let total = opt.expected.ok_or(DownloadError::Range)?;
         let mut persist_guard = PersistGuard(Some(shared.clone()));
-        let semaphore = Arc::new(tokio::sync::Semaphore::new(workers.max(1)));
+        // Fresh workers wait until the initial zero-coverage snapshot and
+        // part length barrier. The metadata sync then overlaps the first GETs.
+        let semaphore = Arc::new(tokio::sync::Semaphore::new(if resumed {
+            workers
+        } else {
+            0
+        }));
         let mut tasks = JoinSet::new();
         let workers_token = token.child_token();
         if let Some(observer) = &opt.segment_observer {
@@ -768,6 +828,20 @@ impl Coordinator {
             tasks.spawn(async move { run_segment(job).await });
         }
 
+        if !resumed && let Err(error) = shared.initialize(semaphore, workers).await {
+            workers_token.cancel();
+            while tasks.join_next().await.is_some() {}
+            // All writes have exited, including any submitted while the first
+            // sidecar was in flight. The failed checkpoint must not be retried.
+            persist_guard.0 = None;
+            let owned = shared.owns_path();
+            drop(shared);
+            if owned {
+                let _ = std::fs::remove_file(&part);
+                remove_segment_metadata(&part);
+            }
+            return Err(DownloadError::Io(error));
+        }
         let mut failure: Option<WorkerFailure> = None;
         // Only this owner schedules saves. Workers continue receiving and
         // writing during sync, with no pending queue of checkpoint jobs.
@@ -781,13 +855,21 @@ impl Coordinator {
                     tokio::select! {
                         _ = &mut timer => Commit::Periodic,
                         _ = shared.due.notified() => Commit::Bytes,
+                        _ = shared.tail.notified() => Commit::Prepare,
                     }
                 }, if failure.is_none() => {
+                    // Only pre-stage a final map when the shaped tail can
+                    // plausibly overlap its sync. Keep the normal timer live.
+                    if mode == Commit::Prepare && limiter.limit().is_none_or(|rate| rate < 8 << 20) {
+                        continue;
+                    }
                     if let Err(error) = shared.persist(mode).await {
                         failure = Some(WorkerFailure::error(DownloadError::Io(error)));
                         workers_token.cancel();
                     }
-                    timer.as_mut().reset(tokio::time::Instant::now() + storage::INTERVAL);
+                    if mode != Commit::Prepare {
+                        timer.as_mut().reset(tokio::time::Instant::now() + storage::INTERVAL);
+                    }
                     continue;
                 }
             };
@@ -923,6 +1005,8 @@ pub async fn fetch_segmented<F: FnMut(Progress)>(
                     DownloadError::Io(error)
                 }
             })?;
+            #[cfg(windows)]
+            storage::set_sparse(&std_file, true); // Unsupported volumes retain normal allocation.
             if let Err(error) = std_file.set_len(total) {
                 drop(std_file);
                 let _ = std::fs::remove_file(part);
@@ -955,27 +1039,13 @@ pub async fn fetch_segmented<F: FnMut(Progress)>(
     };
     let initially_done: u64 = meta.segments.iter().map(|segment| segment.written).sum();
     let shared = Arc::new(Shared::new(part.to_path_buf(), file, &meta, resumed));
-    if !resumed {
-        // Keep initial barriers off the runtime worker too. Abrupt drop fences
-        // the same gate as all subsequent checkpoints.
-        let mut guard = PersistGuard(Some(shared.clone()));
-        let initial = shared.persist(Commit::Periodic).await;
-        guard.0 = None;
-        if let Err(error) = initial {
-            drop(shared);
-            if part_identity(part).as_ref() == Some(&meta.part) {
-                let _ = std::fs::remove_file(part);
-                remove_segment_metadata(part);
-            }
-            return Err(DownloadError::Io(error));
-        }
-    }
     let (tx, mut rx) = tokio::sync::watch::channel((initially_done, expected_total));
     let attempt = token.child_token();
     let transfer = Coordinator {
         url: url.to_owned(),
         part: part.to_path_buf(),
         segments: meta.segments.clone(),
+        resumed,
         workers,
         opt,
         limiter,

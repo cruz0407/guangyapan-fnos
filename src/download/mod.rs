@@ -1,5 +1,7 @@
-//! Single-attempt HTTP adapter. Queue owns retries and destination reservations.
+//! Queue owns attempts and destination reservations. Busy GETs may be
+//! re-admitted before accepting a body, within the same attempt deadline.
 mod limiter;
+mod pressure;
 use gosh_dl::{
     EngineConfig, EngineError, NetworkErrorKind,
     http::{ConnectionPool, HttpDownloader},
@@ -37,6 +39,12 @@ pub enum DownloadError {
     #[error("local I/O: {0}")]
     Io(#[from] std::io::Error),
 }
+impl DownloadError {
+    pub fn is_busy_response(&self) -> bool {
+        matches!(self, Self::Status(status) if pressure::transient(*status))
+    }
+}
+
 impl From<EngineError> for DownloadError {
     fn from(e: EngineError) -> Self {
         match e {
@@ -361,8 +369,7 @@ async fn fetch_body(
     if resume_from > 0 {
         request = request.header("Range", format!("bytes={resume_from}-"));
     }
-    let _http = http_slot(&SINGLE_HTTP, &token).await?;
-    let mut response = network(&token, request.send()).await?;
+    let (mut response, mut _http) = pressure::send(url, request, &SINGLE_HTTP, &token).await?;
     let mut expected = opt.expected;
     // Pause may win after the last write but before EOF. Even a matching 416
     // only proves length, not coverage: obtain a full representation instead.
@@ -376,7 +383,9 @@ async fn fetch_body(
         if total != Some(resume_from) {
             return Err(DownloadError::Range);
         }
-        response = network(&token, get().send()).await?;
+        drop(response);
+        drop(_http);
+        (response, _http) = pressure::send(url, get(), &SINGLE_HTTP, &token).await?;
         if response.status().as_u16() != 200 {
             return Err(DownloadError::Range);
         }
