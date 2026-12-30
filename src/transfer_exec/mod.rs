@@ -126,6 +126,15 @@ impl Drop for QueueGuard<'_> {
     }
 }
 
+/// Attempt-local facts reported by D90 diagnostics. Probed once per attempt
+/// (never re-read per sample) and kept until the next attempt overwrites it.
+#[derive(Clone, Copy)]
+pub(super) struct AttemptMeta {
+    pub configured: u64,
+    pub storage: download::StorageKind,
+    pub auto_hint: Option<u64>,
+}
+
 #[derive(Clone)]
 pub struct Scheduler {
     queue: Arc<TransferQueue>,
@@ -153,6 +162,11 @@ pub struct Scheduler {
     sources: Arc<Mutex<adaptive::Sources>>,
     /// D90: bytes written by each running attempt, maintained by the sampler.
     diag_written: Arc<Mutex<HashMap<String, u64>>>,
+    /// Test/embedding override for the destination storage class (`None` probes
+    /// the host once per automatic or diagnostics-enabled attempt).
+    download_storage_kind: Option<download::StorageKind>,
+    /// D90: last attempt metadata per task id (storage, hint, configured).
+    attempt_meta: Arc<Mutex<HashMap<String, AttemptMeta>>>,
 }
 impl Scheduler {
     /// Resolver receives fileId and returns signedURL, never exposed in snapshots.
@@ -198,6 +212,11 @@ impl Scheduler {
             fetch_budget: Duration::from_secs(86400),
             sources: Default::default(),
             diag_written: Arc::new(Mutex::new(HashMap::new())),
+            #[cfg(test)]
+            download_storage_kind: Some(download::StorageKind::Unknown),
+            #[cfg(not(test))]
+            download_storage_kind: None,
+            attempt_meta: Default::default(),
         }
     }
     /// Install the shared `LogStore` so download/transfer actions appear in
@@ -239,6 +258,11 @@ impl Scheduler {
             fetch_budget: Duration::from_secs(86400),
             sources: Default::default(),
             diag_written: Arc::new(Mutex::new(HashMap::new())),
+            #[cfg(test)]
+            download_storage_kind: Some(download::StorageKind::Unknown),
+            #[cfg(not(test))]
+            download_storage_kind: None,
+            attempt_meta: Default::default(),
         }
     }
     /// D48: read the current configured download limit (bytes/second) so the
@@ -272,6 +296,63 @@ impl Scheduler {
     {
         self.download_connections_provider = Some(Arc::new(provider));
         self
+    }
+    /// Pin the destination storage class instead of probing the host
+    /// filesystem (deterministic tests).
+    #[cfg(test)]
+    pub fn with_download_storage_kind(mut self, kind: download::StorageKind) -> Self {
+        self.download_storage_kind = Some(kind);
+        self
+    }
+    /// Resolve the destination storage class once per attempt, off the async
+    /// worker thread. Manual tasks without diagnostics never touch mountinfo or
+    /// sysfs.
+    async fn resolve_attempt_storage(&self, part: &Path, configured: u64) -> download::StorageKind {
+        if let Some(kind) = self.download_storage_kind {
+            return kind;
+        }
+        if configured != 0 && !self.diagnostics_enabled() {
+            return download::StorageKind::Unknown;
+        }
+        let probe = part.to_path_buf();
+        tokio::task::spawn_blocking(move || download::storage_kind(&probe))
+            .await
+            .unwrap_or(download::StorageKind::Unknown)
+    }
+    fn remember_attempt(&self, id: &str, meta: AttemptMeta) {
+        let mut map = self
+            .attempt_meta
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if map.len() >= 512 && !map.contains_key(id) {
+            let tasks = self.lock();
+            map.retain(|key, _| tasks.tasks.contains_key(key));
+        }
+        map.insert(id.to_owned(), meta);
+    }
+    pub(super) fn attempt_meta_for(&self, id: &str) -> Option<AttemptMeta> {
+        self.attempt_meta
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(id)
+            .copied()
+    }
+    /// Emit the existing start log line; diagnostics adds the D90 fields.
+    fn log_attempt_start(&self, task: &Value, id: &str, base_details: &str) {
+        let details = if self.diagnostics_enabled() {
+            diagnostics::diag_start_details(self, task, id, base_details)
+        } else {
+            base_details.to_owned()
+        };
+        self.log(
+            "INFO",
+            "download",
+            &format!(
+                "⬇️ 开始下载任务: {}",
+                task["fileName"].as_str().unwrap_or_default()
+            ),
+            &details,
+        );
     }
     /// D91: opt-in detailed download diagnostics (`download_diagnostics_enabled`,
     /// default off). Read on each diagnostic opportunity so toggling applies to
@@ -758,32 +839,39 @@ impl Scheduler {
                 }
                 (task, token)
             };
+            let id = task["taskId"].as_str().unwrap_or_default().to_owned();
             let start_details = format!(
                 "任务ID: {} | 路径: {}",
-                task["taskId"].as_str().unwrap_or_default(),
+                id,
                 task["path"].as_str().unwrap_or_default()
             );
-            let start_details = if self.diagnostics_enabled() {
-                diagnostics::diag_start_details(
-                    self,
-                    &task,
-                    task["taskId"].as_str().unwrap_or_default(),
-                    &start_details,
-                )
-            } else {
-                start_details
-            };
-            self.log(
-                "INFO",
-                "download",
-                &format!(
-                    "⬇️ 开始下载任务: {}",
-                    task["fileName"].as_str().unwrap_or_default()
-                ),
-                &start_details,
-            );
+            // Without diagnostics the base start line stays synchronous (as
+            // before). With diagnostics it is deferred until the attempt's
+            // storage class and auto hint are known, so the reported
+            // effective plan cannot contradict the real one.
+            if !self.diagnostics_enabled() {
+                self.log_attempt_start(&task, &id, &start_details);
+            }
             let worker = self.clone();
             tokio::spawn(async move {
+                let configured = worker
+                    .download_connections_provider
+                    .as_ref()
+                    .map_or(0, |read| read());
+                let part = part_path(
+                    Path::new(task["path"].as_str().unwrap_or_default()),
+                    &id,
+                    task["fileId"].as_str().unwrap_or_default(),
+                );
+                let storage = worker.resolve_attempt_storage(&part, configured).await;
+                worker.remember_attempt(
+                    &id,
+                    AttemptMeta {
+                        configured,
+                        storage,
+                        auto_hint: None,
+                    },
+                );
                 worker.execute(task, token).await;
             });
         }
@@ -1149,6 +1237,18 @@ impl Scheduler {
         }
         let total = expected;
         let need_fetch = total != Some(resume_from) || coverage != SegmentState::Complete;
+        let start_base = format!(
+            "任务ID: {} | 路径: {}",
+            id,
+            task["path"].as_str().unwrap_or_default()
+        );
+        // Storage was classified once before the worker started (automatic or
+        // diagnostics-enabled attempts only). Never re-probe on the hot path.
+        let attempt = self.attempt_meta_for(id);
+        let storage = attempt.map_or(download::StorageKind::Unknown, |meta| meta.storage);
+        if self.diagnostics_enabled() && !need_fetch {
+            self.log_attempt_start(task, id, &start_base);
+        }
         let request_id = if owned {
             task["downloadRequestId"]
                 .as_str()
@@ -1244,6 +1344,18 @@ impl Scheduler {
                     .unwrap_or_else(|e| e.into_inner())
                     .plan(o, started)
             });
+            let auto_hint = (configured == 0 && lanes != 0).then_some(lanes);
+            self.remember_attempt(
+                id,
+                AttemptMeta {
+                    configured,
+                    storage,
+                    auto_hint,
+                },
+            );
+            if self.diagnostics_enabled() {
+                self.log_attempt_start(task, id, &start_base);
+            }
             let buffer_cap_provider = self
                 .lock()
                 .ready
@@ -1268,11 +1380,10 @@ impl Scheduler {
                     limit_provider: self.download_limit_provider.clone(),
                     buffer_cap_provider,
                     connections: Some(configured),
-                    auto_hint: (configured == 0 && lanes != 0).then_some(lanes),
+                    auto_hint,
                     connections_provider: None,
-                    // Probe the destination directory once so automatic mode can
-                    // pick the sequential single-stream path on one HDD.
-                    storage_kind: None,
+                    // Classified once per attempt before the worker started.
+                    storage_kind: Some(storage),
                     verify_legacy_resume: md5.is_some(),
                     segment_observer: diag_sampler.as_ref().map(|s| s.segments.clone()),
                 },

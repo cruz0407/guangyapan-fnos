@@ -1,4 +1,5 @@
 use super::*;
+use crate::download::StorageKind;
 use crate::download::{PartOptions, fetch_to_part};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -68,6 +69,7 @@ async fn pressure_retries_exact_get_and_preserves_verified_prefix() {
         4,
         PartOptions {
             expected: Some(8),
+            storage_kind: Some(StorageKind::Unknown),
             ..Default::default()
         },
         CancellationToken::new(),

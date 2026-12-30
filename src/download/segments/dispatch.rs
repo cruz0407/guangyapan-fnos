@@ -304,7 +304,9 @@ impl Dispatch {
             .collect();
         // Fresh plans walk forward. On resume tackle large outstanding
         // ranges before small tails, while keeping equal-size holes ordered.
-        if segments.iter().any(|s| s.written > 0) {
+        // A sequential (single rotational disk) plan always keeps file offset
+        // order so resume writes contiguously instead of seeking backwards.
+        if !sequential && segments.iter().any(|s| s.written > 0) {
             pending.sort_by_key(|(_, s)| (std::cmp::Reverse(s.length() - s.written), s.start));
         }
         Arc::new(Self {

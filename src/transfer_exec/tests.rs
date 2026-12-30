@@ -3993,3 +3993,146 @@ async fn d91_remove_active_task_keeps_other_same_path_task_running() {
     );
     assert!(q.snapshot().get(first.as_str()).is_none());
 }
+
+#[tokio::test]
+async fn d90_hdd_auto_single_stream_reports_attempt_plan_and_ssd_unknown_keep_ranges() {
+    // Rotational automatic plan: single sequential stream, no Range request,
+    // and diagnostics report the attempt's own probed storage and plan.
+    const HDD_TOTAL: i64 = 16 * 1024 * 1024;
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let logs = guangyapan_hash::local_admin::LogStore::new();
+    let source = d53_source(HDD_TOTAL as usize, D53Mode::Normal, 0).await;
+    let url = source.url.clone();
+    let exec = Scheduler::new(q.clone(), 1, move |_| {
+        let url = url.clone();
+        async move { Some(url) }
+    })
+    .with_logs(logs.clone())
+    .with_download_diagnostics_provider(|| true)
+    .with_download_limit_provider(|| Some(12 * 1024 * 1024))
+    .with_download_buffer_cap_provider(|| Some(512 * 1024))
+    .with_download_connections_provider(|| 0)
+    .with_download_storage_kind(download::StorageKind::Rotational);
+    let id = exec.enqueue(
+        "hdd-auto",
+        "hdd.bin",
+        dir.path().to_str().unwrap(),
+        HDD_TOTAL,
+    );
+    let done = wait(&q, &id, "completed").await;
+    assert_eq!(done["downloadedBytes"], json!(HDD_TOTAL));
+    let requests = source.requests();
+    assert_eq!(
+        requests.len(),
+        1,
+        "single stream issues one GET: {requests:?}"
+    );
+    assert!(
+        !requests[0].contains("range:"),
+        "single stream must not send Range: {requests:?}"
+    );
+    let entries: Vec<(String, String)> =
+        logs.get_logs(Some("download"), None, None, 200, 0)["logs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| {
+                (
+                    entry["message"].as_str().unwrap_or_default().to_owned(),
+                    entry["details"].as_str().unwrap_or_default().to_owned(),
+                )
+            })
+            .collect();
+    let start = entries
+        .iter()
+        .find(|(_, details)| details.contains("event=start"))
+        .expect("start diagnostic event");
+    for field in [
+        "storageKind=rotational",
+        "connections=auto",
+        "effectiveConnections=1",
+    ] {
+        assert!(
+            start.1.contains(field),
+            "start event missing {field}: {}",
+            start.1
+        );
+    }
+    let complete = entries
+        .iter()
+        .find(|(message, details)| {
+            message.contains("下载完成") && details.contains("event=complete")
+        })
+        .expect("completion diagnostics");
+    for field in [
+        "storageKind=rotational",
+        "effectiveConnections=1",
+        "segMode=single",
+    ] {
+        assert!(
+            complete.1.contains(field),
+            "completion missing {field}: {}",
+            complete.1
+        );
+    }
+
+    // Unknown/SSD automatic plan keeps the existing multi-range behavior and
+    // reports the planned four connections.
+    const SEG_TOTAL: i64 = 9 * 1024 * 1024;
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let logs = guangyapan_hash::local_admin::LogStore::new();
+    let source = d53_source(SEG_TOTAL as usize, D53Mode::Normal, 0).await;
+    let url = source.url.clone();
+    let exec = Scheduler::new(q.clone(), 1, move |_| {
+        let url = url.clone();
+        async move { Some(url) }
+    })
+    .with_logs(logs.clone())
+    .with_download_diagnostics_provider(|| true)
+    .with_download_limit_provider(|| Some(12 * 1024 * 1024))
+    .with_download_buffer_cap_provider(|| Some(512 * 1024))
+    .with_download_connections_provider(|| 0)
+    .with_download_storage_kind(download::StorageKind::Unknown);
+    let id = exec.enqueue(
+        "unknown-auto",
+        "unknown.bin",
+        dir.path().to_str().unwrap(),
+        SEG_TOTAL,
+    );
+    let done = wait(&q, &id, "completed").await;
+    assert_eq!(done["downloadedBytes"], json!(SEG_TOTAL));
+    let ranged = source
+        .requests()
+        .iter()
+        .filter(|head| head.contains("range:"))
+        .count();
+    assert!(ranged >= 2, "auto Range plan expected: {ranged}");
+    let complete = logs.get_logs(Some("download"), None, None, 200, 0)["logs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            (
+                entry["message"].as_str().unwrap_or_default().to_owned(),
+                entry["details"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .find(|(message, details)| {
+            message.contains("下载完成") && details.contains("event=complete")
+        })
+        .expect("completion diagnostics");
+    for field in [
+        "storageKind=unknown",
+        "connections=auto",
+        "effectiveConnections=4",
+        "segMode=segmented",
+    ] {
+        assert!(
+            complete.1.contains(field),
+            "segmented completion missing {field}: {}",
+            complete.1
+        );
+    }
+}

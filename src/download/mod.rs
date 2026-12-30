@@ -217,9 +217,17 @@ pub async fn fetch_to_part(
     // target, matching manual 1. A slow-origin hint (2) stays on the cautious
     // two-lane plan: that case is latency bound, not disk bound. SSD, unknown
     // and non-Linux targets keep the existing automatic Range plan.
-    let storage = opt
-        .storage_kind
-        .unwrap_or_else(|| device::classify_target(part));
+    let storage = match opt.storage_kind {
+        Some(kind) => kind,
+        None => {
+            // Direct library callers/tests that do not inject a value: keep
+            // the probe off the async worker thread as well.
+            let probe = part.to_path_buf();
+            tokio::task::spawn_blocking(move || device::classify_target(&probe))
+                .await
+                .unwrap_or(StorageKind::Unknown)
+        }
+    };
     let hdd_auto = configured == 0 && storage == StorageKind::Rotational;
     let auto_sequential = hdd_auto && opt.auto_hint != Some(2);
     let wants_segmented =

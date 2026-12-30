@@ -113,6 +113,7 @@ async fn grouped_truncation_preserves_individual_prefixes_then_resumes_byte_exac
         PartOptions {
             expected: Some(total),
             connections: Some(2),
+            storage_kind: Some(crate::download::StorageKind::Unknown),
             ..Default::default()
         },
         CancellationToken::new(),
@@ -477,4 +478,105 @@ async fn resumed_auto_plan_on_rotational_disk_runs_one_sequential_lane() {
     file.read_exact(&mut hole).unwrap();
     assert!(hole.iter().all(|b| *b == 7));
     assert_eq!(segment_progress(&part), Some(total));
+}
+
+#[tokio::test]
+async fn sequential_resume_claims_ranges_in_file_offset_order() {
+    // 16-piece plan with two trailing gaps: offset order, not gap size.
+    let mut segments = layout(MIN_TOTAL + 13, 0).unwrap();
+    segments[0].written = 1 << 20;
+    segments[2].written = 2 << 20;
+    let d = Dispatch::new(&segments, None, false, true, None);
+    let mut ids = Vec::new();
+    let token = CancellationToken::new();
+    while let Some(claim) = d.claim(&token).await.unwrap() {
+        ids.push(claim.index);
+    }
+    assert_eq!(ids, (0..16).collect::<Vec<_>>());
+
+    // Small automatic plan (four segments) with the same gaps also walks
+    // forward: a semaphore alone would not order the claims.
+    let mut small = plan_segments(16 << 20, 4).unwrap();
+    assert_eq!(small.len(), 4);
+    small[0].written = 1 << 20;
+    small[2].written = 2 << 20;
+    let d = Dispatch::new(&small, None, false, true, None);
+    let mut small_ids = Vec::new();
+    while let Some(claim) = d.claim(&token).await.unwrap() {
+        small_ids.push(claim.index);
+    }
+    assert_eq!(small_ids, vec![0, 1, 2, 3]);
+
+    // Non-sequential resume keeps the existing large-gap-first ordering for
+    // the normal automatic multi-connection path.
+    let d = Dispatch::new(&segments, None, false, false, None);
+    let first = d.claim(&token).await.unwrap().unwrap();
+    assert_eq!(
+        first.index, 15,
+        "non-sequential resume still takes the largest remaining hole first"
+    );
+}
+
+#[test]
+fn slow_origin_cautious_plan_starts_at_two_and_can_still_grow() {
+    let mut now = Instant::now();
+    let mut p = Policy::new(now, None, true, false);
+    p.ready(now);
+    assert_eq!(p.target, 2);
+    for _ in 0..2 {
+        now += SAMPLE;
+        p.record(now, 12 << 20, Duration::ZERO, None, 2);
+    }
+    assert_eq!(p.target, 3, "cautious start must not be pinned to two");
+    assert_eq!(p.probes, 1);
+}
+
+#[test]
+fn planned_connections_matches_auto_single_and_cautious_plans() {
+    use crate::download::StorageKind;
+    let mib = 1u64 << 20;
+    assert_eq!(
+        super::super::planned_connections(512 * mib, 0, None, StorageKind::Rotational),
+        1
+    );
+    assert_eq!(
+        super::super::planned_connections(512 * mib, 0, Some(4), StorageKind::Rotational),
+        1
+    );
+    assert_eq!(
+        super::super::planned_connections(512 * mib, 0, Some(2), StorageKind::Rotational),
+        2
+    );
+    assert_eq!(
+        super::super::planned_connections(512 * mib, 0, None, StorageKind::NonRotational),
+        4
+    );
+    assert_eq!(
+        super::super::planned_connections(512 * mib, 0, Some(2), StorageKind::Unknown),
+        2
+    );
+    assert_eq!(
+        super::super::planned_connections(512 * mib, 0, Some(4), StorageKind::Unknown),
+        4
+    );
+    assert_eq!(
+        super::super::planned_connections(4 * mib, 0, None, StorageKind::Unknown),
+        1
+    );
+    assert_eq!(
+        super::super::planned_connections(16 * mib, 0, Some(2), StorageKind::Rotational),
+        2
+    );
+    assert_eq!(
+        super::super::planned_connections(16 * mib, 0, None, StorageKind::Unknown),
+        4
+    );
+    assert_eq!(
+        super::super::planned_connections(16 * mib, 1, None, StorageKind::Rotational),
+        1
+    );
+    assert_eq!(
+        super::super::planned_connections(16 * mib, 4, None, StorageKind::Rotational),
+        4
+    );
 }

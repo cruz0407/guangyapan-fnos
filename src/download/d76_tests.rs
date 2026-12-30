@@ -186,6 +186,7 @@ async fn checkpoint_probe() {
             connections: Some(4),
             rate_bps: (rate > 0).then_some(rate * 1024),
             buffer_cap_provider: Some(Arc::new(|| Some(1 << 20))),
+            storage_kind: Some(StorageKind::Unknown),
             ..Default::default()
         },
         CancellationToken::new(),
@@ -325,6 +326,7 @@ async fn checkpoint_first_write_overlaps_empty_map_but_completion_requires_commi
             PartOptions {
                 expected: Some(total),
                 connections: Some(4),
+                storage_kind: Some(StorageKind::Unknown),
                 ..Default::default()
             },
             CancellationToken::new(),
@@ -371,6 +373,7 @@ async fn checkpoint_concurrent_tails_commit_once_and_legacy_holes_are_not_truste
             PartOptions {
                 expected: Some(total),
                 connections: Some(if pass == 0 { 4 } else { 1 }),
+                storage_kind: Some(StorageKind::Unknown),
                 ..Default::default()
             },
             CancellationToken::new(),
@@ -543,11 +546,12 @@ async fn auto_dispatch_probe() {
     let rate = arg("AUTO_KIB", 0);
     let connections = arg("AUTO_LANES", 0);
     let delay = arg("AUTO_SYNC", 0);
+    // Deterministic default: only an explicit AUTO_STORAGE env chooses a
+    // non-unknown class; the probe never depends on the host disk.
     let storage = match std::env::var("AUTO_STORAGE").ok().as_deref() {
-        Some("rotational") => Some(StorageKind::Rotational),
-        Some("ssd") => Some(StorageKind::NonRotational),
-        Some("unknown") => Some(StorageKind::Unknown),
-        _ => None,
+        Some("rotational") => StorageKind::Rotational,
+        Some("ssd") => StorageKind::NonRotational,
+        _ => StorageKind::Unknown,
     };
     let source = paced_source(
         total,
@@ -578,7 +582,7 @@ async fn auto_dispatch_probe() {
             expected: Some(total),
             connections: Some(connections),
             auto_hint: std::env::var("AUTO_HINT").ok().and_then(|s| s.parse().ok()),
-            storage_kind: storage,
+            storage_kind: Some(storage),
             rate_bps: (rate > 0).then_some(rate * 1024),
             buffer_cap_provider: Some(Arc::new(|| Some(1 << 20))),
             segment_observer: Some(observer.clone()),
@@ -666,6 +670,7 @@ async fn delayed_tail_and_slow_receiver_keep_final_progress_and_coverage() {
         PartOptions {
             expected: Some(total),
             connections: Some(4),
+            storage_kind: Some(StorageKind::Unknown),
             ..Default::default()
         },
         CancellationToken::new(),
@@ -708,6 +713,7 @@ async fn range_pressure_matrix() {
                         PartOptions {
                             expected: Some(total),
                             connections: Some(connections),
+                            storage_kind: Some(StorageKind::Unknown),
                             ..Default::default()
                         },
                         CancellationToken::new(),
@@ -773,6 +779,7 @@ async fn downgrade_then_raise_preserves_buffered_single_and_range_data() {
                 connections: Some(connections),
                 limit_provider: Some(Arc::new(move || Some(read.load(Ordering::Relaxed)))),
                 limiter: Some(limiter.clone()),
+                storage_kind: Some(StorageKind::Unknown),
                 ..Default::default()
             },
             CancellationToken::new(),
@@ -919,6 +926,7 @@ async fn measure(spec: RunSpec) -> RunResult {
                 limit_provider: Some(provider),
                 buffer_cap_provider: Some(cap_provider),
                 connections: Some(spec.connections),
+                storage_kind: Some(StorageKind::Unknown),
                 ..Default::default()
             },
             CancellationToken::new(),
@@ -1048,6 +1056,7 @@ async fn loopback_capacity_bps() -> f64 {
         0,
         PartOptions {
             expected: Some(SAMPLE),
+            storage_kind: Some(StorageKind::Unknown),
             ..Default::default()
         },
         CancellationToken::new(),
@@ -1186,6 +1195,7 @@ async fn d76_two_tasks_share_one_aggregate_limit_at_high_rate() {
                     limiter: Some(limiter),
                     limit_provider: Some(provider),
                     connections: Some(connections),
+                    storage_kind: Some(StorageKind::Unknown),
                     ..Default::default()
                 },
                 CancellationToken::new(),

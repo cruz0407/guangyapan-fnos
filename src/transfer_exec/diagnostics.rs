@@ -88,30 +88,32 @@ pub(super) struct DiagSettings {
 }
 
 impl Scheduler {
-    pub(super) fn diag_settings(&self, total: u64, part: &Path) -> DiagSettings {
+    /// Settings snapshot for diagnostics. Uses the attempt metadata recorded
+    /// once when the attempt started (storage class, configured connections,
+    /// source hint); this function performs no filesystem I/O.
+    pub(super) fn diag_settings(&self, total: u64, id: &str) -> DiagSettings {
         let configured_limit = self
             .download_limit_provider
             .as_ref()
             .and_then(|provider| provider())
             .or_else(|| self.download_limiter.limit());
-        let connections = self
-            .download_connections_provider
-            .as_ref()
-            .map(|provider| provider())
-            .unwrap_or(0);
-        let storage = download::storage_kind(part);
-        // Automatic mode on one rotational disk plans the sequential
-        // single-stream path, so report one effective connection there.
-        let auto_sequential = connections == 0 && storage == download::StorageKind::Rotational;
-        let effective_connections = if auto_sequential {
-            1
-        } else if total >= download::segments::MIN_MULTI_TOTAL {
-            download::segments::effective_connections(total, connections)
-        } else if connections <= 1 {
-            1
-        } else {
-            connections.min(download::segments::MAX_CONNECTIONS) as usize
-        };
+        let attempt = self.attempt_meta_for(id);
+        let connections = attempt.map_or_else(
+            || {
+                self.download_connections_provider
+                    .as_ref()
+                    .map(|provider| provider())
+                    .unwrap_or(0)
+            },
+            |meta| meta.configured,
+        );
+        let storage = attempt.map_or(download::StorageKind::Unknown, |meta| meta.storage);
+        let hint = attempt.and_then(|meta| meta.auto_hint);
+        // Report the actual planned width for this attempt: one sequential
+        // lane for automatic HDD, two (cautious, still growable) for a slow
+        // origin, unchanged widths for SSD/unknown and manual 1..=16.
+        let effective_connections =
+            download::segments::planned_connections(total, connections, hint, storage);
         let buffer_kb = self
             .download_buffer_cap_provider
             .as_ref()
@@ -379,9 +381,7 @@ pub(super) fn diag_start_details(
     existing: &str,
 ) -> String {
     let total = task["fileSize"].as_u64().unwrap_or(0);
-    let path = Path::new(task["path"].as_str().unwrap_or_default());
-    let part = part_path(path, id, task["fileId"].as_str().unwrap_or_default());
-    let settings = scheduler.diag_settings(total, &part);
+    let settings = scheduler.diag_settings(total, id);
     let mut fields = vec![format!("schema={DIAG_SCHEMA}"), "event=start".into()];
     base_state_fields(
         &mut fields,
@@ -433,7 +433,7 @@ pub(super) fn diag_event_details(
 ) -> String {
     let snapshot = scheduler.diag_queue_snapshot(id);
     let total = snapshot.as_ref().and_then(|s| s.total).unwrap_or(0);
-    let settings = scheduler.diag_settings(total, part);
+    let settings = scheduler.diag_settings(total, id);
     let downloaded = snapshot.as_ref().map_or(0, |s| s.downloaded);
     let mut fields = vec![format!("schema={DIAG_SCHEMA}"), format!("event={event}")];
     base_state_fields(&mut fields, id, name, status, snapshot.as_ref());
@@ -493,7 +493,7 @@ pub(super) fn diag_summary_details(scheduler: &Scheduler, summary: DiagSummary<'
         .unwrap_or_else(|| event.to_owned());
     let final_bytes = snapshot.as_ref().map_or(0, |s| s.downloaded);
     let total = snapshot.as_ref().and_then(|s| s.total).unwrap_or(0);
-    let settings = scheduler.diag_settings(total, part);
+    let settings = scheduler.diag_settings(total, id);
     let elapsed_ms = elapsed_ms.max(1);
     let delta = written_bytes.unwrap_or_else(|| final_bytes.saturating_sub(start_bytes));
     let avg_bps = delta as f64 * 1000.0 / elapsed_ms as f64;
@@ -617,9 +617,7 @@ impl Scheduler {
         let name = name.to_owned();
         let part = part.to_path_buf();
         let token = token.clone();
-        let initial_limit = self
-            .diag_settings(total.unwrap_or(0), &part)
-            .configured_limit;
+        let initial_limit = self.diag_settings(total.unwrap_or(0), &id).configured_limit;
         let segments = download::segments::SegmentObserver::default();
         let live = segments.clone();
         let handle = tokio::spawn(async move {
@@ -657,7 +655,7 @@ impl Scheduler {
                     .unwrap_or(window.written_bytes);
                 let avg_bps = attempt_written as f64 * 1000.0 / elapsed_ms as f64;
                 let task_total = snapshot.total.or(total).unwrap_or(0);
-                let settings = scheduler.diag_settings(task_total, &part);
+                let settings = scheduler.diag_settings(task_total, &id);
                 // The durable sidecar intentionally trails live progress. Don't
                 // turn that lag into false one-second stalls in diagnostics.
                 let current = live.snapshot();
