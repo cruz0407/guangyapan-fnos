@@ -179,10 +179,14 @@ mod tests {
         // list/tasks/items + live statusCounts-only empty payloads, bounds
         // optimistic cards and shows a retryable error banner; task cards use
         // official status codes and 24 GB+ string sizes.
-        assert_eq!(INDEX_HTML.len(), 668_781);
+        // D91 diagnostics switch: settings gains the accessible
+        // `settingDownloadDiagnosticsInput` checkbox (role=switch, default off)
+        // with hint, live loadSettings backfill and rollback-on-failure
+        // toggleDownloadDiagnostics POSTing `download_diagnostics_enabled`.
+        assert_eq!(INDEX_HTML.len(), 672_305);
         assert_eq!(
             sha(INDEX_HTML),
-            "d99da79762b901093f2bf023a01c5589a940cb14635d77ff642cbf572ef0309a"
+            "d61acdad1bfe588446fd9ea30edf8e1a0be007e2322ba7b27727c500c95058b0"
         );
         assert_eq!(QRCODE_JS.len(), 19_927);
         assert_eq!(
@@ -1372,5 +1376,55 @@ mod tests {
         assert!(counts.contains("offlineTaskView(t)"), "{counts}");
         let clear = js_function(html, "clearOfflineTaskRecords");
         assert!(clear.contains("offlineTaskView(t).isFinished"), "{clear}");
+    }
+
+    #[test]
+    fn d91_download_diagnostics_toggle_settings_ui_is_accessible_and_rolls_back() {
+        let html = std::str::from_utf8(INDEX_HTML).unwrap();
+        let tag = element_tag(html, "settingDownloadDiagnosticsInput");
+        assert!(tag.contains(r#"type="checkbox""#), "{tag}");
+        assert!(tag.contains(r#"role="switch""#), "{tag}");
+        assert!(tag.contains(r#"aria-label="下载详情诊断日志""#), "{tag}");
+        assert!(
+            tag.contains(r#"aria-describedby="settingDownloadDiagnosticsHint""#),
+            "{tag}"
+        );
+        assert!(
+            tag.contains(r#"onchange="toggleDownloadDiagnostics(this)""#),
+            "{tag}"
+        );
+        assert!(
+            !tag.contains("checked"),
+            "diagnostics must default off: {tag}"
+        );
+        assert!(html.contains("默认关闭"), "missing default-off copy");
+        assert!(
+            html.contains("不记录下载地址或凭据"),
+            "missing redaction/privacy hint"
+        );
+        assert!(
+            html.contains("flex-wrap: wrap;") && html.contains("min-width: 0; flex: 1 1 220px;"),
+            "diagnostics row must wrap/contain on narrow screens"
+        );
+        let load = js_function(html, "loadSettings");
+        assert!(load.contains("d.download_diagnostics_enabled"), "{load}");
+        assert!(load.contains("settingDownloadDiagnosticsInput"), "{load}");
+        let toggle = js_function(html, "toggleDownloadDiagnostics");
+        assert!(
+            toggle.contains("download_diagnostics_enabled"),
+            "missing POST field: {toggle}"
+        );
+        assert!(toggle.contains("/api/settings"), "{toggle}");
+        assert!(toggle.contains("downloadDiagnosticsBusy"), "{toggle}");
+        assert!(toggle.contains("el.disabled = true"), "{toggle}");
+        assert!(
+            toggle.contains("el.checked = previous"),
+            "missing rollback: {toggle}"
+        );
+        assert!(
+            toggle.contains("downloadDiagnosticsEnabled = previous"),
+            "{toggle}"
+        );
+        assert!(toggle.contains("finally"), "{toggle}");
     }
 }
