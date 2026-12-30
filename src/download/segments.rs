@@ -125,6 +125,31 @@ pub fn effective_connections(total: u64, configured: u64) -> usize {
     plan_segments(total, configured).map_or(1, |segments| segments.len())
 }
 
+/// Starting active connection width for one attempt (diagnostics and routing
+/// summary). Mirrors the plan chosen by `fetch_to_part`/`fetch_segmented`:
+/// automatic mode on one rotational disk plans one sequential lane except for
+/// the slow-origin cautious hint (2), which starts at two and may still grow
+/// through the dispatcher's measured-gain probes.
+pub fn planned_connections(
+    total: u64,
+    configured: u64,
+    auto_hint: Option<u64>,
+    storage: StorageKind,
+) -> usize {
+    let hdd_single = configured == 0 && storage == StorageKind::Rotational && auto_hint != Some(2);
+    if hdd_single {
+        1
+    } else if configured == 0 && total >= MIN_MULTI_TOTAL {
+        match auto_hint {
+            Some(2) => 2,
+            Some(AUTO_CONNECTIONS) => AUTO_CONNECTIONS as usize,
+            _ => AUTO_CONNECTIONS as usize,
+        }
+    } else {
+        effective_connections(total, configured)
+    }
+}
+
 /// Public state of the `.segmeta` sidecar relative to the current `.part`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SegmentState {
@@ -654,8 +679,11 @@ async fn run_segment(job: SegmentJob) -> Result<(), WorkerFailure> {
         .and_then(|c| c.adjacent.back())
         .map_or(piece_end, |s| s.end);
     let segment_len = end - start + 1;
+    let lane_width = dispatch
+        .as_ref()
+        .map_or(AUTO_CONNECTIONS as usize, |d| d.lane_width());
     let mut connections = if claim.is_some() {
-        AUTO_CONNECTIONS as usize
+        lane_width
     } else {
         connections
     };
@@ -838,11 +866,7 @@ async fn run_segment(job: SegmentJob) -> Result<(), WorkerFailure> {
             if let Some(c) = &mut claim {
                 let limit = limiter.limit();
                 let width = c.record(take, service, limit);
-                connections = if limit.is_some() {
-                    width
-                } else {
-                    AUTO_CONNECTIONS as usize
-                };
+                connections = if limit.is_some() { width } else { lane_width };
             }
             written += take as u64;
             if let Some(observer) = &opt.segment_observer {
@@ -1057,6 +1081,8 @@ pub struct SegmentedRequest {
     pub part: PathBuf,
     pub resume: Option<SegmentMeta>,
     pub configured: u64,
+    /// Automatic mode on one rotational disk: one sequential lane, no probing.
+    pub sequential: bool,
     pub opt: PartOptions,
     pub token: CancellationToken,
     pub limit: Duration,
@@ -1071,6 +1097,7 @@ pub async fn fetch_segmented<F: FnMut(Progress)>(
         part,
         resume,
         configured,
+        sequential,
         opt,
         token,
         limit,
@@ -1165,18 +1192,25 @@ pub async fn fetch_segmented<F: FnMut(Progress)>(
         created();
     }
 
-    let dispatch = (configured == 0
-        && total >= dispatch::MIN_TOTAL
-        && meta.segments.len() > AUTO_CONNECTIONS as usize)
+    // A sequential plan always uses the ordered dispatcher (even for small or
+    // at most four-piece plans), so resume walks remaining ranges in file
+    // offset order instead of descending gap size.
+    let dispatch = (sequential
+        || (configured == 0
+            && total >= dispatch::MIN_TOTAL
+            && meta.segments.len() > AUTO_CONNECTIONS as usize))
         .then(|| {
             dispatch::Dispatch::new(
                 &meta.segments,
                 limiter.limit(),
                 !resumed && opt.auto_hint == Some(2),
+                sequential,
                 opt.segment_observer.clone(),
             )
         });
-    let workers = if dispatch.is_some() {
+    let workers = if sequential {
+        1
+    } else if dispatch.is_some() {
         dispatch::CEILING
     } else if resumed {
         let allowed = if configured == 1 {
