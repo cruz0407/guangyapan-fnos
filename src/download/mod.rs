@@ -90,6 +90,9 @@ pub struct PartOptions {
     pub verify_legacy_resume: bool,
     /// Attempt-local counters, only installed by the diagnostics sampler.
     pub segment_observer: Option<segments::SegmentObserver>,
+    /// A short-lived hint for fresh automatic plans only: 2 for a cautious
+    /// start, 4 for a compact layout after expensive request setup.
+    pub auto_hint: Option<u64>,
 }
 
 /// Book a writable prefix once across refresh ticks. Unbooked bytes stay in
@@ -334,6 +337,13 @@ async fn http_slot(
     }
 }
 
+fn identity_encoding(headers: &reqwest::header::HeaderMap) -> bool {
+    headers
+        .get_all(reqwest::header::CONTENT_ENCODING)
+        .iter()
+        .all(|v| v.as_bytes().eq_ignore_ascii_case(b"identity"))
+}
+
 async fn fetch_body(
     url: &str,
     part: &Path,
@@ -392,6 +402,9 @@ async fn fetch_body(
         expected = total;
     }
     let status = response.status().as_u16();
+    if matches!(status, 200 | 206) && !identity_encoding(response.headers()) {
+        return Err(DownloadError::Range);
+    }
     let mut offset = resume_from;
     let mut append = false;
     match status {

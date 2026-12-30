@@ -12,6 +12,9 @@ use std::{
     time::Duration,
 };
 use tokio::{sync::watch::Sender, task::JoinSet};
+mod dispatch;
+pub use dispatch::DispatchStats;
+pub const AUTO_DISPATCH_MIN: u64 = dispatch::MIN_TOTAL;
 mod storage;
 use storage::{Commit, PersistGuard, Shared};
 
@@ -56,9 +59,13 @@ pub struct Segment {
 /// Optional in-memory counters for the active diagnostics sampler. These
 /// prefixes are never passed to recovery or used as evidence of durability.
 #[derive(Clone, Default)]
-pub struct SegmentObserver(Arc<Mutex<Vec<Segment>>>);
+pub struct SegmentObserver(Arc<Mutex<Vec<Segment>>>, Arc<Mutex<Option<DispatchStats>>>);
 
 impl SegmentObserver {
+    pub fn dispatch_stats(&self) -> Option<DispatchStats> {
+        *self.1.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn snapshot(&self) -> Vec<Segment> {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
@@ -494,9 +501,8 @@ fn validate_segment_url(url: &str) -> Result<(), DownloadError> {
 
 /// Per-connection throttled batch budget: `min(cap / N, rate / (4 N))`.
 /// `None` returns the legacy no-throttle sentinel; `write_window` chooses
-/// the independent unlimited disk window. Each connection can overshoot its
-/// target by one whole HTTP chunk. This
-/// limits logical batching, not allocation capacity or network buffers.
+/// the independent unlimited disk window. Each lane retains at most one
+/// extra HTTP chunk by reference, not a second copy in its write buffer.
 pub fn segment_batch_budget(limit: Option<u64>, cap_bytes: u64, connections: usize) -> usize {
     let connections = connections.max(1) as u64;
     let cap = cap_bytes.clamp(MIN_BUFFER_CAP, MAX_BUFFER_CAP);
@@ -530,7 +536,63 @@ impl From<DownloadError> for WorkerFailure {
     }
 }
 
+// An origin may replace a resource between two successful 206 responses.
+// Never splice conflicting strong validators within an attempt. Keep no
+// URL, header bytes or token in diagnostics or in the persisted v2 map.
+#[derive(Default)]
+struct Representation(std::sync::OnceLock<Option<reqwest::header::HeaderValue>>);
+
+impl Representation {
+    fn accepts(&self, headers: &reqwest::header::HeaderMap) -> bool {
+        let mut tags = headers.get_all(reqwest::header::ETAG).iter();
+        let tag = tags.next();
+        if tags.next().is_some() || !identity_encoding(headers) {
+            return false;
+        }
+        let strong = tag.filter(|v| {
+            let b = v.as_bytes();
+            b.len() >= 2
+                && b[0] == b'"'
+                && b[b.len() - 1] == b'"'
+                && b[1..b.len() - 1]
+                    .iter()
+                    .all(|b| matches!(b,0x21|0x23..=0x7e|0x80..=0xff))
+        });
+        self.0.get_or_init(|| strong.cloned()).as_ref() == strong
+    }
+}
+
+fn validate_response(
+    response: &reqwest::Response,
+    representation: &Representation,
+    start: u64,
+    end: u64,
+    total: u64,
+) -> Result<(), WorkerFailure> {
+    match response.status().as_u16() {
+        200 => return Err(WorkerFailure::fallback()),
+        206 => (),
+        other => return Err(DownloadError::Status(other).into()),
+    }
+    let mut headers = response.headers().get_all("content-range").iter();
+    let range = headers
+        .next()
+        .and_then(|v| v.to_str().ok())
+        .and_then(parse_content_range);
+    if range != Some((start, end, total))
+        || headers.next().is_some()
+        || response.content_length() != Some(end - start + 1)
+        || !representation.accepts(response.headers())
+    {
+        return Err(WorkerFailure::fallback());
+    }
+    Ok(())
+}
+
 struct SegmentJob {
+    representation: Arc<Representation>,
+    automatic: bool,
+    dispatch: Option<Arc<dispatch::Dispatch>>,
     url: String,
     total: u64,
     index: usize,
@@ -549,12 +611,15 @@ struct SegmentJob {
 
 async fn run_segment(job: SegmentJob) -> Result<(), WorkerFailure> {
     let SegmentJob {
+        representation,
+        automatic,
+        dispatch,
         url,
         total,
         index,
         start,
         end,
-        mut written,
+        written,
         connections,
         opt,
         limiter,
@@ -564,11 +629,6 @@ async fn run_segment(job: SegmentJob) -> Result<(), WorkerFailure> {
         token,
         tx,
     } = job;
-    let segment_len = end - start + 1;
-    if written >= segment_len {
-        return Ok(());
-    }
-
     let _permit = tokio::select! {
         biased;
         _ = token.cancelled() => return Err(WorkerFailure::error(DownloadError::Cancelled)),
@@ -578,6 +638,27 @@ async fn run_segment(job: SegmentJob) -> Result<(), WorkerFailure> {
         },
     };
 
+    let mut claim = match &dispatch {
+        Some(d) => match d.claim(&token).await? {
+            Some(claim) => Some(claim),
+            None => return Ok(()), // a prior GET grouped the remaining descriptors
+        },
+        None => None,
+    };
+    let (mut index, start, mut piece_end, mut written) = match &claim {
+        Some(c) => (c.index, c.segment.start, c.segment.end, c.segment.written),
+        None => (index, start, end, written),
+    };
+    let end = claim
+        .as_ref()
+        .and_then(|c| c.adjacent.back())
+        .map_or(piece_end, |s| s.end);
+    let segment_len = end - start + 1;
+    let mut connections = if claim.is_some() {
+        AUTO_CONNECTIONS as usize
+    } else {
+        connections
+    };
     let mut refresh = tokio::time::interval(Duration::from_millis(250));
     refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     refresh.tick().await;
@@ -591,52 +672,52 @@ async fn run_segment(job: SegmentJob) -> Result<(), WorkerFailure> {
         }
     }
     let request_start = start + written;
-    let remaining = segment_len - written;
     let request = client
         .get(&url)
         .header("User-Agent", "GuangShanYun/1.0.0")
         .header("Accept-Encoding", "identity")
         .header("Range", format!("bytes={request_start}-{end}"));
-    let (mut response, _http) = pressure::send(&url, request, &RANGE_HTTP, &token).await?;
-    let status = response.status().as_u16();
-    if status == 200 {
-        // The server ignored Range: never splice a full body into one segment.
-        return Err(WorkerFailure::fallback());
-    }
-    if status != 206 {
-        return Err(WorkerFailure::error(DownloadError::Status(status)));
-    }
-    let Some((range_start, range_end, range_total)) = response
-        .headers()
-        .get("content-range")
-        .and_then(|value| value.to_str().ok())
-        .and_then(parse_content_range)
-    else {
-        return Err(WorkerFailure::fallback());
+    let (mut response, _http) = if automatic {
+        let refused = || {
+            if let Some(d) = &dispatch {
+                d.refused();
+            }
+        };
+        pressure::send_controlled(&url, request, &RANGE_HTTP, &token, Some(&refused)).await?
+    } else {
+        pressure::send(&url, request, &RANGE_HTTP, &token).await?
     };
-    if response.headers().get_all("content-range").iter().count() != 1
-        || range_start != request_start
-        || range_end != end
-        || range_total != total
-    {
-        return Err(WorkerFailure::fallback());
-    }
-    if response.content_length() != Some(remaining) {
-        return Err(WorkerFailure::fallback());
-    }
+    validate_response(&response, &representation, request_start, end, total)?;
 
+    if let Some(c) = &mut claim {
+        c.ready();
+    }
+    // Adaptive lanes may briefly drain at six after a hot rate change.
+    // Bound each of those reusable buffers independently, even with an
+    // 8 MiB user cap. No additional staging queue per descriptor.
+    let window_ceiling = if claim.is_some() {
+        WRITE_WINDOW
+    } else {
+        usize::MAX
+    };
     let mut pending: Vec<u8> = Vec::new();
+    let mut carry = None;
     let mut read_error = false;
     let mut eof = false;
     loop {
         let cap = current_buffer_cap(opt.buffer_cap_provider.as_ref());
-        let target = |limit| write_window(limit, cap, connections);
+        let target = |limit| write_window(limit, cap, connections).min(window_ceiling);
         let mut budget = target(limiter.limit());
+        if pending.capacity() < budget {
+            pending.reserve_exact(budget - pending.len());
+        }
         let mut flush_tail = false;
         let deadline = tokio::time::Instant::now() + Duration::from_millis(100);
         while !eof && pending.len() < budget {
             let read = network(&token, response.chunk());
-            let result = if pending.is_empty() || limiter.limit().is_some() {
+            let result = if let Some(rest) = carry.take() {
+                Ok(Some(rest))
+            } else if pending.is_empty() || limiter.limit().is_some() {
                 read.await
             } else {
                 match tokio::time::timeout_at(deadline, read).await {
@@ -652,12 +733,17 @@ async fn run_segment(job: SegmentJob) -> Result<(), WorkerFailure> {
                     if token.is_cancelled() {
                         return Err(WorkerFailure::error(DownloadError::Cancelled));
                     }
-                    let next = written + pending.len() as u64 + chunk.len() as u64;
-                    if next > segment_len {
+                    if chunk.len() as u64 > segment_len - written - pending.len() as u64 {
                         // More bytes than Content-Range/Content-Length allowed.
                         return Err(WorkerFailure::fallback());
                     }
-                    pending.extend_from_slice(&chunk);
+                    // Retain a slice of the original HTTP chunk instead of
+                    // doubling a Vec to accommodate a small overshoot.
+                    let n = (budget - pending.len()).min(chunk.len());
+                    pending.extend_from_slice(&chunk[..n]);
+                    if n < chunk.len() {
+                        carry = Some(chunk.slice(n..));
+                    }
                     if let Some(provider) = &opt.limit_provider {
                         limiter.refresh_limit(provider.as_ref());
                         budget = budget.min(target(limiter.limit()));
@@ -702,7 +788,8 @@ async fn run_segment(job: SegmentJob) -> Result<(), WorkerFailure> {
                 limiter.limit(),
                 current_buffer_cap(opt.buffer_cap_provider.as_ref()),
                 connections,
-            );
+            )
+            .min(window_ceiling);
             let remaining = pending.len() - consumed;
             // Keep HTTP chunk overshoot for the next batch rather than issuing
             // a second tiny seek. Always drain the last/truncated/timed batch.
@@ -720,6 +807,20 @@ async fn run_segment(job: SegmentJob) -> Result<(), WorkerFailure> {
             } else {
                 aligned_take(start + written, quantum, remaining)
             };
+            // A grouped GET still commits each original segment separately.
+            if start + written > piece_end {
+                let next = claim
+                    .as_mut()
+                    .and_then(|c| c.adjacent.pop_front())
+                    .ok_or(DownloadError::Range)?;
+                if next.start != start + written || next.written != 0 {
+                    return Err(DownloadError::Range.into());
+                }
+                index += 1;
+                piece_end = next.end;
+            }
+            let take =
+                take.min((piece_end - (start + written) + 1).min(usize::MAX as u64) as usize);
             let take = acquire_with_limit(
                 &limiter,
                 take,
@@ -730,15 +831,24 @@ async fn run_segment(job: SegmentJob) -> Result<(), WorkerFailure> {
             )
             .await
             .map_err(WorkerFailure::from)?;
-            let done;
-            (pending, done) = shared
+            let (done, service);
+            (pending, done, service) = shared
                 .write(index, pending, consumed..consumed + take, &token)
                 .await?;
+            if let Some(c) = &claim {
+                let limit = limiter.limit();
+                let width = c.record(take, service, limit);
+                connections = if limit.is_some() {
+                    width
+                } else {
+                    AUTO_CONNECTIONS as usize
+                };
+            }
             written += take as u64;
             if let Some(observer) = &opt.segment_observer {
                 let mut counters = observer.0.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(segment) = counters.get_mut(index) {
-                    segment.written = written;
+                    segment.written = start + written - segment.start;
                 }
             }
             consumed += take;
@@ -755,6 +865,9 @@ async fn run_segment(job: SegmentJob) -> Result<(), WorkerFailure> {
     if written < segment_len {
         return Err(WorkerFailure::error(DownloadError::Transfer));
     }
+    if let Some(c) = claim {
+        c.finished();
+    }
     Ok(())
 }
 
@@ -764,6 +877,8 @@ struct Coordinator {
     segments: Vec<Segment>,
     resumed: bool,
     workers: usize,
+    automatic: bool,
+    dispatch: Option<Arc<dispatch::Dispatch>>,
     opt: PartOptions,
     limiter: Arc<RateLimiter>,
     client: reqwest::Client,
@@ -780,6 +895,8 @@ impl Coordinator {
             segments,
             resumed,
             workers,
+            automatic,
+            dispatch,
             opt,
             limiter,
             client,
@@ -797,6 +914,7 @@ impl Coordinator {
             0
         }));
         let mut tasks = JoinSet::new();
+        let representation = Arc::new(Representation::default());
         let workers_token = token.child_token();
         if let Some(observer) = &opt.segment_observer {
             observer
@@ -810,6 +928,9 @@ impl Coordinator {
                 continue;
             }
             let job = SegmentJob {
+                representation: representation.clone(),
+                automatic,
+                dispatch: dispatch.clone(),
                 url: url.clone(),
                 total,
                 index,
@@ -918,6 +1039,7 @@ impl Coordinator {
                 // Every worker, including its last blocking write, has exited.
                 if let Some(observer) = &opt.segment_observer {
                     observer.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                    *observer.1.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 }
                 discard_part(&part)?;
                 remove_segment_metadata(&part);
@@ -990,7 +1112,12 @@ pub async fn fetch_segmented<F: FnMut(Progress)>(
             (meta, std_file)
         }
         None => {
-            let segments = plan_segments(total, configured).ok_or(DownloadError::Range)?;
+            let plan = match (configured, opt.auto_hint) {
+                (0, Some(2)) if total < dispatch::MIN_TOTAL => 2,
+                (0, Some(AUTO_CONNECTIONS)) => AUTO_CONNECTIONS,
+                _ => configured,
+            };
+            let segments = dispatch::layout(total, plan).ok_or(DownloadError::Range)?;
             let mut options = OpenOptions::new();
             options.write(true).create_new(true);
             #[cfg(unix)]
@@ -1027,7 +1154,20 @@ pub async fn fetch_segmented<F: FnMut(Progress)>(
         }
     };
 
-    let workers = if resumed {
+    let dispatch = (configured == 0
+        && total >= dispatch::MIN_TOTAL
+        && meta.segments.len() > AUTO_CONNECTIONS as usize)
+        .then(|| {
+            dispatch::Dispatch::new(
+                &meta.segments,
+                limiter.limit(),
+                !resumed && opt.auto_hint == Some(2),
+                opt.segment_observer.clone(),
+            )
+        });
+    let workers = if dispatch.is_some() {
+        dispatch::CEILING
+    } else if resumed {
         let allowed = if configured == 1 {
             1
         } else {
@@ -1047,6 +1187,8 @@ pub async fn fetch_segmented<F: FnMut(Progress)>(
         segments: meta.segments.clone(),
         resumed,
         workers,
+        automatic: configured == 0,
+        dispatch,
         opt,
         limiter,
         client,

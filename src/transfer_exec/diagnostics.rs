@@ -719,6 +719,12 @@ impl Scheduler {
                 append_settings(&mut fields, &settings);
                 fields.extend(seg_fields);
                 fields.push(format!("activeSegments={active_segments}"));
+                if let Some(auto) = live.dispatch_stats() {
+                    fields.push(format!(
+                        "autoTarget={} autoPeak={} autoPending={} autoProbes={} autoReductions={} autoGrouped={}",
+                        auto.target, auto.peak, auto.pending, auto.probes, auto.reductions, auto.grouped
+                    ));
+                }
                 append_queue(&mut fields, &snapshot);
                 fields.push(format!("topSpeedBytes={:.0}", snapshot.top_speed));
                 fields.push(format!("summaryDownloadBytes={:.0}", snapshot.top_speed));

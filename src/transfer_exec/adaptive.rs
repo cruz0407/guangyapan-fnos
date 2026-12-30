@@ -9,16 +9,19 @@ struct Sample {
     observed: Instant,
     slow: u8,
     bps: f64,
+    setup_bound: bool,
 }
 
 impl Sources {
     pub(super) fn plan(&self, origin: &str, now: Instant) -> u64 {
-        if self.0.get(origin).is_some_and(|s| {
-            s.slow >= 2 && now.saturating_duration_since(s.observed) < Duration::from_secs(60)
-        }) {
-            2
-        } else {
-            0
+        match self
+            .0
+            .get(origin)
+            .filter(|s| now.saturating_duration_since(s.observed) < Duration::from_secs(60))
+        {
+            Some(s) if s.slow >= 2 => 2,
+            Some(s) if s.setup_bound => download::segments::AUTO_CONNECTIONS,
+            _ => 0,
         }
     }
     pub(super) fn observe(
@@ -61,7 +64,35 @@ impl Sources {
                 observed: now,
                 slow,
                 bps,
+                // If the first payload took longer than a whole piece at
+                // aggregate speed, try four long requests on the next file.
+                // Never renew a successful trial forever: remeasure auto.
+                setup_bound: lanes == 0
+                    && bytes >= download::segments::AUTO_DISPATCH_MIN
+                    && first >= Duration::from_millis(40)
+                    && first.as_secs_f64() * bps
+                        >= bytes as f64 / download::segments::MAX_CONNECTIONS as f64,
             },
+        );
+    }
+}
+
+#[test]
+fn costly_setup_selects_a_single_compact_trial_before_reprobing() {
+    let mut sources = Sources::default();
+    for (lanes, expected) in [(0, 4), (4, 0)] {
+        sources.observe(
+            "a".into(),
+            lanes,
+            256 << 20,
+            Duration::from_millis(80),
+            Duration::from_millis(500),
+        );
+        assert_eq!(sources.plan("a", Instant::now()), expected);
+        assert_eq!(sources.plan("b", Instant::now()), 0);
+        assert_eq!(
+            sources.plan("a", Instant::now() + Duration::from_secs(61)),
+            0
         );
     }
 }

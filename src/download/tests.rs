@@ -875,6 +875,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 #[derive(Clone, Copy)]
 enum RangeMode {
     Normal,
+    ChangedEntity,
     IgnoreRange,
     BadRange,
     Truncate(usize),
@@ -1002,14 +1003,19 @@ async fn multi_range_source(total: usize, mode: RangeMode, delay_ms: u64) -> Mul
                         let _ = socket.write_all(header.as_bytes()).await;
                         let _ = socket.write_all(&body).await;
                     }
-                    RangeMode::Normal | RangeMode::Truncate(_) => {
+                    RangeMode::Normal | RangeMode::ChangedEntity | RangeMode::Truncate(_) => {
                         let (slice, header) = match range {
                             Some((start, end)) if start <= end && end < total as u64 => {
                                 let len = end - start + 1;
+                                let tag = if matches!(mode, RangeMode::ChangedEntity) {
+                                    format!("ETag: \"rev-{start}\"\r\n")
+                                } else {
+                                    String::new()
+                                };
                                 (
                                     &body[start as usize..=end as usize],
                                     format!(
-                                        "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{total}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n"
+                                        "HTTP/1.1 206 Partial Content\r\n{tag}Content-Range: bytes {start}-{end}/{total}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n"
                                     ),
                                 )
                             }
@@ -1047,6 +1053,103 @@ async fn multi_range_source(total: usize, mode: RangeMode, delay_ms: u64) -> Mul
         max_active,
         task,
     }
+}
+
+#[tokio::test]
+async fn conflicting_strong_entities_are_not_spliced_or_left_as_resumable_coverage() {
+    let total = 8 << 20;
+    let src = multi_range_source(total, RangeMode::ChangedEntity, 0).await;
+    let dir = tempfile::tempdir().unwrap();
+    let part = dir.path().join("conflict.part");
+    let n = fetch_to_part(
+        &src.url,
+        &part,
+        0,
+        PartOptions {
+            expected: Some(total as u64),
+            ..Default::default()
+        },
+        CancellationToken::new(),
+        Duration::from_secs(30),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(n, total as u64);
+    assert_eq!(
+        src.requests()
+            .iter()
+            .filter(|s| req_range(s).is_none())
+            .count(),
+        1
+    );
+    assert_eq!(segment_state(&part), SegmentState::Absent);
+    assert_eq!(std::fs::read(part).unwrap(), multi_bytes(total));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn auto_dispatch_uses_immutable_pieces_and_never_reslices_on_manual_resume() {
+    let total = 256u64 << 20;
+    let src = super::d76_tests::fast_source(total).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auto.part");
+    let stop = CancellationToken::new();
+    let result = fetch_to_part(
+        &src.url,
+        &path,
+        0,
+        PartOptions {
+            expected: Some(total),
+            connections: Some(0),
+            ..Default::default()
+        },
+        stop.clone(),
+        Duration::from_secs(30),
+        |p| {
+            if p.downloaded >= 20 << 20 {
+                stop.cancel()
+            }
+        },
+    )
+    .await;
+    assert!(matches!(result, Err(DownloadError::Cancelled)));
+    let MetaLoad::Valid(meta) = load_meta(&path) else {
+        panic!("lost plan")
+    };
+    assert_eq!(meta.segments.len(), 16);
+    let bytes: u64 = meta.segments.iter().map(|s| s.written).sum();
+    assert!(bytes >= 20 << 20 && bytes < total);
+    assert!(meta.segments.iter().any(|s| s.written == 0));
+    let again = super::d76_tests::fast_source(total).await;
+    let stop = CancellationToken::new();
+    let result = fetch_to_part(
+        &again.url,
+        &path,
+        0,
+        PartOptions {
+            expected: Some(total),
+            connections: Some(1),
+            ..Default::default()
+        },
+        stop.clone(),
+        Duration::from_secs(30),
+        |p| {
+            if p.downloaded > bytes {
+                stop.cancel()
+            }
+        },
+    )
+    .await;
+    assert!(matches!(result, Err(DownloadError::Cancelled)));
+    let MetaLoad::Valid(after) = load_meta(&path) else {
+        panic!("lost resume")
+    };
+    assert_eq!(after.segments.len(), meta.segments.len());
+    for (old, new) in meta.segments.iter().zip(after.segments.iter()) {
+        assert_eq!((old.start, old.end), (new.start, new.end));
+        assert!(old.written <= new.written);
+    }
+    assert_eq!(again.peak.load(std::sync::atomic::Ordering::Relaxed), 1);
 }
 
 #[test]

@@ -186,6 +186,61 @@ async fn pressure_drains_existing_bodies_then_serializes_probes() {
 }
 
 #[tokio::test]
+async fn automatic_origin_capacity_is_fifo_cancellable_and_not_global() {
+    static POOL: Semaphore = Semaphore::const_new(1);
+    let (url, mut rx) = source(&[(206, "0")]).await;
+    let origin = Origin::lookup(&url).unwrap();
+    let hold = origin
+        .automatic
+        .acquire_many(AUTO_PER_ORIGIN as u32)
+        .await
+        .unwrap();
+    let stop = CancellationToken::new();
+    let client = reqwest::Client::new();
+    let blocked = send_controlled(&url, client.get(&url), &POOL, &stop, Some(&|| {}));
+    tokio::pin!(blocked);
+    assert!(
+        timeout(Duration::from_millis(30), &mut blocked)
+            .await
+            .is_err()
+    );
+    assert_eq!(POOL.available_permits(), 1);
+    assert!(rx.try_recv().is_err());
+    stop.cancel();
+    assert!(matches!(blocked.await, Err(DownloadError::Cancelled)));
+    // Explicit manual transfers aren't subject to the automatic-only cap.
+    let (_response, lease) = send(&url, client.get(&url), &POOL, &CancellationToken::new())
+        .await
+        .unwrap();
+    drop((lease, hold));
+    assert_eq!(origin.automatic.available_permits(), AUTO_PER_ORIGIN);
+}
+
+#[tokio::test]
+async fn gateway_retry_does_not_poison_capacity_or_change_the_request() {
+    static POOL: Semaphore = Semaphore::const_new(1);
+    let (url, mut rx) = source(&[(502, "0"), (504, "0"), (206, "0")]).await;
+    let (response, lease) = send_controlled(
+        &url,
+        reqwest::Client::new()
+            .get(&url)
+            .header("Range", "bytes=4-7"),
+        &POOL,
+        &CancellationToken::new(),
+        Some(&|| panic!("not a lane refusal")),
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status(), 206);
+    let request = rx.recv().await.unwrap().1;
+    for _ in 0..2 {
+        assert_eq!(rx.recv().await.unwrap().1, request);
+    }
+    drop((response, lease));
+    assert_eq!(POOL.available_permits(), 1);
+}
+
+#[tokio::test]
 async fn pressure_exhaustion_keeps_status_and_never_accepts_error_body() {
     static POOL: Semaphore = Semaphore::const_new(1);
     let (url, mut rx) = source(&[(408, "0"), (408, "bogus"), (408, "0")]).await;

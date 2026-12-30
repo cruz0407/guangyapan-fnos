@@ -18,6 +18,7 @@ static META_BYTES: AtomicU64 = AtomicU64::new(0);
 static WRITES: AtomicU64 = AtomicU64::new(0);
 static PAYLOAD: AtomicU64 = AtomicU64::new(0);
 static DELAY: AtomicU64 = AtomicU64::new(0);
+static SLOW_WRITE: AtomicU64 = AtomicU64::new(0);
 static FINAL_SAVES: AtomicU64 = AtomicU64::new(0);
 static TRACE: Mutex<Vec<(std::time::Instant, usize)>> = Mutex::new(Vec::new());
 static SYNC_TIMES: Mutex<Vec<(std::time::Instant, Duration)>> = Mutex::new(Vec::new());
@@ -68,6 +69,10 @@ pub(super) fn probe_write(part: &std::path::Path, bytes: usize) {
         FIRST_WRITE.1.notify_one();
     }
     if part.ends_with("checkpoint-probe.part") {
+        let delay = SLOW_WRITE.load(Ordering::Relaxed);
+        if delay > 0 {
+            std::thread::sleep(Duration::from_millis(delay));
+        }
         TRACE
             .lock()
             .unwrap()
@@ -323,9 +328,9 @@ async fn checkpoint_concurrent_tails_commit_once_and_legacy_holes_are_not_truste
     }
 }
 
-struct FastRangeSource {
-    url: String,
-    peak: Arc<AtomicU64>,
+pub(super) struct FastRangeSource {
+    pub(super) url: String,
+    pub(super) peak: Arc<AtomicU64>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -337,7 +342,7 @@ impl Drop for FastRangeSource {
 
 /// Loopback HTTP source supporting GET (200) and Range (206), streaming a
 /// constant 256 KiB block at full loopback speed (no artificial delay).
-async fn fast_source(total: u64) -> FastRangeSource {
+pub(super) async fn fast_source(total: u64) -> FastRangeSource {
     timed_source(total, Duration::ZERO).await
 }
 
@@ -346,6 +351,16 @@ async fn timed_source(total: u64, lag: Duration) -> FastRangeSource {
 }
 
 async fn skewed_source(total: u64, lag: Duration, tail_lag: Duration) -> FastRangeSource {
+    paced_source(total, lag, tail_lag, 0, 0).await
+}
+
+async fn paced_source(
+    total: u64,
+    lag: Duration,
+    tail_lag: Duration,
+    per_mib_ms: u64,
+    first_mib_ms: u64,
+) -> FastRangeSource {
     let active = Arc::new(AtomicU64::new(0));
     let peak = Arc::new(AtomicU64::new(0));
     let high = peak.clone();
@@ -418,7 +433,15 @@ async fn skewed_source(total: u64, lag: Duration, tail_lag: Duration) -> FastRan
                     return;
                 }
                 let mut sent = start;
+                let began = tokio::time::Instant::now();
+                let pace = if start == 0 { first_mib_ms } else { per_mib_ms };
                 while sent <= end {
+                    if pace > 0 {
+                        tokio::time::sleep_until(
+                            began + Duration::from_micros((sent - start) * pace * 1000 / (1 << 20)),
+                        )
+                        .await;
+                    }
                     let n = ((end - sent + 1) as usize).min(block.len());
                     if socket.write_all(&block[..n]).await.is_err() {
                         return;
@@ -429,6 +452,98 @@ async fn skewed_source(total: u64, lag: Duration, tail_lag: Duration) -> FastRan
         }
     });
     FastRangeSource { url, task, peak }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "isolated auto scheduling and disk backpressure comparison"]
+async fn auto_dispatch_probe() {
+    let arg = |key: &str, default: u64| {
+        std::env::var(key)
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(default)
+    };
+    let total = (arg("AUTO_MIB", 256) << 20) + 13;
+    let pace = arg("AUTO_PACE", 0);
+    let first = arg("AUTO_FIRST", pace);
+    let rate = arg("AUTO_KIB", 0);
+    let connections = arg("AUTO_LANES", 0);
+    let delay = arg("AUTO_SYNC", 0);
+    let source = paced_source(
+        total,
+        Duration::from_millis(arg("AUTO_RTT", 0)),
+        Duration::ZERO,
+        pace,
+        first,
+    )
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let part = dir.path().join("checkpoint-probe.part");
+    DELAY.store(delay, Ordering::Relaxed);
+    SLOW_WRITE.store(arg("AUTO_WRITE", 0), Ordering::Relaxed);
+    let start = std::time::Instant::now();
+    let mut prev = 0;
+    let observer = segments::SegmentObserver::default();
+    let n = fetch_to_part(
+        &source.url,
+        &part,
+        0,
+        PartOptions {
+            expected: Some(total),
+            connections: Some(connections),
+            auto_hint: std::env::var("AUTO_HINT").ok().and_then(|s| s.parse().ok()),
+            rate_bps: (rate > 0).then_some(rate * 1024),
+            buffer_cap_provider: Some(Arc::new(|| Some(1 << 20))),
+            segment_observer: Some(observer.clone()),
+            ..Default::default()
+        },
+        CancellationToken::new(),
+        Duration::from_secs(180),
+        |p| {
+            assert!(p.downloaded >= prev);
+            prev = p.downloaded;
+        },
+    )
+    .await
+    .unwrap();
+    let elapsed = start.elapsed().as_secs_f64();
+    assert_eq!(n, total);
+    assert_eq!(prev, total);
+    assert_eq!(PAYLOAD.load(Ordering::Relaxed), total);
+    assert_eq!(segments::segment_progress(&part), Some(total));
+    let trace = std::mem::take(&mut *TRACE.lock().unwrap());
+    let end = trace.last().unwrap().0.duration_since(start).as_secs_f64();
+    let mut bins = vec![0u64; end as usize + 1];
+    for (t, b) in &trace {
+        bins[t.duration_since(start).as_secs() as usize] += *b as u64;
+    }
+    let max_gap = trace
+        .windows(2)
+        .map(|w| (w[1].0 - w[0].0).as_millis())
+        .max()
+        .unwrap_or(0);
+    eprintln!(
+        "auto stats={:?} pace={pace} first={first} rate={rate} n={connections} seconds={elapsed:.5} mibps={:.5} peak={} pieces={} writes={} saves={} json={} max_gap_ms={max_gap} bins={bins:?}",
+        observer.dispatch_stats(),
+        total as f64 / MIB / elapsed,
+        source.peak.load(Ordering::Relaxed),
+        observer.snapshot().len(),
+        WRITES.load(Ordering::Relaxed),
+        SAVES.load(Ordering::Relaxed),
+        META_BYTES.load(Ordering::Relaxed)
+    );
+    let mut file = std::fs::File::open(&part).unwrap();
+    let mut buf = vec![0; 1 << 20];
+    let mut count = 0;
+    loop {
+        let n = std::io::Read::read(&mut file, &mut buf).unwrap();
+        if n == 0 {
+            break;
+        }
+        assert!(buf[..n].iter().all(|b| *b == 7));
+        count += n as u64;
+    }
+    assert_eq!(count, total);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -470,7 +585,7 @@ async fn delayed_tail_and_slow_receiver_keep_final_progress_and_coverage() {
 async fn range_pressure_matrix() {
     let total = 16 << 20;
     for slots in [1, 3, 4, 8, 16] {
-        for connections in [1, 4, 16] {
+        for connections in [1, 4, 16, 0] {
             let source = timed_source(total, Duration::from_millis(40)).await;
             let dir = tempfile::tempdir().unwrap();
             let start = std::time::Instant::now();
@@ -523,6 +638,9 @@ async fn range_pressure_matrix() {
                 samples.iter().map(|s| s.2).sum::<usize>()
             );
             assert!(peak <= 64, "unbounded range fanout: {peak}");
+            if connections == 0 {
+                assert!(peak <= 12, "automatic origin budget exceeded: {peak}");
+            }
         }
     }
 }

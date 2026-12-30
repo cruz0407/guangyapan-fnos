@@ -74,12 +74,13 @@ serde_json = "1" # 仅探针
 
 ## 繁忙来源的准入与恢复
 
-队列 GET 收到 408、429、503 时，在接受正文前按 `Retry-After` 和指数退避决定是否原样重试，最多两次。退避不占全局 HTTP 许可；同源在途流继续，冷却后暂时串行探测，安静期结束恢复正常并发。不更改配置、段表或 GCRA；耗尽仍返回原状态，调度器只保留身份验证通过的有效断点。见[实现边界和验证](../../docs/audit/download-origin-pressure.md)。
+队列 GET 收到 408、429、502、503、504 时，在接受正文前按 `Retry-After` 和指数退避决定是否原样重试，最多两次。退避不占全局 HTTP 许可；同源在途流继续，冷却后暂时串行探测，安静期结束恢复正常并发。不更改配置、段表或 GCRA；耗尽仍返回原状态，调度器只保留身份验证通过的有效断点。见[实现边界和验证](../../docs/audit/download-origin-pressure.md)。
 
 ## D53 可配置多连接 Range 分片下载（Rust-only `download_connections`）
 
 - 新设置 `download_connections`：整数 `0..16`，默认 `0`。`0` = 自动（大文件默认 **4** 连接），`1` = 单连接（走既有 `fetch_body` 单流路径，不发 Range），`2..=16` = 手动连接数；缺失/非数字/负数回落 `0`，`>16` 钳制为 `16`。`GET/POST /api/settings` 读写并回显，`apply_settings` 持久化归一化值；旧版 11 字段与 D49/D50 设置语义不变。`web::download_connections(data)` 只读单字段（不构造 `settings_payload`、不探测目录），`transfer_host` 注入 `Scheduler::with_download_connections_provider`。
-- 自动/手动分段策略：仅当已知 `expected` 总大小、有效连接数 `>1`、文件 `>= 8 MiB` 且每段至少 `MIN_SEGMENT = 1 MiB` 时才分段；`0`（自动）取 `min(4, total/1MiB, 16)`，手动取 `min(设置值, total/1MiB, 16)`；不足 2 段、未知大小、`<8 MiB` 小文件或 `connections=1` 一律走原 `fetch_body` 单流。分段计划把 `0..total` 切成等长（余数均摊）的连续不重叠闭区间。
+- 新建下载文件大小未知、`<8 MiB` 或手动 1 路时走单流；手动 2–16 路每段至少 1 MiB。自动基准为 4，≥256 MiB 的新自动计划一般预分 16 个对齐区间、按响应和已写吞吐调度 1–6 个活跃请求，限速时目标不超过 4；同源自动 Range 共享 12 个许可。慢盘或限速下降只限制新领取，不截断在途正文。昂贵建连时可以合并尚未领取的相邻区间或在下一次新任务试用 4 个长区间。已有断点保留其段表，切到手动 1 时逐段串行恢复。详见[自动调度策略](../../docs/audit/download-auto-dispatch.md)。
+- 同一次分段尝试不拼接相互矛盾的强 ETag 或非 identity 编码。冲突时按既有安全回退从头取完整表示；ETag 不存入日志和断点，不能代替跨尝试身份与最终 MD5 校验。
 - 每个分段发 `GET Range: bytes=start-end`，严格校验 `206`、`Content-Range: bytes start-end/total`（start/end/total 与计划完全一致）以及 `Content-Length == end-start+1`；HTTP 客户端沿用 `gosh_dl::ConnectionPool`（`accept_invalid_certs=false`、`max_retries=0`、现有重定向策略），且只接受无凭据的 `http/https` URL。任一返回 `200`（忽略 Range）或 206/Range 头不合规/超长响应时，安全中止并 join 全部段，删除 `.part` 与 sidecar 后回退单流从头重下，绝不发布损坏文件。
 - 写入与断点：结果写入既有确定性 `.part`（创建时 `create_new` 并 `set_len(total)` 预留区间；重试/续传先校验 `.segmeta` 中的 part identity 与总大小），所有写入按分段偏移定位，区间不重叠且覆盖完整。sidecar `.part.segmeta` 以 JSON 原子写入（临时文件 `sync_all` + rename），记录 `version/total/part(len+dev/ino 或 Windows file id)/segments[{start,end,written}]`；新建 v2 分段计划由协调器单飞保存，快照先同步 `.part` 数据，再提交 sidecar，Unix 还同步父目录。运行中每 3 秒或新增约 128 MiB 触发，最后 8 MiB 不再按字节触发；暂停、可续错误、完成时收口，未变化不重复提交。同步耗时与在途写入另计，不是重下载量硬上限。v2 重试只请求缺失区间；旧 v1 有强制最终 MD5 校验时保留前缀且保持 v1，无可信摘要时沿用段表从各段起点安全重取。若 `.segmeta` 损坏、身份不匹配或区间校验失败，连同 `.part` 一并丢弃后从头开始，不拼接错位。`transfer_exec` 在取消、MD5 不符或成功发布时删除 `.segmeta`，超时沿用身份验证后的恢复策略；未完成的预分配 `.part` 因 sidecar 仍为 `Incomplete` 不会被当作完成文件发布。
 - 限速与内存：所有分段的每个批次都从任务同一个 `Arc<RateLimiter>` 扣令牌，并与 D48/D49 `limit_provider` 的 250ms 刷新及 D50 `buffer_cap_provider` 联动，每连接读取目标 `min(cap/N, max(1, rate/(4N)))`（cap 钳制到 64 KiB..=8 MiB；不限速另取 `min(1 MiB, 4 MiB/N)`，等下一块最多约 100 ms 后写出已读尾巴），允许每连接各一个 HTTP chunk 的余量；取消令牌在请求、chunk、令牌等待与信号量等待处生效。

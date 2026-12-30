@@ -19,7 +19,7 @@ const RETRIES: u32 = 2;
 const HISTORY: usize = 32;
 
 pub(super) fn transient(status: u16) -> bool {
-    matches!(status, 408 | 429 | 503)
+    matches!(status, 408 | 429 | 502 | 503 | 504)
 }
 
 fn retry_after(value: &str, now: SystemTime) -> Option<Duration> {
@@ -38,11 +38,23 @@ struct State {
     pressure: Option<(Instant, u16)>,
 }
 
-#[derive(Default)]
+const AUTO_PER_ORIGIN: usize = 12;
 struct Origin {
+    automatic: Arc<Semaphore>,
     turn: tokio::sync::Mutex<()>,
     changed: Notify,
     state: Mutex<State>,
+}
+
+impl Default for Origin {
+    fn default() -> Self {
+        Self {
+            automatic: Arc::new(Semaphore::new(AUTO_PER_ORIGIN)),
+            turn: Default::default(),
+            changed: Default::default(),
+            state: Default::default(),
+        }
+    }
 }
 
 impl Origin {
@@ -103,7 +115,14 @@ impl Origin {
         }
         // Do not interrupt healthy responses. Let them drain before a single
         // probe. Recover the ordinary lane plan automatically after quiet time.
-        let remaining = (until + RECOVERY).saturating_duration_since(now);
+        // A gateway error is not evidence of a long-lived connection cap.
+        // Serialize its first recovery wave, not a whole minute of traffic.
+        let recovery = if matches!(status, 502 | 504) {
+            Duration::from_secs(2)
+        } else {
+            RECOVERY
+        };
+        let remaining = (until + recovery).saturating_duration_since(now);
         Ok((state.active != 0 && !remaining.is_zero()).then_some(remaining))
     }
 
@@ -135,6 +154,7 @@ impl Origin {
                 return Ok(Lease {
                     origin: self.clone(),
                     _slot: slot,
+                    _auto: None,
                 });
             }
         }
@@ -144,6 +164,7 @@ impl Origin {
 pub(super) struct Lease {
     origin: Arc<Origin>,
     _slot: SemaphorePermit<'static>,
+    _auto: Option<tokio::sync::OwnedSemaphorePermit>,
 }
 
 impl Drop for Lease {
@@ -164,13 +185,32 @@ pub(super) async fn send(
     pool: &'static Semaphore,
     token: &CancellationToken,
 ) -> Result<(Response, Lease), DownloadError> {
+    send_controlled(url, request, pool, token, None).await
+}
+
+pub(super) async fn send_controlled(
+    url: &str,
+    request: RequestBuilder,
+    pool: &'static Semaphore,
+    token: &CancellationToken,
+    automatic: Option<&(dyn Fn() + Sync)>,
+) -> Result<(Response, Lease), DownloadError> {
     let origin = Origin::lookup(url)?;
     for attempt in 0..=RETRIES {
-        let lease = tokio::select! {
+        let auto = if automatic.is_some() {
+            Some(tokio::select! { biased;
+                _=token.cancelled()=>return Err(DownloadError::Cancelled),
+                permit=origin.automatic.clone().acquire_owned()=>permit.map_err(|_|DownloadError::Transfer)?,
+            })
+        } else {
+            None
+        };
+        let mut lease = tokio::select! {
             biased;
             _ = token.cancelled() => return Err(DownloadError::Cancelled),
             result = origin.admit(pool,token) => result?,
         };
+        lease._auto = auto;
         let get = request.try_clone().ok_or(DownloadError::Transfer)?;
         let response = network(token, get.send()).await?;
         let status = response.status().as_u16();
@@ -186,6 +226,11 @@ pub(super) async fn send(
         let jitter = u64::from(getrandom::u32().unwrap_or_default() % 101);
         let delay = hint.max(Duration::from_millis((500 << attempt) + jitter));
         origin.reject(status, delay);
+        if !matches!(status, 502 | 504)
+            && let Some(refused) = automatic
+        {
+            refused();
+        }
         if attempt == RETRIES || delay > MAX_WAIT {
             return Err(DownloadError::Status(status));
         }

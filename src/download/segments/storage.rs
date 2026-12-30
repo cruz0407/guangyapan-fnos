@@ -230,7 +230,7 @@ impl Shared {
         pending: Vec<u8>,
         range: std::ops::Range<usize>,
         token: &CancellationToken,
-    ) -> Result<(Vec<u8>, u64), DownloadError> {
+    ) -> Result<(Vec<u8>, u64, Duration), DownloadError> {
         // Abandon a queued prefix on cancellation, but always await an
         // already submitted write before releasing its turn.
         let _turn = tokio::select! {
@@ -240,8 +240,10 @@ impl Shared {
         };
         let this = self.clone();
         tokio::task::spawn_blocking(move || {
+            // Exclude GCRA, HTTP and FIFO waits from disk service time.
+            let began = std::time::Instant::now();
             let done = this.append(index, &pending[range])?;
-            Ok((pending, done))
+            Ok((pending, done, began.elapsed()))
         })
         .await
         .map_err(io::Error::other)?
