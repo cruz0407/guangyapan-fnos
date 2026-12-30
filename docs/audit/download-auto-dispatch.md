@@ -24,6 +24,23 @@
 - rclone `b4c8d8d09880/fs/operations/multithread.go` 的 `copyChunk` 和 `WriteChunk`；gosh-dl `94b7f7eb0dee/src/http/{segment,connection}.rs` 的错误状态及退避处理。
 - FortoGraphy/prism-download-manager `fadc7723eb1b` 的 `hostlimits.rs`/`backoff.rs`，anefzaoui/misterdownloadmanager `d891c222688a` 的 `disk.rs`/`kept.rs`，zerx-lab/FluxDown `c8ec06b7ebce` 的 `http_resume.rs` 和 `download_manager/retry_state.rs`。独立实现：反馈失效、来源许可、响应一致性与有限重试；旧版已有的稀疏分配、同步和最终校验不重复造轮子。
 
+### 同机对照（引擎 `029a834`）
+
+Windows debug 回环，旧→新、新→旧、旧→新，独立进程，以下均为 3 次中位。256 MiB + 13 B，整形行 640 MiB + 13 B；完整库调用含落盘，不含宿主调度、最终 MD5 和事后逐字节核对。峰值工作集包含回环服务。不是实际 NAS 性能。
+
+|场景|MiB/s 旧→新|工作集 MiB|进程 CPU 秒|写次数|最大写间隔 ms|
+|---|---:|---:|---:|---:|---:|
+|不限速|802.06→964.28|25.20→24.64|0.422→0.453|260→257|44→36|
+|每路 100 ms/MiB|39.69→46.10|26.91→27.28|0.703→0.766|281→286|107→107|
+|首区间 130、其他 16 ms/MiB|30.60→118.84|24.62→24.75|0.703→0.469|276→261|111→108|
+|每写 10 ms|87.23→88.71|24.66→24.96|0.547→0.609|260→257|13→13|
+|每请求 70 ms|695.64→574.35|24.66→24.22|0.391→0.516|260→257|29→48|
+|45000 KiB/s + 每保存 120 ms|43.748→43.705|22.85→22.00|1.906→1.391|2564→2561|18→18|
+
+单路受限峰值从 4 到 6，首段慢峰值 5。高建连开销首轮吞吐下降 17.4%，合并不能消除慢启动和多批 GET；单独注入 `AUTO_HINT=4` 的后续计划为 736.00 MiB/s，不能承诺每个来源都能命中。整形剔除首尾秒窗后每轮均值的中位 43.942→43.962、CV 中位 0.778%→0.584%；保存同为 6 次，JSON 1980→5651 B，增加 3671 B（有效负载的 0.00055%），不是降低介质写放大。整形新组三次 43.705/43.767/43.698，另一次独立门禁测到 43.435，不能保证每次完整调用达到 99%。
+
+16 个 16 MiB 文件同源并发，自动/手动 4/手动 16/单流峰值 12/48/48/16，首写 p95 310/164/227/53 ms，Jain 0.8378/0.8524/0.9229/0.9900。来源准入有排队代价；此矩阵覆盖静态小计划，不等同于 16 个大计划同时扩宽。FIFO 不能保证每文件等吞吐。
+
 ### 复核命令与实机计划
 
 `cargo test --offline --locked --lib dispatch`；单独运行 `cargo test --offline --locked --lib auto_dispatch_probe -- --ignored --nocapture`，可设 `AUTO_MIB=256`、`AUTO_PACE=100`（每 MiB 毫秒）、`AUTO_FIRST=130`（首区间）、`AUTO_RTT=70`、`AUTO_WRITE=10`、`AUTO_LANES=0`。整形设 `AUTO_MIB=640 AUTO_KIB=45000 AUTO_SYNC=120`。对比时每一轮启动新进程，避免计数污染；另外运行 `range_pressure_matrix`、`d76_probe_benchmarks`、`checkpoint_probe`。
