@@ -341,6 +341,12 @@ impl Scheduler {
             .unwrap_or_else(|err| err.into_inner());
         compute_download_snapshot(downloads, upload_tasks, folder_tasks, &mut ema, now)
     }
+    fn mark_part_seen(&self, id: &str) {
+        let mut state = self.lock();
+        if state.tasks.contains_key(id) {
+            state.part_seen.insert(id.to_owned());
+        }
+    }
     fn lock(&self) -> QueueGuard<'_> {
         let start = Instant::now();
         let inner = self.queue.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -812,7 +818,10 @@ impl Scheduler {
             state.active.remove(id);
             // Cancellation and the final publish share one linearization point. A retry
             // queued while this attempt unwinds must not inherit its terminal state.
-            if !token.is_cancelled() {
+            // A row removed under the same lock without a cancellation token (or an
+            // inconsistent active map) must never be published or resurrected.
+            let still_listed = state.tasks.contains_key(id);
+            if !token.is_cancelled() && still_listed {
                 let published = match result {
                     Ok((part, n)) => self.publish(&mut state, id, path, &part, n),
                     Err(failure) => Err(failure),
@@ -1257,6 +1266,8 @@ impl Scheduler {
                 total,
             );
             let mut diag_last_downloaded = downloaded;
+            let part_seen_scheduler = self.clone();
+            let part_seen_id = id.to_owned();
             let result = download::fetch_to_part(
                 url,
                 part,
@@ -1272,6 +1283,9 @@ impl Scheduler {
                     connections_provider: None,
                     verify_legacy_resume: md5.is_some(),
                     segment_observer: diag_sampler.as_ref().map(|s| s.segments.clone()),
+                    part_created: Some(Arc::new(move || {
+                        part_seen_scheduler.mark_part_seen(&part_seen_id);
+                    })),
                 },
                 token.clone(),
                 self.fetch_budget,

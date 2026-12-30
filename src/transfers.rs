@@ -49,6 +49,10 @@ struct QueueState {
     /// `cancel`. The worker checks this set when it unwinds so a pause keeps
     /// the verified `.part`/`.segmeta` while a cancel still deletes them.
     pausing: HashSet<String>,
+    /// Non-persisted proof that this process created/opened the task's
+    /// deterministic `.part`. Lets removal report "cleaned" instead of
+    /// "no file" when the cancelled worker wins the cleanup race first.
+    part_seen: HashSet<String>,
     store: Option<QueueStore>,
 }
 
@@ -292,6 +296,7 @@ impl QueueState {
             tasks: Map::new(),
             active: HashMap::new(),
             pausing: HashSet::new(),
+            part_seen: HashSet::new(),
             store,
         }
     }

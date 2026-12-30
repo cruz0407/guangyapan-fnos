@@ -148,6 +148,10 @@ mod tests {
         // D80: rate-limit settings text now matches D53/D76/D78 multi-connection
         // and live-refresh behaviour; update retry state trusts server
         // active/stale flags so interrupted updates can be restarted.
+        // deleteFile UX: confirmDeleteTransfer/fileDeleteOutcomeNote now mirror
+        // the backend fileDeleteStatus (deleted/cleaned/partial/none/skipped/
+        // failed) and show concrete reasons instead of a misleading generic
+        // "本地文件未删除" when the user asked to delete files.
         // D83 UI audit: error/retry states, accessible dialog/nav/tab/form
         // semantics, 320px settings containment, mobile theme/touch targets,
         // localized upload errors and copy fixes.
@@ -183,10 +187,10 @@ mod tests {
         // `settingDownloadDiagnosticsInput` checkbox (role=switch, default off)
         // with hint, live loadSettings backfill and rollback-on-failure
         // toggleDownloadDiagnostics POSTing `download_diagnostics_enabled`.
-        assert_eq!(INDEX_HTML.len(), 672_305);
+        assert_eq!(INDEX_HTML.len(), 674_249);
         assert_eq!(
             sha(INDEX_HTML),
-            "d61acdad1bfe588446fd9ea30edf8e1a0be007e2322ba7b27727c500c95058b0"
+            "6c0987b8bc18f3ec7fbd40caa79a147a42585291cdaa661c96212ef39e8c3a84"
         );
         assert_eq!(QRCODE_JS.len(), 19_927);
         assert_eq!(

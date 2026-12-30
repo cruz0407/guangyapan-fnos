@@ -8362,6 +8362,23 @@
       openModal("deleteTransferModal");
     }
 
+    function fileDeleteOutcomeNote(d, requested) {
+      if (!requested) return "";
+      const detail = d && typeof d.fileDelete === "object" && d.fileDelete ? d.fileDelete : {};
+      const status = d.fileDeleteStatus || detail.status || "";
+      const reason = d.fileDeleteReason || d.reason || detail.reason || (typeof d.error === "string" ? d.error : "");
+      const files = Number.isInteger(d.filesDeleted) ? d.filesDeleted : (Number.isInteger(detail.deletedTasks) ? detail.deletedTasks : 0);
+      if (status === "deleted") return "及 NAS 本地文件" + (files > 1 ? `（${files} 个）` : "");
+      if (status === "cleaned") return "，本地临时文件已清理";
+      if (status === "partial") return "，部分本地文件未删除" + (reason ? `（原因：${reason}）` : "");
+      if (status === "none") return "，" + (reason || "未发现可删除的本地文件");
+      if (status === "skipped") return "，本地文件未删除" + (reason ? `（原因：${reason}）` : "");
+      if (status === "failed") return "，本地文件删除失败" + (reason ? `（原因：${reason}）` : "");
+      if (d.fileDeleted === true) return "及 NAS 本地文件";
+      if (files > 0) return `，实际删除 ${files} 个本地文件`;
+      return "，本地文件未删除" + (reason ? `（原因：${reason}）` : "");
+    }
+
     async function confirmDeleteTransfer() {
       if (!pendingDeleteTransferId) return;
       const deleteFile = document.getElementById("deleteTransferFileCheckbox").checked;
@@ -8371,11 +8388,18 @@
       try {
         const clear = pendingDeleteTransferId === "__ALL_DONE__";
         const ok = clear
-          ? await transferAction("clear-completed", { deleteFile }, d =>
-              Number.isInteger(d.cleared) && d.cleared > 0 && `已清空 ${d.cleared} 条历史记录` +
-              (deleteFile ? `，实际删除 ${Number.isInteger(d.filesDeleted) ? d.filesDeleted : 0} 个本地文件` : ""))
+          ? await transferAction("clear-completed", { deleteFile }, d => {
+              const files = Number.isInteger(d.filesDeleted) ? d.filesDeleted : 0;
+              const detail = d && typeof d.fileDelete === "object" && d.fileDelete ? d.fileDelete : {};
+              const status = d.fileDeleteStatus || detail.status || "";
+              const reason = d.fileDeleteReason || d.reason || detail.reason || (typeof d.error === "string" ? d.error : "");
+              const needNote = deleteFile && (files === 0 || status === "partial" || status === "failed" || status === "skipped" || status === "none");
+              const note = needNote ? (reason || (files === 0 ? "未发现可删除的本地文件" : "")) : "";
+              return Number.isInteger(d.cleared) && d.cleared > 0 && `已清空 ${d.cleared} 条历史记录` +
+                (deleteFile ? `，实际删除 ${files} 个本地文件` + (note ? `（${note}）` : "") : "");
+            })
           : await transferAction("delete", { taskId: pendingDeleteTransferId, deleteFile }, d =>
-              d.deleted === true && "已删除下载任务" + (deleteFile ? (d.fileDeleted === true ? "及 NAS 本地文件" : "，本地文件未删除") : ""));
+              d.deleted === true && "已删除下载任务" + fileDeleteOutcomeNote(d, deleteFile));
         if (ok) closeModal("deleteTransferModal");
       } finally {
         btn.disabled = false;
