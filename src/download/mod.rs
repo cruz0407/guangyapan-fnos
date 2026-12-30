@@ -77,6 +77,11 @@ pub struct PartOptions {
     pub connections: Option<u64>,
     /// D53: live reader for `download_connections`; preferred over `connections`.
     pub connections_provider: Option<ConnectionProvider>,
+    /// Only set if the caller checks a trusted whole-file digest before
+    /// publication. Allows retaining legacy (metadata-only synced) prefixes.
+    pub verify_legacy_resume: bool,
+    /// Attempt-local counters, only installed by the diagnostics sampler.
+    pub segment_observer: Option<segments::SegmentObserver>,
 }
 
 /// Book a writable prefix once across refresh ticks. Unbooked bytes stay in
@@ -192,7 +197,7 @@ pub async fn fetch_to_part(
     let mut effective_resume = resume_from;
     let mut segmented_resume: Option<segments::SegmentMeta> = None;
     let mut segmented_fresh = false;
-    match segments::load_meta(part) {
+    match segments::load_for_resume(part, opt.verify_legacy_resume) {
         segments::MetaLoad::Absent => {
             if resume_from == 0
                 && expected
@@ -203,7 +208,7 @@ pub async fn fetch_to_part(
         }
         segments::MetaLoad::Valid(meta) => {
             if expected == Some(meta.total) {
-                if segments::segment_state(part) == segments::SegmentState::Complete {
+                if meta.is_complete() {
                     notify(Progress {
                         downloaded: meta.total,
                         percent: Some(100),

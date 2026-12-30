@@ -233,47 +233,41 @@ pub(super) struct DiagQueueSnapshot {
 
 /// Segment sidecar summary. Returns the formatted fields and the per-segment
 /// written counters (for the 1 s active-segment delta), never the part identity.
+fn diag_segment_counters(segments: &[download::segments::Segment]) -> (Vec<String>, Vec<u64>) {
+    let mut fields = Vec::new();
+    let completed = segments
+        .iter()
+        .filter(|segment| segment.written >= segment.length())
+        .count();
+    let written: Vec<u64> = segments.iter().map(|segment| segment.written).collect();
+    let lengths: Vec<u64> = segments.iter().map(|segment| segment.length()).collect();
+    let total_written: u64 = written.iter().sum();
+    let total_bytes: u64 = lengths.iter().sum();
+    fields.push("segMode=segmented".into());
+    fields.push(format!("segments={}", segments.len()));
+    fields.push(format!("segmentsCompleted={completed}"));
+    fields.push(format!(
+        "segmentsActive={}",
+        segments.len().saturating_sub(completed)
+    ));
+    fields.push(format!("segWrittenBytes={total_written}"));
+    fields.push(format!(
+        "segRemainingBytes={}",
+        total_bytes.saturating_sub(total_written)
+    ));
+    let progress: Vec<String> = written
+        .iter()
+        .zip(lengths.iter())
+        .map(|(w, l)| format!("{w}/{l}"))
+        .collect();
+    fields.push(format!("segProgress={}", progress.join(",")));
+    (fields, written)
+}
+
 fn diag_segments(part: &Path, downloaded: u64, total: Option<u64>) -> (Vec<String>, Vec<u64>) {
     let mut fields = Vec::new();
     match download::segments::load_meta(part) {
-        download::segments::MetaLoad::Valid(meta) => {
-            let completed = meta
-                .segments
-                .iter()
-                .filter(|segment| segment.written >= segment.length())
-                .count();
-            let written: Vec<u64> = meta
-                .segments
-                .iter()
-                .map(|segment| segment.written)
-                .collect();
-            let lengths: Vec<u64> = meta
-                .segments
-                .iter()
-                .map(|segment| segment.length())
-                .collect();
-            let total_written: u64 = written.iter().sum();
-            let total_bytes: u64 = lengths.iter().sum();
-            fields.push("segMode=segmented".into());
-            fields.push(format!("segments={}", meta.segments.len()));
-            fields.push(format!("segmentsCompleted={completed}"));
-            fields.push(format!(
-                "segmentsActive={}",
-                meta.segments.len().saturating_sub(completed)
-            ));
-            fields.push(format!("segWrittenBytes={total_written}"));
-            fields.push(format!(
-                "segRemainingBytes={}",
-                total_bytes.saturating_sub(total_written)
-            ));
-            let progress: Vec<String> = written
-                .iter()
-                .zip(lengths.iter())
-                .map(|(w, l)| format!("{w}/{l}"))
-                .collect();
-            fields.push(format!("segProgress={}", progress.join(",")));
-            (fields, written)
-        }
+        download::segments::MetaLoad::Valid(meta) => diag_segment_counters(&meta.segments),
         download::segments::MetaLoad::Absent => {
             fields.push("segMode=single".into());
             fields.push("segments=1".into());
@@ -584,6 +578,7 @@ impl SamplerWindow {
 
 /// The caller-owned sampler handle a running download must abort when it ends.
 pub(super) struct DiagSampler {
+    pub(super) segments: download::segments::SegmentObserver,
     handle: tokio::task::JoinHandle<()>,
 }
 
@@ -612,6 +607,8 @@ impl Scheduler {
         let part = part.to_path_buf();
         let token = token.clone();
         let initial_limit = self.diag_settings(total.unwrap_or(0)).configured_limit;
+        let segments = download::segments::SegmentObserver::default();
+        let live = segments.clone();
         let handle = tokio::spawn(async move {
             let mut interval = tokio::time::interval(DIAG_SAMPLE_INTERVAL);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -648,8 +645,14 @@ impl Scheduler {
                 let avg_bps = attempt_written as f64 * 1000.0 / elapsed_ms as f64;
                 let task_total = snapshot.total.or(total).unwrap_or(0);
                 let settings = scheduler.diag_settings(task_total);
-                let (seg_fields, seg_written) =
-                    diag_segments(&part, snapshot.downloaded, snapshot.total.or(total));
+                // The durable sidecar intentionally trails live progress. Don't
+                // turn that lag into false one-second stalls in diagnostics.
+                let current = live.snapshot();
+                let (seg_fields, seg_written) = if current.is_empty() {
+                    diag_segments(&part, snapshot.downloaded, snapshot.total.or(total))
+                } else {
+                    diag_segment_counters(&current)
+                };
                 let active_segments: usize = if window.previous_segments.is_empty() {
                     seg_written.iter().filter(|written| **written > 0).count()
                 } else {
@@ -740,7 +743,7 @@ impl Scheduler {
                 window.previous_segments = seg_written;
             }
         });
-        Some(DiagSampler { handle })
+        Some(DiagSampler { handle, segments })
     }
 }
 

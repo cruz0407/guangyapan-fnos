@@ -2168,6 +2168,12 @@ async fn d53_scheduler_multi_interrupted_retry_resumes_missing_ranges_and_publis
     );
     let written_before = download::segments::segment_progress(&part).unwrap();
     assert!(written_before > 0 && written_before < D53_TOTAL as u64);
+    let full = download::DownloadError::Io(std::io::ErrorKind::StorageFull.into());
+    let receipt = Receipt::capture(&part);
+    let total = Some(D53_TOTAL as u64);
+    assert!(resumable_failure(&full, &part, total, receipt.as_ref()));
+    assert!(!resumable_failure(&full, &part, total, None));
+    assert!(!resumable_failure(&full, &part, Some(1), receipt.as_ref()));
     assert_eq!(
         download::segments::segment_state(&part),
         download::segments::SegmentState::Incomplete
@@ -3465,6 +3471,8 @@ async fn d90_diagnostics_report_segmented_progress_fields() {
         .expect("a 1 s sample while downloading");
     assert!(sample.1.contains("segMode=segmented"), "{}", sample.1);
     assert!(sample.1.contains("segments=4"), "{}", sample.1);
+    assert!(sample.1.contains("activeSegments=4"), "{}", sample.1);
+    assert!(!sample.1.contains("segWrittenBytes=0 "), "{}", sample.1);
     assert!(
         sample.1.contains("segProgress=") && sample.1.matches('/').count() >= 4,
         "{}",
