@@ -1,4 +1,4 @@
-# 光鸭网盘 fnOS 飞牛私有云原生适配版（Rust 1.3.40）
+# 光鸭网盘 fnOS 飞牛私有云原生适配版（Rust 1.3.41）
 
 <p align="center">
   <img src="ui/images/icon_256.png" width="128" height="128" alt="光鸭网盘 fnOS" style="border-radius: 24px;">
@@ -13,17 +13,17 @@
 
 | 项目 | 值 |
 | --- | --- |
-| 当前版本 | **1.3.40** |
+| 当前版本 | **1.3.41** |
 | 应用标识 (appid) | `guangyapan-rust` |
 | 默认端口 | `8999`（监听 `0.0.0.0`） |
 | 运行形态 | Rust 单二进制 `guangyapan-rs` + FPK 原生套件 |
 | 支持架构 | `x86_64`（Intel / AMD）、`arm`（ARM64 / aarch64，如 RK3588 / RK3568 / 斐讯 N1） |
-| 安装包 | `guangyapan-1.3.40-x86_64.fpk`、`guangyapan-1.3.40-arm.fpk` |
+| 安装包 | `guangyapan-1.3.41-x86_64.fpk`、`guangyapan-1.3.41-arm.fpk` |
 | 校验文件 | `SHA256SUMS.txt` |
 | GitHub Releases | [https://github.com/cruz0407/guangyapan-fnos/releases](https://github.com/cruz0407/guangyapan-fnos/releases) |
 | 发布说明 | [RELEASE_NOTES.md](RELEASE_NOTES.md) |
 
-> 📦 **发布规则**：每次对外发布必须先在 `packaging/rust/manifest` 递增版本号（如 `1.3.39` → `1.3.40`），同步更新 `packaging/rust/ui/config`、`RELEASE_NOTES.md` 与产物名（`guangyapan-<version>-x86_64.fpk` / `guangyapan-<version>-arm.fpk`），并创建新的 tag/Release；禁止复用或移动已发布 tag，禁止覆盖已有 Release 的资产或正文。`.github/workflows/release.yml` 在 push 到 `main` 时自动判定：manifest 版本严格高于现有最新发布且对应 tag/Release 不存在时自动构建并创建新 tag/Release；若该版本 Release 已存在或 manifest 版本未递增则自动跳过并成功结束（普通未递增推送不会失败）；若 tag 已存在但缺少对应 Release 则明确失败并提示人工处理；手动 `workflow_dispatch` 仍严格校验新版本（已有 tag/Release 或未递增直接失败）。应用内「检查更新」基于 GitHub `/releases/latest` 的版本号比较，因此递增版本号并发布新 Release 是更新提示生效的前提。
+> 📦 **发布规则**：每次对外发布必须先在 `packaging/rust/manifest` 递增版本号（如 `1.3.40` → `1.3.41`），同步更新 `packaging/rust/ui/config`、`RELEASE_NOTES.md` 与产物名（`guangyapan-<version>-x86_64.fpk` / `guangyapan-<version>-arm.fpk`），并创建新的 tag/Release；禁止复用或移动已发布 tag，禁止覆盖已有 Release 的资产或正文。`.github/workflows/release.yml` 在 push 到 `main` 时自动判定：manifest 版本严格高于现有最新发布且对应 tag/Release 不存在时自动构建并创建新 tag/Release；若该版本 Release 已存在或 manifest 版本未递增则自动跳过并成功结束（普通未递增推送不会失败）；若 tag 已存在但缺少对应 Release 则明确失败并提示人工处理；手动 `workflow_dispatch` 仍严格校验新版本（已有 tag/Release 或未递增直接失败）。应用内「检查更新」基于 GitHub `/releases/latest` 的版本号比较，因此递增版本号并发布新 Release 是更新提示生效的前提。
 
 > 🌐 **访问地址**
 > - 飞牛桌面：安装套件后在 fnOS 桌面点击「光鸭网盘」图标打开微应用窗口。
@@ -33,6 +33,14 @@
 ---
 
 ## 🧾 更新日志
+
+### v1.3.41 · 机械盘自动判定下的有界四读顺序写窗口
+
+- 自动连接（`download_connections=0`）在确认目标目录位于单块机械硬盘后仍先走 v1.3.40 的顺序单流，只在证据齐备时才把本次任务升级为有界四读单写者窗口：已知 ≥256 MiB 的新任务、未处于来源拒绝恢复期、已配置 8–128 MiB/s 限速（不限速不探测）、200 响应长度匹配且具备强 ETag 或调用方保证最终 MD5，成功 GET 发出到响应头 ≤35 ms，首批 ≤300 ms。
+- 升级需连续两个 ≥1 s 观察窗口的实际写速度都达到 5 MiB/s 且不超过限速的 70%、两窗速度差不超过首窗 20%、写入与 `sync_data` 折算能力 ≥ 目标速率 1.25 倍且单次 ≤80 ms、剩余 ≥64 MiB、写批上限 ≤2 MiB、拿到进程窗口票且非阻塞同步 ≤80 ms；随后在保留原 200 流的同时只发一个相邻 2 MiB 精确 Range 试读，扣除已缓存字节后两路合计须 ≥ 单流第二窗的 1.30 倍。任一条不满足就继续原单流，不新增请求也不重写已写字节。
+- 四读窗口最多四个在途读块加一个排写块，每块 ≤2 MiB，应用正文 ≤10 MiB/进程票、进程两票；全部写入仍由原文件句柄的单一写入者执行并共用原 GCRA 令牌桶，预读另有共享日历，不预分配、不新建 sidecar、不复制历史字节，成功写前缀与最终同步、MD5 校验、原子发布规则不变。
+- 运行中一旦响应头 >35 ms、限速变更、单次写服务 >80 ms、每 ≥1.5 s 窗口增益不足 12%、写服务占比 >85%，或出现 429/503 拒绝、无效 206、短正文、错误长度，即停止补货、按偏移顺序排空已分配块，再用一个精确 Range 回到单流尾部，本次不再升级；无收据、身份或长度不符的响应不拼接，I/O 失败不把未确认落盘的数据当作断点。
+- 高延迟来源、快源、慢盘与限速接近单流上限的大文件保持单流或安全回退；手动 1–16 连接、SSD 与未知介质、谨慎来源提示 2 路、小文件、断点续传、5 秒显示平滑、删除任务文件清理与默认关闭的诊断日志均不变。调度器构造时读环境变量 `GUANGYAPAN_HDD_ORDERED`：`0` 强制关闭该窗口（即 v1.3.40 行为）、`1` 强制开启、未设置或其他值按上述证据自动判定，改值后重启生效。下载诊断开启时 `orderedReadersPeak` 表示已验证响应头的并行正文峰值（1 也可能只是试读），不能当作 TCP 连接总数。
 
 ### v1.3.40 · 机械盘自动单流顺序下载与删除任务可靠清理 NAS 文件
 
@@ -58,12 +66,6 @@
 - 完整整合分段下载性能优化：同一文件由单写者串行合并写盘，分段记录在数据落盘后再原子提交，接近完成时不再反复保存；下载尾部分段改用独立暂存校验并覆盖写出，减少重复写入与空洞补零。带最终 MD5 校验的完整文件下载与 4 路稳态下载速度更稳定，进度按已完成写入的连续前缀计算，暂停、失败与完成的安全边界不变。
 - 远端返回 408、429 或 503 且本次尚未接收正文时，队列请求会按来源（scheme、主机、端口）在本进程内退避后重发，最多两次；`Retry-After` 的秒数与 HTTP 日期均被识别，退避只延长不缩短已有冷却，且不打断已成功接收的正文。退避与重试期间保留已校验的分段进度，只补缺失区间，不会从零重下；进程重启后不保留历史退避。
 - 下载详情诊断日志默认关闭，设置页可手动开关；支持直接删除下载中、排队与暂停中的活动任务，清理自身临时分片与分段记录，不误删已有目标文件与其他同路径任务。
-
-### v1.3.36 · 写盘合并、诊断日志开关与活动任务删除
-
-- 优化多连接分段下载的写盘与断点保存：同一文件同一时刻只提交一个写入并复用缓冲区，多段数据合并后落盘；分段记录改为数据落盘后再原子提交，运行中按时间或新增数据量合并保存，暂停、失败与完成时统一收口。下载大文件时的磁盘同步与元数据写入更少、速度更平稳，断点续传与回退单流的安全边界保持不变。
-- 下载详情诊断日志改为手动开关，默认关闭：设置页「下载详情诊断日志（调试）」可即时开启/关闭并持久化，失败自动回滚。开启后按约每秒为进行中的下载记录脱敏诊断与限速/暂停/继续/完成/失败/取消汇总；关闭时完全不产生详细诊断，仅保留普通开始、完成、暂停、取消等基础日志。
-- 支持删除正在下载、排队、获取直链与暂停中的下载任务：删除活动任务会立即取消其下载并从队列移除，清理该任务未完成的临时分片与分段记录，且不会误删已有目标文件、其他同路径任务或联动任务；删除不存在的任务不再写入空名称日志，重启后不会被迟到退出的下载线程恢复。
 
 [查看完整更新历史](RELEASE_NOTES.md)
 
@@ -108,7 +110,7 @@
 
 ### 📥 上传与下载
 - **官方 Skill 协议对齐**：下载按官方 Skill 协议携带 `downloadRequestId`（`requestId`）获取直链，支持 `Range` 续传与 `Content-Range` 严格校验、确定性 `.part` 临时文件与身份校验、下载大小与 MD5 校验、硬链接/排他复制原子发布；上传支持迅雷哈希（GCID/CID）秒传，秒传未命中时经 STS 签名直传 OSS（整对象 PUT / 分片上传 / abort / 云端 `fileId` 回执确认）。
-- **多连接 Range 分片下载**：设置项 `download_connections` 支持 `0` 自动（≥8 MiB 文件默认 4 连接；≥256 MiB 的大文件按 16 个对齐区间自适应调度 1–6 路，限速时不超过 4 路）、`1` 单连接、`2..16` 手动连接数；对支持 Range 的大文件按段并发下载，断点元数据保存在 `.part.segmeta`，可只补缺失区间继续下载；异常响应自动回退单流并清理临时文件。自动模式在能证明目标目录位于单块机械硬盘时改用与手动 1 相同的顺序单流下载，SSD、未知介质与非 Linux 保持原有多路区间调度；机械盘上已有的分段断点按文件偏移顺序单路续传。
+- **多连接 Range 分片下载**：设置项 `download_connections` 支持 `0` 自动（≥8 MiB 文件默认 4 连接；≥256 MiB 的大文件按 16 个对齐区间自适应调度 1–6 路，限速时不超过 4 路）、`1` 单连接、`2..16` 手动连接数；对支持 Range 的大文件按段并发下载，断点元数据保存在 `.part.segmeta`，可只补缺失区间继续下载；异常响应自动回退单流并清理临时文件。自动模式在能证明目标目录位于单块机械硬盘时改用与手动 1 相同的顺序单流下载，SSD、未知介质与非 Linux 保持原有多路区间调度；机械盘上已有的分段断点按文件偏移顺序单路续传。机械盘自动任务在响应头低延迟、连续两窗实测写速受限、写盘与内存余量足够且相邻 2 MiB 试读达到 1.30 倍配对增益时，会把本次任务升级为有界四读单写者窗口（每块 ≤2 MiB、正文 ≤10 MiB/进程票、共用原限速器），条件变差即以精确 Range 回到单流尾部；`GUANGYAPAN_HDD_ORDERED=0/1` 可强制关闭或开启，未设置时为自动判定。
 - **断点续传与冲突策略**：网络中断保留已验证前缀与断点，显式重试继续下载；下载任务持久化到 `transfer_queue.json`，服务重启后保留已完成回执并校验目标文件，中断任务标记为可重试。
 - **任务暂停/继续**：下载任务支持单任务暂停/继续（`/api/transfers/pause`、`/api/transfers/resume`）及全部暂停/继续，`paused` 状态保留 `.part`/`.segmeta` 与分片元数据，恢复后仅补缺失区间继续下载，取消始终优先于暂停。
 - **全局限速**：下载 / 上传独立共享令牌桶（单位 KB/s，`0` 为不限速），下载按预约顺序控制长期合计速率，允许 16 KiB 至 1 MiB 的初始突发，不保证任意短时间窗或任务均分。等待时约每 250 ms 读取设置；限速下载按批写入磁盘，上传在限速时自动采用顺序分片上传。
@@ -146,8 +148,8 @@
 
 ### fnOS 手动安装
 1. 从 [GitHub Releases](https://github.com/cruz0407/guangyapan-fnos/releases) 下载对应架构安装包：
-   - `guangyapan-1.3.40-x86_64.fpk`（Intel / AMD）
-   - `guangyapan-1.3.40-arm.fpk`（ARM / ARM64）
+   - `guangyapan-1.3.41-x86_64.fpk`（Intel / AMD）
+   - `guangyapan-1.3.41-arm.fpk`（ARM / ARM64）
    - `SHA256SUMS.txt`（可选校验）
 2. 打开飞牛 NAS 桌面 → **应用中心** → **手动安装**，选择对应 `.fpk` 文件并确认。
 3. 安装完成后桌面出现「光鸭网盘 (Rust 版)」图标；点击打开微应用窗口，或浏览器访问 `http://<NAS_IP>:8999`。
@@ -182,7 +184,7 @@
 环境要求：Rust 1.97.1、Linux（推荐 `ubuntu-22.04`，GLIBC <= 2.36 兼容 Debian 12）、交叉编译 arm64 需 `gcc-aarch64-linux-gnu` 与 `cmake`。
 
 ```bash
-# 编译 Rust 服务二进制（注入 packaging/rust/manifest 版本 1.3.40）
+# 编译 Rust 服务二进制（注入 packaging/rust/manifest 版本 1.3.41）
 ./packaging/build_fpk.sh build-rust --offline
 
 # 编译指定目标平台
@@ -200,7 +202,7 @@ mkdir -p dist
 ```
 
 - **CI 校验**（`.github/workflows/packaging-ci.yml`）：在 `ubuntu-22.04` 构建 x86_64 / arm64 二进制，检查 GLIBC 符号版本 <= 2.36，验证 FPK 布局/权限/manifest/入口与运行版本，并在 `debian:12` 容器（arm64 经 QEMU）执行二进制与 FPK 启停冒烟。
-- **正式发布**（`.github/workflows/release.yml`）：合并到 `main` 后自动触发 Release，同时保留手动 `workflow_dispatch`。工作流先运行只读校验任务 `.github/scripts/check_release_version.py` 读取 `packaging/rust/manifest` 版本（当前 `v1.3.40`）：push 到 `main` 时，若 manifest 版本已递增且对应 tag/Release 不存在，则继续构建两份 FPK、生成 `SHA256SUMS.txt`、从 `RELEASE_NOTES.md` 提取对应版本说明并**仅创建新 tag/Release（Latest）**；若该版本 Release 已存在或版本未递增，则跳过构建发布并成功结束（普通未递增推送不会失败）；若 tag 已存在但没有对应 Release，则明确失败并提示人工处理。手动 `workflow_dispatch` 仍严格校验，已有 tag/Release 或版本未递增时直接失败。每次发布前必须递增 manifest 版本并更新 `packaging/rust/ui/config`、`RELEASE_NOTES.md` 与产物名；禁止复用/移动已发布 tag 或覆盖已有 Release 资产/正文。
+- **正式发布**（`.github/workflows/release.yml`）：合并到 `main` 后自动触发 Release，同时保留手动 `workflow_dispatch`。工作流先运行只读校验任务 `.github/scripts/check_release_version.py` 读取 `packaging/rust/manifest` 版本（当前 `v1.3.41`）：push 到 `main` 时，若 manifest 版本已递增且对应 tag/Release 不存在，则继续构建两份 FPK、生成 `SHA256SUMS.txt`、从 `RELEASE_NOTES.md` 提取对应版本说明并**仅创建新 tag/Release（Latest）**；若该版本 Release 已存在或版本未递增，则跳过构建发布并成功结束（普通未递增推送不会失败）；若 tag 已存在但没有对应 Release，则明确失败并提示人工处理。手动 `workflow_dispatch` 仍严格校验，已有 tag/Release 或版本未递增时直接失败。每次发布前必须递增 manifest 版本并更新 `packaging/rust/ui/config`、`RELEASE_NOTES.md` 与产物名；禁止复用/移动已发布 tag 或覆盖已有 Release 资产/正文。
 - **本地开发/测试（Windows）**：`guangyapan-rs` 为兼容 fnOS 局域网访问默认监听 `0.0.0.0`；测试与基准脚本启动的本地进程已统一注入 `BIND_ADDR=127.0.0.1` 仅监听本机，避免 Windows 防火墙对每个新构建路径弹出网络授权提示。D64 起 `cargo test` 在 Windows 上也不再真正绑定 `0.0.0.0`：默认监听地址仅做纯函数断言，`0.0.0.0` 监听/接受本机地址测试仅在非 Windows（Linux CI/fnOS）编译运行；`detect_local_ip()` 在 Windows 仅走主机名解析与 `127.0.0.1` 回退，不创建 UDP 套接字。手动本地调试也可先设置 `BIND_ADDR=127.0.0.1`（PowerShell：`$env:BIND_ADDR="127.0.0.1"`）；该参数只影响本地进程，正式 fnOS 包与 `packaging/rust/cmd/main` 默认监听 `0.0.0.0`、Linux/fnOS 的 UDP 探测逻辑均保持不变。
 - 打包器说明见 [packaging/README.md](packaging/README.md) 与 [packaging/CI.md](packaging/CI.md)，部署细节见 [docs/部署说明.md](docs/部署说明.md)。
 
