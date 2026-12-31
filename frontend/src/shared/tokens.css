@@ -113,3 +113,23 @@ dialog button {
   background: var(--surface);
   border-radius: var(--menu);
 }
+
+.folder-icon {
+  width: 1em;
+  height: 1em;
+  display: inline-block;
+  vertical-align: middle;
+  flex-shrink: 0;
+  color: #d99400;
+  fill: currentColor;
+}
+:root[data-theme="dark"] .folder-icon {
+  color: #ffc83d;
+}
+html.wide-phone {
+  zoom: var(--host-scale, 1);
+}
+dialog[open] {
+  max-height: 88dvh;
+  overflow: auto;
+}

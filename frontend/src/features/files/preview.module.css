@@ -1,0 +1,49 @@
+.previewDialog {
+  width: min(56rem, 94vw);
+  max-width: 94vw;
+  max-height: 86dvh;
+  overflow: auto;
+  padding: var(--s4);
+}
+.status {
+  margin: 0 0 var(--s2);
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+.content {
+  display: grid;
+  gap: var(--s3);
+  max-height: 60dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  padding: 0;
+}
+.item {
+  display: grid;
+  gap: var(--s2);
+  min-width: 0;
+}
+.itemTitle {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+.pre {
+  margin: 0;
+  padding: var(--s2) var(--s4);
+  border: 1px solid var(--line);
+  border-radius: var(--control);
+  background: var(--bg);
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  tab-size: 4;
+  font:
+    0.875rem/1.6 ui-monospace,
+    monospace;
+  max-width: 100%;
+  overflow: auto;
+  user-select: text;
+}

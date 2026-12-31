@@ -1,5 +1,6 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { clampPageSize } from "../features/files/model";
 import { SETTINGS_QUERY_KEY } from "../features/settings/hooks";
 import type { Settings } from "../features/settings/model";
 import {
@@ -25,6 +26,40 @@ export function SettingsSyncBridge() {
     enabled: false,
   });
   const settingsData = settingsQuery.data;
+  const filesPageSizeQuery = useQuery<number>({
+    queryKey: ["files", "page-size"],
+    queryFn: () => Promise.reject(new Error("分页设置同步不主动请求")),
+    enabled: false,
+  });
+  const filesPageSize = filesPageSizeQuery.data;
+  const filesToSettingsReadyRef = useRef(false);
+
+  // settings page ↔ files page pagination: keep the files page-size cache in
+  // sync with the persisted settings value (settings save → files page and
+  // files page save → settings cache) without triggering another request.
+  useEffect(() => {
+    if (!settingsData || typeof settingsData.file_page_size !== "number")
+      return;
+    const next = clampPageSize(settingsData.file_page_size);
+    if (client.getQueryData<number>(["files", "page-size"]) === next) return;
+    client.setQueryData<number>(["files", "page-size"], next);
+  }, [settingsData, client]);
+
+  useEffect(() => {
+    if (!filesToSettingsReadyRef.current) {
+      // Initial mount: the persisted settings snapshot wins over any stale
+      // files cache; only later files-page edits flow back to settings.
+      filesToSettingsReadyRef.current = true;
+      return;
+    }
+    if (typeof filesPageSize !== "number") return;
+    const next = clampPageSize(filesPageSize);
+    const current = client.getQueryData<Settings>(SETTINGS_QUERY_KEY);
+    if (!current || current.file_page_size === next) return;
+    client.setQueryData<Settings>(SETTINGS_QUERY_KEY, (previous) =>
+      previous ? { ...previous, file_page_size: next } : previous,
+    );
+  }, [filesPageSize, client]);
 
   useEffect(() => {
     if (!settingsData) return;

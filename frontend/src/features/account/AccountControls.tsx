@@ -7,6 +7,7 @@ import styles from "./account.module.css";
 export interface AccountControlsProps {
   loggedIn: boolean;
   loginLabel?: string;
+  switchLabel?: string;
   logoutLabel?: string;
   onChanged?: () => void;
 }
@@ -15,6 +16,7 @@ export interface AccountControlsProps {
 export function AccountControls({
   loggedIn,
   loginLabel = "登录云账号",
+  switchLabel = "切换/重新登录",
   logoutLabel = "退出云账号",
   onChanged,
 }: AccountControlsProps) {
@@ -59,16 +61,25 @@ export function AccountControls({
   return (
     <div className={styles.controls}>
       {loggedIn ? (
-        <button
-          type="button"
-          className={styles.secondaryButton}
-          onClick={() => {
-            setLogoutError("");
-            setConfirmOpen(true);
-          }}
-        >
-          {logoutLabel}
-        </button>
+        <>
+          <button
+            type="button"
+            className={styles.secondaryButton}
+            onClick={() => setLoginOpen(true)}
+          >
+            {switchLabel}
+          </button>
+          <button
+            type="button"
+            className={styles.secondaryButton}
+            onClick={() => {
+              setLogoutError("");
+              setConfirmOpen(true);
+            }}
+          >
+            {logoutLabel}
+          </button>
+        </>
       ) : (
         <button
           type="button"

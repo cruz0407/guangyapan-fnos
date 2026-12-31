@@ -313,8 +313,13 @@ class ProductionReleaseTests(unittest.TestCase):
             "concurrency:",
             "group: rust-fpk-release-main",
             "cancel-in-progress: false",
-            "needs: check",
+            "needs: [check, web-contract]",
             "if: needs.check.outputs.should_release == 'true'",
+            "web-contract:",
+            "npm run verify",
+            "static_assets::tests",
+            "next_assets",
+            "legacy_entry",
             "should_release",
             "target_tag",
             "--auto",
@@ -366,20 +371,39 @@ class ProductionReleaseTests(unittest.TestCase):
             "RELEASE_MODE: ${{ github.event_name == 'push' && 'auto' || 'manual' }}",
             workflow,
         )
-        # The push gate runs in its own check job before any build job exists.
-        self.assertLess(workflow.index("  check:"), workflow.index("  build-and-release:"))
+        # The push gate runs in its own check job before the same-SHA web
+        # contract job, and packaging only starts after both succeed.
+        self.assertLess(workflow.index("  check:"), workflow.index("  web-contract:"))
+        self.assertLess(workflow.index("  web-contract:"), workflow.index("  build-and-release:"))
         self.assertIn("outputs:", workflow)
         self.assertIn("should_release: ${{ steps.guard.outputs.should_release }}", workflow)
         self.assertIn("target_tag: ${{ steps.guard.outputs.target_tag }}", workflow)
-        self.assertIn("needs: check", workflow)
+        self.assertIn("needs: [check, web-contract]", workflow)
         self.assertIn("if: needs.check.outputs.should_release == 'true'", workflow)
         check_block = workflow[
-            workflow.index("  check:") : workflow.index("  build-and-release:")
+            workflow.index("  check:") : workflow.index("  web-contract:")
         ]
         for forbidden in ("apt-get", "cargo", "build_fpk.sh", "gh release"):
             with self.subTest(auto_check_forbidden=forbidden):
                 self.assertNotIn(forbidden, check_block)
         self.assertIn("timeout-minutes: 10", check_block)
+        web_block = workflow[
+            workflow.index("  web-contract:") : workflow.index("  build-and-release:")
+        ]
+        for required in (
+            "npm ci --no-audit --no-fund",
+            "npm run format:check",
+            "npm run typecheck",
+            "npm test",
+            "npm run verify",
+            "rm -rf frontend/dist",
+            "static_assets::tests",
+            "next_assets",
+            "legacy_entry",
+        ):
+            with self.subTest(web_contract_required=required):
+                self.assertIn(required, web_block)
+        self.assertIn("permissions:\n      contents: read", web_block)
         build_block = workflow[workflow.index("  build-and-release:") :]
         self.assertIn("gh release create", build_block)
         self.assertNotIn("gh release edit", build_block)
@@ -441,7 +465,11 @@ class ProductionReleaseTests(unittest.TestCase):
         triggers = parsed.get("on", parsed.get(True))
         self.assertIn("workflow_dispatch", triggers)
         self.assertEqual(triggers["push"]["branches"], ["main"])
-        self.assertEqual(parsed["jobs"]["build-and-release"]["needs"], "check")
+        self.assertEqual(
+            parsed["jobs"]["build-and-release"]["needs"], ["check", "web-contract"]
+        )
+        self.assertIn("web-contract", parsed["jobs"])
+        self.assertIn("npm run verify", str(parsed["jobs"]["web-contract"]))
         self.assertIn(
             "needs.check.outputs.should_release",
             str(parsed["jobs"]["build-and-release"]["if"]),

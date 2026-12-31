@@ -1,7 +1,8 @@
-import { useLayoutEffect, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useSyncExternalStore } from "react";
 import { api } from "../api/transport";
 import { sharedPollGroup, useGroupedPolledQuery } from "../shared/pollGroup";
 import { useTransfersTabMode } from "../features/transfers/tabMode";
+import { publishDownloadsActive } from "./transferBadge";
 
 export interface TransferSummaryData {
   downloadSpeed: string;
@@ -19,7 +20,10 @@ const key = ["transfers", "badge"] as const;
 
 let feed: SummaryFeed = { owner: false, data: null };
 
-function load(_previous: TransferSummaryData | undefined, signal: AbortSignal) {
+function load(
+  _previous: TransferSummaryData | undefined,
+  signal: AbortSignal,
+): Promise<TransferSummaryData> {
   // A downloads list that mounts in the same commit owns the snapshot; never
   // let the badge poller issue even its initial request in that case.
   if (feed.owner) {
@@ -27,6 +31,7 @@ function load(_previous: TransferSummaryData | undefined, signal: AbortSignal) {
       downloadSpeed: "",
       uploadSpeed: "",
       etaText: "",
+      activeCount: undefined,
     });
   }
   return api<TransferSummaryData>("/api/transfers/summary?badge=1", { signal });
@@ -94,6 +99,12 @@ function BadgeSummary() {
     1200,
     0.2,
   );
+  useEffect(() => {
+    if (error || !data) return;
+    publishDownloadsActive(
+      typeof data.activeCount === "number" ? data.activeCount : null,
+    );
+  }, [data, error]);
   if (error) return <span>传输状态暂不可用</span>;
   if (!data) return null;
   return <SummaryText data={data} />;
@@ -111,6 +122,17 @@ export function TransferSummary({
 } = {}) {
   const current = useTransferSummaryFeed();
   const tab = useTransfersTabMode();
+  useEffect(() => {
+    if (!current.owner) {
+      publishDownloadsActive(null);
+      return;
+    }
+    publishDownloadsActive(
+      current.data && typeof current.data.activeCount === "number"
+        ? current.data.activeCount
+        : null,
+    );
+  }, [current.owner, current.data]);
   if (current.owner) {
     return current.data ? <SummaryText data={current.data} /> : null;
   }

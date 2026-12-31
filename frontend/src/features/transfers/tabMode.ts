@@ -3,6 +3,7 @@ import { useSyncExternalStore } from "react";
 export type TransfersTabMode = "unmounted" | "download" | "upload";
 
 let mode: TransfersTabMode = "unmounted";
+let requestedDirection: "download" | "upload" | null = null;
 const listeners = new Set<() => void>();
 
 /**
@@ -31,7 +32,26 @@ export function useTransfersTabMode(): TransfersTabMode {
   );
 }
 
+/**
+ * Explicit initial direction for a transfer route change (e.g. the upload
+ * dialog's "后台运行 (在传输中查看)" action). Read before the first render so
+ * the uploads tab never mounts the downloads snapshot by accident.
+ */
+export function requestTransfersDirection(
+  direction: "download" | "upload",
+): void {
+  requestedDirection = direction;
+}
+
+export function consumeRequestedTransfersDirection():
+  "download" | "upload" | null {
+  const direction = requestedDirection;
+  requestedDirection = null;
+  return direction;
+}
+
 /** Test seam: drops the reported tab without touching network/storage. */
 export function resetTransfersTabModeForTests(): void {
+  requestedDirection = null;
   setTransfersTabMode("unmounted");
 }

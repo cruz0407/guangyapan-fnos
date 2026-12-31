@@ -6,14 +6,26 @@ import { errorMessage, formatTransferLimit } from "./format";
 import { Icon } from "./icons";
 import { LimitDialog } from "./LimitDialog";
 import { ensureTransferSettings, useTransferSettings } from "./settingsStore";
-import { setTransfersTabMode } from "./tabMode";
+import {
+  consumeRequestedTransfersDirection,
+  setTransfersTabMode,
+} from "./tabMode";
+import { usePickCloudFolder } from "../../app/folderPickerContext";
+import { publishUploadsActive } from "../../app/transferBadge";
 import styles from "./transfers.module.css";
 
 export default function TransfersPage() {
   const notify = useNotify();
   const settingsState = useTransferSettings();
   const settings = settingsState.settings;
-  const [direction, setDirection] = useState<"download" | "upload">("download");
+  const [direction, setDirection] = useState<"download" | "upload">(
+    () => consumeRequestedTransfersDirection() ?? "download",
+  );
+  const [uploadTarget, setUploadTarget] = useState({
+    parentId: "",
+    label: "全部文件",
+  });
+  const pickCloudFolder = usePickCloudFolder();
   const [limitOpen, setLimitOpen] = useState(false);
   const [settingsError, setSettingsError] = useState("");
   const [counts, setCounts] = useState<TransferCounts>({
@@ -46,6 +58,23 @@ export default function TransfersPage() {
         : next,
     );
   }, []);
+
+  useEffect(() => {
+    if (direction !== "upload") return;
+    publishUploadsActive(counts.uploadsActive);
+    return () => publishUploadsActive(null);
+  }, [direction, counts.uploadsActive]);
+
+  const chooseUploadTarget = useCallback(async () => {
+    const picked = await pickCloudFolder(
+      "选择上传目标目录",
+      uploadTarget.parentId,
+      uploadTarget.label,
+    );
+    if (picked) {
+      setUploadTarget({ parentId: picked.id, label: picked.path });
+    }
+  }, [pickCloudFolder, uploadTarget.parentId, uploadTarget.label]);
 
   const handleUploadActive = useCallback((active: number) => {
     setCounts((previous) =>
@@ -138,6 +167,8 @@ export default function TransfersPage() {
         <DownloadsSection onCounts={handleCounts} />
       ) : (
         <UploadsPanel
+          target={uploadTarget}
+          onChooseTarget={() => void chooseUploadTarget()}
           onActiveCount={handleUploadActive}
           onOpenTransfers={() => setDirection("upload")}
         />

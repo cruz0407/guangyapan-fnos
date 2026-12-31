@@ -1,4 +1,4 @@
-import { it, expect, afterEach } from "vitest";
+import { it, expect, afterEach, vi } from "vitest";
 import {
   render,
   screen,
@@ -13,7 +13,7 @@ import { SessionGate } from "./SessionGate";
 import { FeatureBridge } from "./FeatureBridge";
 import { SettingsSyncBridge } from "./SettingsSyncBridge";
 import { createClient } from "./query";
-import { Notifications } from "../shared/ui";
+import { ErrorBoundary, Notifications } from "../shared/ui";
 import FilesPage from "../features/files/Page";
 import { sessionExpired } from "../api/transport";
 import {
@@ -312,4 +312,64 @@ it("clears module-level feature state when the Web session locks", async () => {
     settings: null,
     error: "",
   });
+});
+
+it("mirrors the files page size between the settings cache and the files cache", async () => {
+  const client = createClient();
+  client.setQueryData<Settings>(["settings"], {
+    ...baseSettings,
+    file_page_size: 33,
+  });
+  client.setQueryData(["files", "page-size"], 20);
+  const view = render(
+    <QueryClientProvider client={client}>
+      <SettingsSyncBridge />
+    </QueryClientProvider>,
+  );
+  await waitFor(() =>
+    expect(client.getQueryData(["files", "page-size"])).toBe(33),
+  );
+  act(() => {
+    client.setQueryData(["files", "page-size"], 0);
+  });
+  await waitFor(() =>
+    expect(client.getQueryData<Settings>(["settings"])?.file_page_size).toBe(0),
+  );
+  view.unmount();
+});
+
+it("renders a missing lazy chunk as a reversible /legacy/ fallback without reloading", () => {
+  function Broken(): never {
+    throw new Error("Failed to fetch dynamically imported module");
+  }
+  // React logs the caught error; silence the expected console noise.
+  const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+  render(
+    <ErrorBoundary>
+      <Broken />
+    </ErrorBoundary>,
+  );
+  spy.mockRestore();
+  expect(screen.getByRole("alert").textContent).toContain("页面资源加载失败");
+  expect(
+    screen.getByRole("link", { name: "进入旧版入口" }).getAttribute("href"),
+  ).toBe("/legacy/");
+  expect(screen.getByRole("button", { name: "重新加载页面" })).toBeTruthy();
+});
+
+it("keeps the non-chunk page error message with a /legacy/ fallback", () => {
+  function Broken(): never {
+    throw new Error("boom");
+  }
+  const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+  render(
+    <ErrorBoundary>
+      <Broken />
+    </ErrorBoundary>,
+  );
+  spy.mockRestore();
+  expect(screen.getByRole("alert").textContent).toContain("页面加载失败");
+  expect(
+    screen.getByRole("link", { name: "进入旧版入口" }).getAttribute("href"),
+  ).toBe("/legacy/");
 });

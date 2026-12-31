@@ -22,8 +22,7 @@ import {
   type FileActionTarget,
 } from "../features/files/actions";
 import { FolderTreePicker } from "../features/files/FolderTreePicker";
-import { fetchStrmConfig } from "../features/strm/api";
-import { STRM_QUERY_KEY } from "../features/strm/model";
+import { STRM_QUERY_KEY, type StrmPayload } from "../features/strm/model";
 import {
   DownloadFlow,
   openDownloadPrompt,
@@ -35,8 +34,15 @@ import {
 } from "../features/transfers/settingsStore";
 import { FolderUploadDialog } from "../features/uploads/FolderUploadDialog";
 import { UploadDialog } from "../features/uploads/UploadDialog";
+import { requestTransfersDirection } from "../features/transfers/tabMode";
+import {
+  CloudFolderPickerContext,
+  type CloudFolderSelection,
+  type PickCloudFolder,
+} from "./folderPickerContext";
 import { QuickStrmDialog, type QuickStrmTarget } from "./QuickStrmDialog";
 import { SettingsSyncBridge } from "./SettingsSyncBridge";
+import { StrmPollOwner } from "./StrmPollOwner";
 
 /** Shared cloud-output destination key used by the cloud feature page. */
 const CLOUD_TASKS_KEY = ["cloud", "tasks"] as const;
@@ -68,10 +74,12 @@ interface UploadRequest {
   target: FileActionTarget;
 }
 
-interface TargetPickerRequest {
+interface CloudPickerRequest {
+  id: number;
+  title: string;
   initialId: string;
   initialPath: string;
-  onSelect: (target: FileActionTarget) => void;
+  resolve: (value: CloudFolderSelection | null) => void;
 }
 
 function targetOf(target: FileActionTarget): FileActionTarget {
@@ -108,9 +116,12 @@ export function FeatureBridge({ children }: { children: ReactNode }) {
   const client = useQueryClient();
   const onCloudAccountChanged = useCloudAccountChanged();
   const transferSettings = useTransferSettings();
-  const strmConfigQuery = useQuery({
+  // Observe the shared cache only; the shell-level StrmPollOwner performs the
+  // unique fetch/poll. This avoids a second timer or duplicate boot request.
+  const strmConfigQuery = useQuery<StrmPayload>({
     queryKey: STRM_QUERY_KEY,
-    queryFn: ({ signal }) => fetchStrmConfig(signal),
+    queryFn: () => Promise.reject(new Error("STRM 缓存观察不主动请求")),
+    enabled: false,
   });
   const strmEnabled = strmConfigQuery.data?.config.enabled === true;
   const strmOutputDir = strmConfigQuery.data?.config.output_dir ?? "";
@@ -119,7 +130,7 @@ export function FeatureBridge({ children }: { children: ReactNode }) {
   const seqRef = useRef(0);
   const [picker, setPicker] = useState<PickerRequest | null>(null);
   const [upload, setUpload] = useState<UploadRequest | null>(null);
-  const [uploadPicker, setUploadPicker] = useState<TargetPickerRequest | null>(
+  const [cloudPicker, setCloudPicker] = useState<CloudPickerRequest | null>(
     null,
   );
   const [cloudTarget, setCloudTarget] = useState<{
@@ -141,6 +152,29 @@ export function FeatureBridge({ children }: { children: ReactNode }) {
 
   const closePicker = useCallback((value: string | null) => {
     setPicker((current) => {
+      if (current) current.resolve(value);
+      return null;
+    });
+  }, []);
+
+  const pickCloudFolder = useCallback<PickCloudFolder>(
+    (title, initialId = "", initialPath = "全部文件") => {
+      return new Promise<CloudFolderSelection | null>((resolve) => {
+        seqRef.current += 1;
+        setCloudPicker({
+          id: seqRef.current,
+          title,
+          initialId,
+          initialPath,
+          resolve,
+        });
+      });
+    },
+    [],
+  );
+
+  const closeCloudPicker = useCallback((value: CloudFolderSelection | null) => {
+    setCloudPicker((current) => {
       if (current) current.resolve(value);
       return null;
     });
@@ -201,166 +235,188 @@ export function FeatureBridge({ children }: { children: ReactNode }) {
 
   return (
     <NasFolderPickerContext.Provider value={pickNasFolder}>
-      <FileActionsProvider value={actions}>
-        <SettingsSyncBridge />
-        {children}
+      <CloudFolderPickerContext.Provider value={pickCloudFolder}>
+        <FileActionsProvider value={actions}>
+          <SettingsSyncBridge />
+          <StrmPollOwner>{children}</StrmPollOwner>
 
-        <DownloadFlow onSubmitted={(message) => notify(message)} />
+          <DownloadFlow onSubmitted={(message) => notify(message)} />
 
-        {upload && upload.kind === "file" && (
-          <UploadDialog
-            key={`upload-file-${upload.id}`}
-            targetParentId={upload.target.parentId}
-            targetLabel={upload.target.path}
-            stagingDir={uploadStagingDir}
-            defaultDir={transferSettings.settings?.download_dir ?? ""}
-            onChooseTarget={() =>
-              setUploadPicker({
-                initialId: upload.target.parentId,
-                initialPath: upload.target.path,
-                onSelect: (target) =>
+          {upload && upload.kind === "file" && (
+            <UploadDialog
+              key={`upload-file-${upload.id}`}
+              targetParentId={upload.target.parentId}
+              targetLabel={upload.target.path}
+              stagingDir={uploadStagingDir}
+              defaultDir={transferSettings.settings?.download_dir ?? ""}
+              onChooseTarget={() => {
+                void pickCloudFolder(
+                  "选择上传目标目录",
+                  upload.target.parentId,
+                  upload.target.path,
+                ).then((picked) => {
+                  if (!picked) return;
                   setUpload((current) =>
                     current
-                      ? { ...current, target: targetOf(target) }
+                      ? {
+                          ...current,
+                          target: targetOf({
+                            parentId: picked.id,
+                            path: picked.path,
+                          }),
+                        }
                       : current,
-                  ),
-              })
-            }
-            onClose={() => setUpload(null)}
-            onOpenTransfers={() => {
-              setUpload(null);
-              navigate("/transfers");
-            }}
-          />
-        )}
-        {upload && upload.kind === "folder" && (
-          <FolderUploadDialog
-            key={`upload-folder-${upload.id}`}
-            targetParentId={upload.target.parentId}
-            targetLabel={upload.target.path}
-            onChooseTarget={() =>
-              setUploadPicker({
-                initialId: upload.target.parentId,
-                initialPath: upload.target.path,
-                onSelect: (target) =>
+                  );
+                });
+              }}
+              onClose={() => setUpload(null)}
+              onOpenTransfers={() => {
+                setUpload(null);
+                requestTransfersDirection("upload");
+                navigate("/transfers");
+              }}
+            />
+          )}
+          {upload && upload.kind === "folder" && (
+            <FolderUploadDialog
+              key={`upload-folder-${upload.id}`}
+              targetParentId={upload.target.parentId}
+              targetLabel={upload.target.path}
+              onChooseTarget={() => {
+                void pickCloudFolder(
+                  "选择上传目标目录",
+                  upload.target.parentId,
+                  upload.target.path,
+                ).then((picked) => {
+                  if (!picked) return;
                   setUpload((current) =>
                     current
-                      ? { ...current, target: targetOf(target) }
+                      ? {
+                          ...current,
+                          target: targetOf({
+                            parentId: picked.id,
+                            path: picked.path,
+                          }),
+                        }
                       : current,
-                  ),
-              })
-            }
-            onClose={() => setUpload(null)}
-            onOpenTransfers={() => {
-              setUpload(null);
-              navigate("/transfers");
-            }}
-          />
-        )}
+                  );
+                });
+              }}
+              onClose={() => setUpload(null)}
+              onOpenTransfers={() => {
+                setUpload(null);
+                requestTransfersDirection("upload");
+                navigate("/transfers");
+              }}
+            />
+          )}
 
-        {uploadPicker && (
-          <FolderTreePicker
-            title="选择上传目标目录"
-            initialId={uploadPicker.initialId}
-            initialPath={uploadPicker.initialPath}
-            onSelect={(selection) => {
-              uploadPicker.onSelect({
-                parentId: selection.id,
-                path: selection.path,
-              });
-              setUploadPicker(null);
-            }}
-            onClose={() => setUploadPicker(null)}
-          />
-        )}
+          {cloudPicker && (
+            <FolderTreePicker
+              title={cloudPicker.title}
+              initialId={cloudPicker.initialId}
+              initialPath={cloudPicker.initialPath}
+              onSelect={(selection) =>
+                closeCloudPicker({
+                  id: selection.id,
+                  path: selection.path,
+                })
+              }
+              onClose={() => closeCloudPicker(null)}
+            />
+          )}
 
-        {cloudTarget && (
-          <CloudAddDialog
-            key={`cloud-add-${cloudTarget.id}`}
-            initialDestination={{
-              id: cloudTarget.target.parentId,
-              path: cloudTarget.target.path,
-            }}
-            onClose={() => setCloudTarget(null)}
-            onSubmitted={(submission: CloudAddSubmission) => {
-              const { reply, resource, newName, destinationPath } = submission;
-              const taskName =
-                (
-                  newName ||
-                  reply.fileName ||
-                  reply.wrapFolderName ||
-                  resource.title ||
-                  "离线任务"
-                ).trim() || "离线任务";
-              const optimistic: OfflineTask = {
-                taskId: reply.taskId,
-                fileName: taskName,
-                status: 0,
-                errCode: 0,
-                errMsg: "",
-                progress: 0,
-                totalSize: resource.totalSize || 0,
-                createTime: Math.floor(Date.now() / 1000),
-                _optimistic: true,
-                _optimisticAt: Date.now(),
-              };
-              client.setQueryData<TaskCollection | undefined>(
-                CLOUD_TASKS_KEY,
-                (old) => ({
-                  ...(old ?? { skipped: 0 }),
-                  tasks: [
-                    optimistic,
-                    ...(old?.tasks ?? []).filter(
-                      (task) => task.taskId !== optimistic.taskId,
-                    ),
-                  ],
-                }),
-              );
-              setCloudTarget(null);
-              notify(
-                reply.wrapFolderName
-                  ? `离线任务添加成功！已放入文件夹「${reply.wrapFolderName}」`
-                  : `离线任务添加成功！保存至: ${destinationPath}`,
-              );
-              navigate("/offline");
-            }}
-          />
-        )}
+          {cloudTarget && (
+            <CloudAddDialog
+              key={`cloud-add-${cloudTarget.id}`}
+              initialDestination={{
+                id: cloudTarget.target.parentId,
+                path: cloudTarget.target.path,
+              }}
+              onClose={() => setCloudTarget(null)}
+              onSubmitted={(submission: CloudAddSubmission) => {
+                const { reply, resource, newName, destinationPath } =
+                  submission;
+                const taskName =
+                  (
+                    newName ||
+                    reply.fileName ||
+                    reply.wrapFolderName ||
+                    resource.title ||
+                    "离线任务"
+                  ).trim() || "离线任务";
+                const optimistic: OfflineTask = {
+                  taskId: reply.taskId,
+                  fileName: taskName,
+                  status: 0,
+                  errCode: 0,
+                  errMsg: "",
+                  progress: 0,
+                  totalSize: resource.totalSize || 0,
+                  createTime: Math.floor(Date.now() / 1000),
+                  _optimistic: true,
+                  _optimisticAt: Date.now(),
+                };
+                client.setQueryData<TaskCollection | undefined>(
+                  CLOUD_TASKS_KEY,
+                  (old) => ({
+                    ...(old ?? { skipped: 0 }),
+                    tasks: [
+                      optimistic,
+                      ...(old?.tasks ?? []).filter(
+                        (task) => task.taskId !== optimistic.taskId,
+                      ),
+                    ],
+                  }),
+                );
+                setCloudTarget(null);
+                notify(
+                  reply.wrapFolderName
+                    ? `离线任务添加成功！已放入文件夹「${reply.wrapFolderName}」`
+                    : `离线任务添加成功！保存至: ${destinationPath}`,
+                );
+                navigate("/offline");
+              }}
+            />
+          )}
 
-        {quickStrm && (
-          <QuickStrmDialog
-            target={quickStrm}
-            defaultOutputDir={quickStrmDefaultDir}
-            onBrowse={(current) => pickNasFolder("选择 STRM 输出目录", current)}
-            onClose={() => setQuickStrm(null)}
-            onStarted={() => {
-              setQuickStrm(null);
-              navigate("/strm");
-            }}
-          />
-        )}
+          {quickStrm && (
+            <QuickStrmDialog
+              target={quickStrm}
+              defaultOutputDir={quickStrmDefaultDir}
+              onBrowse={(current) =>
+                pickNasFolder("选择 STRM 输出目录", current)
+              }
+              onClose={() => setQuickStrm(null)}
+              onStarted={() => {
+                setQuickStrm(null);
+                navigate("/strm");
+              }}
+            />
+          )}
 
-        {picker && (
-          <LocalFolderDialog
-            key={`nas-picker-${picker.id}`}
-            title={picker.title}
-            defaultDir={picker.initialPath}
-            initialBrowsePath={picker.initialPath}
-            onSelect={(path) => closePicker(path)}
-            onClose={() => closePicker(null)}
-          />
-        )}
+          {picker && (
+            <LocalFolderDialog
+              key={`nas-picker-${picker.id}`}
+              title={picker.title}
+              defaultDir={picker.initialPath}
+              initialBrowsePath={picker.initialPath}
+              onSelect={(path) => closePicker(path)}
+              onClose={() => closePicker(null)}
+            />
+          )}
 
-        {loginOpen && (
-          <LoginDialog
-            onClose={() => setLoginOpen(false)}
-            onLoggedIn={() => {
-              setLoginOpen(false);
-              onCloudAccountChanged();
-            }}
-          />
-        )}
-      </FileActionsProvider>
+          {loginOpen && (
+            <LoginDialog
+              onClose={() => setLoginOpen(false)}
+              onLoggedIn={() => {
+                setLoginOpen(false);
+                onCloudAccountChanged();
+              }}
+            />
+          )}
+        </FileActionsProvider>
+      </CloudFolderPickerContext.Provider>
     </NasFolderPickerContext.Provider>
   );
 }

@@ -6,7 +6,6 @@ import { SETTINGS_QUERY_KEY } from "./hooks";
 import {
   buildGeneralPatch,
   buildTransferPatch,
-  formValuesKey,
   formatDownloadConnections,
   formatTransferLimit,
   mergeSettings,
@@ -34,6 +33,52 @@ function errorMessageOf(error: unknown, fallback: string): string {
   return fallback;
 }
 
+type GeneralForm = Pick<
+  SettingsFormValues,
+  "downloadDir" | "maxConcurrentDownloads" | "filePageSize"
+>;
+type TransferForm = Pick<
+  SettingsFormValues,
+  | "downloadLimitKbps"
+  | "uploadLimitKbps"
+  | "downloadBufferKb"
+  | "downloadConnections"
+>;
+
+function generalOf(values: SettingsFormValues): GeneralForm {
+  return {
+    downloadDir: values.downloadDir,
+    maxConcurrentDownloads: values.maxConcurrentDownloads,
+    filePageSize: values.filePageSize,
+  };
+}
+
+function transferOf(values: SettingsFormValues): TransferForm {
+  return {
+    downloadLimitKbps: values.downloadLimitKbps,
+    uploadLimitKbps: values.uploadLimitKbps,
+    downloadBufferKb: values.downloadBufferKb,
+    downloadConnections: values.downloadConnections,
+  };
+}
+
+function generalKey(values: GeneralForm): string {
+  return [
+    values.downloadDir,
+    values.maxConcurrentDownloads,
+    values.filePageSize,
+  ].join("\u001f");
+}
+
+function transferKey(values: TransferForm): string {
+  return [
+    values.downloadLimitKbps,
+    values.uploadLimitKbps,
+    values.downloadBufferKb,
+    values.downloadConnections,
+  ].join("\u001f");
+}
+
 export function SettingsPanel({
   settings,
   loading,
@@ -44,8 +89,14 @@ export function SettingsPanel({
   const notify = useNotify();
   const client = useQueryClient();
   const baseId = useId();
-  const [form, setForm] = useState<SettingsFormValues | null>(null);
-  const [baseline, setBaseline] = useState<SettingsFormValues | null>(null);
+  const [generalForm, setGeneralForm] = useState<GeneralForm | null>(null);
+  const [generalBaseline, setGeneralBaseline] = useState<GeneralForm | null>(
+    null,
+  );
+  const [transferForm, setTransferForm] = useState<TransferForm | null>(null);
+  const [transferBaseline, setTransferBaseline] = useState<TransferForm | null>(
+    null,
+  );
   const [generalBusy, setGeneralBusy] = useState(false);
   const [transferBusy, setTransferBusy] = useState(false);
   const [generalError, setGeneralError] = useState("");
@@ -64,9 +115,20 @@ export function SettingsPanel({
   const pathRef = useRef<HTMLInputElement | null>(null);
   const bufferRef = useRef<HTMLInputElement | null>(null);
   const connectionsRef = useRef<HTMLInputElement | null>(null);
+  const generalFormRef = useRef<GeneralForm | null>(null);
+  const transferFormRef = useRef<TransferForm | null>(null);
+  const generalBaselineRef = useRef<GeneralForm | null>(null);
+  const transferBaselineRef = useRef<TransferForm | null>(null);
 
   const persisted = settings ? toFormValues(settings) : null;
-  const persistedKey = persisted ? formValuesKey(persisted) : "";
+  const persistedGeneral = persisted ? generalOf(persisted) : null;
+  const persistedTransfer = persisted ? transferOf(persisted) : null;
+  const persistedGeneralKey = persistedGeneral
+    ? generalKey(persistedGeneral)
+    : "";
+  const persistedTransferKey = persistedTransfer
+    ? transferKey(persistedTransfer)
+    : "";
 
   useEffect(() => {
     aliveRef.current = true;
@@ -78,26 +140,82 @@ export function SettingsPanel({
     };
   }, []);
 
+  function applyGeneral(next: GeneralForm | null) {
+    generalFormRef.current = next;
+    setGeneralForm(next);
+  }
+
+  function applyTransfer(next: TransferForm | null) {
+    transferFormRef.current = next;
+    setTransferForm(next);
+  }
+
+  function applyGeneralBaseline(next: GeneralForm | null) {
+    generalBaselineRef.current = next;
+    setGeneralBaseline(next);
+  }
+
+  function applyTransferBaseline(next: TransferForm | null) {
+    transferBaselineRef.current = next;
+    setTransferBaseline(next);
+  }
+
+  // Per-section sync: a saved change (or failed save) in one section must not
+  // wipe an unsaved draft in the other section (legacy parity: typing a limit
+  // then editing page size and saving only the general section preserves it).
   useEffect(() => {
-    if (!persisted) return;
-    setForm(persisted);
-    setBaseline(persisted);
-    // Sync only when persisted form fields change; password/version updates
-    // must not wipe unsaved edits in other sections.
+    if (!persistedGeneral) return;
+    const draft = generalFormRef.current;
+    const baseline = generalBaselineRef.current;
+    applyGeneralBaseline(persistedGeneral);
+    if (!draft || !baseline || generalKey(draft) === generalKey(baseline)) {
+      applyGeneral(draft ? { ...persistedGeneral } : { ...persistedGeneral });
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [persistedKey]);
+  }, [persistedGeneralKey]);
+
+  useEffect(() => {
+    if (!persistedTransfer) return;
+    const draft = transferFormRef.current;
+    const baseline = transferBaselineRef.current;
+    applyTransferBaseline(persistedTransfer);
+    if (!draft || !baseline || transferKey(draft) === transferKey(baseline)) {
+      applyTransfer({ ...persistedTransfer });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [persistedTransferKey]);
 
   useEffect(() => {
     setDiagEnabled(settings?.download_diagnostics_enabled === true);
   }, [settings?.download_diagnostics_enabled]);
 
-  function updateForm<K extends keyof SettingsFormValues>(
+  const form: SettingsFormValues | null =
+    generalForm && transferForm ? { ...generalForm, ...transferForm } : null;
+  const baseline: SettingsFormValues | null =
+    generalBaseline && transferBaseline
+      ? { ...generalBaseline, ...transferBaseline }
+      : null;
+
+  function updateGeneral<K extends keyof GeneralForm>(
     key: K,
-    value: SettingsFormValues[K],
+    value: GeneralForm[K],
   ) {
-    setForm((previous) =>
-      previous ? { ...previous, [key]: value } : previous,
-    );
+    const previous = generalFormRef.current;
+    if (!previous) return;
+    const next = { ...previous, [key]: value };
+    generalFormRef.current = next;
+    setGeneralForm(next);
+  }
+
+  function updateTransfer<K extends keyof TransferForm>(
+    key: K,
+    value: TransferForm[K],
+  ) {
+    const previous = transferFormRef.current;
+    if (!previous) return;
+    const next = { ...previous, [key]: value };
+    transferFormRef.current = next;
+    setTransferForm(next);
   }
 
   function focusInvalid(field: string) {
@@ -111,7 +229,7 @@ export function SettingsPanel({
     try {
       const picked = await onPickFolder(form.downloadDir);
       if (typeof picked === "string" && picked) {
-        updateForm("downloadDir", picked);
+        updateGeneral("downloadDir", picked);
         setGeneralError("");
       }
     } catch (failure) {
@@ -144,12 +262,22 @@ export function SettingsPanel({
       client.setQueryData<Settings>(SETTINGS_QUERY_KEY, (previous) =>
         previous ? mergeSettings(previous, saved, result.patch) : previous,
       );
+      const savedGeneral: GeneralForm = {
+        downloadDir: result.normalized.downloadDir,
+        maxConcurrentDownloads: String(
+          result.normalized.maxConcurrentDownloads,
+        ),
+        filePageSize: String(result.normalized.filePageSize),
+      };
+      applyGeneralBaseline(savedGeneral);
+      applyGeneral({ ...savedGeneral });
       notify("NAS 下载目录、并发与分页设置已保存");
     } catch (failure) {
       if (!aliveRef.current || controller.signal.aborted) return;
       const message = errorMessageOf(failure, "请重试");
       setGeneralError(`保存失败: ${message}`);
-      if (baseline) setForm(baseline);
+      const sectionBaseline = generalBaselineRef.current;
+      if (sectionBaseline) applyGeneral({ ...sectionBaseline });
     } finally {
       if (aliveRef.current && !controller.signal.aborted) {
         generalBusyRef.current = false;
@@ -183,6 +311,14 @@ export function SettingsPanel({
       client.setQueryData<Settings>(SETTINGS_QUERY_KEY, (previous) =>
         previous ? mergeSettings(previous, saved, result.patch) : previous,
       );
+      const savedTransfer: TransferForm = {
+        downloadLimitKbps: String(result.normalized.downloadLimitKbps),
+        uploadLimitKbps: String(result.normalized.uploadLimitKbps),
+        downloadBufferKb: String(result.normalized.downloadBufferKb),
+        downloadConnections: String(result.normalized.downloadConnections),
+      };
+      applyTransferBaseline(savedTransfer);
+      applyTransfer({ ...savedTransfer });
       notify(
         `限速已保存：下载 ${formatTransferLimit(result.normalized.downloadLimitKbps)} / 上传 ${formatTransferLimit(result.normalized.uploadLimitKbps)} · 缓冲 ${result.normalized.downloadBufferKb} KB · 连接 ${formatDownloadConnections(result.normalized.downloadConnections)}`,
       );
@@ -190,7 +326,8 @@ export function SettingsPanel({
       if (!aliveRef.current || controller.signal.aborted) return;
       const message = errorMessageOf(failure, "请重试");
       setTransferError(`保存限速失败: ${message}`);
-      if (baseline) setForm(baseline);
+      const sectionBaseline = transferBaselineRef.current;
+      if (sectionBaseline) applyTransfer({ ...sectionBaseline });
     } finally {
       if (aliveRef.current && !controller.signal.aborted) {
         transferBusyRef.current = false;
@@ -313,7 +450,7 @@ export function SettingsPanel({
               placeholder="/vol1/1000/下载/光鸭网盘"
               value={form.downloadDir}
               onChange={(event) => {
-                updateForm("downloadDir", event.target.value);
+                updateGeneral("downloadDir", event.target.value);
                 setGeneralError("");
               }}
             />
@@ -344,7 +481,7 @@ export function SettingsPanel({
               max={16}
               value={form.maxConcurrentDownloads}
               onChange={(event) => {
-                updateForm("maxConcurrentDownloads", event.target.value);
+                updateGeneral("maxConcurrentDownloads", event.target.value);
                 setGeneralError("");
               }}
             />
@@ -367,7 +504,7 @@ export function SettingsPanel({
               max={5000}
               value={form.filePageSize}
               onChange={(event) => {
-                updateForm("filePageSize", event.target.value);
+                updateGeneral("filePageSize", event.target.value);
                 setGeneralError("");
               }}
             />
@@ -424,7 +561,7 @@ export function SettingsPanel({
               max={1048576}
               value={form.downloadLimitKbps}
               onChange={(event) => {
-                updateForm("downloadLimitKbps", event.target.value);
+                updateTransfer("downloadLimitKbps", event.target.value);
                 setTransferError("");
               }}
             />
@@ -448,7 +585,7 @@ export function SettingsPanel({
               max={1048576}
               value={form.uploadLimitKbps}
               onChange={(event) => {
-                updateForm("uploadLimitKbps", event.target.value);
+                updateTransfer("uploadLimitKbps", event.target.value);
                 setTransferError("");
               }}
             />
@@ -474,7 +611,7 @@ export function SettingsPanel({
               step={64}
               value={form.downloadBufferKb}
               onChange={(event) => {
-                updateForm("downloadBufferKb", event.target.value);
+                updateTransfer("downloadBufferKb", event.target.value);
                 setTransferError("");
               }}
             />
@@ -503,7 +640,7 @@ export function SettingsPanel({
               step={1}
               value={form.downloadConnections}
               onChange={(event) => {
-                updateForm("downloadConnections", event.target.value);
+                updateTransfer("downloadConnections", event.target.value);
                 setTransferError("");
               }}
             />

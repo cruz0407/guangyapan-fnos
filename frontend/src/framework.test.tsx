@@ -2,9 +2,11 @@ import { it, expect, vi, afterEach } from "vitest";
 import { render, screen, cleanup, waitFor } from "@testing-library/react";
 import {
   api,
+  combineSignals,
   setSession,
   sessionExpired,
   exportLogs,
+  throwIfAborted,
   upload,
 } from "./api/transport";
 import { mergeLogs } from "./features/logs/model";
@@ -114,4 +116,69 @@ it("does not overlap slow polls and aborts on disposal", async () => {
   expect(run).toHaveBeenCalledTimes(1);
   stop();
   expect(run.mock.calls[0]?.[0].aborted).toBe(true);
+});
+
+it("combines abort signals without AbortSignal.any (embedded WebView fallback)", async () => {
+  const anyDescriptor = Object.getOwnPropertyDescriptor(AbortSignal, "any");
+  Object.defineProperty(AbortSignal, "any", {
+    configurable: true,
+    value: undefined,
+  });
+  try {
+    const lifetime = new AbortController();
+    const local = new AbortController();
+    const combined = combineSignals([local.signal, lifetime.signal]);
+    expect(combined.aborted).toBe(false);
+    local.abort();
+    await Promise.resolve();
+    expect(combined.aborted).toBe(true);
+
+    const already = new AbortController();
+    already.abort();
+    const combinedAlready = combineSignals([already.signal, lifetime.signal]);
+    expect(combinedAlready.aborted).toBe(true);
+
+    // A real request still succeeds with both AbortSignal.any and
+    // throwIfAborted missing in the host WebView.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ ok: true })),
+    );
+    await expect(
+      api<{ ok: boolean }>("/api/user", {
+        signal: new AbortController().signal,
+      }),
+    ).resolves.toEqual({ ok: true });
+  } finally {
+    if (anyDescriptor) Object.defineProperty(AbortSignal, "any", anyDescriptor);
+  }
+});
+
+it("throws AbortError without AbortSignal.throwIfAborted (embedded WebView fallback)", () => {
+  const descriptor = Object.getOwnPropertyDescriptor(
+    AbortSignal.prototype,
+    "throwIfAborted",
+  );
+  Object.defineProperty(AbortSignal.prototype, "throwIfAborted", {
+    configurable: true,
+    value: undefined,
+  });
+  try {
+    const controller = new AbortController();
+    expect(() => throwIfAborted(controller.signal)).not.toThrow();
+    controller.abort();
+    try {
+      throwIfAborted(controller.signal);
+      throw new Error("expected abort throw");
+    } catch (error) {
+      expect((error as Error).name).toBe("AbortError");
+    }
+  } finally {
+    if (descriptor)
+      Object.defineProperty(
+        AbortSignal.prototype,
+        "throwIfAborted",
+        descriptor,
+      );
+  }
 });

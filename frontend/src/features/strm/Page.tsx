@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { sharedPollGroup, useGroupedPolledQuery } from "../../shared/pollGroup";
 import { Dialog, useNotify } from "../../shared/ui";
@@ -31,6 +31,7 @@ import {
   type StrmRecentFile,
 } from "./model";
 import { FolderPicker } from "../cloud/FolderPicker";
+import { useStrmPollOwner, type StrmPollOwnerState } from "./pollContext";
 import styles from "./strm.module.css";
 
 const POLL_MS = 1500;
@@ -64,15 +65,13 @@ interface Props {
   ) => Promise<string | null> | string | null;
 }
 
-export default function StrmPage({ onBrowseOutputDir }: Props = {}) {
+function StrmView({
+  onBrowseOutputDir,
+  owner,
+}: Props & { owner: StrmPollOwnerState }) {
   const client = useQueryClient();
   const notify = useNotify();
-  const { data, error, refetch } = useGroupedPolledQuery(
-    sharedPollGroup,
-    STRM_QUERY_KEY,
-    loadStrm,
-    POLL_MS,
-  );
+  const { data, error, refetch } = owner;
 
   const [form, setForm] = useState<StrmForm | null>(null);
   const [dirty, setDirty] = useState(false);
@@ -757,4 +756,29 @@ export default function StrmPage({ onBrowseOutputDir }: Props = {}) {
       )}
     </section>
   );
+}
+
+function StandaloneStrmPage(props: Props) {
+  const query = useGroupedPolledQuery(
+    sharedPollGroup,
+    STRM_QUERY_KEY,
+    loadStrm,
+    POLL_MS,
+  );
+  const owner = useMemo<StrmPollOwnerState>(
+    () => ({
+      data: query.data,
+      error: query.error,
+      refetch: query.refreshAsync,
+      refresh: query.refresh,
+    }),
+    [query.data, query.error, query.refreshAsync, query.refresh],
+  );
+  return <StrmView {...props} owner={owner} />;
+}
+
+export default function StrmPage(props: Props = {}) {
+  const owner = useStrmPollOwner();
+  if (owner) return <StrmView {...props} owner={owner} />;
+  return <StandaloneStrmPage {...props} />;
 }

@@ -429,3 +429,33 @@ describe("download item helpers", () => {
     expect(diskSpaceStatus(0, 0, 500).insufficient).toBe(false);
   });
 });
+
+describe("transfer batch action acknowledgement", () => {
+  it("requires explicit success===true for cancel-all and clear-completed counts", () => {
+    for (const payload of [
+      { cancelled: 2 },
+      { cancelled: 2, success: false },
+      { cancelled: "2" },
+    ]) {
+      const result = evaluateTransferAction("cancel-all", payload);
+      expect(result.ok).toBe(false);
+    }
+    for (const payload of [
+      { cleared: 2 },
+      { cleared: 2, success: false },
+      { cleared: "2" },
+    ]) {
+      const result = evaluateTransferAction("clear-completed", payload);
+      expect(result.ok).toBe(false);
+    }
+    expect(
+      evaluateTransferAction("cancel-all", { success: true, cancelled: 2 }),
+    ).toEqual({ ok: true, message: "已取消 2 个任务" });
+    expect(
+      evaluateTransferAction("clear-completed", {
+        success: true,
+        cleared: 2,
+      }).ok,
+    ).toBe(true);
+  });
+});

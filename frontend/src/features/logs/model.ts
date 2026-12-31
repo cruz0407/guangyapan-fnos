@@ -1,4 +1,4 @@
-import { api } from "../../api/transport";
+import { api, throwIfAborted } from "../../api/transport";
 
 export interface LogRow {
   id: number;
@@ -144,7 +144,7 @@ export async function readLogs(
   );
   // The service restarted or the buffer was cleared: re-read from zero.
   if (since > page.max_id) return readLogs(undefined, signal);
-  signal.throwIfAborted();
+  throwIfAborted(signal);
   return mergeLogs(prev, page);
 }
 

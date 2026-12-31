@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { mkdirSync } from "node:fs";
+import { resolve } from "node:path";
 import {
   blockExternalOrigins,
   startLoopback,
@@ -12,8 +13,11 @@ import { createShellState, installShellRoutes } from "./support/shell-api";
 // transfers sync, grouped poll backpressure and responsive shell layout.
 // The real embedded `/next/` binary is used with synthetic same-origin APIs.
 
+// Never write into a fixed shared evidence directory by default: CI/reviews
+// must pass WEB_V2_EVIDENCE_DIR explicitly to isolate their own evidence.
 const EVIDENCE_DIR =
-  process.env.WEB_V2_EVIDENCE_DIR || "C:/tmp/web-v2-integrator-evidence";
+  process.env.WEB_V2_EVIDENCE_DIR ||
+  resolve(process.cwd(), "test-results", "web-v2-evidence");
 
 let loopback: Loopback;
 const external: string[] = [];
@@ -43,10 +47,9 @@ test("shell: files default route, all seven live routes and root fallback link",
   await expect(
     page.getByRole("heading", { name: "文件", exact: true }),
   ).toBeVisible();
-  await expect(page.getByRole("link", { name: "返回完整版" })).toHaveAttribute(
-    "href",
-    "/",
-  );
+  await expect(
+    page.getByRole("link", { name: "返回旧版入口" }),
+  ).toHaveAttribute("href", "/legacy/");
   for (const label of [
     "文件",
     "传输",
@@ -56,13 +59,18 @@ test("shell: files default route, all seven live routes and root fallback link",
     "回收站",
     "设置",
   ]) {
+    // The transfers link carries the accessible active-task suffix when
+    // summary.activeCount is non-zero; other links match exactly.
     await expect(
-      page.getByRole("link", { name: label, exact: true }),
+      page.getByRole("link", {
+        name: label === "传输" ? /^传输/ : label,
+        exact: label !== "传输",
+      }),
     ).toBeVisible();
   }
   await expect(page.getByText("此功能请使用完整版。")).toHaveCount(0);
 
-  await page.getByRole("link", { name: "传输", exact: true }).click();
+  await page.getByRole("link", { name: /^传输/ }).first().click();
   await expect(page.getByRole("heading", { name: "传输任务" })).toBeVisible();
   await page.getByRole("link", { name: "云添加", exact: true }).click();
   await expect(page.getByRole("heading", { name: "云添加任务" })).toBeVisible();
@@ -226,7 +234,7 @@ test("settings and transfers share one settings snapshot both ways", async ({
     max_concurrent_downloads: 7,
   });
 
-  await page.getByRole("link", { name: "传输", exact: true }).click();
+  await page.getByRole("link", { name: /^传输/ }).first().click();
   await expect(page.getByRole("heading", { name: "传输任务" })).toBeVisible();
   const concurrency = page.getByLabel("同时下载任务上限");
   await expect(concurrency).toHaveValue("7");
@@ -413,20 +421,32 @@ test("mobile bottom navigation, theme persistence, Escape focus return and viewp
     }
   }
 
-  // Evidence screenshots for the visual acceptance matrix.
+  // Evidence screenshots for the visual acceptance matrix. The theme is
+  // switched through the real header toggle and asserted before every shot.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${loopback.origin}/next/#/files`);
+  await expect(
+    page.getByRole("heading", { name: "文件", exact: true }),
+  ).toBeVisible();
+  if ((await page.locator("html").getAttribute("data-theme")) !== "dark") {
+    await page.getByRole("button", { name: "深色" }).click();
+  }
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   for (const [route, heading] of routes) {
-    await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`${loopback.origin}/next/#/${route}`);
     await expect(
       page.getByRole("heading", { name: heading }).first(),
     ).toBeVisible();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
     await page.screenshot({
       path: `${EVIDENCE_DIR}/screenshots/route-${route}-390-dark.png`,
       fullPage: true,
     });
   }
-  await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(`${loopback.origin}/next/#/files`);
+  await page.getByRole("button", { name: "浅色" }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await page.setViewportSize({ width: 1440, height: 900 });
   await expect(
     page.getByRole("heading", { name: "文件", exact: true }),
   ).toBeVisible();
@@ -440,6 +460,7 @@ test("mobile bottom navigation, theme persistence, Escape focus return and viewp
     await expect(
       page.getByRole("heading", { name: "文件", exact: true }),
     ).toBeVisible();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
     await page.screenshot({
       path: `${EVIDENCE_DIR}/screenshots/route-files-${width}-light.png`,
       fullPage: true,

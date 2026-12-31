@@ -287,6 +287,63 @@ describe("SettingsPanel general settings", () => {
   });
 });
 
+describe("SettingsPanel section-scoped drafts", () => {
+  it("keeps an unsaved transfer-limit draft when saving the general section", async () => {
+    const { calls } = installServer();
+    renderPanel();
+    fireEvent.change(screen.getByLabelText("下载限速 KB/s"), {
+      target: { value: "357" },
+    });
+    fireEvent.change(screen.getByLabelText("文件列表每页显示数量"), {
+      target: { value: "40" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]).toEqual({ file_page_size: 40 });
+    expect(inputValue("文件列表每页显示数量")).toBe("40");
+    // The other section's unsaved draft survives the unrelated save.
+    expect(inputValue("下载限速 KB/s")).toBe("357");
+    expect(inputValue("上传限速 KB/s")).toBe("50");
+  });
+
+  it("keeps the transfer draft when the general section save fails", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => json({ success: false, error: "分页只读" }, 500)),
+    );
+    renderPanel();
+    fireEvent.change(screen.getByLabelText("下载限速 KB/s"), {
+      target: { value: "357" },
+    });
+    fireEvent.change(screen.getByLabelText("文件列表每页显示数量"), {
+      target: { value: "40" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
+    await screen.findByText("保存失败: 分页只读");
+    // General rolls back to its own baseline; transfer draft is untouched.
+    expect(inputValue("文件列表每页显示数量")).toBe("20");
+    expect(inputValue("下载限速 KB/s")).toBe("357");
+  });
+
+  it("keeps the general draft when the transfer save fails and rolls back only transfer", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => json({ success: false, error: "限速只读" }, 500)),
+    );
+    renderPanel();
+    fireEvent.change(screen.getByLabelText("文件列表每页显示数量"), {
+      target: { value: "40" },
+    });
+    fireEvent.change(screen.getByLabelText("下载限速 KB/s"), {
+      target: { value: "357" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存限速" }));
+    await screen.findByText("保存限速失败: 限速只读");
+    expect(inputValue("下载限速 KB/s")).toBe("100");
+    expect(inputValue("文件列表每页显示数量")).toBe("40");
+  });
+});
+
 describe("SettingsPanel transfer limits and diagnostics", () => {
   it("submits changed limits, updates status line and reports normalized toast", async () => {
     const { calls } = installServer();

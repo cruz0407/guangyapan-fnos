@@ -3,8 +3,12 @@ import { jsonBody } from "./loopback";
 
 export interface ShellApiState {
   loggedIn: boolean;
+  accountName: string;
   webPasswordEnabled: boolean;
+  webAuthenticated: boolean;
   strmEnabled: boolean;
+  strmRunning: boolean;
+  strmConfigRequests: number;
   settings: Record<string, unknown>;
   calls: string[];
   bodies: Array<{ method: string; path: string; body: unknown }>;
@@ -46,8 +50,12 @@ export function createShellState(
 ): ShellApiState {
   return {
     loggedIn: true,
+    accountName: "合成用户",
     webPasswordEnabled: false,
+    webAuthenticated: true,
     strmEnabled: false,
+    strmRunning: false,
+    strmConfigRequests: 0,
     settings: { ...defaultSettings },
     calls: [],
     bodies: [],
@@ -92,8 +100,8 @@ function strmPayload(state: ShellApiState) {
     cache_count: 0,
     total_hits: 0,
     status: {
-      running: false,
-      status: "idle",
+      running: state.strmRunning,
+      status: state.strmRunning ? "running" : "idle",
       reason: "",
       currentDir: "",
       currentFile: "",
@@ -149,7 +157,7 @@ export async function installShellRoutes(
     if (path === "/api/web-auth/status")
       return json({
         enabled: state.webPasswordEnabled,
-        authenticated: true,
+        authenticated: state.webAuthenticated,
       });
     if (path === "/api/web-auth/logout") return json({ success: true });
     if (path === "/api/user")
@@ -157,8 +165,8 @@ export async function installShellRoutes(
         state.loggedIn
           ? {
               is_logged_in: true,
-              name: "合成用户",
-              nickname: "合成用户",
+              name: state.accountName,
+              nickname: state.accountName,
               assets: {
                 usedSpaceSize: 100,
                 totalSpaceSize: 400,
@@ -188,6 +196,7 @@ export async function installShellRoutes(
       return json(state.settings);
     }
     if (path === "/api/strm/config") {
+      if (method === "GET") state.strmConfigRequests += 1;
       if (method === "POST") {
         const patch = (request.postDataJSON() ?? {}) as Record<string, unknown>;
         if (patch.enabled !== undefined)
@@ -238,20 +247,31 @@ export async function installShellRoutes(
     if (path === "/api/files/copy") return json({ success: true, results: [] });
     if (path === "/api/files/detail")
       return json({ success: true, data: { fileId: "f-1" } });
-    if (path === "/api/files/text")
-      return json({
-        success: true,
-        results: [
-          {
-            remoteId: "f-3",
-            fileName: "notes.txt",
-            content: "synthetic text",
-            content_trust: "untrusted",
-          },
-        ],
-      });
+    if (path === "/api/files/text") {
+      const body = (request.postDataJSON() ?? {}) as {
+        remote_id?: string;
+        remote_ids?: string[];
+      };
+      const result = {
+        name: "notes.txt",
+        bytes: 14,
+        content: "synthetic text",
+        content_trust: "untrusted",
+      };
+      if (Array.isArray(body.remote_ids))
+        return json({
+          items: body.remote_ids.map((id) => ({
+            state: "SUCCEEDED",
+            result: { ...result, remoteId: id },
+          })),
+        });
+      return json({ ...result, remoteId: body.remote_id ?? "f-3" });
+    }
     if (path === "/api/download-url")
-      return json({ url: "https://example.invalid/x" });
+      return json({
+        signedURL: "https://example.invalid/signed?fixture=1",
+        urlDuration: 60,
+      });
     if (path === "/api/trash") return json({ list: [], total: 0 });
     if (path === "/api/logs") {
       state.logsRequests += 1;
@@ -367,6 +387,15 @@ export async function installShellRoutes(
       });
     if (path === "/api/cloud-add/magnet" && method === "POST")
       return json({ data: { taskId: "9000000000000000001" } });
+    if (path === "/api/auth/logout" && method === "POST") {
+      state.loggedIn = false;
+      return json({ success: true, code: 0, msg: "已退出登录" });
+    }
+    if (path === "/api/auth/token-login" && method === "POST") {
+      state.loggedIn = true;
+      state.accountName = "切换账号";
+      return json({ status: "success", user: { name: state.accountName } });
+    }
     if (path === "/api/integration-config") return json({ enabled: false });
     if (path === "/api/version/check")
       return json({

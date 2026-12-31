@@ -116,6 +116,74 @@ describe("FilesPage directory, category and layout", () => {
   });
 });
 
+describe("FilesPage page size synchronization", () => {
+  it("applies a stale-then-fresh page size response (no one-shot stale cache)", async () => {
+    let resolveResponse: ((response: Response) => void) | undefined;
+    const pending = new Promise<Response>((resolve) => {
+      resolveResponse = resolve;
+    });
+    mockFetch((record) => {
+      if (record.path === "/api/settings" && record.method === "GET")
+        return pending;
+      if (record.path.startsWith("/api/files?parentId="))
+        return json(ROOT_LIST);
+      return undefined;
+    });
+    const client = createTestClient();
+    // Simulate returning to the files page after the settings page saved 33:
+    // the cached snapshot is still 20 while the fresh response is 33.
+    client.setQueryData(["files", "page-size"], 20);
+    renderWithClient(<FilesPage />, client);
+    await waitFor(() => expect(screen.getByTitle("a.mp4")).toBeTruthy());
+    expect(
+      (screen.getByLabelText("自定义每页显示条数") as HTMLInputElement).value,
+    ).toBe("20");
+    resolveResponse?.(json({ file_page_size: 33 }));
+    await waitFor(() =>
+      expect(
+        (screen.getByLabelText("自定义每页显示条数") as HTMLInputElement).value,
+      ).toBe("33"),
+    );
+  });
+
+  it("rolls back and reports failure when saving the page size fails", async () => {
+    let fail = true;
+    mockFetch((record) => {
+      if (record.path === "/api/settings" && record.method === "GET")
+        return json({ file_page_size: 20 });
+      if (record.path === "/api/settings" && record.method === "POST") {
+        if (fail) return json({ error: "写入失败" }, 500);
+        return json({ success: true, file_page_size: 0 });
+      }
+      if (record.path.startsWith("/api/files?parentId="))
+        return json(ROOT_LIST);
+      return undefined;
+    });
+    const client = createTestClient();
+    renderWithClient(<FilesPage />, client);
+    await waitFor(() => expect(screen.getByTitle("a.mp4")).toBeTruthy());
+    const custom = screen.getByLabelText(
+      "自定义每页显示条数",
+    ) as HTMLInputElement;
+    fireEvent.change(custom, { target: { value: "50" } });
+    fireEvent.blur(custom);
+    await waitFor(() =>
+      expect(screen.getAllByText(/保存每页显示条数失败/)[0]).toBeTruthy(),
+    );
+    expect(custom.value).toBe("20");
+    fail = false;
+    fireEvent.change(custom, { target: { value: "0" } });
+    fireEvent.blur(custom);
+    await waitFor(() =>
+      expect(screen.getByText("已设为单页全部显示")).toBeTruthy(),
+    );
+    expect(
+      (screen.getByLabelText("自定义每页显示条数") as HTMLInputElement).value,
+    ).toBe("0");
+    expect(client.getQueryData(["files", "page-size"])).toBe(0);
+  });
+});
+
 describe("FilesPage server search", () => {
   it("debounces, ignores late responses, loads more and clears back to directory", async () => {
     const deferred: { release?: () => void } = {};
@@ -253,7 +321,11 @@ describe("FilesPage server search", () => {
     await waitFor(() =>
       expect(screen.getByText("⚠️ 当前未登录或登录状态已失效")).toBeTruthy(),
     );
-    expect(screen.getByRole("link", { name: "立即登录" })).toBeTruthy();
+    expect(
+      screen
+        .getByRole("link", { name: "立即登录（旧版入口）" })
+        .getAttribute("href"),
+    ).toBe("/legacy/");
     expect(screen.queryByTitle("a.mp4")).toBeNull();
   });
 });
@@ -612,8 +684,10 @@ describe("FilesPage previews and action boundaries", () => {
     renderWithClient(<FilesPage />, createTestClient({ is_logged_in: false }));
     expect(await screen.findByText("当前未登录光鸭网盘账号")).toBeTruthy();
     expect(
-      screen.getByRole("link", { name: "登录云账号（完整版）" }),
-    ).toBeTruthy();
+      screen
+        .getByRole("link", { name: "登录云账号（旧版入口）" })
+        .getAttribute("href"),
+    ).toBe("/legacy/");
     expect(records.filter((r) => r.path.startsWith("/api/files"))).toHaveLength(
       0,
     );

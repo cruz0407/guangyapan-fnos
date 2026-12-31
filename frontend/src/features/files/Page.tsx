@@ -45,7 +45,14 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { CreateFolderDialog } from "./CreateFolderDialog";
 import { FolderTreePicker, type FolderSelection } from "./FolderTreePicker";
 import { TextPreviewDialog } from "./TextPreviewDialog";
-import { FileIcon, FolderIcon, GridIcon, ListIcon } from "./icons";
+import {
+  ActionIcon,
+  FileIcon,
+  FolderIcon,
+  FolderPlusIcon,
+  GridIcon,
+  ListIcon,
+} from "./icons";
 import { useFilesSearch } from "./useFilesSearch";
 import { OrganizeDialog } from "../organize/OrganizeDialog";
 import type { OrganizeFile } from "../organize/model";
@@ -146,6 +153,7 @@ export default function FilesPage(props: FilesPageProps = {}) {
   const gridRef = useRef<HTMLDivElement>(null);
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const uploadBtnRef = useRef<HTMLButtonElement>(null);
+  const pageSizeSaveSeqRef = useRef(0);
 
   const dirKey = useMemo(() => ["files", "dir", parentId] as const, [parentId]);
   const dirQuery = useQuery({
@@ -161,14 +169,14 @@ export default function FilesPage(props: FilesPageProps = {}) {
     staleTime: 0,
   });
 
-  const pageSizeInitRef = useRef(false);
+  const appliedPageSizeRef = useRef<number | null>(null);
   useEffect(() => {
-    if (pageSizeQuery.data !== undefined && !pageSizeInitRef.current) {
-      pageSizeInitRef.current = true;
-      const next = clampPageSize(pageSizeQuery.data);
-      setPageSize(next);
-      setCustomSize(String(next));
-    }
+    if (pageSizeQuery.data === undefined) return;
+    const next = clampPageSize(pageSizeQuery.data);
+    if (appliedPageSizeRef.current === next) return;
+    appliedPageSizeRef.current = next;
+    setPageSize(next);
+    setCustomSize(String(next));
   }, [pageSizeQuery.data]);
 
   useEffect(() => {
@@ -340,8 +348,7 @@ export default function FilesPage(props: FilesPageProps = {}) {
     }
     setActionDialog({
       title: kind === "file" ? "上传文件" : "上传文件夹",
-      message:
-        "上传任务由传输页面负责，请由整合者接入上传动作，或前往传输页面操作。",
+      message: "上传任务由传输页面负责，请前往传输页面操作。",
       href: "#/transfers",
       linkLabel: "前往传输页面",
     });
@@ -354,8 +361,7 @@ export default function FilesPage(props: FilesPageProps = {}) {
     }
     setActionDialog({
       title: "云添加",
-      message:
-        "云添加（磁链/BT）由云任务页面负责，请由整合者接入云添加动作，或前往云添加页面操作。",
+      message: "云添加（磁链/BT）由云任务页面负责，请前往云添加页面操作。",
       href: "#/offline",
       linkLabel: "前往云添加页面",
     });
@@ -368,8 +374,7 @@ export default function FilesPage(props: FilesPageProps = {}) {
     }
     setActionDialog({
       title: "生成 STRM",
-      message:
-        "STRM 生成由 STRM 影视库页面负责，请由整合者接入 STRM 动作，或前往 STRM 页面操作。",
+      message: "STRM 生成由 STRM 影视库页面负责，请前往 STRM 页面操作。",
       href: "#/strm",
       linkLabel: "前往 STRM 页面",
     });
@@ -386,8 +391,7 @@ export default function FilesPage(props: FilesPageProps = {}) {
     }
     setActionDialog({
       title: "生成 STRM",
-      message:
-        "STRM 生成由 STRM 影视库页面负责，请由整合者接入 STRM 动作，或前往 STRM 页面操作。",
+      message: "STRM 生成由 STRM 影视库页面负责，请前往 STRM 页面操作。",
       href: "#/strm",
       linkLabel: "前往 STRM 页面",
     });
@@ -410,8 +414,7 @@ export default function FilesPage(props: FilesPageProps = {}) {
     }
     setActionDialog({
       title: "下载到 NAS",
-      message:
-        "下载到 NAS 由传输页面负责，请由整合者接入下载动作，或前往传输页面操作。",
+      message: "下载到 NAS 由传输页面负责，请前往传输页面操作。",
       href: "#/transfers",
       linkLabel: "前往传输页面",
     });
@@ -625,12 +628,17 @@ export default function FilesPage(props: FilesPageProps = {}) {
     setCustomSize(String(next));
     if (next === previous) return;
     setPageSize(next);
+    appliedPageSizeRef.current = next;
     setPage(1);
     setSettingsError("");
+    const requestSeq = ++pageSizeSaveSeqRef.current;
     try {
       const saved = await saveFilePageSize(next);
-      if (!aliveRef.current) return;
+      if (!aliveRef.current || requestSeq !== pageSizeSaveSeqRef.current)
+        return;
       const applied = clampPageSize(saved);
+      appliedPageSizeRef.current = applied;
+      queryClient.setQueryData<number>(["files", "page-size"], applied);
       if (applied !== next) {
         setPageSize(applied);
         setCustomSize(String(applied));
@@ -639,10 +647,13 @@ export default function FilesPage(props: FilesPageProps = {}) {
         applied === 0 ? "已设为单页全部显示" : `已设置每页显示 ${applied} 项`,
       );
     } catch (cause) {
-      if (!aliveRef.current) return;
+      if (!aliveRef.current || requestSeq !== pageSizeSaveSeqRef.current)
+        return;
       const message = `保存每页显示条数失败：${errMessage(cause)}`;
+      appliedPageSizeRef.current = previous;
       setPageSize(previous);
       setCustomSize(String(previous));
+      queryClient.setQueryData<number>(["files", "page-size"], previous);
       setSettingsError(message);
       notify(message);
     }
@@ -739,7 +750,8 @@ export default function FilesPage(props: FilesPageProps = {}) {
               })
             }
           >
-            STRM
+            <ActionIcon name="strm" />
+            <span>STRM</span>
           </button>
         )}
         {showFileStrm && (
@@ -748,7 +760,8 @@ export default function FilesPage(props: FilesPageProps = {}) {
             aria-label={`生成 STRM：${item.fileName}`}
             onClick={() => handleStrmItem(item)}
           >
-            STRM
+            <ActionIcon name="strm" />
+            <span>STRM</span>
           </button>
         )}
         {!isDir && (
@@ -757,7 +770,8 @@ export default function FilesPage(props: FilesPageProps = {}) {
             aria-label={`预览文本：${item.fileName}`}
             onClick={() => setPreview(item.fileId)}
           >
-            预览
+            <ActionIcon name="preview" />
+            <span>预览</span>
           </button>
         )}
         <button
@@ -765,22 +779,24 @@ export default function FilesPage(props: FilesPageProps = {}) {
           aria-label={`整理与详情：${item.fileName}`}
           onClick={() => openOrganizer([item])}
         >
-          整理与详情
+          <ActionIcon name="organize" />
+          <span>整理与详情</span>
         </button>
         <button
           type="button"
           aria-label={`移动到网盘其它目录：${item.fileName}`}
           onClick={() => openMove([item.fileId], [item.fileName])}
         >
-          移动
+          <ActionIcon name="move" />
+          <span>移动</span>
         </button>
         <button
           type="button"
-          className="primary"
           aria-label={`下载到NAS：${item.fileName}`}
           onClick={() => requestDownload([toActionItem(item)])}
         >
-          下载到NAS
+          <ActionIcon name="download" />
+          <span>下载到NAS</span>
         </button>
         {!isDir && (
           <button
@@ -788,7 +804,8 @@ export default function FilesPage(props: FilesPageProps = {}) {
             aria-label={`获取直链：${item.fileName}`}
             onClick={() => void copyLink(item)}
           >
-            直链
+            <ActionIcon name="link" />
+            <span>直链</span>
           </button>
         )}
         <button
@@ -803,7 +820,8 @@ export default function FilesPage(props: FilesPageProps = {}) {
             })
           }
         >
-          删除
+          <ActionIcon name="delete" />
+          <span>删除</span>
         </button>
       </div>
     );
@@ -837,7 +855,7 @@ export default function FilesPage(props: FilesPageProps = {}) {
             <div role="alert" className={styles.loginPrompt}>
               <p>⚠️ 当前未登录或登录状态已失效</p>
               <p>登录后即可全盘搜索网盘文件</p>
-              <a href="/">立即登录</a>{" "}
+              <a href="/legacy/">立即登录（旧版入口）</a>{" "}
               <button type="button" onClick={clearSearch}>
                 清除搜索并返回当前目录
               </button>
@@ -1360,13 +1378,17 @@ export default function FilesPage(props: FilesPageProps = {}) {
               登录云账号
             </button>
           ) : (
-            <a href="/">登录云账号（完整版）</a>
+            <a href="/legacy/">登录云账号（旧版入口）</a>
           )}
         </div>
       ) : (
         <>
           <div className={styles.toolbar}>
-            <div className={styles.toolbarLeft}>
+            <div
+              className={`${styles.toolbarLeft} ${
+                selected.size > 0 ? styles.toolbarSelected : ""
+              }`}
+            >
               <div
                 className={styles.dropdown}
                 onKeyDown={(event) => {
@@ -1409,8 +1431,13 @@ export default function FilesPage(props: FilesPageProps = {}) {
                   </div>
                 )}
               </div>
-              <button type="button" onClick={() => setCreateOpen(true)}>
-                新建文件夹
+              <button
+                type="button"
+                className={styles.toolbarIconButton}
+                onClick={() => setCreateOpen(true)}
+              >
+                <FolderPlusIcon />
+                <span>新建文件夹</span>
               </button>
               <button type="button" onClick={handleCloudAdd}>
                 云添加 (磁链/BT)

@@ -36,7 +36,7 @@ export default function Logs() {
     },
     [],
   );
-  const { data, error, refetch } = useGroupedPolledQuery(
+  const { data, error, refreshAsync } = useGroupedPolledQuery(
     sharedPollGroup,
     KEY,
     load,
@@ -91,7 +91,9 @@ export default function Logs() {
         await client.cancelQueries({ queryKey: KEY, exact: true });
         // Drop the incremental cursor so the next read is a full 600-row page.
         forceFullRef.current = true;
-        await refetch({ cancelRefetch: true });
+        // Trigger through the shared group so a manual refresh never overlaps
+        // the automatic 1500 ms log tail or other group jobs.
+        await refreshAsync();
         if (forceScroll) scrollToEnd();
       } catch (e) {
         if (mountedRef.current)
@@ -102,7 +104,7 @@ export default function Logs() {
         if (mountedRef.current) setBusy("");
       }
     },
-    [client, refetch, scrollToEnd],
+    [client, refreshAsync, scrollToEnd],
   );
 
   const confirmClearLogs = useCallback(async () => {
@@ -117,7 +119,7 @@ export default function Logs() {
       if (!mountedRef.current) return;
       await client.cancelQueries({ queryKey: KEY, exact: true });
       forceFullRef.current = true;
-      await refetch({ cancelRefetch: true });
+      await refreshAsync();
       if (!mountedRef.current) return;
       setConfirmClear(false);
       notify("已清空系统运行日志");
@@ -133,7 +135,7 @@ export default function Logs() {
       busyRef.current = false;
       if (mountedRef.current) setBusy("");
     }
-  }, [client, notify, refetch, scrollToEnd]);
+  }, [client, notify, refreshAsync, scrollToEnd]);
 
   const exportLogFile = useCallback(async () => {
     if (busyRef.current) return;

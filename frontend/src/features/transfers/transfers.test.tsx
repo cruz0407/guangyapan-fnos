@@ -11,6 +11,7 @@ import {
 import { QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { createClient } from "../../app/query";
+import { cancelSessionRequests } from "../../api/transport";
 import { Notifications } from "../../shared/ui";
 import {
   TransferSummary,
@@ -1773,5 +1774,191 @@ describe("dialog and a11y behaviour", () => {
     expect(screen.getByLabelText("上传限速 KB/s")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "取消" }));
     expect(onClose).toHaveBeenCalled();
+  });
+});
+
+describe("download confirmation precheck safety", () => {
+  const browseBody = {
+    currentPath: "/d",
+    folders: [],
+    files: [],
+    freeBytes: 100000,
+    totalBytes: 200000,
+  };
+  function renderConfirm(onSubmitted = vi.fn(), onClose = vi.fn()) {
+    renderApp(
+      <DownloadConfirmDialog
+        items={[
+          { fileId: "f1", fileName: "a.mkv", resType: 1, fileSize: 1024 },
+        ]}
+        defaultDownloadDir="/d"
+        defaultConcurrent={3}
+        onSubmitted={onSubmitted}
+        onClose={onClose}
+      />,
+    );
+    return { onSubmitted, onClose };
+  }
+  async function waitDialog() {
+    await waitFor(() =>
+      expect(screen.getByText(/下载文件到 NAS/)).toBeTruthy(),
+    );
+  }
+
+  it("401/403 precheck failures send zero settings or download writes and show a retryable error", async () => {
+    let mode: "401" | "403" | "ok" = "401";
+    const { requests } = installServer((req) => {
+      if (req.path === "/api/fs/browse") return { body: browseBody };
+      if (req.path === "/api/fs/check-file") {
+        if (mode === "401")
+          return { status: 401, body: { web_auth_required: true } };
+        if (mode === "403") return { status: 403, body: { error: "无权限" } };
+        return {
+          body: { exists: false, path: "/d/a.mkv", suggestedName: "a.mkv" },
+        };
+      }
+      if (req.path === "/api/download-task")
+        return { body: { taskId: "task-1" } };
+      return undefined;
+    });
+    const { onSubmitted } = renderConfirm();
+    await waitDialog();
+    // Requesting a pref change must still not write when the precheck fails.
+    fireEvent.change(screen.getByLabelText(/同时下载任务上限/), {
+      target: { value: "5" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "立即下载到 NAS" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("检查目标文件失败");
+    expect(postRequests(requests, "/api/download-task")).toHaveLength(0);
+    expect(postRequests(requests, "/api/settings")).toHaveLength(0);
+    expect(onSubmitted).not.toHaveBeenCalled();
+    expect(screen.queryByText(/已成功添加到本地 NAS 下载队列/)).toBeNull();
+
+    // 403: still zero writes, visible error and retry works once allowed.
+    mode = "403";
+    const before = requests.length;
+    fireEvent.click(screen.getByRole("button", { name: "立即下载到 NAS" }));
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toContain("无权限"),
+    );
+    expect(
+      postRequests(requests.slice(before), "/api/download-task"),
+    ).toHaveLength(0);
+    expect(postRequests(requests.slice(before), "/api/settings")).toHaveLength(
+      0,
+    );
+
+    mode = "ok";
+    fireEvent.click(screen.getByRole("button", { name: "立即下载到 NAS" }));
+    await waitFor(() => expect(onSubmitted).toHaveBeenCalledTimes(1));
+    expect(postRequests(requests, "/api/download-task")).toHaveLength(1);
+    expect(postRequests(requests, "/api/settings")).toHaveLength(1);
+  });
+
+  it("aborting or changing the session generation during precheck stops all writes", async () => {
+    let resolveCheck: ((response: Response) => void) | undefined;
+    const pending = new Promise<Response>((resolve) => {
+      resolveCheck = resolve;
+    });
+    let checkCalls = 0;
+    const { requests } = installServer((req) => {
+      if (req.path === "/api/fs/browse") return { body: browseBody };
+      if (req.path === "/api/fs/check-file") {
+        checkCalls += 1;
+        return pending;
+      }
+      return undefined;
+    });
+    const { onSubmitted } = renderConfirm();
+    await waitDialog();
+    fireEvent.click(screen.getByRole("button", { name: "立即下载到 NAS" }));
+    await waitFor(() => expect(checkCalls).toBe(1));
+    // Simulate Web lock / cloud account switch invalidating the session.
+    cancelSessionRequests();
+    resolveCheck?.(
+      new Response(
+        JSON.stringify({
+          exists: false,
+          path: "/d/a.mkv",
+          suggestedName: "a.mkv",
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toContain("登录状态已变化"),
+    );
+    expect(postRequests(requests, "/api/download-task")).toHaveLength(0);
+    expect(postRequests(requests, "/api/settings")).toHaveLength(0);
+    expect(onSubmitted).not.toHaveBeenCalled();
+    void resolveCheck;
+  });
+
+  it("settings write failure after a passed precheck sends no download write", async () => {
+    const { requests } = installServer((req) => {
+      if (req.path === "/api/fs/browse") return { body: browseBody };
+      if (req.path === "/api/fs/check-file")
+        return {
+          body: { exists: false, path: "/d/a.mkv", suggestedName: "a.mkv" },
+        };
+      if (req.path === "/api/settings" && req.method === "POST")
+        return { status: 403, body: { error: "设置只读" } };
+      if (req.path === "/api/download-task")
+        return { body: { taskId: "task-1" } };
+      return undefined;
+    });
+    const { onSubmitted } = renderConfirm();
+    await waitDialog();
+    fireEvent.change(screen.getByLabelText(/同时下载任务上限/), {
+      target: { value: "5" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "立即下载到 NAS" }));
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toContain(
+        "保存下载设置失败",
+      ),
+    );
+    expect(postRequests(requests, "/api/download-task")).toHaveLength(0);
+    expect(postRequests(requests, "/api/settings")).toHaveLength(1);
+    expect(onSubmitted).not.toHaveBeenCalled();
+  });
+
+  it("a precheck response arriving after unmount cannot submit", async () => {
+    let resolveCheck: ((response: Response) => void) | undefined;
+    const pending = new Promise<Response>((resolve) => {
+      resolveCheck = resolve;
+    });
+    const { requests } = installServer((req) => {
+      if (req.path === "/api/fs/browse") return { body: browseBody };
+      if (req.path === "/api/fs/check-file") return pending;
+      return undefined;
+    });
+    const { unmount } = renderApp(
+      <DownloadConfirmDialog
+        items={[{ fileId: "f1", fileName: "a.mkv", resType: 1, fileSize: 1 }]}
+        defaultDownloadDir="/d"
+        defaultConcurrent={3}
+        onClose={vi.fn()}
+      />,
+    );
+    await waitDialog();
+    fireEvent.click(screen.getByRole("button", { name: "立即下载到 NAS" }));
+    await waitFor(() =>
+      expect(requests.some((r) => r.path === "/api/fs/check-file")).toBe(true),
+    );
+    unmount();
+    resolveCheck?.(
+      new Response(
+        JSON.stringify({
+          exists: false,
+          path: "/d/a.mkv",
+          suggestedName: "a.mkv",
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(postRequests(requests, "/api/download-task")).toHaveLength(0);
   });
 });

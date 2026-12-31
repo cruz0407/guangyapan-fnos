@@ -78,10 +78,13 @@ function applySettingsPatch(patch: Record<string, unknown>): TransferSettings {
   return merged;
 }
 
-export async function saveDownloadPrefs(patch: {
-  max_concurrent_downloads?: number;
-  download_dir?: string;
-}): Promise<TransferSettings> {
+export async function saveDownloadPrefs(
+  patch: {
+    max_concurrent_downloads?: number;
+    download_dir?: string;
+  },
+  signal?: AbortSignal,
+): Promise<TransferSettings> {
   const body: Record<string, unknown> = {};
   if (patch.max_concurrent_downloads !== undefined) {
     body.max_concurrent_downloads = clampConcurrency(
@@ -104,7 +107,7 @@ export async function saveDownloadPrefs(patch: {
       }
     );
   }
-  const response = await postSettings(body);
+  const response = await postSettings(body, signal);
   return applySettingsPatch({ ...body, ...response });
 }
 

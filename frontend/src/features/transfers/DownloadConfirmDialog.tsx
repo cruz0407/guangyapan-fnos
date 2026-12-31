@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { getSessionGeneration } from "../../api/transport";
 import { Dialog, useNotify } from "../../shared/ui";
 import { submitBatchDownloadTasks, submitDownloadTask } from "./api";
 import { checkFile, browseFs } from "./fs";
@@ -33,6 +34,14 @@ interface DuplicateState {
   item: DownloadItem;
   targetDir: string;
   suggestedName: string;
+  /** Session generation captured when the precheck passed. */
+  generation: number;
+  prefPatch: PrefPatch | null;
+}
+
+interface PrefPatch {
+  max_concurrent_downloads: number;
+  download_dir?: string;
 }
 
 export function DownloadConfirmDialog({
@@ -64,8 +73,19 @@ export function DownloadConfirmDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const busyRef = useRef(false);
+  const aliveRef = useRef(true);
+  const actionRef = useRef<AbortController | null>(null);
   const targetTouched = useRef(false);
   const spaceSeq = useRef(0);
+
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+      actionRef.current?.abort();
+      actionRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     if (settingsState.status === "idle") {
@@ -117,83 +137,179 @@ export function DownloadConfirmDialog({
     onClose();
   }
 
+  function actionStillValid(controller: AbortController, generation: number) {
+    return (
+      aliveRef.current &&
+      !controller.signal.aborted &&
+      getSessionGeneration() === generation
+    );
+  }
+
+  function reportInvalidAction(
+    controller: AbortController,
+    generation: number,
+  ) {
+    if (!aliveRef.current || controller.signal.aborted) return;
+    if (getSessionGeneration() !== generation) {
+      setError("登录状态已变化，请重新确认身份后再试");
+    }
+  }
+
+  function startAction(): {
+    controller: AbortController;
+    generation: number;
+  } | null {
+    if (busyRef.current) return null;
+    busyRef.current = true;
+    setBusy(true);
+    setError("");
+    actionRef.current?.abort();
+    const controller = new AbortController();
+    actionRef.current = controller;
+    return { controller, generation: getSessionGeneration() };
+  }
+
+  function endAction(controller: AbortController) {
+    if (actionRef.current === controller) actionRef.current = null;
+    busyRef.current = false;
+    if (aliveRef.current) setBusy(false);
+  }
+
+  async function applyPrefs(
+    patch: PrefPatch,
+    controller: AbortController,
+    generation: number,
+  ): Promise<boolean> {
+    try {
+      await saveDownloadPrefs(patch, controller.signal);
+    } catch (cause) {
+      if (!actionStillValid(controller, generation)) {
+        reportInvalidAction(controller, generation);
+        return false;
+      }
+      setError(`保存下载设置失败：${errorMessage(cause, "保存失败")}`);
+      return false;
+    }
+    if (!actionStillValid(controller, generation)) {
+      reportInvalidAction(controller, generation);
+      return false;
+    }
+    return true;
+  }
+
   async function submitSingle(
     item: DownloadItem,
     fileName: string,
     target: string,
+    controller: AbortController,
+    generation: number,
   ) {
     try {
-      await submitDownloadTask({ ...item, fileName }, target);
-      finishSuccess("已成功添加到本地 NAS 下载队列");
+      await submitDownloadTask(
+        { ...item, fileName },
+        target,
+        controller.signal,
+      );
     } catch (cause) {
+      if (!actionStillValid(controller, generation)) {
+        reportInvalidAction(controller, generation);
+        return;
+      }
       setError(`启动下载失败：${errorMessage(cause, "启动下载失败")}`);
-      busyRef.current = false;
-      setBusy(false);
+      return;
     }
+    if (!actionStillValid(controller, generation)) {
+      reportInvalidAction(controller, generation);
+      return;
+    }
+    finishSuccess("已成功添加到本地 NAS 下载队列");
   }
 
   async function submitPrimary() {
-    if (busyRef.current) return;
-    busyRef.current = true;
-    setBusy(true);
-    setError("");
+    const action = startAction();
+    if (!action) return;
+    const { controller, generation } = action;
     try {
       const target = targetDir.trim() || storeDir || defaultDownloadDir;
       const concurrency = clampConcurrency(concurrencyDraft);
-      if (setDefault || concurrency !== storeConcurrent) {
-        const patch: {
-          max_concurrent_downloads: number;
-          download_dir?: string;
-        } = { max_concurrent_downloads: concurrency };
-        if (setDefault && target) patch.download_dir = target;
-        try {
-          await saveDownloadPrefs(patch);
-        } catch (cause) {
-          setError(`保存下载设置失败：${errorMessage(cause, "保存失败")}`);
-          busyRef.current = false;
-          setBusy(false);
-          return;
-        }
-      }
       if (items.length === 0) {
         setError("没有可下载的文件或文件夹");
-        busyRef.current = false;
-        setBusy(false);
         return;
       }
+      const prefPatch: PrefPatch | null =
+        setDefault || concurrency !== storeConcurrent
+          ? {
+              max_concurrent_downloads: concurrency,
+              ...(setDefault && target ? { download_dir: target } : {}),
+            }
+          : null;
       if (!batch) {
         const single = items[0];
         if (!single) return;
-        let duplicateHit: { suggestedName: string } | null = null;
+        // Precheck first: a denied/expired/aborted precheck must never be
+        // followed by any settings or download write request.
+        let exists = false;
+        let suggestedName = single.fileName;
         try {
-          const check = await checkFile(target, single.fileName);
-          if (check.exists) {
-            duplicateHit = {
-              suggestedName: check.suggestedName || single.fileName,
-            };
+          const check = await checkFile(
+            target,
+            single.fileName,
+            controller.signal,
+          );
+          if (!actionStillValid(controller, generation)) {
+            reportInvalidAction(controller, generation);
+            return;
           }
-        } catch {
-          /* legacy ignored check failures and continued with the download */
+          exists = check.exists;
+          suggestedName = check.suggestedName || single.fileName;
+        } catch (cause) {
+          if (!actionStillValid(controller, generation)) {
+            reportInvalidAction(controller, generation);
+            return;
+          }
+          setError(
+            `检查目标文件失败：${errorMessage(cause, "检查目标文件失败")}`,
+          );
+          return;
         }
-        if (duplicateHit) {
+        if (exists) {
           setDuplicate({
             item: single,
             targetDir: target,
-            suggestedName: duplicateHit.suggestedName,
+            suggestedName,
+            generation,
+            prefPatch,
           });
-          busyRef.current = false;
-          setBusy(false);
           return;
         }
-        await submitSingle(single, single.fileName, target);
+        if (prefPatch) {
+          const ok = await applyPrefs(prefPatch, controller, generation);
+          if (!ok) return;
+        }
+        await submitSingle(
+          single,
+          single.fileName,
+          target,
+          controller,
+          generation,
+        );
         return;
+      }
+      if (prefPatch) {
+        const ok = await applyPrefs(prefPatch, controller, generation);
+        if (!ok) return;
       }
       try {
         const result = await submitBatchDownloadTasks(
           items,
           target,
           conflictPolicy,
+          controller.signal,
         );
+        if (!actionStillValid(controller, generation)) {
+          reportInvalidAction(controller, generation);
+          return;
+        }
         const skipMsg =
           result.skippedCount > 0
             ? `（已跳过 ${result.skippedCount} 个同名文件）`
@@ -205,27 +321,55 @@ export function DownloadConfirmDialog({
           `🚀 已加入 ${result.queuedCount} 个下载任务到队列${skipMsg}${expandMsg}！`,
         );
       } catch (cause) {
+        if (!actionStillValid(controller, generation)) {
+          reportInvalidAction(controller, generation);
+          return;
+        }
         setError(
           `批量下载提交失败：${errorMessage(cause, "批量下载提交失败")}`,
         );
-        busyRef.current = false;
-        setBusy(false);
       }
     } catch (cause) {
-      setError(errorMessage(cause, "下载失败"));
-      busyRef.current = false;
-      setBusy(false);
+      if (aliveRef.current && !controller.signal.aborted)
+        setError(errorMessage(cause, "下载失败"));
+    } finally {
+      endAction(controller);
     }
   }
 
   async function resolveDuplicate(mode: "rename" | "overwrite") {
     if (!duplicate || busyRef.current) return;
-    busyRef.current = true;
-    setBusy(true);
-    setError("");
-    const fileName =
-      mode === "rename" ? duplicate.suggestedName : duplicate.item.fileName;
-    await submitSingle(duplicate.item, fileName, duplicate.targetDir);
+    const duplicateSnapshot = duplicate;
+    const action = startAction();
+    if (!action) return;
+    const { controller } = action;
+    try {
+      if (getSessionGeneration() !== duplicateSnapshot.generation) {
+        setError("登录状态已变化，请重新确认身份后再试");
+        return;
+      }
+      const fileName =
+        mode === "rename"
+          ? duplicateSnapshot.suggestedName
+          : duplicateSnapshot.item.fileName;
+      if (duplicateSnapshot.prefPatch) {
+        const ok = await applyPrefs(
+          duplicateSnapshot.prefPatch,
+          controller,
+          duplicateSnapshot.generation,
+        );
+        if (!ok) return;
+      }
+      await submitSingle(
+        duplicateSnapshot.item,
+        fileName,
+        duplicateSnapshot.targetDir,
+        controller,
+        duplicateSnapshot.generation,
+      );
+    } finally {
+      endAction(controller);
+    }
   }
 
   if (duplicate) {

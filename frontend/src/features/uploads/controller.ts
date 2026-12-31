@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { sessionExpired } from "../../api/transport";
+import { sessionExpired, throwIfAborted } from "../../api/transport";
 import { errorMessage, formatBytes } from "../transfers/format";
 import {
   cancelUploadTask,
@@ -225,7 +225,7 @@ async function pollTick() {
           control.poll,
           controller.signal,
         );
-        controller.signal.throwIfAborted();
+        throwIfAborted(controller.signal);
         applyStatusToJob(job.id, view);
       } catch {
         /* transient poll failure: next tick retries */

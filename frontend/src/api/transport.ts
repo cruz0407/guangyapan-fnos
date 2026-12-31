@@ -7,7 +7,12 @@ try {
   /* storage blocked by host */
 }
 let lifetime = new AbortController();
+let sessionGeneration = 0;
+export function getSessionGeneration(): number {
+  return sessionGeneration;
+}
 export function cancelSessionRequests() {
+  sessionGeneration += 1;
   const old = lifetime;
   lifetime = new AbortController();
   old.abort();
@@ -21,6 +26,74 @@ export function setSession(value: string) {
   } catch {
     /* memory only */
   }
+}
+/**
+ * Adopts a Web session token written by another tab/window without aborting
+ * in-flight uploads or API requests in this tab (cross-tab storage events).
+ */
+export function adoptSessionToken(value: string) {
+  token = value;
+  try {
+    if (value) localStorage.setItem(key, value);
+    else localStorage.removeItem(key);
+  } catch {
+    /* memory only */
+  }
+}
+type AbortSignalWithAny = typeof AbortSignal & {
+  any?: (signals: AbortSignal[]) => AbortSignal;
+};
+/**
+ * `AbortSignal.any` compatibility layer for WebViews that predate it (fnOS
+ * embedded host). Falls back to a manual composite controller.
+ */
+export function combineSignals(signals: AbortSignal[]): AbortSignal {
+  const any = (AbortSignal as AbortSignalWithAny).any;
+  if (typeof any === "function") return any.call(AbortSignal, signals);
+  const controller = new AbortController();
+  const aborted = signals.find((signal) => signal.aborted);
+  if (aborted) {
+    try {
+      controller.abort(aborted.reason);
+    } catch {
+      controller.abort();
+    }
+    return controller.signal;
+  }
+  const cleanups: Array<() => void> = [];
+  const cleanup = () => {
+    for (const remove of cleanups.splice(0)) remove();
+  };
+  for (const signal of signals) {
+    const onAbort = () => {
+      cleanup();
+      try {
+        controller.abort(signal.reason);
+      } catch {
+        controller.abort();
+      }
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    cleanups.push(() => signal.removeEventListener("abort", onAbort));
+  }
+  return controller.signal;
+}
+/** `AbortSignal.throwIfAborted` compatibility for older WebViews. */
+export function throwIfAborted(signal: AbortSignal): void {
+  if (!signal.aborted) return;
+  const native = (signal as AbortSignal & { throwIfAborted?: () => void })
+    .throwIfAborted;
+  if (typeof native === "function") {
+    native.call(signal);
+    return;
+  }
+  const reason = (signal as AbortSignal & { reason?: unknown }).reason;
+  if (reason instanceof Error) throw reason;
+  if (typeof DOMException !== "undefined")
+    throw new DOMException("The operation was aborted.", "AbortError");
+  const error = new Error("The operation was aborted.");
+  error.name = "AbortError";
+  throw error;
 }
 export class ApiError extends Error {
   constructor(
@@ -80,7 +153,7 @@ interface Options {
   signal?: AbortSignal;
 }
 function scoped(signal?: AbortSignal) {
-  return signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
+  return signal ? combineSignals([signal, lifetime.signal]) : lifetime.signal;
 }
 function request(path: string, { signal, json, method = "GET" }: Options) {
   const url = endpoint(path);
@@ -104,7 +177,7 @@ export async function api<T = unknown>(
   const response = await request(path, { ...options, signal });
   const text = await response.text();
   // Ignore a late response (including stale 401) after logout even if the body was buffered.
-  signal.throwIfAborted();
+  throwIfAborted(signal);
   return decode<T>(endpoint(path).pathname, response.status, text);
 }
 export async function exportLogs(signal?: AbortSignal) {
@@ -116,12 +189,12 @@ export async function exportLogs(signal?: AbortSignal) {
     response.headers.get("content-type")?.includes("application/json")
   ) {
     const text = await response.text();
-    active.throwIfAborted();
+    throwIfAborted(active);
     decode(path, response.status, text);
     throw new ApiError("日志导出格式异常", response.status);
   }
   const file = await response.blob();
-  active.throwIfAborted();
+  throwIfAborted(active);
   return file;
 }
 // Upload is intentionally separate: fetch has no portable upload progress callback.
@@ -134,7 +207,7 @@ export function upload<T>(
   return new Promise((resolve, reject) => {
     const url = endpoint(path);
     const active = scoped(signal);
-    active.throwIfAborted();
+    throwIfAborted(active);
     const xhr = new XMLHttpRequest();
     xhr.open("POST", url.href);
     headers().forEach((v, k) => {
@@ -144,7 +217,7 @@ export function upload<T>(
     xhr.upload.onprogress = (e) => onProgress(e.loaded, e.total);
     xhr.onload = () => {
       try {
-        active.throwIfAborted();
+        throwIfAborted(active);
         resolve(decode<T>(url.pathname, xhr.status, xhr.responseText));
       } catch (error) {
         reject(error);

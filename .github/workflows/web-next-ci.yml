@@ -36,6 +36,7 @@ jobs:
           cargo build --offline --locked --bin guangyapan-rs
           cargo test --offline --locked --bin guangyapan-rs static_assets::tests
           cargo test --offline --locked --bin guangyapan-rs next_assets
+          cargo test --offline --locked --bin guangyapan-rs legacy_entry
       - name: Exercise both frontends using the runner browser
         run: |
           export CHROME_BIN="$(command -v google-chrome)"

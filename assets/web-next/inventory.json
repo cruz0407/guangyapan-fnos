@@ -1,39 +1,27 @@
 [
   {
-    "path": "/ui-v2/assets/ConfirmDialog-Colh3cQ6.min.js",
+    "path": "/ui-v2/assets/ConfirmDialog-D_HOPcq2.min.js",
     "mime": "application/javascript; charset=utf-8",
     "length": 408,
-    "sha256": "bb95909a79d8189d84333e2b668c99a2e4173127890e4f24551b66840a0751c2"
+    "sha256": "37edd8afd1579acc575ac037a4329f16c3466dc32bac56f2b79dac2d89e01f3a"
   },
   {
-    "path": "/ui-v2/assets/Page-6BLVVNvH.min.js",
+    "path": "/ui-v2/assets/Page-6e6sF-Zb.min.js",
     "mime": "application/javascript; charset=utf-8",
-    "length": 10595,
-    "sha256": "cc6d59ac85e21fc92ddd3b93ddc05361d5e626c3ae721008ab204e26c2c9fa5c"
+    "length": 8974,
+    "sha256": "a0bdab83fe0c2623b4b27791c00a4d80454e2c0ff38e5ccc6b2a0a6afda7dd13"
   },
   {
-    "path": "/ui-v2/assets/Page-B-304uvQ.min.js",
+    "path": "/ui-v2/assets/Page-B2ljQ9oa.min.js",
     "mime": "application/javascript; charset=utf-8",
-    "length": 15346,
-    "sha256": "05af1e53de63166352020b11558c885c0994c083ef9bc70326a2384575d0e795"
+    "length": 49959,
+    "sha256": "06b837b61831fddac8606ce21aa87cfbb9b529778f64f1198e2fdba32190e50d"
   },
   {
-    "path": "/ui-v2/assets/Page-B3P63eUn.min.js",
-    "mime": "application/javascript; charset=utf-8",
-    "length": 9240,
-    "sha256": "135a5f6f57b9a424275b54d98ee84eed51ae52b43698bab9ae78cac9383f3196"
-  },
-  {
-    "path": "/ui-v2/assets/Page-BRt_UXCZ.min.js",
-    "mime": "application/javascript; charset=utf-8",
-    "length": 9009,
-    "sha256": "35b174a047d82a000f4eea50b8a533e5ef7661056b2710937d84c1e7057fc1fa"
-  },
-  {
-    "path": "/ui-v2/assets/Page-Bc-HIXnt.min.js",
-    "mime": "application/javascript; charset=utf-8",
-    "length": 48302,
-    "sha256": "807e7041db326eb467678c704e323ea66d624f21442e439fd5f0030a591513a7"
+    "path": "/ui-v2/assets/Page-BUrIsm4I.css",
+    "mime": "text/css; charset=utf-8",
+    "length": 12419,
+    "sha256": "e55ae8fe9e2c292be0c2472760208a5371f04a2fd6b6f958b6e9db9bc577b63e"
   },
   {
     "path": "/ui-v2/assets/Page-BilUfJXp.css",
@@ -48,28 +36,16 @@
     "sha256": "34ab0cd84428abfa9d4b6c06894cfd4f2afe487b0d6dd4096b3b58c1de67e61b"
   },
   {
-    "path": "/ui-v2/assets/Page-CfQ2SMLY.css",
-    "mime": "text/css; charset=utf-8",
-    "length": 8401,
-    "sha256": "eb3383fc8a872897028b1c19bdd0a72e2f705e015dc118752b1c868305c50662"
-  },
-  {
-    "path": "/ui-v2/assets/Page-Ck1T2A73.min.js",
-    "mime": "application/javascript; charset=utf-8",
-    "length": 23329,
-    "sha256": "bbf38fe757d20f9b0afa857e00d5fab0fbfd82f138999f416a44890bc63f2fec"
-  },
-  {
     "path": "/ui-v2/assets/Page-D1G-oVpy.css",
     "mime": "text/css; charset=utf-8",
     "length": 3007,
     "sha256": "52f07fb50486abaf3fc18c8def03f73cccc10a7a1c30e8f8ebad9e396bccad64"
   },
   {
-    "path": "/ui-v2/assets/Page-DEUrJn9h.min.js",
+    "path": "/ui-v2/assets/Page-DDtwv0Lw.min.js",
     "mime": "application/javascript; charset=utf-8",
-    "length": 60089,
-    "sha256": "ae21e71e1b56c41c63d90d79af2085e5362dc3f21aa471c798f735221c6eab8e"
+    "length": 10595,
+    "sha256": "6a6a3d9b8fea9bc53246eccd71ae15a17f46faae85b57ca0fc7c3773e57137f5"
   },
   {
     "path": "/ui-v2/assets/Page-DMpPrsx4.css",
@@ -78,27 +54,51 @@
     "sha256": "df4a0adcd80cdbaa34d8620eb8b8f579b459739f73ed107b72138bce8ca01a2e"
   },
   {
-    "path": "/ui-v2/assets/index-CHd_FMvK.min.js",
+    "path": "/ui-v2/assets/Page-DvDvr8LP.min.js",
     "mime": "application/javascript; charset=utf-8",
-    "length": 470652,
-    "sha256": "cfff5e2245d105809b0e141fb3be17c768f6380670da6268d4ffee433478217e"
+    "length": 9240,
+    "sha256": "181b33084869e62b9f31d4446f222872a85e8644668fc5aaf6273812cb6d4af2"
   },
   {
-    "path": "/ui-v2/assets/index-D9VJn3iQ.css",
+    "path": "/ui-v2/assets/Page-f4Cc2KlT.min.js",
+    "mime": "application/javascript; charset=utf-8",
+    "length": 15630,
+    "sha256": "409938e1f9619774cb6f3cb9f0b6a351bf2c663d87b8ccc0e58a28386fb4ab1d"
+  },
+  {
+    "path": "/ui-v2/assets/Page-wIx3QWp-.min.js",
+    "mime": "application/javascript; charset=utf-8",
+    "length": 23712,
+    "sha256": "179e1c75ab361f4784eeccd4fadde1efaf17e613e8241f601a2771bdedd26f57"
+  },
+  {
+    "path": "/ui-v2/assets/Page-zftsj8XE.min.js",
+    "mime": "application/javascript; charset=utf-8",
+    "length": 61120,
+    "sha256": "24f5c51b48bcfb597ba36d93c722b32ced957c5e3b755ce84e0d7733bc9d21a9"
+  },
+  {
+    "path": "/ui-v2/assets/index-BYI9Dw6n.css",
     "mime": "text/css; charset=utf-8",
-    "length": 37270,
-    "sha256": "9aceabc23d405a3d4f8654c37cb6cd7446a31875f878d617b91b2fe2dda761d6"
+    "length": 37925,
+    "sha256": "e6809d62150d81cc1ed223a6574adda2c855f424191c69f9197b8c7f3675332d"
   },
   {
-    "path": "/ui-v2/assets/usePolledQuery-BlA4mboj.min.js",
+    "path": "/ui-v2/assets/index-Ch7j4uBY.min.js",
+    "mime": "application/javascript; charset=utf-8",
+    "length": 482598,
+    "sha256": "d662a7308244ea79891b1a44567e28ee1b6ebe65c5fdbb977c6d4e376f68471d"
+  },
+  {
+    "path": "/ui-v2/assets/usePolledQuery-DT9A1p2z.min.js",
     "mime": "application/javascript; charset=utf-8",
     "length": 993,
-    "sha256": "6545fddc65131ef6451d72e66f5b8f2640feb9f6c98898b4f8bc3baa3458314d"
+    "sha256": "e311b6ab15896aca91be50ef1b57daf90e3ffef4e9c36a190605d02e5d60634c"
   },
   {
     "path": "/next/",
     "mime": "text/html; charset=utf-8",
-    "length": 579,
-    "sha256": "c5aa143d08ddc7dc73a64a7e2f3d374970ec64ad2265e95b9a17a2e7b02ef6e9"
+    "length": 589,
+    "sha256": "50d0a67db33e62b65a84f863e6cc0d40d9454ca96113a81c1e9657e80506ebe8"
   }
 ]

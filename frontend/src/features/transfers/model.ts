@@ -542,7 +542,12 @@ export function evaluateTransferAction(
       };
     }
     case "cancel-all": {
-      if (Number.isInteger(d?.cancelled) && (d?.cancelled ?? 0) > 0) {
+      // Legacy transferAction requires an explicit success===true ack.
+      if (
+        d?.success === true &&
+        Number.isInteger(d?.cancelled) &&
+        (d?.cancelled ?? 0) > 0
+      ) {
         return { ok: true, message: `已取消 ${d?.cancelled} 个任务` };
       }
       if (d?.success === true) {
@@ -566,7 +571,11 @@ export function evaluateTransferAction(
       return { ok: false, message: GENERIC_FAILURE };
     }
     case "clear-completed": {
-      if (Number.isInteger(d?.cleared) && (d?.cleared ?? 0) > 0) {
+      if (
+        d?.success === true &&
+        Number.isInteger(d?.cleared) &&
+        (d?.cleared ?? 0) > 0
+      ) {
         return { ok: true, message: clearCompletedMessage(d, deleteFile) };
       }
       if (d?.success === true) {

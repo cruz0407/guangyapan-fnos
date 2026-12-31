@@ -15,6 +15,7 @@ import { Notifications } from "../shared/ui";
 import { FeatureBridge, usePickNasFolder } from "./FeatureBridge";
 import { useSession } from "./SessionGate";
 import { TransferSummary } from "./TransferSummary";
+import { useTransferActiveCount } from "./transferBadge";
 import styles from "./shell.module.css";
 
 const Files = lazy(() => import("../features/files/Page"));
@@ -102,15 +103,20 @@ function Theme() {
 function ShellLayout() {
   const navigate = useNavigate();
   const location = useLocation();
+  const activeTransfers = useTransferActiveCount();
   return (
     <div className={styles.shell}>
       <header className={styles.header}>
-        <a href="/" className={styles.brand}>
+        <a href="/legacy/" className={styles.brand}>
           <img src="/icon.png" alt="" width="32" height="32" />
-          返回完整版
+          返回旧版入口
         </a>
         <TransferSummary transfersRoute={location.pathname === "/transfers"} />
-        <StrmQuickEntry label="快捷 STRM" onOpen={() => navigate("/strm")} />
+        <StrmQuickEntry
+          label="快捷 STRM"
+          autoFetch={false}
+          onOpen={() => navigate("/strm")}
+        />
         <Theme />
         <AccountMenu />
         <WebLockButton />
@@ -119,6 +125,14 @@ function ShellLayout() {
         {views.map(([path, label]) => (
           <NavLink key={path} to={`/${path}`}>
             {label}
+            {path === "transfers" && activeTransfers > 0 ? (
+              <span className={styles.navBadge}>
+                <span aria-hidden="true">{activeTransfers}</span>
+                <span className={styles.srOnly}>
+                  {`，${activeTransfers} 个进行中任务`}
+                </span>
+              </span>
+            ) : null}
           </NavLink>
         ))}
       </nav>

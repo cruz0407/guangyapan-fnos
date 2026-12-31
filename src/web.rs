@@ -465,6 +465,11 @@ pub fn routes(state: Arc<AppState>) -> Router {
         .route("/next/", get(next_index))
         .route("/", get(index).head(index_head))
         .route("/index.html", get(index).head(index_head))
+        .route("/legacy/", get(legacy_index).head(legacy_index_head))
+        .route(
+            "/legacy/index.html",
+            get(legacy_index).head(legacy_index_head),
+        )
         .route("/qrcode.min.js", get(qrcode_js))
         .route("/empty.png", get(empty_png))
         .route("/brand_guangya_txt.svg", get(brand_svg))
@@ -542,6 +547,8 @@ async fn protocol_compat(request: Request, next: Next) -> Response {
     if method == Method::HEAD
         && path != "/"
         && path != "/index.html"
+        && path != "/legacy/"
+        && path != "/legacy/index.html"
         && !path.starts_with("/strm/")
         && path != "/api/strm/stream"
     {
@@ -1362,6 +1369,37 @@ async fn index() -> Response {
         .header(header::EXPIRES, "0")
         .body(Body::from(static_assets::INDEX_HTML))
         .expect("valid index response")
+}
+
+/// Reversible legacy entry at a fixed `/legacy/` path. Serves the exact
+/// legacy HTML bytes with the legacy inline-script-compatible headers (no CSP,
+/// no-store) so both the current root and this fixed fallback remain usable
+/// until the coordinator flips the root switch.
+async fn legacy_index() -> Response {
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .header(
+            header::CONTENT_LENGTH,
+            static_assets::INDEX_HTML.len().to_string(),
+        )
+        .header(header::CACHE_CONTROL, "no-cache, no-store, must-revalidate")
+        .header(header::PRAGMA, "no-cache")
+        .header(header::EXPIRES, "0")
+        .body(Body::from(static_assets::INDEX_HTML))
+        .expect("valid legacy index response")
+}
+
+async fn legacy_index_head() -> Response {
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .header(
+            header::CONTENT_LENGTH,
+            static_assets::INDEX_HTML.len().to_string(),
+        )
+        .body(Body::empty())
+        .expect("valid legacy index HEAD response")
 }
 
 async fn index_head() -> Response {
@@ -2896,6 +2934,39 @@ mod tests {
         let addr = spawn_routes(test_state(store)).await;
         let root = request(addr, "GET", "/", &[], None).await;
         assert_eq!(root.body, static_assets::INDEX_HTML);
+        let legacy = request(addr, "GET", "/legacy/", &[], None).await;
+        assert_eq!(legacy.status, 200);
+        assert_eq!(legacy.body, static_assets::INDEX_HTML);
+        assert_eq!(
+            legacy.headers.get("content-type").map(String::as_str),
+            Some("text/html; charset=utf-8")
+        );
+        assert_eq!(
+            legacy.headers.get("content-length").map(String::as_str),
+            Some(static_assets::INDEX_HTML.len().to_string().as_str())
+        );
+        assert!(
+            legacy
+                .headers
+                .get("cache-control")
+                .is_some_and(|v| v.contains("no-store"))
+        );
+        assert!(!legacy.headers.contains_key("content-security-policy"));
+        let legacy_head = request(addr, "HEAD", "/legacy/", &[], None).await;
+        assert_eq!(legacy_head.status, 200);
+        assert!(legacy_head.body.is_empty());
+        assert_eq!(
+            legacy_head
+                .headers
+                .get("content-length")
+                .map(String::as_str),
+            Some(static_assets::INDEX_HTML.len().to_string().as_str())
+        );
+        let legacy_alias = request(addr, "GET", "/legacy/index.html", &[], None).await;
+        assert_eq!(legacy_alias.status, 200);
+        assert_eq!(legacy_alias.body, static_assets::INDEX_HTML);
+        let legacy_missing = request(addr, "GET", "/legacy/not-real.js", &[], None).await;
+        assert_eq!(legacy_missing.status, 404);
         let page = request(addr, "GET", "/next/", &[], None).await;
         assert_eq!(page.status, 200);
         assert!(page.headers["cache-control"].contains("no-store"));
@@ -2932,6 +3003,55 @@ mod tests {
         }
         let head = request(addr, "HEAD", "/next/", &[], None).await;
         assert_eq!(head.headers["content-length"], "0");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn legacy_entry_is_fixed_reversible_fallback_without_replacing_new_entry() {
+        let (dir, store) = temp_config("legacy-entry", None);
+        let addr = spawn_routes(test_state(store)).await;
+        let root = request(addr, "GET", "/", &[], None).await;
+        let legacy = request(addr, "GET", "/legacy/", &[], None).await;
+        let next = request(addr, "GET", "/next/", &[], None).await;
+        assert_eq!(root.status, 200);
+        assert_eq!(root.body, static_assets::INDEX_HTML);
+        assert_eq!(legacy.status, 200);
+        assert_eq!(legacy.body, static_assets::INDEX_HTML);
+        assert_eq!(root.body, legacy.body);
+        assert_eq!(next.status, 200);
+        assert_ne!(next.body, static_assets::INDEX_HTML);
+        assert!(
+            next.headers
+                .get("content-security-policy")
+                .is_some_and(|v| v.contains("script-src 'self'"))
+        );
+        assert!(!legacy.headers.contains_key("content-security-policy"));
+        // Legacy shared assets stay reachable from the fixed fallback path.
+        for path in ["/favicon.ico", "/icon.png", "/qrcode.min.js", "/empty.png"] {
+            let asset = request(addr, "GET", path, &[], None).await;
+            assert_eq!(asset.status, 200, "{path}");
+        }
+        // HEAD on the fallback matches the legacy root contract (real length).
+        let legacy_head = request(addr, "HEAD", "/legacy/", &[], None).await;
+        assert_eq!(legacy_head.status, 200);
+        assert_eq!(
+            legacy_head
+                .headers
+                .get("content-length")
+                .map(String::as_str),
+            Some(static_assets::INDEX_HTML.len().to_string().as_str())
+        );
+        // Missing legacy sub-paths never fall back to the new entry or loop.
+        for path in ["/legacy/missing.js", "/legacy/next/"] {
+            let missing = request(addr, "GET", path, &[], None).await;
+            assert_eq!(missing.status, 404, "{path}");
+        }
+        // Ordinary HEAD protocol is unchanged for the other routes.
+        let next_head = request(addr, "HEAD", "/next/", &[], None).await;
+        assert_eq!(
+            next_head.headers.get("content-length").map(String::as_str),
+            Some("0")
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 

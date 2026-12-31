@@ -5,6 +5,8 @@ import { STRM_QUERY_KEY, type StrmPayload } from "./model";
 interface Props {
   label?: string;
   onOpen?: (payload: StrmPayload) => void;
+  /** When false the shell's poll owner performs the only fetch. */
+  autoFetch?: boolean;
 }
 
 /**
@@ -12,10 +14,15 @@ interface Props {
  * backend explicitly reports `enabled: true` (fail-closed on missing/error
  * config) and shares the `["strm","config"]` cache with the STRM page.
  */
-export function StrmQuickEntry({ label = "快捷 STRM", onOpen }: Props) {
+export function StrmQuickEntry({
+  label = "快捷 STRM",
+  onOpen,
+  autoFetch = true,
+}: Props) {
   const query = useQuery({
     queryKey: STRM_QUERY_KEY,
     queryFn: ({ signal }) => fetchStrmConfig(signal),
+    enabled: autoFetch,
   });
   const payload = query.data;
   if (!payload || payload.config.enabled !== true) return null;

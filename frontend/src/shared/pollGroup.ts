@@ -5,6 +5,7 @@ import {
   type QueryKey,
   type UseQueryResult,
 } from "@tanstack/react-query";
+import { throwIfAborted } from "../api/transport";
 
 export interface PollJobHandle {
   period: number;
@@ -15,12 +16,15 @@ export interface PollJobHandle {
 export interface PollSubscription {
   dispose(): void;
   trigger(): void;
+  /** Triggers one pass after any in-flight request and resolves when it ends. */
+  triggerAsync(): Promise<void>;
 }
 
 interface Job extends PollJobHandle {
   due: number;
   order: number;
   rerun: boolean;
+  waiters: Array<() => void>;
 }
 
 let orderSeq = 0;
@@ -47,6 +51,7 @@ export class PollGroup {
       due: Date.now(),
       order: ++orderSeq,
       rerun: false,
+      waiters: [],
     };
     this.jobs.add(job);
     this.bindVisibility();
@@ -54,20 +59,34 @@ export class PollGroup {
     return {
       dispose: () => {
         this.jobs.delete(job);
+        this.resolveWaiters(job);
         if (this.active?.job === job) this.active.controller.abort();
         if (this.jobs.size === 0) this.teardown();
         else this.pump();
       },
       trigger: () => {
-        if (!this.jobs.has(job)) return;
-        if (this.active?.job === job) {
-          job.rerun = true;
-          return;
-        }
-        job.due = 0;
-        this.pump();
+        void this.triggerJob(job);
       },
+      triggerAsync: () => this.triggerJob(job),
     };
+  }
+
+  private resolveWaiters(job: Job) {
+    const waiters = job.waiters.splice(0);
+    for (const resolve of waiters) resolve();
+  }
+
+  private triggerJob(job: Job): Promise<void> {
+    if (!this.jobs.has(job)) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      job.waiters.push(resolve);
+      if (this.active?.job === job) {
+        job.rerun = true;
+        return;
+      }
+      job.due = 0;
+      this.pump();
+    });
   }
 
   private bindVisibility() {
@@ -80,6 +99,7 @@ export class PollGroup {
     this.clearTimer();
     this.active?.controller.abort();
     this.active = undefined;
+    for (const job of this.jobs) this.resolveWaiters(job);
     if (this.visibilityBound && typeof document !== "undefined") {
       this.visibilityBound = false;
       document.removeEventListener("visibilitychange", this.onVisibility);
@@ -98,7 +118,10 @@ export class PollGroup {
     if (document.hidden) {
       this.clearTimer();
       this.active?.controller.abort();
-      for (const job of this.jobs) job.rerun = false;
+      for (const job of this.jobs) {
+        job.rerun = false;
+        this.resolveWaiters(job);
+      }
       return;
     }
     const now = Date.now();
@@ -149,6 +172,7 @@ export class PollGroup {
         next.rerun = false;
       } else {
         next.due = Date.now() + next.period * (1 + Math.random() * next.jitter);
+        this.resolveWaiters(next);
       }
       this.pump();
     };
@@ -175,6 +199,8 @@ export const transferPollGroup = sharedPollGroup;
 
 export type GroupedPolledQuery<T> = UseQueryResult<T, Error> & {
   refresh: () => void;
+  /** Group-triggered immediate pass that resolves after the new run ends. */
+  refreshAsync: () => Promise<void>;
 };
 
 /**
@@ -203,7 +229,7 @@ export function useGroupedPolledQuery<T>(
       signal.addEventListener("abort", cancel, { once: true });
       try {
         await refetch({ cancelRefetch: false });
-        signal.throwIfAborted();
+        throwIfAborted(signal);
       } finally {
         signal.removeEventListener("abort", cancel);
       }
@@ -219,8 +245,11 @@ export function useGroupedPolledQuery<T>(
       sub.dispose();
     };
   }, [group, tick, period, jitter]);
-  const refresh = useCallback(() => {
-    subscription.current?.trigger();
+  const refreshAsync = useCallback(() => {
+    return subscription.current?.triggerAsync() ?? Promise.resolve();
   }, []);
-  return { ...result, refresh };
+  const refresh = useCallback(() => {
+    void refreshAsync();
+  }, [refreshAsync]);
+  return { ...result, refresh, refreshAsync };
 }
