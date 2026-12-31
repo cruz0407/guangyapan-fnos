@@ -44,7 +44,7 @@ const defaultSettings = {
   use_aria2: false,
   web_password_enabled: false,
   config_path: "/vol1/@appdata/guangyapan/config.json",
-  version: "1.3.42",
+  version: "1.4.0",
   github_url: "https://github.com/cruz0407/guangyapan-fnos",
 };
 
@@ -434,8 +434,8 @@ export async function installShellRoutes(
     if (path === "/api/integration-config") return json({ enabled: false });
     if (path === "/api/version/check")
       return json({
-        current_version: "1.3.42",
-        latest_version: "1.3.42",
+        current_version: "1.4.0",
+        latest_version: "1.4.0",
         has_update: false,
         release_url: "https://github.com/cruz0407/guangyapan-fnos/releases",
         release_title: "",
@@ -456,7 +456,7 @@ export async function installShellRoutes(
         needs_confirmation: false,
         fingerprint: "",
         target_version: "",
-        current_version: "1.3.42",
+        current_version: "1.4.0",
         package_sha256: "",
         error: "",
         active: false,

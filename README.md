@@ -1,4 +1,4 @@
-# 光鸭网盘 fnOS 飞牛私有云原生适配版（Rust 1.3.42）
+# 光鸭网盘 fnOS 飞牛私有云原生适配版（Rust 1.4.0）
 
 <p align="center">
   <img src="ui/images/icon_256.png" width="128" height="128" alt="光鸭网盘 fnOS" style="border-radius: 24px;">
@@ -13,17 +13,17 @@
 
 | 项目 | 值 |
 | --- | --- |
-| 当前版本 | **1.3.42** |
+| 当前版本 | **1.4.0** |
 | 应用标识 (appid) | `guangyapan-rust` |
 | 默认端口 | `8999`（监听 `0.0.0.0`） |
 | 运行形态 | Rust 单二进制 `guangyapan-rs` + FPK 原生套件 |
 | 支持架构 | `x86_64`（Intel / AMD）、`arm`（ARM64 / aarch64，如 RK3588 / RK3568 / 斐讯 N1） |
-| 安装包 | `guangyapan-1.3.42-x86_64.fpk`、`guangyapan-1.3.42-arm.fpk` |
+| 安装包 | `guangyapan-1.4.0-x86_64.fpk`、`guangyapan-1.4.0-arm.fpk` |
 | 校验文件 | `SHA256SUMS.txt` |
 | GitHub Releases | [https://github.com/cruz0407/guangyapan-fnos/releases](https://github.com/cruz0407/guangyapan-fnos/releases) |
 | 发布说明 | [RELEASE_NOTES.md](RELEASE_NOTES.md) |
 
-> 📦 **发布规则**：每次对外发布必须先在 `packaging/rust/manifest` 递增版本号（如 `1.3.41` → `1.3.42`），同步更新 `packaging/rust/ui/config`、`RELEASE_NOTES.md` 与产物名（`guangyapan-<version>-x86_64.fpk` / `guangyapan-<version>-arm.fpk`），并创建新的 tag/Release；禁止复用或移动已发布 tag，禁止覆盖已有 Release 的资产或正文。`.github/workflows/release.yml` 在 push 到 `main` 时自动判定：manifest 版本严格高于现有最新发布且对应 tag/Release 不存在时自动构建并创建新 tag/Release；若该版本 Release 已存在或 manifest 版本未递增则自动跳过并成功结束（普通未递增推送不会失败）；若 tag 已存在但缺少对应 Release 则明确失败并提示人工处理；手动 `workflow_dispatch` 仍严格校验新版本（已有 tag/Release 或未递增直接失败）。应用内「检查更新」基于 GitHub `/releases/latest` 的版本号比较，因此递增版本号并发布新 Release 是更新提示生效的前提。
+> 📦 **发布规则**：每次对外发布必须先在 `packaging/rust/manifest` 递增版本号（如 `1.3.42` → `1.4.0`），同步更新 `packaging/rust/ui/config`、`RELEASE_NOTES.md` 与产物名（`guangyapan-<version>-x86_64.fpk` / `guangyapan-<version>-arm.fpk`），并创建新的 tag/Release；禁止复用或移动已发布 tag，禁止覆盖已有 Release 的资产或正文。`.github/workflows/release.yml` 在 push 到 `main` 时自动判定：manifest 版本严格高于现有最新发布且对应 tag/Release 不存在时自动构建并创建新 tag/Release；若该版本 Release 已存在或 manifest 版本未递增则自动跳过并成功结束（普通未递增推送不会失败）；若 tag 已存在但缺少对应 Release 则明确失败并提示人工处理；手动 `workflow_dispatch` 仍严格校验新版本（已有 tag/Release 或未递增直接失败）。应用内「检查更新」基于 GitHub `/releases/latest` 的版本号比较，因此递增版本号并发布新 Release 是更新提示生效的前提。
 
 > 🌐 **访问地址**
 > - 飞牛桌面：安装套件后在 fnOS 桌面点击「光鸭网盘」图标打开微应用窗口。
@@ -33,6 +33,12 @@
 ---
 
 ## 🧾 更新日志
+
+### v1.4.0 · React + TypeScript Web 管理端、根入口切换与身份世代同步
+
+- Web 管理端迁移到 React + 严格 TypeScript + Vite 工程并嵌入单个 Rust 二进制与 FPK，不新增外部运行时、CDN 或字体；完整保留文件管理、整理/分享/回收站、下载与上传传输、云添加、STRM 302 网关、日志中心、账号与设置、联动接口、应用内更新、响应式布局、昼夜主题与键盘/焦点可访问性等既有功能及 API/权限/登录语义。
+- 根 `/` 与 `/index.html` 统一为新版入口，`/next/` 与 `/next/index.html` 保留别名；`/legacy/` 与 `/legacy/index.html` 固定提供旧版原始页面字节和旧缓存行为作为可逆回退，新版资源缺失或懒加载失败时仅提供手动返回 `/legacy/` 的入口，不自动刷新或重放写入。新版入口保持同源 CSP、`no-store` 与 `no-referrer`，哈希资源使用不可变缓存。
+- 新增本地只读 `GET /api/account/identity-generation` 身份世代：稳态仅检查本地世代，不再周期性拉取完整云端账号资料与权益；身份复核前后配对世代，慢响应期间的连续账号切换也不会遗漏，跨标签页通过无秘密广播标记同步账号变化，旧版 `/legacy/` 的登录、退出与切号同样触发新版清理与复核。共享轮询组、缓存/草稿隔离与页面交互优化减少重复请求并保持状态一致。机械盘自动单流、有界四读窗口、5 秒滑动窗显示速度与 ETA、断点续传、GCRA 限速、删除任务清理 NAS 文件、STRM 默认关闭与应用内更新逻辑保持不变。
 
 ### v1.3.42 · 新下载文件夹首次探测按最近已存在祖先判定存储类型
 
@@ -62,13 +68,7 @@
 - 顶栏的下载/上传合计速度是各活动任务平滑速度之和，任务卡与顶栏的预计剩余时间用同一平滑速度计算；暂停、排队、完成、失败与取消立即清零速度并清空窗口样本，恢复或重试重新起算，HTTP 200 从零重下或文件夹上传计数重置时不跨不连续点取平均。
 - `smoothedSpeedBytes` 保留旧 4 秒 EMA 口径仅作兼容遥测，不再作为界面 ETA 除数；实际限速、分片调度、并发与断点续传逻辑不变，真实下载与上传吞吐不受影响。
 
-### v1.3.38 · 自适应 Range 自动调度
-
-- 自动连接（`download_connections=0`，默认 4 路）新增自适应调度：新建计划的 ≥256 MiB 大文件会预分为 16 个对齐区间（仍兼容旧段表格式），按来源响应耗时与已写吞吐在 1–6 路活跃请求之间动态调整，限速时目标收敛到 4 路以内；慢源、首片慢与慢盘（写服务占比过高）只收窄后续领取，不截断正在传输的正文。手动 1–16 路、小文件与已有断点的段表布局保持不变。
-- 已知建连成本较高的来源可在下个新任务先试 4 个长区间，或在首批短请求完成时对未领取的相邻完整区间做一次组合请求（最多两次），仍逐段写入、逐段记账；同源自动 Range 另有 12 个来源许可，避免占着全局许可以等待来源。
-- 网关 502/504 也会在未接收正文时原样重试且只短暂串行恢复，不长期收紧来源并发；408/429/503 的来源退避、`Retry-After` 识别、已验证断点保留、诊断日志开关与活动任务删除行为均保持不变。
-
-[查看完整更新历史](RELEASE_NOTES.md)
+[查看当前版本发布说明](RELEASE_NOTES.md)
 
 ---
 
@@ -76,7 +76,7 @@
 
 - **性能与资源占用**：`guangyapan-rs` 是单一原生二进制，无需 Python 运行时或 `pip` / `oss2` / `aria2c` 等外部依赖，无 GIL；毫秒级冷启动到 HTTP ready 中位 0.005450 s（旧版 0.163163 s，约 30x 更快），就绪 RSS 8.26 MiB、空闲 RSS 7.99 MiB（旧版 41.79 / 41.71 MiB，约 1/5），CLI `--help` 0.002398 s（旧版 0.171656 s，约 71.6x 更快）；原生哈希吞吐与 HTTP 并发吞吐同 runner 实测相对旧版领先（详见下表）。
 - **并发与下载传输**：基于 Tokio 异步运行时，多任务下载与多连接 Range 分片并发执行（`download_connections`：`0` 自动，默认 4 路并按来源响应与已写吞吐自适应 1–6 路、限速时不超过 4 路，`1` 单连接，`2..16` 手动）；同一调度器下的任务和连接共享下载额度，按 FIFO 预约、以定点虚拟时间计费。运行中提速只重算剩余等待量；大幅降速时保留已获额度，将剩余数据分片写入，避免进度卡在原有大批次；`max_concurrent_downloads` 动态并发槽保存后即时补位；0.8 秒采样与 5 秒滑动时间窗平滑的显示速度（任务卡、顶栏合计与 ETA 同一口径，`smoothedSpeedBytes` 仅作 4 秒 EMA 兼容遥测）；队列持久化 `transfer_queue.json`、断点续传（`.part` + `.segmeta`，分段落盘由单写者串行合并、分段记录在数据落盘后合并提交，远端 408/429/502/503/504 拒绝按来源退避并保留已验证进度）、原子发布与大小/MD5 校验、HTTP 200 或非法 Range 自动回退单流。相比旧版 Python 限速时切换单流、依赖外部 `aria2c` 且限速无法统一覆盖 `aria2c` 多连接，Rust 版的并发、分片与全局限速在同一引擎内统一生效。
-- **上传、可靠性与安全**：官方 Skill 协议上传与 STS 签名 OSS 直传支持迅雷哈希秒传、整对象/分片上传、断点续传、取消 `abort` 与云端回执确认；生产请求直连 HTTPS 并保持严格 TLS 校验，下载直链进行 host 校验；Web 访问密码采用 `PBKDF2-HMAC-SHA256` + HMAC 会话 + 按来源 IP 限流；结构化日志覆盖下载/云端/STRM/系统事件并做敏感信息脱敏，同时提供权限修复与目录探测；前端采用 keyed 增量无感更新（云添加、文件、回收站、传输/上传队列、日志、STRM 均只更新变化节点），避免旧版整表重建造成的闪烁与滚动/勾选状态丢失。
+- **上传、可靠性与安全**：官方 Skill 协议上传与 STS 签名 OSS 直传支持迅雷哈希秒传、整对象/分片上传、断点续传、取消 `abort` 与云端回执确认；生产请求直连 HTTPS 并保持严格 TLS 校验，下载直链进行 host 校验；Web 访问密码采用 `PBKDF2-HMAC-SHA256` + HMAC 会话 + 按来源 IP 限流；结构化日志覆盖下载/云端/STRM/系统事件并做敏感信息脱敏，同时提供权限修复与目录探测；前端采用 React 19 + 严格 TypeScript + Vite 构建并嵌入单个 Rust 二进制，使用 TanStack Query 缓存、共享轮询组与 keyed 增量无感更新（云添加、文件、回收站、传输/上传队列、日志、STRM 均只更新变化节点），避免旧版整表重建造成的闪烁与滚动/勾选状态丢失。
 - **兼容与部署**：完整保留旧版 STRM 影视库与 302 网关、云离线任务、回收站、Web 密码、日志中心及通用联动下载接口（外部调度器）；使用独立应用标识 `guangyapan-rust` 与默认端口 `8999`，可与旧版 Python 套件 `guangyapan`（端口 `8998`）在同一台 fnOS 并存、数据目录互不覆盖；单二进制 FPK 提供 `x86_64` 与 `arm` 双架构，面向 Debian 12（GLIBC <= 2.36）构建，部署无需 Python 环境。
 
 ### 📊 同 runner 实测对比（Benchmark CI run 51236697565）
@@ -137,11 +137,13 @@
 - **定时与调度**：仅在 STRM 开启后按配置定时同步，离线下载完成后自动联动生成 STRM；关闭时后台调度不会触发同步。
 
 ### 🔒 Web 安全、日志与 CLI
+- **Web 入口与回退**：`/` 与 `/index.html` 统一为新版 React 管理端，`/next/`、`/next/index.html` 保留为新版别名；`/legacy/`、`/legacy/index.html` 固定提供旧版原始页面作为可逆回退。新版入口使用同源 CSP、`no-store` 与 `no-referrer`，哈希资源按不可变缓存下发；旧版静态资源字节与既有 API/权限/登录行为不变。
+- **身份世代与跨标签同步**：新增本地只读 `GET /api/account/identity-generation` 身份世代标识，壳层稳态仅检查本地世代，身份复核前后配对世代，慢响应期间的连续账号切换也会触发重新复核；跨标签页通过无秘密广播标记同步云账号变化，旧版 `/legacy/` 的登录、退出与切号同样会触发新版清理与复核。
 - **Web 访问密码**：设置页开启/修改/关闭访问密码，`PBKDF2-HMAC-SHA256` 加盐哈希 + HMAC 无状态会话 + Cookie/Header 双轨认证 + 登录失败限流；STRM 播放链路保持免密访问。
 - **日志中心**：下载传输、云端离线、STRM 同步、系统服务等分类记录，支持级别筛选、关键词搜索、终端跟随、清空与导出 TXT，日志文件自动轮转。设置页可手动开启「下载详情诊断日志（调试）」（默认关闭）：开启后为进行中的下载任务约每秒追加一条脱敏诊断，并在限速变化、暂停、继续、完成、失败与取消时追加事件汇总，便于定位限速与速度波动，不记录下载地址与凭据；关闭时只保留普通下载基础事件日志。
 - **设置页**：下载目录、每页显示数量、最大并发下载/上传、下载连接数、下载缓冲上限、下载/上传限速、下载详情诊断日志开关、STRM 映射与网关地址、Web 访问密码、应用信息与版本检查。
 - **CLI 工具**：`guangyapan-rs` 内置 `server`（默认）、`list`、`return-text`、`download`、`magnet`、`torrent`、`tasks`、`upload`、`mkdir`、`rename`、`copy`、`copy-status`、`detail`、`share` 等命令，详见 [docs/rust-cli.md](docs/rust-cli.md)。
-- **界面体验**：昼夜双主题切换、官方原版视觉风格、飞牛手机 APP 响应式布局与桌面微应用窗口适配。
+- **界面体验**：React Web 管理端支持昼夜双主题切换、官方原版视觉风格、飞牛手机 APP 响应式布局、桌面微应用窗口适配、键盘/焦点可访问性与弹窗回焦；共享轮询组在页面隐藏时中止请求并在恢复可见时立即刷新。
 
 ---
 
@@ -149,8 +151,8 @@
 
 ### fnOS 手动安装
 1. 从 [GitHub Releases](https://github.com/cruz0407/guangyapan-fnos/releases) 下载对应架构安装包：
-   - `guangyapan-1.3.42-x86_64.fpk`（Intel / AMD）
-   - `guangyapan-1.3.42-arm.fpk`（ARM / ARM64）
+   - `guangyapan-1.4.0-x86_64.fpk`（Intel / AMD）
+   - `guangyapan-1.4.0-arm.fpk`（ARM / ARM64）
    - `SHA256SUMS.txt`（可选校验）
 2. 打开飞牛 NAS 桌面 → **应用中心** → **手动安装**，选择对应 `.fpk` 文件并确认。
 3. 安装完成后桌面出现「光鸭网盘 (Rust 版)」图标；点击打开微应用窗口，或浏览器访问 `http://<NAS_IP>:8999`。
@@ -185,7 +187,10 @@
 环境要求：Rust 1.97.1、Linux（推荐 `ubuntu-22.04`，GLIBC <= 2.36 兼容 Debian 12）、交叉编译 arm64 需 `gcc-aarch64-linux-gnu` 与 `cmake`。
 
 ```bash
-# 编译 Rust 服务二进制（注入 packaging/rust/manifest 版本 1.3.42）
+# 可选：校验前端源码与受控构建快照（仅开发/CI 使用 Node）
+cd frontend && npm ci --no-audit --no-fund && npm run verify && cd ..
+
+# 编译 Rust 服务二进制（注入 packaging/rust/manifest 版本 1.4.0）
 ./packaging/build_fpk.sh build-rust --offline
 
 # 编译指定目标平台
@@ -203,7 +208,7 @@ mkdir -p dist
 ```
 
 - **CI 校验**（`.github/workflows/packaging-ci.yml`）：在 `ubuntu-22.04` 构建 x86_64 / arm64 二进制，检查 GLIBC 符号版本 <= 2.36，验证 FPK 布局/权限/manifest/入口与运行版本，并在 `debian:12` 容器（arm64 经 QEMU）执行二进制与 FPK 启停冒烟。
-- **正式发布**（`.github/workflows/release.yml`）：合并到 `main` 后自动触发 Release，同时保留手动 `workflow_dispatch`。工作流先运行只读校验任务 `.github/scripts/check_release_version.py` 读取 `packaging/rust/manifest` 版本（当前 `v1.3.42`）：push 到 `main` 时，若 manifest 版本已递增且对应 tag/Release 不存在，则继续构建两份 FPK、生成 `SHA256SUMS.txt`、从 `RELEASE_NOTES.md` 提取对应版本说明并**仅创建新 tag/Release（Latest）**；若该版本 Release 已存在或版本未递增，则跳过构建发布并成功结束（普通未递增推送不会失败）；若 tag 已存在但没有对应 Release，则明确失败并提示人工处理。手动 `workflow_dispatch` 仍严格校验，已有 tag/Release 或版本未递增时直接失败。每次发布前必须递增 manifest 版本并更新 `packaging/rust/ui/config`、`RELEASE_NOTES.md` 与产物名；禁止复用/移动已发布 tag 或覆盖已有 Release 资产/正文。
+- **正式发布**（`.github/workflows/release.yml`）：合并到 `main` 后自动触发 Release，同时保留手动 `workflow_dispatch`。工作流先运行只读校验任务 `.github/scripts/check_release_version.py` 读取 `packaging/rust/manifest` 版本（当前 `v1.4.0`）：push 到 `main` 时，若 manifest 版本已递增且对应 tag/Release 不存在，则继续构建两份 FPK、生成 `SHA256SUMS.txt`、从 `RELEASE_NOTES.md` 提取对应版本说明并**仅创建新 tag/Release（Latest）**；若该版本 Release 已存在或版本未递增，则跳过构建发布并成功结束（普通未递增推送不会失败）；若 tag 已存在但没有对应 Release，则明确失败并提示人工处理。手动 `workflow_dispatch` 仍严格校验，已有 tag/Release 或版本未递增时直接失败。每次发布前必须递增 manifest 版本并更新 `packaging/rust/ui/config`、`RELEASE_NOTES.md` 与产物名；禁止复用/移动已发布 tag 或覆盖已有 Release 资产/正文。
 - **本地开发/测试（Windows）**：`guangyapan-rs` 为兼容 fnOS 局域网访问默认监听 `0.0.0.0`；测试与基准脚本启动的本地进程已统一注入 `BIND_ADDR=127.0.0.1` 仅监听本机，避免 Windows 防火墙对每个新构建路径弹出网络授权提示。D64 起 `cargo test` 在 Windows 上也不再真正绑定 `0.0.0.0`：默认监听地址仅做纯函数断言，`0.0.0.0` 监听/接受本机地址测试仅在非 Windows（Linux CI/fnOS）编译运行；`detect_local_ip()` 在 Windows 仅走主机名解析与 `127.0.0.1` 回退，不创建 UDP 套接字。手动本地调试也可先设置 `BIND_ADDR=127.0.0.1`（PowerShell：`$env:BIND_ADDR="127.0.0.1"`）；该参数只影响本地进程，正式 fnOS 包与 `packaging/rust/cmd/main` 默认监听 `0.0.0.0`、Linux/fnOS 的 UDP 探测逻辑均保持不变。
 - 打包器说明见 [packaging/README.md](packaging/README.md) 与 [packaging/CI.md](packaging/CI.md)，部署细节见 [docs/部署说明.md](docs/部署说明.md)。
 
@@ -216,7 +221,7 @@ guangyapan-fnos/
 ├── Cargo.toml / Cargo.lock          # Rust 服务 crate（guangyapan-rs）
 ├── src/
 │   ├── main.rs                      # 服务入口、监听与信号处理
-│   ├── web.rs / lib.rs              # Web 宿主、路由与共享状态
+│   ├── web.rs / lib.rs              # Web 宿主、新版根入口/回退、身份世代等路由与共享状态
 │   ├── auth.rs / crypto.rs          # Web 密码、会话与加密工具
 │   ├── config.rs / host_env.rs      # 配置持久化与 fnOS 路径解析
 │   ├── cli.rs / cli/dispatch.rs     # CLI 命令解析与分发
@@ -229,8 +234,11 @@ guangyapan-fnos/
 │   ├── strm/ / strm_routes.rs       # STRM 扫描、同步与 302 网关
 │   ├── integration/ / integration_http.rs  # 联动下载接口
 │   ├── local_admin/                 # 日志中心与 NAS 目录浏览
+│   ├── static_assets.rs / static_assets_next.rs  # 内嵌旧版/新版 Web 资源
 │   └── version_routes.rs            # 版本检查接口
-├── assets/web/                      # 内嵌 Web 前端页面与静态资源
+├── frontend/                        # React + 严格 TypeScript + Vite 前端源码与测试
+├── assets/web/                      # 旧版 Web 前端页面与静态资源（/legacy/ 封存回退）
+├── assets/web-next/                 # 新版前端受控构建快照
 ├── packaging/
 │   ├── build_fpk.sh                 # 零依赖 FPK 打包入口
 │   ├── fpk-packager/                # Rust FPK 打包器 crate
