@@ -367,7 +367,7 @@ export function activityText(payload: StrmPayload) {
   }
   return {
     action: "当前无运行中的同步任务",
-    file: "点击右上角「立即同步 STRM 影视库」或在文件列表中对任意文件夹点击「STRM」即可生成。",
+    file: "点击右上角「立即同步 STRM 影视库」或在文件列表中对任意文件夹点击「🎬 STRM」即可生成。",
   };
 }
 

@@ -1,4 +1,5 @@
 import {
+  Fragment,
   useEffect,
   useMemo,
   useRef,
@@ -40,18 +41,16 @@ import {
   type FileActionItem,
   type FileActionTarget,
 } from "./actions";
-import { CapacityMeter } from "./CapacityMeter";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { CreateFolderDialog } from "./CreateFolderDialog";
 import { FolderTreePicker, type FolderSelection } from "./FolderTreePicker";
 import { TextPreviewDialog } from "./TextPreviewDialog";
 import {
-  ActionIcon,
-  FileIcon,
   FolderIcon,
   FolderPlusIcon,
   GridIcon,
   ListIcon,
+  fileEmoji,
 } from "./icons";
 import { useFilesSearch } from "./useFilesSearch";
 import { OrganizeDialog } from "../organize/OrganizeDialog";
@@ -127,6 +126,9 @@ export default function FilesPage(props: FilesPageProps = {}) {
   const [settingsError, setSettingsError] = useState("");
   const [actionError, setActionError] = useState("");
   const [uploadOpen, setUploadOpen] = useState(false);
+  const [expandedRows, setExpandedRows] = useState<Set<string>>(
+    () => new Set(),
+  );
 
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const selectedRef = useRef(selected);
@@ -151,7 +153,7 @@ export default function FilesPage(props: FilesPageProps = {}) {
   const actionAbortRef = useRef<AbortController | null>(null);
   const tableRef = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
-  const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const tabRefs = useRef<Record<string, HTMLElement | null>>({});
   const uploadBtnRef = useRef<HTMLButtonElement>(null);
   const pageSizeSaveSeqRef = useRef(0);
 
@@ -290,7 +292,7 @@ export default function FilesPage(props: FilesPageProps = {}) {
   }
 
   function onCategoryKey(
-    event: ReactKeyboardEvent<HTMLButtonElement>,
+    event: ReactKeyboardEvent<HTMLElement>,
     index: number,
   ) {
     let targetIndex = -1;
@@ -696,144 +698,189 @@ export default function FilesPage(props: FilesPageProps = {}) {
     return `全盘搜索「${search.keyword}」：已加载 ${search.items.length} 项${totalText}${typeText}`;
   })();
 
-  function emptyContent() {
-    let title = "暂无相关文件";
-    let sub = "点击左上角「上传」或「云添加」快速存储资源";
-    let actionLabel = "";
-    let action: (() => void) | null = null;
-    if (search.active) {
-      title = `未找到匹配「${search.keyword}」的文件`;
-      sub = "已执行全盘搜索，可尝试更换关键词或切换文件类型筛选";
-      actionLabel = "清除搜索并返回当前目录";
-      action = clearSearch;
-    } else if (category !== "all" && baseFiles.length > 0) {
-      title = `当前目录下无「${CATEGORY_LABELS[category]}」文件`;
-      sub = "当前分类仅对本目录生效（子文件夹内的文件需进入对应目录查看）";
-      actionLabel = "显示当前目录所有文件";
-      action = () => selectCategory("all");
-    } else if (searchInput.trim()) {
-      title = `未找到匹配「${searchInput.trim()}」的文件`;
-      sub = "可尝试检查拼写或清除搜索过滤";
-      actionLabel = "清除搜索过滤";
-      action = clearSearch;
-    }
-    return (
-      <div className={styles.empty}>
-        <img src="/empty.png" alt="" className={styles.emptyImg} />
-        <p className={styles.emptyTitle}>{title}</p>
-        <p>{sub}</p>
-        {action && actionLabel && (
-          <button type="button" onClick={action}>
-            {actionLabel}
-          </button>
-        )}
-      </div>
-    );
+  // ---- legacy render helpers ----
+  function toggleRowMore(id: string) {
+    setExpandedRows((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   }
 
-  // ---- render helpers ----
   function renderRowActions(item: FileItem) {
     const isDir = item.resType === 2;
     const showFolderStrm = isDir && fileActions.strmEnabled === true;
     const showFileStrm =
       !isDir && isVideoFile(item.fileName) && fileActions.strmEnabled === true;
     return (
-      <div className={styles.rowActions}>
-        {showFolderStrm && (
+      <td
+        className={`col-actions ${styles.actionCol}`}
+        style={{ textAlign: "right", width: 300, whiteSpace: "nowrap" }}
+      >
+        <button
+          type="button"
+          className="file-more"
+          aria-expanded={expandedRows.has(item.fileId)}
+          aria-label={`更多操作：${item.fileName}`}
+          onClick={() => toggleRowMore(item.fileId)}
+        >
+          •••
+        </button>
+        <div className="actions-cell">
+          {showFolderStrm && (
+            <button
+              type="button"
+              className={`btn-secondary btn-sm row-strm-btn${
+                showFileStrm ? " desktop-only-btn" : ""
+              }`}
+              title="将该文件夹递归生成为本地 STRM 影视库"
+              aria-label={`生成 STRM：${item.fileName}`}
+              onClick={() =>
+                handleStrmFolder({
+                  parentId: item.fileId,
+                  path: `${currentPath}/${item.fileName}`,
+                })
+              }
+            >
+              🎬<span className="desktop-text"> STRM</span>
+            </button>
+          )}
+          {showFileStrm && (
+            <button
+              type="button"
+              className="btn-secondary btn-sm desktop-only-btn row-strm-btn"
+              title="生成该视频的 .strm 流媒体文件"
+              aria-label={`生成 STRM：${item.fileName}`}
+              onClick={() => handleStrmItem(item)}
+            >
+              🎬<span className="desktop-text"> STRM</span>
+            </button>
+          )}
+          {!isDir && (
+            <button
+              type="button"
+              className="btn-secondary btn-sm preview-text"
+              aria-label={`预览文本：${item.fileName}`}
+              onClick={() => setPreview(item.fileId)}
+            >
+              预览
+            </button>
+          )}
           <button
             type="button"
-            aria-label={`生成 STRM：${item.fileName}`}
+            className="btn-secondary btn-sm"
+            title="重命名、复制或查看详情"
+            aria-label={`整理与详情：${item.fileName}`}
+            onClick={() => openOrganizer([item])}
+          >
+            整理与详情
+          </button>
+          <button
+            type="button"
+            className="btn-secondary btn-sm"
+            title="移动到网盘其它目录"
+            aria-label={`移动到网盘其它目录：${item.fileName}`}
+            onClick={() => openMove([item.fileId], [item.fileName])}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M20 10V7H10L8 4H3v16h8m2-5h9m-4-4 4 4-4 4" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className="btn-primary btn-sm"
+            aria-label={`下载到NAS：${item.fileName}`}
+            onClick={() => requestDownload([toActionItem(item)])}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 3v12m-5-5 5 5 5-5M3 15v5h18v-5" />
+            </svg>
+            <span className="desktop-text"> 下载到NAS</span>
+            <span className="mobile-text"> 下载</span>
+          </button>
+          {!isDir && (
+            <button
+              type="button"
+              className="btn-secondary btn-sm desktop-only-btn"
+              aria-label={`获取直链：${item.fileName}`}
+              onClick={() => void copyLink(item)}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2" />
+              </svg>
+              直链
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn-danger btn-sm"
+            title="删除"
+            aria-label={`删除：${item.fileName}`}
             onClick={() =>
-              handleStrmFolder({
-                parentId: item.fileId,
-                path: `${currentPath}/${item.fileName}`,
+              setConfirm({
+                kind: "delete",
+                ids: [item.fileId],
+                singleName: item.fileName,
               })
             }
           >
-            <ActionIcon name="strm" />
-            <span>STRM</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7" />
+            </svg>
           </button>
-        )}
-        {showFileStrm && (
-          <button
-            type="button"
-            aria-label={`生成 STRM：${item.fileName}`}
-            onClick={() => handleStrmItem(item)}
-          >
-            <ActionIcon name="strm" />
-            <span>STRM</span>
-          </button>
-        )}
-        {!isDir && (
-          <button
-            type="button"
-            aria-label={`预览文本：${item.fileName}`}
-            onClick={() => setPreview(item.fileId)}
-          >
-            <ActionIcon name="preview" />
-            <span>预览</span>
-          </button>
-        )}
-        <button
-          type="button"
-          aria-label={`整理与详情：${item.fileName}`}
-          onClick={() => openOrganizer([item])}
-        >
-          <ActionIcon name="organize" />
-          <span>整理与详情</span>
-        </button>
-        <button
-          type="button"
-          aria-label={`移动到网盘其它目录：${item.fileName}`}
-          onClick={() => openMove([item.fileId], [item.fileName])}
-        >
-          <ActionIcon name="move" />
-          <span>移动</span>
-        </button>
-        <button
-          type="button"
-          aria-label={`下载到NAS：${item.fileName}`}
-          onClick={() => requestDownload([toActionItem(item)])}
-        >
-          <ActionIcon name="download" />
-          <span>下载到NAS</span>
-        </button>
-        {!isDir && (
-          <button
-            type="button"
-            aria-label={`获取直链：${item.fileName}`}
-            onClick={() => void copyLink(item)}
-          >
-            <ActionIcon name="link" />
-            <span>直链</span>
-          </button>
-        )}
-        <button
-          type="button"
-          className={styles.danger}
-          aria-label={`删除：${item.fileName}`}
-          onClick={() =>
-            setConfirm({
-              kind: "delete",
-              ids: [item.fileId],
-              singleName: item.fileName,
-            })
-          }
-        >
-          <ActionIcon name="delete" />
-          <span>删除</span>
-        </button>
-      </div>
+        </div>
+      </td>
     );
   }
 
   function renderFileName(item: FileItem) {
     const parts = splitDisplayName(item.fileName, item.resType);
     return (
-      <span className={styles.fileNameText} title={item.fileName}>
-        <bdi>{parts.stem}</bdi>
-        {parts.ext && <span className={styles.ext}>{parts.ext}</span>}
+      <span className="file-name-text" title={item.fileName}>
+        <bdi className="file-stem">{parts.stem}</bdi>
+        {parts.ext && <span className="file-extension">{parts.ext}</span>}
       </span>
+    );
+  }
+
+  function renderEmptyState() {
+    let title = "暂无相关文件";
+    let sub = "点击左上角「+ 上传」或「云添加」快速存储资源";
+    let actionLabel = "";
+    let action: (() => void) | null = null;
+    if (search.active) {
+      title = `未找到匹配「${search.keyword}」的文件`;
+      sub = "已执行全盘搜索，可尝试更换关键词或切换文件类型筛选";
+      actionLabel = "✕ 清除搜索并返回当前目录";
+      action = clearSearch;
+    } else if (category !== "all" && baseFiles.length > 0) {
+      title = `当前目录下无「${CATEGORY_LABELS[category]}」文件`;
+      sub = "当前分类仅对本目录生效（子文件夹内的文件需进入对应目录查看）";
+      actionLabel = "👀 显示当前目录所有文件";
+      action = () => selectCategory("all");
+    } else if (searchInput.trim()) {
+      title = `未找到匹配「${searchInput.trim()}」的文件`;
+      sub = "可尝试检查拼写或清除搜索过滤";
+      actionLabel = "✕ 清除搜索过滤";
+      action = clearSearch;
+    }
+    return (
+      <div className="empty-container">
+        <img src="/empty.png" className="empty-duck-img" alt="暂无文件" />
+        <div className="empty-title">{title}</div>
+        <div className="empty-sub">{sub}</div>
+        {action && actionLabel && (
+          <button
+            type="button"
+            className="btn-secondary btn-sm"
+            style={{ marginTop: 12, cursor: "pointer" }}
+            onClick={action}
+          >
+            {actionLabel}
+          </button>
+        )}
+      </div>
     );
   }
 
@@ -843,7 +890,15 @@ export default function FilesPage(props: FilesPageProps = {}) {
     if (loadingDir) {
       rows.push(
         <tr key="loading">
-          <td colSpan={5} className={styles.centerCell} role="status">
+          <td
+            colSpan={5}
+            style={{
+              textAlign: "center",
+              color: "var(--text-muted)",
+              padding: 50,
+            }}
+            role="status"
+          >
             正在加载目录文件...
           </td>
         </tr>,
@@ -851,13 +906,54 @@ export default function FilesPage(props: FilesPageProps = {}) {
     } else if (search.unauthorized) {
       rows.push(
         <tr key="unauthorized">
-          <td colSpan={5} className={styles.centerCell}>
-            <div role="alert" className={styles.loginPrompt}>
-              <p>⚠️ 当前未登录或登录状态已失效</p>
-              <p>登录后即可全盘搜索网盘文件</p>
-              <a href="/legacy/">立即登录（旧版入口）</a>{" "}
-              <button type="button" onClick={clearSearch}>
+          <td colSpan={5} style={{ textAlign: "center", padding: 50 }}>
+            <div role="alert">
+              <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 8 }}>
+                ⚠️ 当前未登录或登录状态已失效
+              </div>
+              <div
+                style={{
+                  color: "var(--text-muted)",
+                  fontSize: 13,
+                  marginBottom: 16,
+                }}
+              >
+                登录后即可全盘搜索网盘文件
+              </div>
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={fileActions.openLogin}
+                disabled={!fileActions.openLogin}
+              >
+                📱 立即登录
+              </button>{" "}
+              <button
+                type="button"
+                className="btn-secondary btn-sm"
+                onClick={clearSearch}
+              >
                 清除搜索并返回当前目录
+              </button>
+            </div>
+          </td>
+        </tr>,
+      );
+    } else if (dirQuery.error && !dirQuery.data && !search.active) {
+      rows.push(
+        <tr key="error">
+          <td colSpan={5} style={{ padding: 0, border: "none" }}>
+            <div className="empty-container" role="alert">
+              <div style={{ fontSize: 34 }}>⚠️</div>
+              <div className="empty-title">加载目录文件失败</div>
+              <div className="empty-sub">{dirError}</div>
+              <button
+                type="button"
+                className="btn-secondary btn-sm"
+                style={{ marginTop: 12 }}
+                onClick={() => void dirQuery.refetch()}
+              >
+                重试
               </button>
             </div>
           </td>
@@ -866,7 +962,15 @@ export default function FilesPage(props: FilesPageProps = {}) {
     } else if (search.active && search.loading && search.items.length === 0) {
       rows.push(
         <tr key="search-loading">
-          <td colSpan={5} className={styles.centerCell} role="status">
+          <td
+            colSpan={5}
+            style={{
+              textAlign: "center",
+              color: "var(--text-muted)",
+              padding: 50,
+            }}
+            role="status"
+          >
             正在全盘搜索「{search.keyword}」...
           </td>
         </tr>,
@@ -879,25 +983,36 @@ export default function FilesPage(props: FilesPageProps = {}) {
     ) {
       rows.push(
         <tr key="search-error">
-          <td colSpan={5} className={styles.centerCell} role="alert">
-            <p>搜索失败: {search.error}</p>
-            <button
-              type="button"
-              onClick={() => void runSearch(true, search.keyword)}
-            >
-              重试
-            </button>{" "}
-            <button type="button" onClick={clearSearch}>
-              清除搜索并返回当前目录
-            </button>
+          <td colSpan={5} style={{ padding: 0, border: "none" }}>
+            <div className="empty-container" role="alert">
+              <div style={{ fontSize: 34 }}>⚠️</div>
+              <div className="empty-title">搜索失败</div>
+              <div className="empty-sub">{search.error}</div>
+              <div style={{ marginTop: 12, display: "flex", gap: 8 }}>
+                <button
+                  type="button"
+                  className="btn-secondary btn-sm"
+                  onClick={() => void runSearch(true, search.keyword)}
+                >
+                  重试
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary btn-sm"
+                  onClick={clearSearch}
+                >
+                  ✕ 清除搜索并返回当前目录
+                </button>
+              </div>
+            </div>
           </td>
         </tr>,
       );
     } else if (pageFiles.length === 0) {
       rows.push(
         <tr key="empty">
-          <td colSpan={5} className={styles.emptyCell}>
-            {emptyContent()}
+          <td colSpan={5} style={{ padding: 0, border: "none" }}>
+            {renderEmptyState()}
           </td>
         </tr>,
       );
@@ -908,13 +1023,26 @@ export default function FilesPage(props: FilesPageProps = {}) {
         rows.push(
           <tr
             key={item.fileId}
-            className={checked ? styles.selectedRow : undefined}
+            style={{ background: checked ? "var(--bg-active)" : undefined }}
           >
-            <td className={styles.checkCol}>
+            <td
+              style={{ cursor: "pointer" }}
+              onClick={(event) => {
+                if ((event.target as HTMLElement).tagName !== "INPUT")
+                  toggleOne(item.fileId, !checked);
+              }}
+            >
               <input
                 type="checkbox"
+                className="table-file-cb"
                 aria-label={`选择 ${item.fileName}`}
                 checked={checked}
+                style={{
+                  width: 15,
+                  height: 15,
+                  accentColor: "var(--action)",
+                  cursor: "pointer",
+                }}
                 onChange={(event) =>
                   toggleOne(item.fileId, event.target.checked)
                 }
@@ -923,42 +1051,47 @@ export default function FilesPage(props: FilesPageProps = {}) {
             <td>
               <button
                 type="button"
-                className={styles.nameButton}
-                aria-label={`${
-                  isDir ? "打开文件夹" : "下载到 NAS"
-                }：${item.fileName}`}
+                className="file-name-cell"
+                aria-label={`${isDir ? "打开文件夹" : "下载到 NAS"}：${item.fileName}`}
                 onClick={() => {
                   if (isDir) navigateTo(item.fileId, item.fileName);
                   else requestDownload([toActionItem(item)]);
                 }}
               >
-                {isDir ? <FolderIcon /> : <FileIcon fileName={item.fileName} />}
+                <span className="file-icon">
+                  {isDir ? <FolderIcon /> : fileEmoji(item.fileName)}
+                </span>
                 {renderFileName(item)}
-                <span className={styles.meta}>
+                <span className="file-meta">
                   {isDir ? "文件夹" : formatBytes(item.fileSize)}
                 </span>
               </button>
             </td>
-            <td className={styles.sizeCol}>
+            <td className="col-size">
               {isDir ? "--" : formatBytes(item.fileSize)}
             </td>
-            <td className={styles.dateCol}>
-              {formatDate(item.utime || item.ctime)}
-            </td>
-            <td className={styles.actionCol}>{renderRowActions(item)}</td>
+            <td className="col-time">{formatDate(item.utime || item.ctime)}</td>
+            {renderRowActions(item)}
           </tr>,
         );
       }
     }
     return (
-      <div className={styles.tableContainer} ref={tableRef}>
-        <table className={styles.table}>
+      <div className="table-container" id="fileTableContainer" ref={tableRef}>
+        <table>
           <thead>
             <tr>
-              <th className={styles.checkCol}>
+              <th style={{ width: 40 }}>
                 <input
                   type="checkbox"
+                  id="tableSelectAllCb"
                   aria-label="全选当前页"
+                  style={{
+                    width: 15,
+                    height: 15,
+                    accentColor: "var(--action)",
+                    cursor: "pointer",
+                  }}
                   checked={
                     pageFiles.length > 0 &&
                     pageFiles.every((item) => selected.has(item.fileId))
@@ -978,12 +1111,25 @@ export default function FilesPage(props: FilesPageProps = {}) {
                 />
               </th>
               <th>名称</th>
-              <th className={styles.sizeCol}>大小</th>
-              <th className={styles.dateCol}>修改时间</th>
-              <th className={styles.actionColHeader}>操作</th>
+              <th style={{ width: 130 }} className="col-size">
+                大小
+              </th>
+              <th style={{ width: 170 }} className="col-time">
+                修改时间
+              </th>
+              <th
+                style={{
+                  width: 260,
+                  textAlign: "right",
+                  paddingRight: 20,
+                }}
+                className="col-actions"
+              >
+                操作
+              </th>
             </tr>
           </thead>
-          <tbody>{rows}</tbody>
+          <tbody id="fileTableBody">{rows}</tbody>
         </table>
       </div>
     );
@@ -991,6 +1137,14 @@ export default function FilesPage(props: FilesPageProps = {}) {
 
   function renderGridView() {
     const loadingDir = dirQuery.isPending && !loggedOut;
+    const gridStyle = {
+      display: "grid",
+      flex: 1,
+      overflowY: "auto" as const,
+      padding: 18,
+      gap: 16,
+      gridTemplateColumns: "repeat(auto-fill, minmax(130px, 1fr))",
+    };
     if (
       loadingDir ||
       search.unauthorized ||
@@ -1001,84 +1155,220 @@ export default function FilesPage(props: FilesPageProps = {}) {
         !search.loading)
     ) {
       return (
-        <div className={styles.gridContainer} ref={gridRef}>
+        <div id="fileGridContainer" style={gridStyle} ref={gridRef}>
           {renderListView()}
         </div>
       );
     }
     if (pageFiles.length === 0) {
       return (
-        <div className={styles.gridContainer} ref={gridRef}>
-          {emptyContent()}
+        <div id="fileGridContainer" style={gridStyle} ref={gridRef}>
+          {renderEmptyState()}
         </div>
       );
     }
     return (
-      <div className={styles.gridContainer} ref={gridRef}>
+      <div
+        id="fileGridContainer"
+        style={gridStyle}
+        ref={gridRef}
+        data-testid="file-grid"
+      >
         {pageFiles.map((item) => {
           const isDir = item.resType === 2;
           const checked = selected.has(item.fileId);
-          const parts = splitDisplayName(item.fileName, item.resType);
           return (
-            <article
+            <div
               key={item.fileId}
-              className={`${styles.card} ${checked ? styles.cardSelected : ""}`}
+              style={{
+                background: checked ? "var(--bg-active)" : "var(--bg-card)",
+                border: `1px solid ${checked ? "var(--brand)" : "var(--border)"}`,
+                borderRadius: "var(--radius-md)",
+                padding: 14,
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                justifyContent: "center",
+                cursor: "pointer",
+                textAlign: "center",
+                transition: "all 0.2s",
+                position: "relative",
+              }}
+              onClick={() => {
+                if (isDir) navigateTo(item.fileId, item.fileName);
+                else requestDownload([toActionItem(item)]);
+              }}
             >
               <input
                 type="checkbox"
-                className={styles.cardCheck}
+                className="table-file-cb"
                 aria-label={`选择 ${item.fileName}`}
                 checked={checked}
+                style={{
+                  position: "absolute",
+                  top: 10,
+                  left: 10,
+                  width: 16,
+                  height: 16,
+                  accentColor: "var(--action)",
+                  cursor: "pointer",
+                }}
+                onClick={(event) => event.stopPropagation()}
                 onChange={(event) =>
                   toggleOne(item.fileId, event.target.checked)
                 }
               />
               <button
                 type="button"
-                className={styles.cardOpen}
-                aria-label={`${
-                  isDir ? "打开文件夹" : "下载到 NAS"
-                }：${item.fileName}`}
-                onClick={() => {
+                className="file-open"
+                aria-label={`${isDir ? "打开文件夹" : "下载到 NAS"}：${item.fileName}`}
+                onClick={(event) => {
+                  event.stopPropagation();
                   if (isDir) navigateTo(item.fileId, item.fileName);
                   else requestDownload([toActionItem(item)]);
                 }}
               >
-                <span className={styles.gridIcon} aria-hidden="true">
-                  {isDir ? (
-                    <FolderIcon />
-                  ) : (
-                    <FileIcon fileName={item.fileName} />
-                  )}
+                <span className="grid-icon" aria-hidden="true">
+                  {isDir ? <FolderIcon /> : fileEmoji(item.fileName)}
                 </span>
-                <span className={styles.fileNameText} title={item.fileName}>
-                  <bdi>{parts.stem}</bdi>
-                  {parts.ext && <span className={styles.ext}>{parts.ext}</span>}
-                </span>
+                {renderFileName(item)}
               </button>
-              <div className={styles.gridMeta}>
+              <div className="grid-meta">
                 {isDir ? "文件夹" : formatBytes(item.fileSize)}
               </div>
               {!isDir && (
                 <button
                   type="button"
+                  className="btn-secondary btn-sm preview-text"
                   aria-label={`预览文本：${item.fileName}`}
-                  onClick={() => setPreview(item.fileId)}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setPreview(item.fileId);
+                  }}
                 >
                   预览文本
                 </button>
               )}
               <button
                 type="button"
+                className="btn-secondary btn-sm"
+                style={{ marginTop: 6, minHeight: 44 }}
                 aria-label={`整理与详情：${item.fileName}`}
-                onClick={() => openOrganizer([item])}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  openOrganizer([item]);
+                }}
               >
                 整理与详情
               </button>
-            </article>
+            </div>
           );
         })}
       </div>
+    );
+  }
+
+  function renderBreadcrumbStats() {
+    const totalRaw = baseFiles.length;
+    const visibleCount = filtered.length;
+    const pageCount = pageFiles.length;
+    const selCount = selected.size;
+    const sep = (
+      <span style={{ margin: "0 6px", color: "var(--border)" }}>|</span>
+    );
+    return (
+      <>
+        {selCount > 0 ? (
+          <>
+            <span style={{ color: "var(--brand)", fontWeight: 600 }}>
+              已选 {selCount} 项
+            </span>{" "}
+            <button
+              type="button"
+              className="btn-secondary btn-sm preview-text"
+              onClick={() =>
+                setPreview(Array.from(selectedRef.current, String))
+              }
+            >
+              预览文本
+            </button>
+            {selCount < visibleCount && (
+              <>
+                {sep}
+                <a
+                  href="#select-all"
+                  style={{
+                    color: "var(--brand)",
+                    textDecoration: "none",
+                    fontWeight: 500,
+                  }}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    selectAllFiltered();
+                  }}
+                >
+                  全选全部 ({visibleCount}项)
+                </a>
+              </>
+            )}
+            {sep}
+            <a
+              href="#clear-selection"
+              style={{
+                color: "var(--text-secondary)",
+                textDecoration: "none",
+              }}
+              onClick={(event) => {
+                event.preventDefault();
+                clearSelection();
+              }}
+            >
+              取消选择
+            </a>
+            {sep}
+          </>
+        ) : visibleCount > 0 ? (
+          <>
+            <a
+              href="#select-page"
+              style={{
+                color: "var(--brand)",
+                textDecoration: "none",
+                fontWeight: 500,
+              }}
+              onClick={(event) => {
+                event.preventDefault();
+                togglePageAll(true);
+              }}
+            >
+              全选本页 ({pageCount}项)
+            </a>
+            {visibleCount > pageCount && (
+              <>
+                {sep}
+                <a
+                  href="#select-all"
+                  style={{
+                    color: "var(--brand)",
+                    textDecoration: "none",
+                    fontWeight: 500,
+                  }}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    selectAllFiltered();
+                  }}
+                >
+                  全选全部 ({visibleCount}项)
+                </a>
+              </>
+            )}
+            {sep}
+          </>
+        ) : null}
+        {visibleCount !== totalRaw
+          ? `筛选 ${visibleCount} / 共 ${totalRaw} 项`
+          : `共 ${totalRaw} 项`}
+      </>
     );
   }
 
@@ -1089,24 +1379,50 @@ export default function FilesPage(props: FilesPageProps = {}) {
         return `共 ${filtered.length} 项 (全部显示)`;
       return `显示第 ${pagination.startIdx} - ${pagination.endIdx} 项 / 共 ${filtered.length} 项`;
     })();
-    const selectValue = PAGE_SIZE_PRESETS.includes(String(pageSize))
+    const presetValue = PAGE_SIZE_PRESETS.includes(String(pageSize))
       ? String(pageSize)
       : "custom";
     return (
-      <div className={styles.pagination} role="group" aria-label="分页">
-        <div className={styles.paginationInfo}>
-          <span>{info}</span>
-          <label className={styles.pageSizeLabel}>
-            每页显示:
+      <div
+        className="file-pagination-bar"
+        id="filePaginationBar"
+        role="group"
+        aria-label="分页"
+      >
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 12,
+            flexWrap: "wrap",
+          }}
+        >
+          <span
+            id="filePaginationInfo"
+            style={{ color: "var(--text-secondary)", fontWeight: 500 }}
+          >
+            {info}
+          </span>
+          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <span style={{ color: "var(--text-muted)", fontSize: 12 }}>
+              每页显示:
+            </span>
             <select
+              id="filePageSizeSelect"
               aria-label="每页显示条数"
-              value={selectValue}
+              className="form-input"
+              style={{
+                height: 30,
+                width: "auto",
+                minWidth: 96,
+                padding: "0 8px",
+                fontSize: 12,
+                fontWeight: 500,
+              }}
+              value={presetValue}
               onChange={(event) => {
                 if (event.target.value === "custom") {
-                  const input = document.getElementById(
-                    "files-page-size-custom",
-                  );
-                  input?.focus();
+                  document.getElementById("filePageSizeCustomInput")?.focus();
                   return;
                 }
                 void changePageSize(event.target.value);
@@ -1119,30 +1435,57 @@ export default function FilesPage(props: FilesPageProps = {}) {
               ))}
               <option value="custom">自定义...</option>
             </select>
-          </label>
-          <label className={styles.pageSizeLabel}>
-            <input
-              id="files-page-size-custom"
-              type="number"
-              aria-label="自定义每页显示条数"
-              min={0}
-              max={5000}
-              value={customSize}
-              onChange={(event) => setCustomSize(event.target.value)}
-              onBlur={() => void changePageSize(customSize)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  void changePageSize(customSize);
-                }
-              }}
-            />
-            条/页
-          </label>
+            <div
+              id="filePageSizeCustomWrap"
+              style={{ display: "flex", alignItems: "center", gap: 4 }}
+              title="可直接输入任意每页显示条数 (1~5000，输入 0 为全部显示)"
+            >
+              <input
+                id="filePageSizeCustomInput"
+                type="number"
+                aria-label="自定义每页显示条数"
+                className="form-input"
+                min={0}
+                max={5000}
+                style={{
+                  width: 62,
+                  height: 30,
+                  padding: "0 6px",
+                  textAlign: "center",
+                  fontSize: 12,
+                  fontWeight: 600,
+                  color: "var(--brand)",
+                }}
+                value={customSize}
+                onChange={(event) => setCustomSize(event.target.value)}
+                onBlur={() => void changePageSize(customSize)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    void changePageSize(customSize);
+                  }
+                }}
+              />
+              <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                条/页
+              </span>
+            </div>
+          </div>
         </div>
-        <div className={styles.paginationControls}>
+        <div
+          id="filePaginationControls"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 6,
+            flexWrap: "wrap",
+          }}
+        >
           <button
             type="button"
+            className="page-btn"
+            id="btnFirstPage"
+            title="第一页"
             disabled={currentPage <= 1}
             onClick={() => goToPage(1)}
           >
@@ -1150,24 +1493,35 @@ export default function FilesPage(props: FilesPageProps = {}) {
           </button>
           <button
             type="button"
+            className="page-btn"
+            id="btnPrevPage"
+            title="上一页"
             disabled={currentPage <= 1}
             onClick={() => goToPage(currentPage - 1)}
           >
             ◀ 上一页
           </button>
-          {pageWindow(currentPage, pageCount).map((p) => (
-            <button
-              key={p}
-              type="button"
-              className={p === currentPage ? styles.pageActive : ""}
-              aria-current={p === currentPage ? "page" : undefined}
-              onClick={() => goToPage(p)}
-            >
-              {p}
-            </button>
-          ))}
+          <div
+            id="filePageNumbersContainer"
+            style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
+          >
+            {pageWindow(currentPage, pageCount).map((p) => (
+              <button
+                key={p}
+                type="button"
+                className={`page-btn${p === currentPage ? " active" : ""}`}
+                aria-current={p === currentPage ? "page" : undefined}
+                onClick={() => goToPage(p)}
+              >
+                {p}
+              </button>
+            ))}
+          </div>
           <button
             type="button"
+            className="page-btn"
+            id="btnNextPage"
+            title="下一页"
             disabled={currentPage >= pageCount}
             onClick={() => goToPage(currentPage + 1)}
           >
@@ -1175,18 +1529,40 @@ export default function FilesPage(props: FilesPageProps = {}) {
           </button>
           <button
             type="button"
+            className="page-btn"
+            id="btnLastPage"
+            title="最后一页"
             disabled={currentPage >= pageCount}
             onClick={() => goToPage(pageCount)}
           >
             末页 ⏭
           </button>
-          <label className={styles.pageJump}>
-            跳至
+          <div
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 4,
+              marginLeft: 4,
+              fontSize: 12,
+              color: "var(--text-muted)",
+            }}
+          >
+            <span>跳至</span>
             <input
+              id="filePageJumpInput"
               type="number"
               aria-label="跳转到指定页"
+              className="form-input"
               min={1}
               max={pageCount}
+              style={{
+                width: 52,
+                height: 30,
+                padding: "0 4px",
+                textAlign: "center",
+                fontSize: 12,
+                fontWeight: 600,
+              }}
               value={jump}
               onChange={(event) => setJump(event.target.value)}
               onBlur={() => goToPage(jump)}
@@ -1197,8 +1573,17 @@ export default function FilesPage(props: FilesPageProps = {}) {
                 }
               }}
             />
-            / <strong>{pageCount}</strong> 页
-          </label>
+            <span>
+              /{" "}
+              <strong
+                id="fileTotalPagesText"
+                style={{ color: "var(--text-main)" }}
+              >
+                {pageCount}
+              </strong>{" "}
+              页
+            </span>
+          </div>
         </div>
       </div>
     );
@@ -1362,35 +1747,41 @@ export default function FilesPage(props: FilesPageProps = {}) {
     return nodes;
   }
 
-  return (
-    <section aria-labelledby="files-title" className={styles.page}>
-      <div className={styles.headingRow}>
-        <h1 id="files-title">文件</h1>
-        <CapacityMeter account={account.data} />
-      </div>
+  const statsInfo = renderBreadcrumbStats();
 
+  return (
+    <div className="official-card">
+      <h1 className="sr-only">文件</h1>
       {loggedOut ? (
-        <div className={styles.loginPrompt} role="status">
-          <p>当前未登录光鸭网盘账号</p>
-          <p>登录后即可查看网盘文件并开始上传下载。</p>
-          {fileActions.openLogin ? (
-            <button type="button" onClick={fileActions.openLogin}>
-              登录云账号
-            </button>
-          ) : (
-            <a href="/legacy/">登录云账号（旧版入口）</a>
-          )}
+        <div className="empty-container" role="status">
+          <div style={{ fontSize: 34 }}>⚠️</div>
+          <div className="empty-title">当前未登录光鸭网盘账号</div>
+          <div className="empty-sub">
+            登录后即可查看网盘文件并开始疾速上传下载
+          </div>
+          <div style={{ marginTop: 12 }}>
+            {fileActions.openLogin ? (
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={fileActions.openLogin}
+              >
+                📱 立即扫码登录
+              </button>
+            ) : (
+              <a className="btn-primary" href="/legacy/">
+                登录云账号（旧版入口）
+              </a>
+            )}
+          </div>
         </div>
       ) : (
         <>
-          <div className={styles.toolbar}>
-            <div
-              className={`${styles.toolbarLeft} ${
-                selected.size > 0 ? styles.toolbarSelected : ""
-              }`}
-            >
+          <div className="file-toolbar">
+            <div className="toolbar-left">
               <div
-                className={styles.dropdown}
+                className="dropdown-wrap"
+                style={{ position: "relative", display: "inline-block" }}
                 onKeyDown={(event) => {
                   if (event.key === "Escape") {
                     setUploadOpen(false);
@@ -1401,112 +1792,297 @@ export default function FilesPage(props: FilesPageProps = {}) {
                 <button
                   ref={uploadBtnRef}
                   type="button"
-                  className="primary"
+                  className="btn-primary"
+                  id="uploadDropdownBtn"
                   aria-haspopup="menu"
                   aria-expanded={uploadOpen}
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 6,
+                  }}
                   onClick={() => setUploadOpen((open) => !open)}
                 >
-                  上传
+                  <svg
+                    width="16"
+                    height="16"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M12 5v14M5 12h14" />
+                  </svg>
+                  <span>上传</span>
+                  <svg
+                    width="12"
+                    height="12"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    style={{ marginLeft: 2 }}
+                    aria-hidden="true"
+                  >
+                    <polyline points="6 9 12 15 18 9" />
+                  </svg>
                 </button>
                 {uploadOpen && (
                   <div
-                    className={styles.menu}
+                    className="dropdown-menu"
+                    id="uploadDropdownMenu"
                     role="menu"
                     aria-label="上传操作"
+                    style={{
+                      position: "absolute",
+                      top: "calc(100% + 4px)",
+                      left: 0,
+                      minWidth: 156,
+                      background: "var(--bg-card)",
+                      border: "1px solid var(--border)",
+                      borderRadius: 8,
+                      boxShadow: "0 8px 24px rgba(0,0,0,0.18)",
+                      zIndex: 100,
+                      overflow: "hidden",
+                      padding: "4px 0",
+                    }}
                   >
                     <button
                       type="button"
+                      className="dropdown-item"
                       role="menuitem"
                       onClick={() => handleUpload("file")}
                     >
-                      上传文件
+                      <span style={{ fontSize: 15 }}>📄</span>
+                      <span>上传文件</span>
                     </button>
                     <button
                       type="button"
+                      className="dropdown-item"
                       role="menuitem"
                       onClick={() => handleUpload("folder")}
                     >
-                      上传文件夹
+                      <span style={{ fontSize: 15 }}>
+                        <FolderIcon />
+                      </span>
+                      <span>上传文件夹</span>
                     </button>
                   </div>
                 )}
               </div>
               <button
                 type="button"
-                className={styles.toolbarIconButton}
+                className="btn-secondary"
                 onClick={() => setCreateOpen(true)}
               >
                 <FolderPlusIcon />
                 <span>新建文件夹</span>
               </button>
-              <button type="button" onClick={handleCloudAdd}>
-                云添加 (磁链/BT)
-              </button>
-              {fileActions.strmEnabled === true && (
-                <button
-                  type="button"
-                  onClick={() => handleStrmFolder(currentTarget)}
-                >
-                  生成 STRM
-                </button>
-              )}
               <button
                 type="button"
-                className={selected.size > 0 ? "primary" : ""}
+                className="btn-secondary"
+                style={{
+                  color: "var(--brand)",
+                  borderColor: "var(--brand-alpha-25)",
+                }}
+                onClick={handleCloudAdd}
+              >
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+                </svg>
+                <span>
+                  云添加<span className="desktop-text"> (磁链/BT)</span>
+                </span>
+              </button>
+              <button
+                type="button"
+                className="btn-secondary"
+                id="toolbarQuickStrmBtn"
+                style={{
+                  display:
+                    fileActions.strmEnabled === true ? undefined : "none",
+                }}
+                title="将当前网盘目录一键生成为本地 STRM 影视库文件"
+                onClick={() => handleStrmFolder(currentTarget)}
+              >
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  style={{ color: "var(--brand)" }}
+                  aria-hidden="true"
+                >
+                  <rect x="2" y="3" width="20" height="18" rx="3" />
+                  <polygon
+                    points="10 9.5 16 12.5 10 15.5 10 9.5"
+                    fill="currentColor"
+                  />
+                </svg>
+                <span>生成 STRM</span>
+              </button>
+              <button
+                type="button"
+                className={selected.size > 0 ? "btn-primary" : "btn-secondary"}
+                id="batchDownloadBtn"
+                title="勾选多个文件或文件夹后一键批量下载到 NAS"
                 onClick={requestBatchDownload}
               >
-                {selected.size > 0 ? `批量下载 (${selected.size})` : "批量下载"}
-              </button>
-              {selected.size > 0 && (
-                <button
-                  type="button"
-                  onClick={() => openOrganizer(selectedItems())}
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  style={{
+                    color: selected.size > 0 ? "currentColor" : "var(--brand)",
+                  }}
+                  id="batchDownloadBtnIcon"
+                  aria-hidden="true"
                 >
-                  整理与详情
-                </button>
-              )}
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" y1="15" x2="12" y2="3" />
+                </svg>
+                <span id="batchDownloadBtnText">
+                  {selected.size > 0
+                    ? `批量下载 (${selected.size})`
+                    : "批量下载"}
+                </span>
+              </button>
               <button
                 type="button"
+                className="btn-secondary"
+                id="batchOrganizeBtn"
+                title="批量重命名、复制或查看详情"
+                style={{
+                  display: selected.size > 0 ? "inline-flex" : "none",
+                }}
+                onClick={() => openOrganizer(selectedItems())}
+              >
+                整理与详情
+              </button>
+              <button
+                type="button"
+                className="btn-secondary"
                 onClick={() => setShareState({ mode: "receive" })}
               >
                 转存分享
               </button>
-              {selected.size > 0 && (
-                <button type="button" onClick={openShareCreate}>
-                  创建分享
-                </button>
-              )}
-              {selected.size > 0 && (
-                <button type="button" onClick={openMoveSelected}>
-                  批量移动 ({selected.size})
-                </button>
-              )}
-              {selected.size > 0 && (
-                <button
-                  type="button"
-                  className={styles.danger}
-                  onClick={() =>
-                    setConfirm({
-                      kind: "delete",
-                      ids: Array.from(selectedRef.current),
-                    })
-                  }
-                >
-                  批量删除 ({selected.size})
-                </button>
-              )}
+              <button
+                type="button"
+                className="btn-secondary"
+                id="createShareBtn"
+                hidden={selected.size === 0}
+                style={{
+                  display: selected.size > 0 ? "inline-flex" : "none",
+                }}
+                onClick={openShareCreate}
+              >
+                创建分享
+              </button>
+              <button
+                type="button"
+                className="btn-secondary"
+                id="batchMoveBtn"
+                title="批量移动所选文件或文件夹"
+                style={{
+                  display: selected.size > 0 ? "inline-flex" : "none",
+                }}
+                onClick={openMoveSelected}
+              >
+                <span>
+                  📦 批量移动 (
+                  <span id="batchMoveCountText">{selected.size}</span>)
+                </span>
+              </button>
+              <button
+                type="button"
+                className="btn-danger"
+                id="batchDeleteBtn"
+                title="批量删除所选文件或文件夹"
+                style={{
+                  display: selected.size > 0 ? "inline-flex" : "none",
+                }}
+                onClick={() =>
+                  setConfirm({
+                    kind: "delete",
+                    ids: Array.from(selectedRef.current),
+                  })
+                }
+              >
+                <span>
+                  🗑️ 批量删除 (
+                  <span id="batchDeleteCountText">{selected.size}</span>)
+                </span>
+              </button>
             </div>
-            <div className={styles.toolbarRight}>
-              <input
-                type="text"
-                className={styles.searchInput}
-                aria-label="搜索我的网盘全部文件"
-                placeholder="搜索我的网盘全部文件..."
-                value={searchInput}
-                onChange={(event) => setSearchInput(event.target.value)}
-              />
+
+            <div className="toolbar-right">
+              <div className="search-box">
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  style={{ color: "var(--text-muted)" }}
+                  aria-hidden="true"
+                >
+                  <circle cx="11" cy="11" r="8" />
+                  <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                </svg>
+                <input
+                  type="text"
+                  id="fileSearchInput"
+                  aria-label="搜索我的网盘全部文件"
+                  placeholder="搜索我的网盘全部文件..."
+                  value={searchInput}
+                  onChange={(event) => setSearchInput(event.target.value)}
+                />
+              </div>
               <select
+                id="fileSearchTypeSelect"
+                className="form-input"
+                title="按文件类型筛选服务端搜索结果"
                 aria-label="搜索文件类型"
+                style={{
+                  height: 34,
+                  width: "auto",
+                  minWidth: 104,
+                  padding: "0 8px",
+                  fontSize: 12,
+                  fontWeight: 500,
+                  background: "var(--bg-card)",
+                  border: "1px solid var(--border)",
+                  color: "var(--text-main)",
+                  cursor: "pointer",
+                }}
                 value={searchType === 0 ? "" : String(searchType)}
                 onChange={(event) => onSearchTypeChange(event.target.value)}
               >
@@ -1525,18 +2101,22 @@ export default function FilesPage(props: FilesPageProps = {}) {
               </select>
               <button
                 type="button"
+                className={`btn-icon${viewMode === "list" ? " active" : ""}`}
+                id="viewModeListBtn"
                 aria-pressed={viewMode === "list"}
                 aria-label="列表视图"
-                className={viewMode === "list" ? styles.viewActive : ""}
+                title="列表视图"
                 onClick={() => setViewMode("list")}
               >
                 <ListIcon />
               </button>
               <button
                 type="button"
+                className={`btn-icon${viewMode === "grid" ? " active" : ""}`}
+                id="viewModeGridBtn"
                 aria-pressed={viewMode === "grid"}
                 aria-label="缩略图视图"
-                className={viewMode === "grid" ? styles.viewActive : ""}
+                title="缩略图视图"
                 onClick={() => setViewMode("grid")}
               >
                 <GridIcon />
@@ -1544,124 +2124,149 @@ export default function FilesPage(props: FilesPageProps = {}) {
             </div>
           </div>
 
-          <div
-            className={styles.categoryBar}
-            role="tablist"
-            aria-label="文件分类筛选"
-          >
-            {FILE_CATEGORIES.map((entry, index) => {
-              const active = entry.id === category;
-              return (
-                <button
-                  key={entry.id}
-                  ref={(el) => {
-                    tabRefs.current[entry.id] = el;
-                  }}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  tabIndex={active ? 0 : -1}
-                  className={`${styles.categoryTab} ${
-                    active ? styles.categoryActive : ""
-                  }`}
-                  onClick={() => selectCategory(entry.id)}
-                  onKeyDown={(event) => onCategoryKey(event, index)}
-                >
-                  {entry.label}
-                </button>
-              );
-            })}
+          <div className="cat-bar" id="categoryBar">
+            <div
+              className="cat-tabs"
+              id="categoryTabsNav"
+              role="tablist"
+              aria-label="文件分类筛选"
+            >
+              {FILE_CATEGORIES.map((entry, index) => {
+                const activeEntry = entry.id === category;
+                return (
+                  <div
+                    key={entry.id}
+                    ref={(el) => {
+                      tabRefs.current[entry.id] = el;
+                    }}
+                    className={`cat-tab-item${activeEntry ? " active" : ""}`}
+                    role="tab"
+                    tabIndex={activeEntry ? 0 : -1}
+                    aria-selected={activeEntry}
+                    data-cat={entry.id}
+                    onClick={() => selectCategory(entry.id)}
+                    onKeyDown={(event) => onCategoryKey(event, index)}
+                  >
+                    {entry.label}
+                  </div>
+                );
+              })}
+            </div>
           </div>
 
-          {settingsError && (
-            <p role="alert" className={styles.alert}>
-              {settingsError}
-            </p>
-          )}
-          {actionError && (
-            <p role="alert" className={styles.alert}>
-              {actionError}
-            </p>
-          )}
-
-          <div className={styles.breadcrumbs}>
-            <nav aria-label="当前路径" className={styles.crumbNav}>
+          <div className="file-breadcrumbs" id="breadcrumbs">
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 4,
+                flexWrap: "wrap",
+              }}
+            >
               {stack.map((crumb, index) => {
                 const isLast = index === stack.length - 1;
                 return (
-                  <span key={`${crumb.id}-${index}`} className={styles.crumb}>
+                  <Fragment key={`${crumb.id}-${index}`}>
                     {isLast ? (
-                      <span aria-current="page">{crumb.name}</span>
+                      <span className="crumb-item current" aria-current="page">
+                        {crumb.name}
+                      </span>
                     ) : (
                       <button
                         type="button"
-                        className={styles.crumbLink}
+                        className="crumb-item"
+                        style={{
+                          background: "none",
+                          border: 0,
+                          padding: 0,
+                          font: "inherit",
+                          color: "inherit",
+                        }}
                         onClick={() => goToCrumb(index)}
                       >
                         {crumb.name}
                       </button>
                     )}
                     {!isLast && (
-                      <span aria-hidden="true" className={styles.crumbSep}>
+                      <span className="crumb-sep" aria-hidden="true">
                         {" / "}
                       </span>
                     )}
-                  </span>
+                  </Fragment>
                 );
               })}
-            </nav>
-            <div className={styles.stats} aria-live="polite">
-              {selected.size > 0 && (
-                <>
-                  <span className={styles.selectedInfo}>
-                    已选 {selected.size} 项
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setPreview(Array.from(selectedRef.current, String))
-                    }
-                  >
-                    预览文本
-                  </button>
-                  {selected.size < filtered.length && (
-                    <button type="button" onClick={selectAllFiltered}>
-                      全选全部 ({filtered.length}项)
-                    </button>
-                  )}
-                  <button type="button" onClick={clearSelection}>
-                    取消选择
-                  </button>
-                </>
-              )}
-              {selected.size === 0 && filtered.length > 0 && (
-                <>
-                  <button type="button" onClick={() => togglePageAll(true)}>
-                    全选本页 ({pageFiles.length}项)
-                  </button>
-                  {filtered.length > pageFiles.length && (
-                    <button type="button" onClick={selectAllFiltered}>
-                      全选全部 ({filtered.length}项)
-                    </button>
-                  )}
-                </>
-              )}
-              <span>
-                {filtered.length !== baseFiles.length
-                  ? `筛选 ${filtered.length} / 共 ${baseFiles.length} 项`
-                  : `共 ${baseFiles.length} 项`}
-              </span>
             </div>
+            <span
+              id="fileListStatsText"
+              aria-live="polite"
+              style={{
+                marginLeft: "auto",
+                fontSize: 12,
+                color: "var(--text-muted)",
+                fontWeight: 500,
+                whiteSpace: "nowrap",
+              }}
+            >
+              {statsInfo}
+            </span>
           </div>
 
-          {dirError && !loggedOut && (
-            <div role="alert" className={styles.alert}>
-              <span>
-                {dirQuery.data
-                  ? `加载文件失败：${dirError}`
-                  : `加载目录文件失败：${dirError}`}
-              </span>
-              <button type="button" onClick={() => void dirQuery.refetch()}>
+          {settingsError && (
+            <div
+              role="alert"
+              style={{
+                margin: "8px 16px 0",
+                padding: "8px 12px",
+                borderRadius: 8,
+                border: "1px solid rgba(248,113,113,.45)",
+                background: "rgba(248,113,113,.12)",
+                color: "#b91c1c",
+                fontSize: 12.5,
+              }}
+            >
+              {settingsError}
+            </div>
+          )}
+          {actionError && (
+            <div
+              role="alert"
+              style={{
+                margin: "8px 16px 0",
+                padding: "8px 12px",
+                borderRadius: 8,
+                border: "1px solid rgba(248,113,113,.45)",
+                background: "rgba(248,113,113,.12)",
+                color: "#b91c1c",
+                fontSize: 12.5,
+              }}
+            >
+              {actionError}
+            </div>
+          )}
+          {dirError && !loggedOut && dirQuery.data && (
+            <div
+              role="alert"
+              style={{
+                margin: "8px 16px 0",
+                padding: "8px 12px",
+                borderRadius: 8,
+                border: "1px solid rgba(248,113,113,.45)",
+                background: "rgba(248,113,113,.12)",
+                color: "#b91c1c",
+                fontSize: 12.5,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 10,
+                flexWrap: "wrap",
+              }}
+            >
+              <span>{`加载文件失败：${dirError}`}</span>
+              <button
+                type="button"
+                className="btn-secondary btn-sm"
+                onClick={() => void dirQuery.refetch()}
+              >
                 重试
               </button>
             </div>
@@ -1671,17 +2276,37 @@ export default function FilesPage(props: FilesPageProps = {}) {
 
           {search.active && (
             <div
-              className={styles.searchBar}
+              id="fileSearchLoadMoreBar"
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 12,
+                padding: "10px 16px",
+                borderTop: "1px solid var(--border-subtle)",
+                background: "var(--bg-subtle)",
+                flexWrap: "wrap",
+              }}
               role="region"
               aria-label="搜索结果"
             >
-              <span role="status" aria-live="polite">
+              <span
+                id="fileSearchResultInfo"
+                role="status"
+                aria-live="polite"
+                style={{
+                  fontSize: 12,
+                  color: "var(--text-secondary)",
+                  fontWeight: 500,
+                }}
+              >
                 {searchInfo}
               </span>
-              <div className={styles.searchActions}>
+              <div style={{ display: "flex", gap: 8 }}>
                 {search.error && search.items.length > 0 && (
                   <button
                     type="button"
+                    className="btn-secondary btn-sm"
                     onClick={() => void runSearch(true, search.keyword)}
                   >
                     重试
@@ -1689,8 +2314,15 @@ export default function FilesPage(props: FilesPageProps = {}) {
                 )}
                 <button
                   type="button"
+                  className="btn-secondary btn-sm"
+                  id="fileSearchLoadMoreBtn"
+                  style={{
+                    display:
+                      search.loading || !search.hasMore
+                        ? "none"
+                        : "inline-flex",
+                  }}
                   disabled={search.loading}
-                  hidden={search.loading || !search.hasMore}
                   onClick={loadMore}
                 >
                   加载更多搜索结果
@@ -1699,11 +2331,14 @@ export default function FilesPage(props: FilesPageProps = {}) {
             </div>
           )}
 
-          {!search.active && renderPagination()}
+          {!search.active &&
+            viewMode === "list" &&
+            !(dirQuery.error && !dirQuery.data) &&
+            renderPagination()}
         </>
       )}
 
       {renderDialogs()}
-    </section>
+    </div>
   );
 }

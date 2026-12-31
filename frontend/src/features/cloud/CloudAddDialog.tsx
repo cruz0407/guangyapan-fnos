@@ -29,7 +29,6 @@ import {
   submitCloudAdd,
 } from "./api";
 import { FolderPicker } from "./FolderPicker";
-import styles from "./cloud.module.css";
 
 export interface CloudAddSubmission {
   reply: SubmitReply;
@@ -340,10 +339,10 @@ export function CloudAddDialog({
 
   return (
     <Dialog title="云添加任务解析" onClose={close}>
-      <div className={styles.dialog}>
+      <div>
         {!resolved && (
           <>
-            <div className={styles.tabs} role="group" aria-label="添加方式">
+            <div className="legacy-tabs" role="group" aria-label="添加方式">
               <button
                 type="button"
                 aria-pressed={tab === "magnet"}
@@ -367,7 +366,7 @@ export function CloudAddDialog({
             </div>
 
             {tab === "magnet" ? (
-              <label className={styles.field}>
+              <label className="legacy-field">
                 <span>
                   输入 magnet:?xt=urn:btih: 磁力链接或 HTTP 下载直链：
                 </span>
@@ -384,24 +383,22 @@ export function CloudAddDialog({
               </label>
             ) : (
               <label
-                className={styles.dropzone}
+                className="dropzone"
                 onDragOver={(event) => event.preventDefault()}
                 onDrop={onTorrentDrop}
               >
-                <span className={styles.dropzoneIcon} aria-hidden="true">
-                  📑
-                </span>
+                <span aria-hidden="true">📑</span>
                 <span>
                   {torrent
                     ? `已选择: ${torrent.name} (${formatBytes(torrent.size)})`
                     : "点击选择或拖拽 .torrent 种子文件至此处"}
                 </span>
-                <span className={styles.hint}>
+                <span className="legacy-hint">
                   支持单个 BT 种子解析，快速提交至光鸭云端
                 </span>
                 <input
                   ref={torrentInputRef}
-                  className={styles.hiddenInput}
+                  className="sr-only"
                   type="file"
                   accept=".torrent"
                   aria-label="选择 .torrent 种子文件"
@@ -411,19 +408,21 @@ export function CloudAddDialog({
             )}
 
             {resolveError && (
-              <p role="alert" className={styles.error}>
+              <p role="alert" className="legacy-error">
                 {resolveError}
               </p>
             )}
 
-            <div className={styles.dialogFooter}>
+            <div className="modal-footer">
               <button
                 type="button"
                 className="primary"
                 disabled={resolving}
                 onClick={onResolve}
               >
-                {resolving ? "正在解析资源信息，请稍候..." : "下一步：解析任务"}
+                {resolving
+                  ? "正在解析资源信息，请稍候..."
+                  : "下一步：解析任务 ➔"}
               </button>
             </div>
           </>
@@ -431,23 +430,23 @@ export function CloudAddDialog({
 
         {resolved && (
           <>
-            <div className={styles.resourceHeader}>
+            <div className="legacy-item-header">
               <span
-                className={styles.typeBadge}
+                className="styles.typeBadge"
                 aria-label={resolved.type === "bt" ? "BT 资源" : "URL 资源"}
               >
                 {resolved.type === "bt" ? "BT" : "URL"}
               </span>
-              <div className={styles.resourceInfo}>
-                <label className={styles.titleField}>
-                  <span className={styles.visuallyHidden}>任务名称</span>
+              <div className="legacy-info-block">
+                <label className="legacy-field">
+                  <span className="sr-only">任务名称</span>
                   <input
                     aria-label="任务名称"
                     value={title}
                     onChange={(event) => setTitle(event.target.value)}
                   />
                 </label>
-                <div className={styles.resourceMeta}>
+                <div className="legacy-meta">
                   <span>共 {files.length} 个文件</span>
                   <span>
                     {resolved.formattedTotalSize ||
@@ -457,8 +456,8 @@ export function CloudAddDialog({
               </div>
             </div>
 
-            <div className={styles.filterBar}>
-              <label className={styles.inlineCheck}>
+            <div className="legacy-row">
+              <label className="legacy-row">
                 <input
                   ref={selectAllRef}
                   type="checkbox"
@@ -468,11 +467,9 @@ export function CloudAddDialog({
                 />
                 <span>全选</span>
               </label>
-              <span className={styles.selectedCount}>
-                已选{selectedCount}项
-              </span>
-              <div className={styles.groupFilters}>
-                <label className={styles.inlineCheck}>
+              <span className="legacy-meta">已选{selectedCount}项</span>
+              <div className="legacy-row">
+                <label className="legacy-row">
                   <input
                     ref={videoFilterRef}
                     type="checkbox"
@@ -487,7 +484,7 @@ export function CloudAddDialog({
                   />
                   <span>视频</span>
                 </label>
-                <label className={styles.inlineCheck}>
+                <label className="legacy-row">
                   <input
                     ref={otherFilterRef}
                     type="checkbox"
@@ -505,45 +502,45 @@ export function CloudAddDialog({
               </div>
             </div>
 
-            <div className={styles.fileTable}>
-              <div className={styles.fileHead} aria-hidden="true">
+            <div>
+              <div className="legacy-meta" aria-hidden="true">
                 <span>文件名</span>
                 <span>格式</span>
                 <span>大小</span>
               </div>
-              <div className={styles.fileList}>
+              <div className="styles.fileList">
                 {files.length === 0 ? (
-                  <p className={styles.emptyFiles}>
+                  <p className="legacy-empty">
                     该资源为单文件或未返回具体子文件列表，将直接整体下载。
                   </p>
                 ) : (
-                  <ul className={styles.fileRows}>
+                  <ul className="legacy-list">
                     {files.map((file) => (
                       <li
                         key={`${file.fileIndex}-${file.fileName}`}
-                        className={styles.fileRow}
+                        className="legacy-row"
                       >
-                        <label className={styles.fileNameCell}>
+                        <label>
                           <input
                             type="checkbox"
                             aria-label={`选择 ${file.fileName}`}
                             checked={selected.has(file.fileIndex)}
                             onChange={() => toggleFile(file.fileIndex)}
                           />
-                          <span className={styles.fileBadge} aria-hidden="true">
+                          <span className="legacy-badge" aria-hidden="true">
                             {isVideoFile(file.fileName) ? "▶" : "≡"}
                           </span>
                           <span
-                            className={styles.fileName}
+                            className="legacy-item-title"
                             title={file.fileName}
                           >
                             {file.fileName}
                           </span>
                         </label>
-                        <span className={styles.fileExt}>
+                        <span className="legacy-meta">
                           {fileExtension(file.fileName) || "-"}
                         </span>
-                        <span className={styles.fileSize}>
+                        <span className="legacy-meta">
                           {file.formattedSize}
                         </span>
                       </li>
@@ -554,23 +551,23 @@ export function CloudAddDialog({
             </div>
 
             {submitError && (
-              <p role="alert" className={styles.error}>
+              <p role="alert" className="legacy-error">
                 {submitError}
               </p>
             )}
 
-            <div className={styles.dialogFooter}>
+            <div className="modal-footer">
               <button
                 type="button"
-                className={styles.destButton}
+                className="btn-secondary btn-sm"
                 title="点击更改保存到网盘的具体文件夹位置"
                 onClick={() => setPickerOpen(true)}
               >
                 添加到: {parentPath} · 剩余: {quota}
               </button>
-              <div className={styles.dialogActions}>
+              <div className="legacy-row">
                 {showWrap && (
-                  <label className={styles.inlineCheck}>
+                  <label className="legacy-row">
                     <input
                       type="checkbox"
                       checked={effectiveWrap}

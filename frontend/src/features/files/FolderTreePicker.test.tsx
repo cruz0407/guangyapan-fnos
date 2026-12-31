@@ -108,7 +108,7 @@ describe("FolderTreePicker", () => {
     await waitFor(() =>
       expect(screen.getByRole("treeitem", { name: "Movies" })).toBeTruthy(),
     );
-    fireEvent.click(screen.getByRole("button", { name: "新建子文件夹" }));
+    fireEvent.click(screen.getByRole("button", { name: "新建文件夹" }));
     fireEvent.click(screen.getByRole("button", { name: "创建" }));
     expect(screen.getByText("文件夹名称不能为空")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("新建文件夹名称"), {

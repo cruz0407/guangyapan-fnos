@@ -21,7 +21,6 @@ import {
   normalizeSmsCode,
   type DeviceCodePayload,
 } from "./model";
-import styles from "./account.module.css";
 
 type LoginTab = "qr" | "sms" | "token";
 const TAB_ORDER: LoginTab[] = ["qr", "sms", "token"];
@@ -559,9 +558,9 @@ export function LoginDialog({ onClose, onLoggedIn }: LoginDialogProps) {
       : "获取验证码";
 
   return (
-    <Dialog title="光鸭网盘 · 账号登录" onClose={handleClose}>
-      <div className={styles.loginBody}>
-        <div className={styles.tabs} role="tablist" aria-label="登录方式">
+    <Dialog title="光鸭网盘 · 账号登录" onClose={handleClose} hideCancel>
+      <div className="legacy-stack">
+        <div className="legacy-tabs" role="tablist" aria-label="登录方式">
           {(
             [
               ["qr", "扫码登录"],
@@ -581,7 +580,9 @@ export function LoginDialog({ onClose, onLoggedIn }: LoginDialogProps) {
               aria-controls={`${baseId}-panel-${key}`}
               tabIndex={tab === key ? 0 : -1}
               className={
-                tab === key ? `${styles.tab} ${styles.tabActive}` : styles.tab
+                tab === key
+                  ? "legacy-tab subtab-btn legacy-tab-active active"
+                  : "legacy-tab subtab-btn"
               }
               onClick={() => switchTab(key)}
               onKeyDown={(event) => onTabKeyDown(event, key)}
@@ -596,12 +597,12 @@ export function LoginDialog({ onClose, onLoggedIn }: LoginDialogProps) {
           id={`${baseId}-panel-qr`}
           aria-labelledby={`${baseId}-tab-qr`}
           hidden={tab !== "qr"}
-          className={styles.tabPanel}
+          className="legacy-stack"
         >
-          <div className={styles.qrLayout}>
-            <div className={styles.qrBox}>
+          <div className="legacy-stack">
+            <div className="legacy-center legacy-item">
               {qr.phase === "loading" && (
-                <p role="status" className={styles.qrStatus}>
+                <p role="status" className="legacy-notice">
                   正在获取二维码…
                 </p>
               )}
@@ -609,23 +610,22 @@ export function LoginDialog({ onClose, onLoggedIn }: LoginDialogProps) {
                 <>
                   <div
                     ref={qrContainerRef}
-                    className={styles.qrCanvas}
                     role="img"
                     aria-label="登录二维码"
                   />
                   {qrLib === "loading" && (
-                    <p className={styles.qrStatus}>二维码渲染组件加载中...</p>
+                    <p className="legacy-notice">二维码渲染组件加载中...</p>
                   )}
                   {qrLib === "failed" && (
-                    <p role="alert" className={styles.errorText}>
+                    <p role="alert" className="legacy-error">
                       二维码组件加载失败，请刷新重试
                     </p>
                   )}
                   {(qr.phase === "expired" ||
                     qr.phase === "denied" ||
                     qr.phase === "failed") && (
-                    <div className={styles.qrOverlay}>
-                      <p role="alert" className={styles.qrOverlayText}>
+                    <div className="legacy-center">
+                      <p role="alert" className="legacy-error">
                         {qr.phase === "expired"
                           ? "二维码已过期"
                           : qr.phase === "denied"
@@ -634,7 +634,7 @@ export function LoginDialog({ onClose, onLoggedIn }: LoginDialogProps) {
                       </p>
                       <button
                         type="button"
-                        className={styles.primaryButton}
+                        className="btn-primary"
                         onClick={refreshQr}
                       >
                         {qr.phase === "expired" ? "点击刷新" : "重试获取二维码"}
@@ -644,13 +644,13 @@ export function LoginDialog({ onClose, onLoggedIn }: LoginDialogProps) {
                 </>
               )}
               {!qr.authUrl && qr.phase === "failed" && (
-                <div className={styles.qrErrorBox}>
-                  <p role="alert" className={styles.errorText}>
+                <div className="legacy-alert">
+                  <p role="alert" className="legacy-error">
                     {qr.message || "授权服务暂时不可用，请稍后重试"}
                   </p>
                   <button
                     type="button"
-                    className={styles.secondaryButton}
+                    className="btn-secondary"
                     onClick={refreshQr}
                   >
                     重试获取二维码
@@ -658,21 +658,21 @@ export function LoginDialog({ onClose, onLoggedIn }: LoginDialogProps) {
                 </div>
               )}
             </div>
-            <p role="status" aria-live="polite" className={styles.badge}>
+            <p role="status" aria-live="polite" className="legacy-badge">
               {qrBadge}
             </p>
             {qrTransient && (
-              <p role="status" className={styles.hint}>
+              <p role="status" className="legacy-hint">
                 {qrTransient}
               </p>
             )}
-            <p className={styles.hint}>
+            <p className="legacy-hint">
               请使用手机 光鸭网盘 APP
               扫码，在手机端点击【确认登录】即可自动完成授权。
             </p>
             <button
               type="button"
-              className={styles.primaryButton}
+              className="btn-primary"
               disabled={qr.phase === "loading"}
               onClick={refreshQr}
             >
@@ -686,20 +686,20 @@ export function LoginDialog({ onClose, onLoggedIn }: LoginDialogProps) {
           id={`${baseId}-panel-sms`}
           aria-labelledby={`${baseId}-tab-sms`}
           hidden={tab !== "sms"}
-          className={styles.tabPanel}
+          className="legacy-stack"
         >
           <form
-            className={styles.form}
+            className="legacy-stack"
             onSubmit={handleSmsSubmit}
             aria-label="短信验证码登录"
           >
-            <p className={styles.hint}>
+            <p className="legacy-hint">
               使用手机号码获取短信验证码直接登录光鸭网盘账号：
             </p>
-            <div className={styles.field}>
+            <div className="legacy-field">
               <label htmlFor={`${baseId}-phone`}>手机号码</label>
-              <div className={styles.phoneRow}>
-                <span className={styles.prefix} aria-hidden="true">
+              <div className="legacy-row">
+                <span className="legacy-meta" aria-hidden="true">
                   +86
                 </span>
                 <input
@@ -719,9 +719,9 @@ export function LoginDialog({ onClose, onLoggedIn }: LoginDialogProps) {
                 />
               </div>
             </div>
-            <div className={styles.field}>
+            <div className="legacy-field">
               <label htmlFor={`${baseId}-sms-code`}>短信验证码</label>
-              <div className={styles.codeRow}>
+              <div className="legacy-row">
                 <input
                   ref={codeRef}
                   id={`${baseId}-sms-code`}
@@ -739,7 +739,7 @@ export function LoginDialog({ onClose, onLoggedIn }: LoginDialogProps) {
                 />
                 <button
                   type="button"
-                  className={styles.secondaryButton}
+                  className="btn-secondary"
                   disabled={smsSending || smsCountdown > 0}
                   onClick={() => void handleSendSms()}
                 >
@@ -750,14 +750,14 @@ export function LoginDialog({ onClose, onLoggedIn }: LoginDialogProps) {
             {smsMessage && (
               <p
                 role={smsMessage.error ? "alert" : "status"}
-                className={styles.smsMessage}
+                className="legacy-notice"
               >
                 {smsMessage.text}
               </p>
             )}
             <button
               type="submit"
-              className={styles.primaryButton}
+              className="btn-primary"
               disabled={smsSubmitting}
             >
               {smsSubmitting ? "正在登录..." : "立即登录"}
@@ -770,17 +770,17 @@ export function LoginDialog({ onClose, onLoggedIn }: LoginDialogProps) {
           id={`${baseId}-panel-token`}
           aria-labelledby={`${baseId}-tab-token`}
           hidden={tab !== "token"}
-          className={styles.tabPanel}
+          className="legacy-stack"
         >
           <form
-            className={styles.form}
+            className="legacy-stack"
             onSubmit={handleTokenSubmit}
             aria-label="Token 登录"
           >
-            <p className={styles.hint}>
+            <p className="legacy-hint">
               支持填入已有光鸭网盘账号的 Access Token 及 Refresh Token：
             </p>
-            <div className={styles.field}>
+            <div className="legacy-field">
               <label htmlFor={`${baseId}-access-token`}>
                 Access Token (必填)
               </label>
@@ -795,7 +795,7 @@ export function LoginDialog({ onClose, onLoggedIn }: LoginDialogProps) {
                 onInput={() => setTokenError("")}
               />
             </div>
-            <div className={styles.field}>
+            <div className="legacy-field">
               <label htmlFor={`${baseId}-refresh-token`}>
                 Refresh Token (可选)
               </label>
@@ -811,13 +811,13 @@ export function LoginDialog({ onClose, onLoggedIn }: LoginDialogProps) {
               />
             </div>
             {tokenError && (
-              <p role="alert" className={styles.errorText}>
+              <p role="alert" className="legacy-error">
                 {tokenError}
               </p>
             )}
             <button
               type="submit"
-              className={styles.primaryButton}
+              className="btn-primary"
               disabled={tokenSubmitting}
             >
               {tokenSubmitting ? "正在登录..." : "确认登录"}

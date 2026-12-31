@@ -365,7 +365,7 @@ describe("logs page", () => {
     vi.stubGlobal("fetch", fetch);
     renderPage();
     await screen.findByText("first");
-    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    fireEvent.click(screen.getByRole("button", { name: /刷新/ }));
     await waitFor(() =>
       expect(fetch.mock.calls.length).toBeGreaterThanOrEqual(2),
     );
@@ -398,7 +398,7 @@ describe("logs page", () => {
     vi.stubGlobal("fetch", fetch);
     renderPage();
     await screen.findByText("下载开始");
-    fireEvent.click(screen.getByRole("button", { name: "清空" }));
+    fireEvent.click(screen.getByRole("button", { name: /清空/ }));
     await screen.findByText("清空系统运行日志？");
     fireEvent.click(screen.getByRole("button", { name: "取消" }));
     expect(
@@ -406,7 +406,7 @@ describe("logs page", () => {
         (call) => requestUrl(call[0]).pathname === "/api/logs/clear",
       ),
     ).toBe(false);
-    fireEvent.click(screen.getByRole("button", { name: "清空" }));
+    fireEvent.click(screen.getByRole("button", { name: /清空/ }));
     await screen.findByText("清空系统运行日志？");
     fireEvent.click(screen.getByRole("button", { name: "确认清空" }));
     await screen.findByText("已清空");
@@ -435,7 +435,7 @@ describe("logs page", () => {
     vi.stubGlobal("fetch", fetch);
     renderPage();
     await screen.findByText("下载开始");
-    fireEvent.click(screen.getByRole("button", { name: "清空" }));
+    fireEvent.click(screen.getByRole("button", { name: /清空/ }));
     await screen.findByText("清空系统运行日志？");
     fireEvent.click(screen.getByRole("button", { name: "确认清空" }));
     const alert = await screen.findByRole("alert");
@@ -469,7 +469,7 @@ describe("logs page", () => {
     vi.stubGlobal("fetch", fetch);
     renderPage();
     await screen.findByText("下载开始");
-    fireEvent.click(screen.getByRole("button", { name: "导出 TXT" }));
+    fireEvent.click(screen.getByRole("button", { name: /导出 TXT/ }));
     await waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(1));
     expect(createObjectURL.mock.calls[0]?.[0]).toBeInstanceOf(Blob);
     expect(revokeObjectURL).toHaveBeenCalledWith("blob:synthetic");
@@ -505,7 +505,7 @@ describe("logs page", () => {
     );
     renderPage();
     await screen.findByText("下载开始");
-    fireEvent.click(screen.getByRole("button", { name: "导出 TXT" }));
+    fireEvent.click(screen.getByRole("button", { name: /导出 TXT/ }));
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("导出日志失败");
     expect(alert.textContent).toContain("导出不可用");
@@ -529,7 +529,7 @@ describe("logs page", () => {
     vi.stubGlobal("fetch", fetch);
     const { unmount } = renderPage();
     await screen.findByText("下载开始");
-    fireEvent.click(screen.getByRole("button", { name: "导出 TXT" }));
+    fireEvent.click(screen.getByRole("button", { name: /导出 TXT/ }));
     await waitFor(() =>
       expect(
         fetch.mock.calls.some(
@@ -573,14 +573,14 @@ describe("logs page", () => {
       get: () => 720,
     });
     count = 2;
-    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    fireEvent.click(screen.getByRole("button", { name: /刷新/ }));
     await screen.findByText("row-2");
     await waitFor(() => expect(consoleEl.scrollTop).toBe(720));
 
     fireEvent.click(screen.getByLabelText("自动滚动"));
     consoleEl.scrollTop = 12;
     count = 3;
-    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    fireEvent.click(screen.getByRole("button", { name: /刷新/ }));
     await screen.findByText("row-3");
     // Manual refresh forces scroll; the poll keeps the reader's position when
     // auto-scroll is off.

@@ -71,6 +71,16 @@ export class PollGroup {
     };
   }
 
+  /** Manual refresh (header refresh button): run every subscribed job now. */
+  triggerAll(): void {
+    const now = Date.now();
+    for (const job of this.jobs) {
+      job.due = now;
+      if (this.active?.job === job) job.rerun = true;
+    }
+    this.pump();
+  }
+
   private resolveWaiters(job: Job) {
     const waiters = job.waiters.splice(0);
     for (const resolve of waiters) resolve();

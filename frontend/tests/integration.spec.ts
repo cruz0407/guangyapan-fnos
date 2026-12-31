@@ -48,37 +48,40 @@ test("shell: files default route, all seven live routes and root fallback link",
     page.getByRole("heading", { name: "文件", exact: true }),
   ).toBeVisible();
   await expect(
-    page.getByRole("link", { name: "返回旧版入口" }),
-  ).toHaveAttribute("href", "/legacy/");
+    page.getByRole("link", { name: "光鸭网盘首页" }).first(),
+  ).toBeVisible();
+  await expect(page.getByRole("link", { name: "返回旧版入口" })).toHaveCount(0);
   for (const label of [
-    "文件",
-    "传输",
-    "云添加",
-    "STRM",
-    "日志",
+    "全部文件",
+    "云添加 / 离线任务",
+    "传输与下载任务",
+    "STRM 影视库与 302 播放网关",
+    "系统运行日志",
     "回收站",
     "设置",
   ]) {
-    // The transfers link carries the accessible active-task suffix when
-    // summary.activeCount is non-zero; other links match exactly.
     await expect(
       page.getByRole("link", {
-        name: label === "传输" ? /^传输/ : label,
-        exact: label !== "传输",
+        name: label === "传输与下载任务" ? /^传输与下载任务/ : label,
+        exact: label !== "传输与下载任务",
       }),
     ).toBeVisible();
   }
   await expect(page.getByText("此功能请使用完整版。")).toHaveCount(0);
 
-  await page.getByRole("link", { name: /^传输/ }).first().click();
+  await page.getByRole("link", { name: /^传输与下载任务/ }).click();
   await expect(page.getByRole("heading", { name: "传输任务" })).toBeVisible();
-  await page.getByRole("link", { name: "云添加", exact: true }).click();
+  await page
+    .getByRole("link", { name: "云添加 / 离线任务", exact: true })
+    .click();
   await expect(page.getByRole("heading", { name: "云添加任务" })).toBeVisible();
-  await page.getByRole("link", { name: "STRM", exact: true }).click();
+  await page
+    .getByRole("link", { name: "STRM 影视库与 302 播放网关", exact: true })
+    .click();
   await expect(
     page.getByRole("heading", { name: /STRM 影视库/ }),
   ).toBeVisible();
-  await page.getByRole("link", { name: "日志", exact: true }).click();
+  await page.getByRole("link", { name: "系统运行日志", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "系统运行日志" }),
   ).toBeVisible();
@@ -89,7 +92,7 @@ test("shell: files default route, all seven live routes and root fallback link",
   await expect(
     page.getByRole("heading", { name: "设置", exact: true }),
   ).toBeVisible();
-  await page.getByRole("link", { name: "文件", exact: true }).click();
+  await page.getByRole("link", { name: "全部文件", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "文件", exact: true }),
   ).toBeVisible();
@@ -108,7 +111,6 @@ test("files action boundaries: upload picker, download confirmation, cloud add a
   await expect(
     page.getByRole("heading", { name: "文件", exact: true }),
   ).toBeVisible();
-  await expect(page.getByRole("button", { name: "快捷 STRM" })).toBeVisible();
   await expect(
     page.getByRole("button", { name: "生成 STRM", exact: true }),
   ).toBeVisible();
@@ -116,10 +118,10 @@ test("files action boundaries: upload picker, download confirmation, cloud add a
 
   // Upload action → upload dialog with cloud folder tree target picker.
   await page.getByRole("button", { name: "上传", exact: true }).click();
-  await page.getByRole("menuitem", { name: "上传文件", exact: true }).click();
+  await page.getByRole("menuitem", { name: /上传文件$/ }).click();
   const uploadDialog = page.getByRole("dialog", { name: "上传文件到光鸭网盘" });
   await expect(uploadDialog).toBeVisible();
-  await expect(uploadDialog.getByText("全部文件")).toBeVisible();
+  await expect(uploadDialog.getByText(/全部文件/)).toBeVisible();
   await uploadDialog.getByRole("button", { name: "更改目录" }).click();
   const tree = page.getByRole("dialog", { name: "选择上传目标目录" });
   await expect(tree).toBeVisible();
@@ -150,10 +152,10 @@ test("files action boundaries: upload picker, download confirmation, cloud add a
   });
   await expect(batchDialog).toBeVisible();
   await batchDialog.getByRole("button", { name: "取消" }).click();
-  await page.getByRole("button", { name: "取消选择" }).click();
+  await page.getByRole("link", { name: "取消选择" }).click();
 
   // Cloud add from the files toolbar keeps the current folder as destination.
-  await page.getByRole("button", { name: "云添加 (磁链/BT)" }).click();
+  await page.getByRole("button", { name: /云添加/ }).click();
   const cloudDialog = page.getByRole("dialog", { name: "云添加任务解析" });
   await expect(cloudDialog).toBeVisible();
   await cloudDialog
@@ -186,7 +188,7 @@ test("files action boundaries: upload picker, download confirmation, cloud add a
   await expect(
     strmDialog.getByRole("checkbox", { name: /同时下载字幕文件/ }),
   ).toBeChecked();
-  await strmDialog.getByRole("button", { name: "确认生成" }).click();
+  await strmDialog.getByRole("button", { name: /立即生成 STRM/ }).click();
   await expect(page).toHaveURL(/#\/strm$/);
   expect(state.strmSyncBodies).toHaveLength(1);
   expect(state.strmSyncBodies[0]).toMatchObject({
@@ -206,7 +208,6 @@ test("STRM quick entry and row buttons stay hidden when STRM is disabled", async
   await expect(
     page.getByRole("heading", { name: "文件", exact: true }),
   ).toBeVisible();
-  await expect(page.getByRole("button", { name: "快捷 STRM" })).toHaveCount(0);
   await expect(
     page.getByRole("button", { name: "生成 STRM", exact: true }),
   ).toHaveCount(0);
@@ -234,7 +235,7 @@ test("settings and transfers share one settings snapshot both ways", async ({
     max_concurrent_downloads: 7,
   });
 
-  await page.getByRole("link", { name: /^传输/ }).first().click();
+  await page.getByRole("link", { name: /^传输与下载任务/ }).click();
   await expect(page.getByRole("heading", { name: "传输任务" })).toBeVisible();
   const concurrency = page.getByLabel("同时下载任务上限");
   await expect(concurrency).toHaveValue("7");
@@ -321,7 +322,7 @@ test("leaving a polling route aborts late writes and stops the poll", async ({
   );
   await page.goto(loopback.origin + "/next/#/logs");
   await expect.poll(() => state.logsRequests).toBeGreaterThanOrEqual(1);
-  await page.getByRole("link", { name: "文件", exact: true }).click();
+  await page.getByRole("link", { name: "全部文件", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "文件", exact: true }),
   ).toBeVisible();
@@ -348,7 +349,7 @@ test("mobile bottom navigation, theme persistence, Escape focus return and viewp
   const nav = page.getByRole("navigation", { name: "主导航" });
   const navBox = await nav.boundingBox();
   expect(navBox?.y ?? 0).toBeGreaterThan(400);
-  const navLink = page.getByRole("link", { name: "文件", exact: true });
+  const navLink = page.getByRole("link", { name: "全部文件", exact: true });
   const linkBox = await navLink.boundingBox();
   expect(linkBox?.height ?? 0).toBeGreaterThanOrEqual(44);
 
@@ -356,7 +357,7 @@ test("mobile bottom navigation, theme persistence, Escape focus return and viewp
   const darkBg = await page.evaluate(
     () => getComputedStyle(document.body).backgroundColor,
   );
-  await page.getByRole("button", { name: "浅色" }).click();
+  await page.getByRole("button", { name: "切换为日间模式" }).click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
   const lightBg = await page.evaluate(
     () => getComputedStyle(document.body).backgroundColor,
@@ -364,9 +365,12 @@ test("mobile bottom navigation, theme persistence, Escape focus return and viewp
   expect(lightBg).not.toBe(darkBg);
   await page.reload();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-  await expect(page.getByRole("button", { name: "深色" })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "切换为夜间模式" }),
+  ).toBeVisible();
 
   // Escape closes the logout confirmation and restores focus to its trigger.
+  await page.getByRole("button", { name: "账号操作" }).click();
   const logout = page.getByRole("button", { name: "退出云账号" });
   await logout.click();
   await expect(
@@ -429,7 +433,7 @@ test("mobile bottom navigation, theme persistence, Escape focus return and viewp
     page.getByRole("heading", { name: "文件", exact: true }),
   ).toBeVisible();
   if ((await page.locator("html").getAttribute("data-theme")) !== "dark") {
-    await page.getByRole("button", { name: "深色" }).click();
+    await page.getByRole("button", { name: "切换为夜间模式" }).click();
   }
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   for (const [route, heading] of routes) {
@@ -444,7 +448,7 @@ test("mobile bottom navigation, theme persistence, Escape focus return and viewp
     });
   }
   await page.goto(`${loopback.origin}/next/#/files`);
-  await page.getByRole("button", { name: "浅色" }).click();
+  await page.getByRole("button", { name: "切换为日间模式" }).click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
   await page.setViewportSize({ width: 1440, height: 900 });
   await expect(

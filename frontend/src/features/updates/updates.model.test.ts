@@ -22,7 +22,7 @@ import {
 describe("update model decoding", () => {
   it("decodes version payloads including GitHub failure hints", () => {
     const ok = decodeVersionCheck({
-      current_version: "1.4.0",
+      current_version: "1.4.1",
       latest_version: "1.10.0",
       has_update: true,
       release_url:
@@ -37,8 +37,8 @@ describe("update model decoding", () => {
     expect(ok.error).toBe("");
 
     const failed = decodeVersionCheck({
-      current_version: "1.4.0",
-      latest_version: "1.4.0",
+      current_version: "1.4.1",
+      latest_version: "1.4.1",
       has_update: false,
       release_url: "https://github.com/cruz0407/guangyapan-fnos/releases",
       error: "无法连接 GitHub API",
@@ -67,7 +67,7 @@ describe("update model decoding", () => {
       message: "更新失败",
       error: "SHA256 校验失败",
       target_version: "1.10.0",
-      current_version: "1.4.0",
+      current_version: "1.4.1",
       active: false,
       stale: false,
       can_retry: true,
@@ -106,13 +106,13 @@ describe("update model decoding", () => {
         ok: true,
         stage: "checking",
         target_version: "1.10.0",
-        current_version: "1.4.0",
+        current_version: "1.4.1",
       }),
     ).toEqual({
       ok: true,
       stage: "checking",
       target_version: "1.10.0",
-      current_version: "1.4.0",
+      current_version: "1.4.1",
     });
     expect(() => decodeUpdateStart({ ok: false })).toThrow(
       "启动应用内更新失败",

@@ -53,13 +53,19 @@ test("captures dialog and theme evidence with computed UI baseline metrics", asy
       path: `${EVIDENCE_DIR}/screenshots/${name}.png`,
       fullPage: true,
     });
+  // Legacy mobile rows reveal their action bar through the ••• toggle.
+  const openRow = async (name: string) => {
+    const more = page.getByRole("button", { name: `更多操作：${name}` });
+    if ((await more.getAttribute("aria-expanded")) !== "true")
+      await more.click();
+  };
 
   await page.getByRole("button", { name: "上传", exact: true }).click();
   await shot("files-upload-menu-375-dark");
   await page.keyboard.press("Escape");
 
   await page.getByRole("button", { name: "上传", exact: true }).click();
-  await page.getByRole("menuitem", { name: "上传文件", exact: true }).click();
+  await page.getByRole("menuitem", { name: /上传文件$/ }).click();
   const uploadDialog = page.getByRole("dialog", {
     name: "上传文件到光鸭网盘",
   });
@@ -76,6 +82,7 @@ test("captures dialog and theme evidence with computed UI baseline metrics", asy
   await shot("upload-dialog-375-dark");
   await uploadDialog.getByRole("button", { name: "取消" }).click();
 
+  await openRow("a.mp4");
   await page.getByRole("button", { name: "下载到NAS：a.mp4" }).click();
   const downloadDialog = page.getByRole("dialog", {
     name: "下载文件到 NAS",
@@ -84,7 +91,7 @@ test("captures dialog and theme evidence with computed UI baseline metrics", asy
   await shot("download-confirm-375-dark");
   await downloadDialog.getByRole("button", { name: "取消" }).click();
 
-  await page.getByRole("button", { name: "云添加 (磁链/BT)" }).click();
+  await page.getByRole("button", { name: /云添加/ }).click();
   const cloudDialog = page.getByRole("dialog", { name: "云添加任务解析" });
   await cloudDialog
     .getByLabel("磁力链接或下载网址")
@@ -96,6 +103,7 @@ test("captures dialog and theme evidence with computed UI baseline metrics", asy
   await shot("cloud-add-parsed-375-dark");
   await cloudDialog.getByRole("button", { name: "取消" }).click();
 
+  await openRow("Movies");
   await page.getByRole("button", { name: "生成 STRM：Movies" }).click();
   const strmDialog = page.getByRole("dialog", {
     name: "一键生成 STRM 流媒体映射",
@@ -104,7 +112,7 @@ test("captures dialog and theme evidence with computed UI baseline metrics", asy
   await shot("quick-strm-375-dark");
   await strmDialog.getByRole("button", { name: "取消" }).click();
 
-  await page.getByRole("link", { name: /^传输/ }).first().click();
+  await page.getByRole("link", { name: /^传输与下载任务/ }).click();
   await expect(page.getByRole("heading", { name: "传输任务" })).toBeVisible();
   await page.getByRole("button", { name: /网盘上传/ }).click();
   await expect(
@@ -117,42 +125,54 @@ test("captures dialog and theme evidence with computed UI baseline metrics", asy
   await expect(page.getByTitle("a.mp4")).toBeVisible();
   const metrics = await page.evaluate(() => {
     const root = getComputedStyle(document.documentElement);
-    const primary = document.querySelector<HTMLButtonElement>("button.primary");
-    const heading = document.querySelector("h1");
-    const input = document.querySelector<HTMLInputElement>("input");
-    const navLink = document.querySelector<HTMLAnchorElement>("nav a");
+    const bodyStyle = getComputedStyle(document.body);
+    const primary = document.querySelector<HTMLButtonElement>(".btn-primary");
+    const heading = document.querySelector<HTMLElement>(
+      ".file-breadcrumbs .crumb-item.current",
+    );
+    const input = document.querySelector<HTMLInputElement>("#fileSearchInput");
+    const navLink = document.querySelector<HTMLAnchorElement>(
+      "#nav-rail .rail-btn",
+    );
     const primaryStyle = primary ? getComputedStyle(primary) : null;
-    const dialogProbe = document.createElement("dialog");
-    dialogProbe.setAttribute("open", "");
-    document.body.appendChild(dialogProbe);
-    const dialogRadius = getComputedStyle(dialogProbe).borderRadius;
-    dialogProbe.remove();
-    const gradients = Array.from(document.querySelectorAll("*")).filter((el) =>
-      getComputedStyle(el).backgroundImage.includes("gradient"),
+    const modalProbe = document.createElement("div");
+    modalProbe.className = "modal";
+    document.body.appendChild(modalProbe);
+    const dialogRadius = getComputedStyle(modalProbe).borderRadius;
+    modalProbe.remove();
+    const gradientEls = Array.from(document.querySelectorAll("*")).filter(
+      (el) => getComputedStyle(el).backgroundImage.includes("gradient"),
+    );
+    const strayGradients = gradientEls.filter(
+      (el) => !el.matches(".vip-tag, .storage-bar-fill"),
     ).length;
     return {
-      fontVariantNumeric: root.fontVariantNumeric,
+      fontVariantNumeric: bodyStyle.fontVariantNumeric,
       primaryColor: root.getPropertyValue("--primary").trim(),
-      accentColor: root.getPropertyValue("--accent").trim(),
+      brandColor: root.getPropertyValue("--brand").trim(),
+      brandAction: root.getPropertyValue("--action").trim(),
       buttonRadius: primaryStyle?.borderRadius ?? "",
       buttonMinHeight: primaryStyle?.minHeight ?? "",
       buttonBackgroundImage: primaryStyle?.backgroundImage ?? "",
       buttonBoxShadow: primaryStyle?.boxShadow ?? "",
       inputRadius: input ? getComputedStyle(input).borderRadius : "",
       navRadius: navLink ? getComputedStyle(navLink).borderRadius : "",
-      navMinHeight: navLink ? getComputedStyle(navLink).minHeight : "",
+      navMinHeight: navLink?.getBoundingClientRect().height ?? 0,
       dialogRadius,
       headingWeight: heading ? getComputedStyle(heading).fontWeight : "",
-      monoNumbers: root.fontVariantNumeric === "tabular-nums",
-      gradientCount: gradients,
+      monoNumbers: bodyStyle.fontVariantNumeric === "tabular-nums",
+      gradientCount: strayGradients,
     };
   });
   expect(metrics.monoNumbers).toBe(true);
-  expect(metrics.primaryColor.toLowerCase()).toBe("#ff963e");
+  expect(metrics.primaryColor.toLowerCase()).toBe("#ff6800");
+  expect(metrics.brandColor.toLowerCase()).toBe("#ff6800");
+  expect(metrics.brandAction.toLowerCase()).toBe("#bb4800");
   expect(metrics.buttonRadius).toBe("8px");
-  expect(metrics.navRadius).toBe("8px");
+  expect(metrics.navRadius).toBe("16px");
+  expect(metrics.navMinHeight).toBeGreaterThanOrEqual(44);
   expect(metrics.inputRadius).toBe("8px");
-  expect(metrics.dialogRadius).toBe("16px");
+  expect(metrics.dialogRadius).toBe("22px");
   expect(metrics.headingWeight).toBe("600");
   expect(metrics.buttonBackgroundImage).toBe("none");
   expect(metrics.buttonBoxShadow).toBe("none");
@@ -164,7 +184,7 @@ test("captures dialog and theme evidence with computed UI baseline metrics", asy
   );
 
   // Light theme + wide desktop evidence.
-  await page.getByRole("button", { name: "浅色" }).click();
+  await page.getByRole("button", { name: "切换为日间模式" }).click();
   await page.setViewportSize({ width: 390, height: 844 });
   await shot("files-390-light");
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -177,8 +197,10 @@ test("captures dialog and theme evidence with computed UI baseline metrics", asy
   state.loggedIn = false;
   await page.setViewportSize({ width: 375, height: 812 });
   await page.reload();
-  await expect(page.getByRole("button", { name: "登录云账号" })).toBeVisible();
-  await page.getByRole("button", { name: "登录云账号" }).click();
+  await expect(
+    page.getByRole("button", { name: /扫码登录账号/ }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: /扫码登录账号/ }).click();
   const login = page.getByRole("dialog", { name: "光鸭网盘 · 账号登录" });
   await expect(login).toBeVisible();
   await shot("login-dialog-375-light");
@@ -197,11 +219,19 @@ test("captures full theme/viewport/state matrix for the 25 UI baseline", async (
       path: `${EVIDENCE_DIR}/screenshots/${name}.png`,
       fullPage: true,
     });
+  // Legacy mobile rows reveal their action bar through the ••• toggle.
+  const openRow = async (name: string) => {
+    const more = page.getByRole("button", { name: `更多操作：${name}` });
+    if ((await more.getAttribute("aria-expanded")) !== "true")
+      await more.click();
+  };
   const ensureTheme = async (theme: "dark" | "light") => {
     const current = await page.locator("html").getAttribute("data-theme");
     if (current !== theme) {
       await page
-        .getByRole("button", { name: theme === "dark" ? "深色" : "浅色" })
+        .getByRole("button", {
+          name: theme === "dark" ? "切换为夜间模式" : "切换为日间模式",
+        })
         .click();
     }
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
@@ -235,13 +265,14 @@ test("captures full theme/viewport/state matrix for the 25 UI baseline", async (
   await shot("state-upload-menu-375-dark");
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "上传", exact: true }).click();
-  await page.getByRole("menuitem", { name: "上传文件", exact: true }).click();
+  await page.getByRole("menuitem", { name: /上传文件$/ }).click();
   const uploadDialog = page.getByRole("dialog", {
     name: "上传文件到光鸭网盘",
   });
   await expect(uploadDialog).toBeVisible();
   await shot("state-upload-dialog-375-dark");
   await uploadDialog.getByRole("button", { name: "取消" }).click();
+  await openRow("a.mp4");
   await page.getByRole("button", { name: "下载到NAS：a.mp4" }).click();
   const downloadDialog = page.getByRole("dialog", { name: "下载文件到 NAS" });
   await expect(downloadDialog).toBeVisible();
@@ -263,13 +294,14 @@ test("captures full theme/viewport/state matrix for the 25 UI baseline", async (
       },
     }),
   );
+  await openRow("notes.txt");
   await page.getByRole("button", { name: "预览文本：notes.txt" }).click();
-  const preview = page.locator("dialog").first();
+  const preview = page.locator('[role="dialog"]').first();
   await expect(preview.locator("pre")).toBeVisible();
   await shot("state-preview-long-375-dark");
   await page.keyboard.press("Escape");
 
-  await page.getByRole("link", { name: "日志", exact: true }).click();
+  await page.getByRole("link", { name: "系统运行日志", exact: true }).click();
   await expect(page.getByText("synthetic log row")).toBeVisible();
   await shot("state-logs-375-dark");
   await ensureTheme("light");
@@ -277,12 +309,14 @@ test("captures full theme/viewport/state matrix for the 25 UI baseline", async (
   await ensureTheme("dark");
 
   state.strmRunning = true;
-  await page.getByRole("link", { name: "STRM", exact: true }).click();
+  await page
+    .getByRole("link", { name: "STRM 影视库与 302 播放网关", exact: true })
+    .click();
   await expect(page.getByText("正在同步中...").first()).toBeVisible();
   await shot("state-strm-running-375-dark");
   state.strmRunning = false;
 
-  await page.getByRole("link", { name: /^传输/ }).first().click();
+  await page.getByRole("link", { name: /^传输与下载任务/ }).click();
   await expect(page.getByRole("heading", { name: "传输任务" })).toBeVisible();
   await ensureTheme("light");
   await page.getByRole("button", { name: /网盘上传/ }).click();

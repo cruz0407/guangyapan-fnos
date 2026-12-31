@@ -21,7 +21,6 @@ import {
   type IntegrationRequest,
   type IntegrationState,
 } from "./model";
-import styles from "./integrations.module.css";
 
 const INTEGRATION_STATE_KEY = ["integrations", "state"] as const;
 
@@ -211,17 +210,23 @@ export function IntegrationCard() {
   const badge = data ? integrationBadgeText(data) : "读取中…";
 
   return (
-    <section className={styles.card} aria-labelledby={titleId}>
-      <div className={styles.header}>
-        <h2 id={titleId}>🔗 联动授权</h2>
-        <span className={styles.badge}>{badge}</span>
+    <section className="setting-card" aria-labelledby={titleId}>
+      <div className="legacy-card-header">
+        <h2
+          className="setting-card-title"
+          style={{ marginBottom: 0 }}
+          id={titleId}
+        >
+          🔗 联动授权
+        </h2>
+        <span className="legacy-badge">{badge}</span>
       </div>
       <p>
         外部客户端（如
         JavSP）发起连接后，在此确认唯一联动目录。同意后客户端自动取回凭据，无需手工配置令牌；每个客户端只绑定一个获批目录，作业自动落入
         &lt;联动目录&gt;/&lt;job_id&gt;/。
       </p>
-      <label className={styles.toggleLabel}>
+      <label className="legacy-toggle-label">
         <input
           type="checkbox"
           role="switch"
@@ -235,21 +240,21 @@ export function IntegrationCard() {
         />
         <span>启用联动接口</span>
       </label>
-      <p className={styles.hint}>
+      <p className="legacy-hint">
         联动接口默认关闭；打开开关后外部客户端即可发起配对，无需修改配置文件或重启服务。
       </p>
       {data && !enabled && (
-        <p className={styles.notice}>
+        <p className="legacy-notice">
           联动接口已关闭，打开开关后外部客户端即可发起配对
         </p>
       )}
       {loading && <p role="status">正在读取联动授权…</p>}
       {errorText && (
-        <div className={styles.errorBox} role="alert">
+        <div className="legacy-alert" role="alert">
           <span>{errorText}</span>
           <button
             type="button"
-            className={styles.secondaryButton}
+            className="btn-secondary btn-sm"
             disabled={refreshing}
             onClick={() => void reload()}
           >
@@ -259,12 +264,12 @@ export function IntegrationCard() {
       )}
       {data && enabled && (
         <>
-          <div className={styles.listSection}>
+          <div className="legacy-list-section">
             <h3>⏳ 待确认配对请求</h3>
             {data.requests.length === 0 ? (
-              <p className={styles.empty}>暂无待确认请求</p>
+              <p className="legacy-empty">暂无待确认请求</p>
             ) : (
-              <ul className={styles.list} aria-label="待确认配对请求">
+              <ul className="legacy-list" aria-label="待确认配对请求">
                 {data.requests.map((request) => {
                   const approveBusy =
                     pendingAction === `approve:${request.request_id}`;
@@ -272,35 +277,35 @@ export function IntegrationCard() {
                     pendingAction === `reject:${request.request_id}`;
                   const name = request.client_name || "JavSP";
                   return (
-                    <li key={request.request_id} className={styles.item}>
-                      <div className={styles.itemHeader}>
+                    <li key={request.request_id} className="legacy-item">
+                      <div className="legacy-item-header">
                         <strong>
                           {integrationItemName(
                             request.client_name,
                             request.client_version,
                           )}
                         </strong>
-                        <span className={styles.meta}>
+                        <span className="legacy-meta">
                           剩余有效期:{" "}
                           {formatIntegrationRemaining(
                             request.remaining_seconds,
                           )}
                         </span>
                       </div>
-                      <div className={styles.meta}>
+                      <div className="legacy-meta">
                         来源: {request.source_ip || "--"} · 申请时间:{" "}
                         {formatIntegrationTime(request.created_at)}
                       </div>
-                      <div className={styles.pathLine}>
+                      <div className="legacy-path-row">
                         建议联动目录:{" "}
                         <code>
                           {request.proposed_dir || "（未提供建议目录）"}
                         </code>
                       </div>
-                      <div className={styles.itemActions}>
+                      <div className="legacy-item-actions">
                         <button
                           type="button"
-                          className={styles.primaryButton}
+                          className="btn-primary btn-sm"
                           disabled={pendingAction !== ""}
                           aria-label={`同意 ${name} 的配对请求`}
                           onClick={() =>
@@ -311,7 +316,7 @@ export function IntegrationCard() {
                         </button>
                         <button
                           type="button"
-                          className={styles.dangerButton}
+                          className="btn-danger btn-sm"
                           disabled={pendingAction !== ""}
                           aria-label={`拒绝 ${name} 的配对请求`}
                           onClick={() => setConfirmReject(request)}
@@ -325,18 +330,18 @@ export function IntegrationCard() {
               </ul>
             )}
           </div>
-          <div className={styles.listSection}>
+          <div className="legacy-list-section">
             <h3>✅ 已连接客户端</h3>
             {data.clients.length === 0 ? (
-              <p className={styles.empty}>暂无已连接客户端</p>
+              <p className="legacy-empty">暂无已连接客户端</p>
             ) : (
-              <ul className={styles.list} aria-label="已连接客户端">
+              <ul className="legacy-list" aria-label="已连接客户端">
                 {data.clients.map((item) => {
                   const name = item.client_name || "JavSP";
                   const actionKey = `revoke:${item.client_id}`;
                   return (
-                    <li key={item.client_id} className={styles.item}>
-                      <div className={styles.itemHeader}>
+                    <li key={item.client_id} className="legacy-item">
+                      <div className="legacy-item-header">
                         <strong>
                           {integrationItemName(
                             item.client_name,
@@ -345,7 +350,7 @@ export function IntegrationCard() {
                         </strong>
                         <button
                           type="button"
-                          className={styles.dangerButton}
+                          className="btn-danger btn-sm"
                           disabled={pendingAction !== ""}
                           aria-label={`断开并吊销 ${name}`}
                           onClick={() => setConfirmRevoke(item)}
@@ -355,12 +360,12 @@ export function IntegrationCard() {
                             : "断开并吊销"}
                         </button>
                       </div>
-                      <div className={styles.meta}>
+                      <div className="legacy-meta">
                         来源: {item.source_ip || "--"} · 连接时间:{" "}
                         {formatIntegrationTime(item.connected_at)} · 最后活动:{" "}
                         {formatIntegrationTime(item.last_seen_at)}
                       </div>
-                      <div className={styles.pathLine}>
+                      <div className="legacy-path-row">
                         联动目录（只读）:{" "}
                         <code>{item.approved_dir || "--"}</code>
                       </div>
@@ -372,10 +377,10 @@ export function IntegrationCard() {
           </div>
         </>
       )}
-      <div className={styles.row}>
+      <div className="legacy-row">
         <button
           type="button"
-          className={styles.secondaryButton}
+          className="btn-secondary btn-sm"
           disabled={refreshing}
           onClick={() => void reload()}
         >
@@ -393,7 +398,7 @@ export function IntegrationCard() {
           <p>{DISABLE_CONFIRM_TEXT}</p>
           <button
             type="button"
-            className={styles.dangerButton}
+            className="btn-danger btn-sm"
             disabled={toggleBusy}
             onClick={() => {
               setConfirmDisable(false);
@@ -414,7 +419,7 @@ export function IntegrationCard() {
           <p>{REJECT_CONFIRM_TEXT}</p>
           <button
             type="button"
-            className={styles.dangerButton}
+            className="btn-danger btn-sm"
             disabled={pendingAction !== ""}
             onClick={() => {
               const target = confirmReject;
@@ -436,7 +441,7 @@ export function IntegrationCard() {
           <p>{REVOKE_CONFIRM_TEXT}</p>
           <button
             type="button"
-            className={styles.dangerButton}
+            className="btn-danger btn-sm"
             disabled={pendingAction !== ""}
             onClick={() => {
               const target = confirmRevoke;

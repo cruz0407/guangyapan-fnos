@@ -164,7 +164,7 @@ test.describe("transfers route fixture", () => {
     await expect(page.getByRole("heading", { name: "传输任务" })).toBeVisible();
     await expect(page.getByText("此功能请使用完整版。")).toHaveCount(0);
     await expect(page.getByText("示例影片.mkv", { exact: true })).toBeVisible();
-    await expect(page.getByText(/下载 18\.8 MB\/s/)).toBeVisible();
+    await expect(page.getByText(/18\.8 MB\/s/).first()).toBeVisible();
     await expect(page.getByText(/预计 59 秒/).first()).toBeVisible();
     expect(
       apiCalls.some((c) => c === "GET /api/transfers/summary?badge=1"),

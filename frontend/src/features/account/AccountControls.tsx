@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { Dialog, useNotify } from "../../shared/ui";
 import { logoutCloud } from "./api";
+import { useFileActions } from "../files/actions";
+import { requestLoginPrompt } from "../../app/loginPrompt";
 import { LoginDialog } from "./LoginDialog";
-import styles from "./account.module.css";
 
 export interface AccountControlsProps {
   loggedIn: boolean;
@@ -21,6 +22,7 @@ export function AccountControls({
   onChanged,
 }: AccountControlsProps) {
   const notify = useNotify();
+  const fileActions = useFileActions();
   const [loginOpen, setLoginOpen] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
@@ -48,6 +50,12 @@ export function AccountControls({
       setLoggingOut(false);
       busyRef.current = false;
       onChanged?.();
+      // Legacy confirmLogout re-opens the login dialog after a successful
+      // logout; the private tree remounts on the new identity generation.
+      if (fileActions.openLogin) {
+        fileActions.openLogin();
+        requestLoginPrompt();
+      }
     } catch (error) {
       if (!aliveRef.current) return;
       const message =
@@ -59,19 +67,19 @@ export function AccountControls({
   }
 
   return (
-    <div className={styles.controls}>
+    <div className="legacy-row">
       {loggedIn ? (
         <>
           <button
             type="button"
-            className={styles.secondaryButton}
+            className="btn-secondary btn-sm"
             onClick={() => setLoginOpen(true)}
           >
             {switchLabel}
           </button>
           <button
             type="button"
-            className={styles.secondaryButton}
+            className="btn-secondary btn-sm"
             onClick={() => {
               setLogoutError("");
               setConfirmOpen(true);
@@ -83,7 +91,7 @@ export function AccountControls({
       ) : (
         <button
           type="button"
-          className={styles.primaryButton}
+          className="btn-primary btn-sm"
           onClick={() => setLoginOpen(true)}
         >
           {loginLabel}
@@ -106,13 +114,13 @@ export function AccountControls({
         >
           <p>确定要退出当前光鸭网盘账号吗？退出后将无法浏览和下载网盘文件。</p>
           {logoutError && (
-            <p role="alert" className={styles.errorText}>
+            <p role="alert" className="legacy-error">
               {logoutError}
             </p>
           )}
           <button
             type="button"
-            className={styles.primaryButton}
+            className="btn-primary btn-sm"
             disabled={loggingOut}
             onClick={() => void handleConfirmLogout()}
           >

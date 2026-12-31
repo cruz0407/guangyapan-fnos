@@ -51,7 +51,7 @@ const baseSettings: Settings = {
   use_aria2: false,
   web_password_enabled: false,
   config_path: "/vol1/@appdata/guangyapan/config.json",
-  version: "1.4.0",
+  version: "1.4.1",
   github_url: "https://github.com/cruz0407/guangyapan-fnos",
 };
 
@@ -176,7 +176,7 @@ async function renderBridge(strmEnabled: boolean, onExtra?: FetchRoute) {
 it("wires the files upload action to the upload dialog and cloud folder tree", async () => {
   const { records } = await renderBridge(false);
   fireEvent.click(screen.getByRole("button", { name: "上传" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "上传文件" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: /上传文件$/ }));
   const dialog = await screen.findByRole("dialog", {
     name: "上传文件到光鸭网盘",
   });
@@ -216,7 +216,7 @@ it("opens the shared download confirmation for a single file and cancels with ze
 it("opens the cloud add dialog with the current folder and hides STRM quick actions when disabled", async () => {
   const { records } = await renderBridge(false);
   expect(screen.queryByRole("button", { name: "生成 STRM" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "云添加 (磁链/BT)" }));
+  fireEvent.click(screen.getByRole("button", { name: /云添加/ }));
   const dialog = await screen.findByRole("dialog", {
     name: "云添加任务解析",
   });
@@ -238,7 +238,7 @@ it("posts the legacy quick STRM overrides from the files row action", async () =
   expect(
     (screen.getByLabelText("STRM 输出目录") as HTMLInputElement).value,
   ).toBe("/vol1/1000/STRM");
-  fireEvent.click(screen.getByRole("button", { name: "确认生成" }));
+  fireEvent.click(screen.getByRole("button", { name: /立即生成 STRM/ }));
   await waitFor(() =>
     expect(records.some((r) => r.path === "/api/strm/sync")).toBe(true),
   );

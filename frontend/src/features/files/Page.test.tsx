@@ -63,10 +63,6 @@ describe("FilesPage directory, category and layout", () => {
     baseHandler();
     renderWithClient(<FilesPage />);
     await waitFor(() => expect(screen.getByTitle("a.mp4")).toBeTruthy());
-    expect(screen.getByText(/网盘容量：100\.00 B \/ 400\.00 B/)).toBeTruthy();
-    expect(
-      screen.getByRole("progressbar", { name: "网盘空间使用率" }),
-    ).toBeTruthy();
 
     fireEvent.click(screen.getByRole("tab", { name: "视频" }));
     expect(screen.getByTitle("a.mp4")).toBeTruthy();
@@ -93,10 +89,10 @@ describe("FilesPage directory, category and layout", () => {
     fireEvent.click(screen.getByRole("button", { name: "列表视图" }));
     fireEvent.click(screen.getByRole("checkbox", { name: "选择 a.mp4" }));
     expect(screen.getByText("已选 1 项")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "批量下载 (1)" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "创建分享" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "批量移动 (1)" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "批量删除 (1)" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /批量下载 \(1\)/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /创建分享/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /批量移动 \(1\)/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /批量删除 \(1\)/ })).toBeTruthy();
 
     fireEvent.click(screen.getByRole("checkbox", { name: "全选当前页" }));
     expect(screen.getByText("已选 4 项")).toBeTruthy();
@@ -108,10 +104,9 @@ describe("FilesPage directory, category and layout", () => {
     await waitFor(() => expect(screen.getByTitle("Movies")).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "打开文件夹：Movies" }));
     await waitFor(() => expect(screen.getByTitle("inside.mkv")).toBeTruthy());
-    expect(
-      screen.getByRole("navigation", { name: "当前路径" }).textContent,
-    ).toContain("全部文件 / Movies");
-    fireEvent.click(screen.getByRole("button", { name: "全部文件" }));
+    expect(screen.getByText("全部文件")).toBeTruthy();
+    expect(screen.getByText("Movies")).toBeTruthy();
+    fireEvent.click(screen.getByText("全部文件"));
     await waitFor(() => expect(screen.getByTitle("a.mp4")).toBeTruthy());
   });
 });
@@ -307,7 +302,8 @@ describe("FilesPage server search", () => {
         return json({ error: "登录状态已失效，请重新登录", code: 401 }, 401);
       return undefined;
     });
-    renderWithClient(<FilesPage />);
+    const openLogin = vi.fn();
+    renderWithClient(<FilesPage actions={{ openLogin }} />);
     await waitFor(() => expect(screen.getByTitle("a.mp4")).toBeTruthy());
     const input = screen.getByLabelText("搜索我的网盘全部文件");
     fireEvent.change(input, { target: { value: "boom" } });
@@ -321,11 +317,9 @@ describe("FilesPage server search", () => {
     await waitFor(() =>
       expect(screen.getByText("⚠️ 当前未登录或登录状态已失效")).toBeTruthy(),
     );
-    expect(
-      screen
-        .getByRole("link", { name: "立即登录（旧版入口）" })
-        .getAttribute("href"),
-    ).toBe("/legacy/");
+    expect(screen.queryByRole("link", { name: /立即登录/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /立即登录/ }));
+    expect(openLogin).toHaveBeenCalledTimes(1);
     expect(screen.queryByTitle("a.mp4")).toBeNull();
   });
 });
@@ -452,7 +446,7 @@ describe("FilesPage mutations", () => {
     renderWithClient(<FilesPage />);
     await waitFor(() => expect(screen.getByTitle("a.mp4")).toBeTruthy());
     fireEvent.click(screen.getByRole("checkbox", { name: "选择 a.mp4" }));
-    fireEvent.click(screen.getByRole("button", { name: "批量移动 (1)" }));
+    fireEvent.click(screen.getByRole("button", { name: /批量移动 \(1\)/ }));
     await waitFor(() =>
       expect(
         screen.getByRole("heading", { name: "选择目标目录" }),
@@ -468,7 +462,7 @@ describe("FilesPage mutations", () => {
     ).toBeTruthy();
     expect(records.filter((r) => r.path === "/api/files/move")).toHaveLength(0);
 
-    fireEvent.click(screen.getByRole("button", { name: "批量移动 (1)" }));
+    fireEvent.click(screen.getByRole("button", { name: /批量移动 \(1\)/ }));
     await waitFor(() =>
       expect(screen.getByRole("treeitem", { name: "Movies" })).toBeTruthy(),
     );
@@ -478,7 +472,7 @@ describe("FilesPage mutations", () => {
     fireEvent.click(screen.getByRole("button", { name: "取消" }));
     expect(records.filter((r) => r.path === "/api/files/move")).toHaveLength(0);
 
-    fireEvent.click(screen.getByRole("button", { name: "批量移动 (1)" }));
+    fireEvent.click(screen.getByRole("button", { name: /批量移动 \(1\)/ }));
     await waitFor(() =>
       expect(screen.getByRole("treeitem", { name: "Movies" })).toBeTruthy(),
     );
@@ -567,12 +561,12 @@ describe("FilesPage previews and action boundaries", () => {
       { parentId: "", path: "全部文件" },
     );
     fireEvent.click(screen.getByRole("button", { name: "上传" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "上传文件夹" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /上传文件夹$/ }));
     expect(upload).toHaveBeenCalledWith(
       { parentId: "", path: "全部文件" },
       "folder",
     );
-    fireEvent.click(screen.getByRole("button", { name: "云添加 (磁链/BT)" }));
+    fireEvent.click(screen.getByRole("button", { name: /云添加/ }));
     expect(cloudAdd).toHaveBeenCalledWith({ parentId: "", path: "全部文件" });
     fireEvent.click(screen.getByRole("button", { name: "生成 STRM" }));
     expect(strmFolder).toHaveBeenCalledWith({ parentId: "", path: "全部文件" });

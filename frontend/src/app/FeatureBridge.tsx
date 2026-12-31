@@ -43,6 +43,7 @@ import {
 import { QuickStrmDialog, type QuickStrmTarget } from "./QuickStrmDialog";
 import { SettingsSyncBridge } from "./SettingsSyncBridge";
 import { StrmPollOwner } from "./StrmPollOwner";
+import { consumeLoginPrompt } from "./loginPrompt";
 
 /** Shared cloud-output destination key used by the cloud feature page. */
 const CLOUD_TASKS_KEY = ["cloud", "tasks"] as const;
@@ -138,7 +139,7 @@ export function FeatureBridge({ children }: { children: ReactNode }) {
     target: FileActionTarget;
   } | null>(null);
   const [quickStrm, setQuickStrm] = useState<QuickStrmTarget | null>(null);
-  const [loginOpen, setLoginOpen] = useState(false);
+  const [loginOpen, setLoginOpen] = useState(() => consumeLoginPrompt());
 
   const pickNasFolder = useCallback<PickNasFolder>(
     (title, initialPath = "") => {
@@ -385,7 +386,7 @@ export function FeatureBridge({ children }: { children: ReactNode }) {
               target={quickStrm}
               defaultOutputDir={quickStrmDefaultDir}
               onBrowse={(current) =>
-                pickNasFolder("选择 STRM 输出目录", current)
+                pickNasFolder("选择 NAS 目录 / 文件夹", current)
               }
               onClose={() => setQuickStrm(null)}
               onStarted={() => {

@@ -262,7 +262,7 @@ test("P1: non-empty Web token rotation keeps an in-flight browser upload alive",
       route.fulfill({ json: { status: "completed", percent: 100 } }),
     );
     await page.getByRole("button", { name: "上传", exact: true }).click();
-    await page.getByRole("menuitem", { name: "上传文件", exact: true }).click();
+    await page.getByRole("menuitem", { name: /上传文件$/ }).click();
     await page.getByRole("button", { name: /本机电脑文件/ }).click();
     await page.getByLabel("选择本机文件").setInputFiles({
       name: "rot.txt",
@@ -307,6 +307,7 @@ test("P1: legacy /legacy/ cloud logout clears the new tab without matching Web l
     await expect(
       page.getByRole("banner").getByRole("button", { name: "退出云账号" }),
     ).toHaveCount(0);
+    await page.locator("#userCardBox").hover();
     await expect(
       page.getByRole("banner").getByRole("button", { name: "登录云账号" }),
     ).toBeVisible();

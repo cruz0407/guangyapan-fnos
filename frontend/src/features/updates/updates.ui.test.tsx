@@ -39,8 +39,8 @@ const releaseUrl = "https://github.com/cruz0407/guangyapan-fnos/releases";
 const fingerprint = "sha256:0123456789abcdef0123456789abcdef";
 
 const versionNoUpdate = {
-  current_version: "1.4.0",
-  latest_version: "1.4.0",
+  current_version: "1.4.1",
+  latest_version: "1.4.1",
   has_update: false,
   release_url: releaseUrl,
   release_title: "",
@@ -50,7 +50,7 @@ const versionNoUpdate = {
 };
 
 const versionHasUpdate = {
-  current_version: "1.4.0",
+  current_version: "1.4.1",
   latest_version: "1.10.0",
   has_update: true,
   release_url: `${releaseUrl}/tag/v1.10.0`,
@@ -72,7 +72,7 @@ const idleStatus = {
   needs_confirmation: false,
   fingerprint: "",
   target_version: "",
-  current_version: "1.4.0",
+  current_version: "1.4.1",
   package_sha256: "",
   error: "",
   active: false,
@@ -134,7 +134,7 @@ function installServer(initial: Partial<UpdateServer> = {}) {
           ok: true,
           stage: "checking",
           target_version: "1.10.0",
-          current_version: "1.4.0",
+          current_version: "1.4.1",
         });
       }
       if (url.pathname === "/api/update/confirm" && method === "POST") {
@@ -193,7 +193,7 @@ describe("UpdateCard version and about area", () => {
     expect(screen.getByText("已是最新版本")).toBeTruthy();
     expect(
       screen
-        .getByRole("link", { name: "GitHub 官方发布源" })
+        .getByRole("link", { name: /GitHub 官方发布源:?/ })
         .getAttribute("href"),
     ).toBe("https://github.com/cruz0407/guangyapan-fnos");
     expect(screen.getByRole("link", { name: location.origin })).toBeTruthy();
@@ -204,7 +204,7 @@ describe("UpdateCard version and about area", () => {
       screen.queryByRole("link", { name: "⬇️ 立即获取最新包" }),
     ).toBeNull();
     const check = screen.getByRole("button", {
-      name: "🔄 检查最新版本",
+      name: "🔍 检查更新",
     }) as HTMLButtonElement;
     expect(check.disabled).toBe(false);
   });
@@ -230,7 +230,7 @@ describe("UpdateCard version and about area", () => {
       release_title: "Release 1.11.0",
       release_url: `${releaseUrl}/tag/v1.11.0`,
     };
-    fireEvent.click(screen.getByRole("button", { name: "🔄 检查最新版本" }));
+    fireEvent.click(screen.getByRole("button", { name: "🔍 检查更新" }));
     await screen.findByText("发现新版本 v1.11.0");
     expect(server.versionUrls).toEqual([
       "/api/version/check",
@@ -252,7 +252,7 @@ describe("UpdateCard version and about area", () => {
     expect(screen.getByText("已是最新版本")).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
     server.versionPayload = versionHasUpdate;
-    fireEvent.click(screen.getByRole("button", { name: "🔄 检查最新版本" }));
+    fireEvent.click(screen.getByRole("button", { name: "🔍 检查更新" }));
     await screen.findByText("发现新版本 v1.10.0");
   });
 
@@ -263,7 +263,7 @@ describe("UpdateCard version and about area", () => {
     renderUpdate();
     await screen.findByText("检测受限");
     expect(screen.getByText(/网络异常或 GitHub 连接受限/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "🔄 检查最新版本" }));
+    fireEvent.click(screen.getByRole("button", { name: "🔍 检查更新" }));
     await screen.findByText("检查更新超时，请直接访问 GitHub 页面");
     expect(server.versionUrls).toEqual([
       "/api/version/check",
@@ -329,7 +329,7 @@ describe("UpdateCard install and confirmation", () => {
         ok: true,
         stage: "checking",
         target_version: "1.10.0",
-        current_version: "1.4.0",
+        current_version: "1.4.1",
       }),
     );
     await waitFor(() =>

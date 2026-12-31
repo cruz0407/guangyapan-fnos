@@ -235,15 +235,15 @@ export function formatAccountRightValue(
 }
 
 export const ACCOUNT_RIGHTS_FIELDS = [
-  { key: "space", label: "💾 存储空间", kind: "space" },
-  { key: "upload_traffic", label: "⬆️ 上传流量", kind: "traffic" },
+  { key: "space", label: "💾 存储空间：", kind: "space" },
+  { key: "upload_traffic", label: "⬆️ 上传流量：", kind: "traffic" },
   {
     key: "high_speed_download_traffic",
-    label: "⚡ 高速下载流量",
+    label: "⚡ 高速下载流量：",
     kind: "traffic",
   },
-  { key: "membership", label: "👑 会员", kind: "membership" },
-  { key: "capabilities", label: "🧩 能力状态", kind: "capabilities" },
+  { key: "membership", label: "👑 会员：", kind: "membership" },
+  { key: "capabilities", label: "🧩 能力状态：", kind: "capabilities" },
 ] as const;
 
 export type AccountRightsField = (typeof ACCOUNT_RIGHTS_FIELDS)[number];

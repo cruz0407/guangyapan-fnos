@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { usePolledQuery } from "../../shared/usePolledQuery";
 import { Dialog, useNotify } from "../../shared/ui";
+import { publishCloudActive } from "../../app/shellBadges";
 import {
   clearFinishedCloudTasks,
   deleteCloudTask,
@@ -24,7 +25,6 @@ import {
   type TaskFilter,
 } from "./model";
 import { CloudAddDialog, type CloudAddSubmission } from "./CloudAddDialog";
-import styles from "./cloud.module.css";
 
 const KEY = ["cloud", "tasks"] as const;
 const POLL_MS = 5000;
@@ -62,74 +62,88 @@ function TaskItem({
   onDownload?: (fileId: string, fileName: string) => void;
 }) {
   const view = offlineTaskView(task);
-  let badgeClass = styles.badgeActive;
+  let badgeClass = "status-active";
   let badgeText = `下载中 ${view.progress}%`;
   if (view.isDone) {
-    badgeClass = styles.badgeSuccess;
+    badgeClass = "status-success";
     badgeText = "已完成";
   } else if (view.isPartial) {
-    badgeClass = styles.badgeWarning;
+    badgeClass = "status-warning";
     badgeText = `部分完成 ${view.progress}%`;
   } else if (view.isPaused) {
-    badgeClass = styles.badgeWarning;
+    badgeClass = "status-warning";
     badgeText = `已暂停 ${view.progress}%`;
   } else if (view.isFailed) {
-    badgeClass = styles.badgeFailed;
+    badgeClass = "status-failed";
     badgeText = "任务失败";
   }
   const subCount = Array.isArray(view.task.files) ? view.task.files.length : 0;
   const canDownload =
     (view.isDone || view.isPartial) && Boolean(view.task.fileId);
   return (
-    <li className={styles.taskRow}>
-      <div className={styles.taskHead}>
-        <strong className={styles.taskTitle} title={view.fileName}>
-          {view.fileName}
-        </strong>
-        <span className={`${styles.badge} ${badgeClass}`}>{badgeText}</span>
-        <div className={styles.taskActions}>
+    <div className="task-card">
+      <div className="task-card-header">
+        <div className="task-title" title={view.fileName}>
+          <span style={{ marginRight: 6 }}>⚡</span>
+          <span>{view.fileName}</span>
+        </div>
+        <div
+          style={{
+            display: "flex",
+            gap: 8,
+            alignItems: "center",
+            flexWrap: "wrap",
+          }}
+        >
+          <span className={`status-badge ${badgeClass}`}>{badgeText}</span>
           {view.isRunning && (
             <button
               type="button"
+              className="btn-secondary btn-sm"
               aria-label={`暂停 ${view.fileName}`}
               disabled={busy}
               onClick={() => onPause(task)}
             >
-              暂停
+              ⏸️ 暂停
             </button>
           )}
           {(view.isFailed || view.isPaused) && (
             <button
               type="button"
+              className="btn-secondary btn-sm"
               aria-label={`继续 ${view.fileName}`}
               disabled={busy}
               onClick={() => onRetry(task)}
             >
-              继续
+              ▶️ 继续
             </button>
           )}
           {canDownload && onDownload && view.task.fileId && (
             <button
               type="button"
+              className="btn-primary btn-sm"
               aria-label={`下载到 NAS ${view.fileName}`}
               disabled={busy}
               onClick={() => onDownload(view.task.fileId ?? "", view.fileName)}
             >
-              下载到 NAS
+              ⬇️<span className="desktop-text"> 下载到NAS</span>
+              <span className="mobile-text"> 下载</span>
             </button>
           )}
           <button
             type="button"
+            className="btn-outline btn-sm"
             aria-label={`删除 ${view.fileName}`}
             disabled={busy}
             onClick={() => onDelete(task)}
           >
-            删除
+            🗑️ 删除
           </button>
         </div>
       </div>
+
       <div
-        className={styles.progress}
+        className="progress-bar-bg"
         role="progressbar"
         aria-label={`${view.fileName} 进度`}
         aria-valuemin={0}
@@ -137,24 +151,33 @@ function TaskItem({
         aria-valuenow={Math.round(view.progress)}
       >
         <div
-          className={styles.progressFill}
+          className={`progress-bar-fill${
+            view.isDone || view.isPartial ? " success" : ""
+          }`}
           style={{ width: `${view.isDone ? 100 : view.progress}%` }}
         />
       </div>
-      <div className={styles.taskDetails}>
-        <span>
-          文件大小:{" "}
-          {view.totalSize > 0 ? formatBytes(view.totalSize) : "未知大小"}
-        </span>
-        {view.speed && <span>速度: {view.speed}</span>}
-        {subCount > 1 && <span>子文件: {subCount} 个</span>}
-        <span>创建时间: {formatDate(view.createTime)}</span>
-        {view.isFailed && view.errMsg && (
-          <span className={styles.failText}>错误: {view.errMsg}</span>
-        )}
-        <span className={styles.taskId}>任务ID: {view.taskId}</span>
+
+      <div className="task-details">
+        <div className="task-details-left">
+          <span>
+            文件大小:{" "}
+            {view.totalSize > 0 ? formatBytes(view.totalSize) : "未知大小"}
+          </span>
+          {view.speed && <span>速度: {view.speed}</span>}
+          {subCount > 1 && <span>子文件: {subCount} 个</span>}
+          <span>创建时间: {formatDate(view.createTime)}</span>
+          {view.isFailed && view.errMsg && (
+            <span style={{ color: "#f87171" }}>错误: {view.errMsg}</span>
+          )}
+        </div>
+        <div>
+          <span style={{ color: "var(--text-dim)", fontSize: 11.5 }}>
+            任务ID: {view.taskId}
+          </span>
+        </div>
       </div>
-    </li>
+    </div>
   );
 }
 
@@ -369,6 +392,9 @@ export default function CloudPage({ onDownloadToNas }: Props = {}) {
   const tasks = data?.tasks ?? [];
   const counts = taskCounts(tasks);
   const filtered = tasks.filter((task) => matchesTaskFilter(task, filter));
+  useEffect(() => {
+    publishCloudActive(counts.run);
+  }, [counts.run]);
 
   const promptClearFinished = useCallback(() => {
     const finished = tasks.filter((task) => offlineTaskView(task).isFinished);
@@ -452,104 +478,163 @@ export default function CloudPage({ onDownloadToNas }: Props = {}) {
   );
 
   return (
-    <section aria-labelledby="cloud-title" className={styles.page}>
-      <header className={styles.header}>
-        <div>
-          <h1 id="cloud-title">云添加任务</h1>
-          <p className={styles.summary}>
-            磁力 / BT 种子解析 · 活动页 5 秒自动刷新
-          </p>
-        </div>
-        <button
-          type="button"
-          className="primary"
-          onClick={() => setDialogOpen(true)}
-        >
-          新建云添加
-        </button>
-      </header>
-
-      <div className={styles.toolbar}>
-        <div
-          className={styles.filters}
-          role="group"
-          aria-label="云任务状态筛选"
-        >
+    <div className="official-card">
+      <h1 className="sr-only">云添加任务</h1>
+      <div className="subtabs">
+        <div className="subtabs-left" role="group" aria-label="云任务状态筛选">
           {FILTERS.map((item) => (
             <button
               key={item.id}
               type="button"
+              id={`tabOffline${
+                item.id === "all"
+                  ? "All"
+                  : item.id === "running"
+                    ? "Running"
+                    : item.id === "done"
+                      ? "Done"
+                      : "Failed"
+              }`}
+              className={`subtab-btn${filter === item.id ? " active" : ""}`}
               aria-pressed={filter === item.id}
               onClick={() => setFilter(item.id)}
             >
-              {item.label} ({counts[item.count]})
+              {item.label} (
+              <span
+                id={`countOffline${
+                  item.id === "all"
+                    ? "All"
+                    : item.id === "running"
+                      ? "Running"
+                      : item.id === "done"
+                        ? "Done"
+                        : "Failed"
+                }`}
+              >
+                {counts[item.count]}
+              </span>
+              )
             </button>
           ))}
         </div>
-        <div className={styles.toolbarActions}>
+        <div style={{ display: "flex", gap: 10 }}>
           <button
             type="button"
-            disabled={actionBusy !== ""}
-            onClick={promptClearFinished}
+            className="btn-primary btn-sm"
+            onClick={() => setDialogOpen(true)}
           >
-            清空已完成
+            ⚡ 新建云添加
           </button>
           <button
             type="button"
+            className="btn-outline btn-sm"
+            disabled={actionBusy !== ""}
+            onClick={promptClearFinished}
+          >
+            🧹 清理记录
+          </button>
+          <button
+            type="button"
+            className="btn-outline btn-sm"
             disabled={actionBusy !== ""}
             onClick={() => void refresh()}
           >
-            刷新
+            🔄 全部刷新
           </button>
         </div>
       </div>
 
       {actionError && (
-        <p role="alert" className={styles.error}>
+        <div
+          role="alert"
+          style={{
+            margin: "8px 14px 0",
+            padding: "8px 12px",
+            borderRadius: 8,
+            border: "1px solid rgba(248,113,113,.45)",
+            background: "rgba(248,113,113,.12)",
+            color: "#b91c1c",
+            fontSize: 12.5,
+          }}
+        >
           {actionError}
-        </p>
+        </div>
       )}
 
       {error && (
-        <div className={styles.errorBanner} role="alert">
-          <span>加载云端任务失败: {errorMessage(error)}（将自动重试）</span>
+        <div
+          id="offlineLoadError"
+          role="alert"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 10,
+            padding: "10px 14px",
+            margin: "12px 14px 0",
+            border: "1px solid rgba(248,113,113,.45)",
+            borderRadius: 10,
+            background: "rgba(248,113,113,.12)",
+            color: "#b91c1c",
+            fontSize: 12.5,
+            flexWrap: "wrap",
+          }}
+        >
+          <span id="offlineLoadErrorText">
+            加载云端任务失败: {errorMessage(error)}
+          </span>
           <button
             type="button"
+            className="btn-secondary btn-sm"
+            id="offlineLoadRetryBtn"
             disabled={actionBusy !== ""}
             onClick={() => void refresh()}
           >
-            重试
+            🔄 重试
           </button>
         </div>
       )}
 
-      {!data && !error && <p role="status">正在加载云端离线任务...</p>}
-
-      {data && filtered.length === 0 && (
-        <p className={styles.empty}>
-          {tasks.length === 0 ? "暂无云端离线任务" : "暂无该状态下的离线任务"}
-        </p>
-      )}
-
-      {filtered.length > 0 && (
-        <ul className={styles.taskList}>
-          {filtered.map((task) => (
-            <TaskItem
-              key={task.taskId}
-              task={task}
-              busy={actionBusy !== ""}
-              onPause={(target) => void pauseTask(target)}
-              onRetry={(target) => void retryTask(target)}
-              onDelete={(target) => {
-                setDeleteError("");
-                setDeleteFile(false);
-                setDeleteTarget(target);
-              }}
-              onDownload={onDownloadToNas}
-            />
-          ))}
-        </ul>
-      )}
+      <div className="task-list-container" id="offlineListContainer">
+        {!data && !error && (
+          <div
+            style={{
+              textAlign: "center",
+              color: "var(--text-muted)",
+              padding: 40,
+            }}
+            role="status"
+          >
+            正在加载云端离线任务...
+          </div>
+        )}
+        {data && filtered.length === 0 && (
+          <div
+            style={{
+              textAlign: "center",
+              color: "var(--text-muted)",
+              padding: 50,
+            }}
+          >
+            暂无该状态下的离线任务
+          </div>
+        )}
+        {filtered.map((task) => (
+          <TaskItem
+            key={task.taskId}
+            task={task}
+            busy={actionBusy !== ""}
+            onPause={(target) => void pauseTask(target)}
+            onRetry={(target) => void retryTask(target)}
+            onDelete={(target) => {
+              setDeleteError("");
+              setDeleteFile(false);
+              setDeleteTarget(target);
+            }}
+            onDownload={onDownloadToNas}
+          />
+        ))}
+      </div>
 
       {dialogOpen && (
         <CloudAddDialog
@@ -560,70 +645,145 @@ export default function CloudPage({ onDownloadToNas }: Props = {}) {
 
       {deleteTarget && (
         <Dialog
-          title="删除云任务记录？"
+          title="删除离线任务"
+          width="440px"
+          busy={actionBusy !== ""}
           onClose={() => {
             if (busyRef.current) return;
             setDeleteTarget(null);
             setDeleteError("");
           }}
+          footer={
+            <>
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={actionBusy !== ""}
+                onClick={() => {
+                  setDeleteTarget(null);
+                  setDeleteError("");
+                }}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="btn-danger"
+                id="confirmDeleteCloudTaskBtn"
+                disabled={actionBusy !== ""}
+                onClick={() => void confirmDelete()}
+              >
+                {actionBusy === `delete:${deleteTarget.taskId}`
+                  ? "正在删除..."
+                  : "确定删除"}
+              </button>
+            </>
+          }
         >
-          <p>
-            确定删除任务 <strong>{deleteTarget.fileName}</strong> 吗？
-          </p>
-          <label className={styles.inlineCheck}>
+          <div
+            style={{
+              fontSize: 14,
+              color: "var(--text)",
+              marginBottom: 12,
+              wordBreak: "break-all",
+            }}
+          >
+            确定要从光鸭网盘中删除离线任务：
+            <br />
+            <strong
+              id="deleteCloudTaskName"
+              style={{
+                color: "var(--text)",
+                display: "inline-block",
+                marginTop: 6,
+              }}
+            >
+              {deleteTarget.fileName || deleteTarget.taskId}
+            </strong>
+          </div>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 8,
+              margin: "16px 0",
+              padding: "10px 12px",
+              background: "var(--bg-subtle)",
+              borderRadius: 8,
+              border: "1px solid var(--border)",
+            }}
+          >
             <input
               type="checkbox"
+              id="deleteCloudFileCheckbox"
+              style={{ cursor: "pointer", width: 16, height: 16 }}
               checked={deleteFile}
               disabled={actionBusy !== ""}
               onChange={(event) => setDeleteFile(event.target.checked)}
             />
-            <span>同时删除网盘中的文件</span>
-          </label>
+            <label
+              htmlFor="deleteCloudFileCheckbox"
+              style={{
+                fontSize: 13,
+                color: "var(--text)",
+                cursor: "pointer",
+                userSelect: "none",
+              }}
+            >
+              同时删除网盘已下载的对应文件
+            </label>
+          </div>
           {deleteError && (
-            <p role="alert" className={styles.error}>
+            <p role="alert" style={{ color: "#b91c1c", fontSize: 12.5 }}>
               {deleteError}
             </p>
           )}
-          <button
-            type="button"
-            className="primary"
-            disabled={actionBusy !== ""}
-            onClick={() => void confirmDelete()}
-          >
-            {actionBusy === `delete:${deleteTarget.taskId}`
-              ? "正在删除..."
-              : "确定删除"}
-          </button>
         </Dialog>
       )}
 
       {clearOpen && (
         <Dialog
-          title="清空已完成/失败的任务记录？"
+          title="清理已完成/失败的任务记录？"
+          busy={actionBusy === "clear"}
           onClose={() => {
             if (busyRef.current) return;
             setClearOpen(false);
             setClearError("");
           }}
+          footer={
+            <>
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={actionBusy === "clear"}
+                onClick={() => {
+                  setClearOpen(false);
+                  setClearError("");
+                }}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={actionBusy === "clear"}
+                onClick={() => void confirmClearFinished()}
+              >
+                {actionBusy === "clear" ? "正在清理..." : "确认清理"}
+              </button>
+            </>
+          }
         >
           <p>
             确定清理已完成、失败或部分完成的云添加任务记录吗？只删除任务记录，不会删除网盘中的文件。
           </p>
           {clearError && (
-            <p role="alert" className={styles.error}>
+            <p role="alert" style={{ color: "#b91c1c", fontSize: 12.5 }}>
               {clearError}
             </p>
           )}
-          <button
-            type="button"
-            className="primary"
-            disabled={actionBusy === "clear"}
-            onClick={() => void confirmClearFinished()}
-          >
-            {actionBusy === "clear" ? "正在清理..." : "确认清理"}
-          </button>
         </Dialog>
       )}
-    </section>
+    </div>
   );
 }

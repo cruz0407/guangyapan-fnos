@@ -31,6 +31,23 @@ test.beforeEach(async ({ page }) => {
   await page.route("**/api/fs/browse**", (route) => {
     const url = new URL(route.request().url());
     const path = url.searchParams.get("path") ?? "";
+    if (path === "") {
+      return route.fulfill(
+        jsonBody({
+          currentPath: "",
+          folders: [
+            {
+              name: "downloads",
+              path: "/vol1/1000/downloads",
+              is_share: true,
+            },
+          ],
+          files: [],
+          freeBytes: 400 * 1024 ** 3,
+          totalBytes: 1000 * 1024 ** 3,
+        }),
+      );
+    }
     if (path === "/vol1/1000/downloads") {
       return route.fulfill(
         jsonBody({
@@ -74,12 +91,17 @@ test("settings page: folder picker, dirty-field save, diagnostics and web passwo
   );
   // Header Web lock button follows the saved password-enabled state.
   await expect(
-    page.getByRole("button", { name: "锁定", exact: true }),
+    page.getByRole("button", { name: /锁定当前会话/ }),
   ).toBeVisible();
 
   await page.getByRole("button", { name: "浏览..." }).click();
-  const picker = page.getByRole("dialog", { name: "选择 NAS 下载目录" });
+  const picker = page.getByRole("dialog", { name: "选择 NAS 目录 / 文件夹" });
   await expect(picker).toBeVisible();
+  // Legacy folder picker always opens on the NAS share root first.
+  await picker.getByRole("button", { name: "进入 downloads" }).click();
+  await expect(
+    picker.getByRole("button", { name: "media", exact: true }),
+  ).toBeVisible();
   await picker.getByRole("button", { name: "media", exact: true }).click();
   await picker.getByRole("button", { name: "确定选择该目录" }).click();
   await expect(page.getByLabel("NAS 本地下载目录")).toHaveValue(
@@ -138,9 +160,9 @@ test("settings page: folder picker, dirty-field save, diagnostics and web passwo
   });
   await disableDialog.getByRole("button", { name: "确认关闭密码保护" }).click();
   await expect(page.getByText("未启用").first()).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: "锁定", exact: true }),
-  ).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /锁定当前会话/ })).toHaveCount(
+    0,
+  );
   expect(state.webPasswordEnabled).toBe(false);
   expect(state.calls).not.toContain("POST /api/web-auth/logout");
 });
@@ -231,7 +253,7 @@ test("update card: version check, fingerprint dialog cancel/reopen and confirm b
   const checkRequest = page.waitForRequest((req) =>
     req.url().includes("/api/version/check?force=1"),
   );
-  await page.getByRole("button", { name: /检查最新版本/ }).click();
+  await page.getByRole("button", { name: /检查更新/ }).click();
   await checkRequest;
 
   await page.getByRole("button", { name: "确认继续更新" }).click();
@@ -259,8 +281,10 @@ test("account menu: token login, cloud logout confirmation and web lock independ
 }) => {
   const state = await installIdentityFixtures(page, createIdentityState());
   await page.goto(loopback.origin + "/next/#/settings");
-  await expect(page.getByRole("button", { name: "登录云账号" })).toBeVisible();
-  await page.getByRole("button", { name: "登录云账号" }).click();
+  await expect(
+    page.getByRole("button", { name: /扫码登录账号/ }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: /扫码登录账号/ }).click();
   const login = page.getByRole("dialog", { name: "光鸭网盘 · 账号登录" });
   await expect(login).toBeVisible();
   await login.getByRole("tab", { name: "短信验证" }).click();
@@ -269,11 +293,13 @@ test("account menu: token login, cloud logout confirmation and web lock independ
   await login.getByLabel("Access Token").fill("synthetic-access-token");
   await login.getByRole("button", { name: "确认登录" }).click();
   await expect(login).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "退出云账号" })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: /退出当前账号/ }),
+  ).toBeVisible();
   await expect(page.getByText("合成用户").first()).toBeVisible();
   expect(state.loggedIn).toBe(true);
 
-  const logoutButton = page.getByRole("button", { name: "退出云账号" });
+  const logoutButton = page.getByRole("button", { name: /退出当前账号/ });
   await logoutButton.click();
   const confirm = page.getByRole("dialog", { name: "退出云账号？" });
   await expect(confirm).toBeVisible();
@@ -284,12 +310,20 @@ test("account menu: token login, cloud logout confirmation and web lock independ
     .getByRole("dialog", { name: "退出云账号？" })
     .getByRole("button", { name: "确认退出" })
     .click();
-  await expect(page.getByRole("button", { name: "登录云账号" })).toBeVisible();
+  // Legacy confirmLogout re-opens the login dialog after a successful logout.
+  await expect(
+    page.getByRole("dialog", { name: "光鸭网盘 · 账号登录" }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: /扫码登录账号/ }),
+  ).toBeVisible();
   expect(state.loggedIn).toBe(false);
   expect(state.calls).not.toContain("POST /api/web-auth/logout");
 
   // The independent Web lock control still locks the browser session.
-  await page.getByRole("button", { name: "锁定", exact: true }).click();
+  await page.getByRole("button", { name: /锁定当前会话/ }).click();
   await expect
     .poll(() => state.calls.filter((c) => c.includes("web-auth/logout")).length)
     .toBe(1);

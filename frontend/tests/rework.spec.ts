@@ -105,7 +105,7 @@ test("STRM running keeps its single owner polling off-page and stops on terminal
     .poll(() => state.strmConfigRequests, { timeout: 5000 })
     .toBeGreaterThanOrEqual(2);
   const beforeLeave = state.strmConfigRequests;
-  await page.getByRole("link", { name: "日志", exact: true }).click();
+  await page.getByRole("link", { name: "系统运行日志", exact: true }).click();
   await expect(page.getByText("synthetic log row")).toBeVisible();
   await expect
     .poll(() => state.strmConfigRequests, { timeout: 5000 })
@@ -120,7 +120,9 @@ test("STRM running keeps its single owner polling off-page and stops on terminal
   expect(state.strmConfigRequests).toBe(afterTerminal);
 
   // Manual refresh after returning uses the group-triggered owner.
-  await page.getByRole("link", { name: "STRM", exact: true }).click();
+  await page
+    .getByRole("link", { name: "STRM 影视库与 302 播放网关", exact: true })
+    .click();
   await expect(page.getByText("就绪").first()).toBeVisible();
   const beforeManual = state.strmConfigRequests;
   await page.getByRole("button", { name: /清空直链缓存/ }).click();
@@ -141,7 +143,7 @@ test("STRM already terminal off-page does not keep the owner alive", async ({
     page.getByRole("heading", { name: /STRM 影视库/ }),
   ).toBeVisible();
   await expect.poll(() => state.strmConfigRequests).toBeGreaterThanOrEqual(1);
-  await page.getByRole("link", { name: "日志", exact: true }).click();
+  await page.getByRole("link", { name: "系统运行日志", exact: true }).click();
   await expect(page.getByText("synthetic log row")).toBeVisible();
   const afterLeave = state.strmConfigRequests;
   await page.waitForTimeout(2200);
@@ -166,7 +168,7 @@ test("settings preserves other-section draft and syncs page size back to files",
   await page.getByRole("button", { name: "保存配置" }).click();
   expect((await saveRequest).postDataJSON()).toEqual({ file_page_size: 33 });
   await expect(page.getByLabel("下载限速 KB/s")).toHaveValue("357");
-  await page.getByRole("link", { name: "文件", exact: true }).click();
+  await page.getByRole("link", { name: "全部文件", exact: true }).click();
   await expect(page.getByTitle("a.mp4")).toBeVisible();
   await expect(page.getByLabel("自定义每页显示条数")).toHaveValue("33");
   expect(state.settings.file_page_size).toBe(33);
@@ -184,7 +186,7 @@ test("upload background run opens the uploads tab and never polls downloads", as
   });
   await page.goto(loopback.origin + "/next/#/files");
   await page.getByRole("button", { name: "上传", exact: true }).click();
-  await page.getByRole("menuitem", { name: "上传文件", exact: true }).click();
+  await page.getByRole("menuitem", { name: /上传文件$/ }).click();
   await page.getByRole("button", { name: /本机电脑文件/ }).click();
   await page.getByLabel("选择本机文件").setInputFiles({
     name: "fixture.txt",
@@ -214,7 +216,7 @@ test("folder upload background run also opens the uploads tab without downloads"
   });
   await page.goto(loopback.origin + "/next/#/files");
   await page.getByRole("button", { name: "上传", exact: true }).click();
-  await page.getByRole("menuitem", { name: "上传文件夹", exact: true }).click();
+  await page.getByRole("menuitem", { name: /上传文件夹$/ }).click();
   const dialog = page.getByRole("dialog", { name: "上传文件夹到光鸭网盘" });
   await dialog.getByLabel("NAS 文件夹路径").fill("/vol1/1000/folder");
   await dialog.getByRole("button", { name: "开始上传文件夹" }).click();
@@ -234,6 +236,7 @@ test("account menu offers switch/re-login without forcing logout, settings too",
   const state = await installShellRoutes(page, createShellState());
   await page.goto(loopback.origin + "/next/#/files");
   await expect(page.getByTitle("a.mp4")).toBeVisible();
+  await page.locator("#userCardBox").hover();
   const switcher = page.getByRole("button", { name: "切换/重新登录" }).first();
   await expect(switcher).toBeVisible();
   await switcher.click();
@@ -248,6 +251,12 @@ test("account menu offers switch/re-login without forcing logout, settings too",
   await expect(
     page.getByRole("heading", { name: "NAS 落地下载目录与并发控制" }),
   ).toBeVisible();
+  // Settings keeps its own visible switch/re-login control; hovering the
+  // header capsule reveals the legacy account menu control as well.
+  await expect
+    .poll(() => page.getByRole("button", { name: "切换/重新登录" }).count())
+    .toBeGreaterThanOrEqual(1);
+  await page.locator("#userCardBox").hover();
   await expect
     .poll(() => page.getByRole("button", { name: "切换/重新登录" }).count())
     .toBeGreaterThanOrEqual(2);
@@ -261,7 +270,7 @@ test("navigation shows an accessible active-task badge from existing summary dat
     await page.setViewportSize({ width, height: 900 });
     await page.goto(loopback.origin + "/next/#/files");
     const link = page.getByRole("link", {
-      name: /^传输\s*，1 个进行中任务$/,
+      name: /^传输与下载任务，1 个进行中任务$/,
     });
     await expect(link).toBeVisible();
     await expect(link.locator("span[aria-hidden='true']")).toHaveText("1");
@@ -293,11 +302,19 @@ test("cross-tab cloud logout clears the other tab private DOM and rechecks ident
     const userChecksBefore = state.calls.filter(
       (call) => call === "GET /api/user",
     ).length;
+    await page.locator("#userCardBox").hover();
     await page.getByRole("button", { name: "退出云账号" }).click();
     await page
       .getByRole("dialog", { name: "退出云账号？" })
       .getByRole("button", { name: "确认退出" })
       .click();
+    // Legacy confirmLogout re-opens the login dialog after a successful logout.
+    await expect(
+      page.getByRole("dialog", { name: "光鸭网盘 · 账号登录" }),
+    ).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await page.locator("#userCardBox").hover();
     await expect(
       page.getByRole("banner").getByRole("button", { name: "登录云账号" }),
     ).toBeVisible();
@@ -305,6 +322,7 @@ test("cross-tab cloud logout clears the other tab private DOM and rechecks ident
     await expect(other.getByRole("button", { name: "退出云账号" })).toHaveCount(
       0,
     );
+    await other.locator("#userCardBox").hover();
     await expect(
       other.getByRole("banner").getByRole("button", { name: "登录云账号" }),
     ).toBeVisible();
@@ -391,9 +409,10 @@ test("text preview escapes long unbroken content without narrow-screen overflow"
   );
   await page.setViewportSize({ width: 375, height: 800 });
   await page.goto(loopback.origin + "/next/#/files");
+  await page.getByRole("button", { name: "更多操作：notes.txt" }).click();
   const trigger = page.getByRole("button", { name: "预览文本：notes.txt" });
   await trigger.click();
-  const dialog = page.locator("dialog").first();
+  const dialog = page.locator('[role="dialog"]').first();
   await expect(dialog.locator("pre")).toBeVisible();
   const dims = await dialog.evaluate((el) => {
     const pre = el.querySelector("pre");
@@ -402,15 +421,20 @@ test("text preview escapes long unbroken content without narrow-screen overflow"
       clientWidth: el.clientWidth,
       scrollWidth: el.scrollWidth,
       whiteSpace: style?.whiteSpace,
-      borderRadius: style?.borderRadius,
-      paddingInline: style?.paddingInline,
+      modalRadius: getComputedStyle(el).borderRadius,
+      bodyPadding: getComputedStyle(el.querySelector(".modal-body")!)
+        .paddingInline,
+      previewRadius: style?.borderRadius,
+      previewPadding: style?.paddingInline,
       scriptCount: el.querySelectorAll("script").length,
     };
   });
   expect(dims.scrollWidth).toBeLessThanOrEqual(dims.clientWidth + 1);
   expect(dims.whiteSpace).toBe("pre-wrap");
-  expect(dims.borderRadius).toBe("8px");
-  expect(dims.paddingInline).toBe("16px");
+  expect(dims.modalRadius).toBe("22px");
+  expect(dims.bodyPadding).toBe("12px");
+  expect(dims.previewRadius).toBe("8px");
+  expect(dims.previewPadding).toBe("12px");
   expect(dims.scriptCount).toBe(0);
   await expect(dialog).toContainText("<script>synthetic</script>");
   await page.keyboard.press("Escape");
@@ -433,11 +457,9 @@ test("files UI baseline: 320 toolbar/rows, touch 44px, icons, colors and desktop
     return {
       categories: pick("[role=tab]"),
       stats: pick("button"),
-      pagination: Array.from(
-        document.querySelectorAll<HTMLElement>(
-          "[aria-label='分页'] button, [aria-label='分页'] select, [aria-label='分页'] input",
-        ),
-      ).map((el) => el.getBoundingClientRect().height),
+      pagination: pick(
+        "[aria-label='分页'] button, [aria-label='分页'] select, [aria-label='分页'] input",
+      ),
     };
   });
   expect(Math.min(...heights.categories)).toBeGreaterThanOrEqual(44);
@@ -445,23 +467,42 @@ test("files UI baseline: 320 toolbar/rows, touch 44px, icons, colors and desktop
   expect(heights.stats.filter((height) => height > 0).length).toBeGreaterThan(
     0,
   );
-  // Category active state uses an underline, not just a border.
-  const decoration = await page
-    .getByRole("tab", { name: "全部", exact: true })
-    .evaluate((el) => getComputedStyle(el).textDecorationLine);
-  expect(decoration).toContain("underline");
-  // Row action glyphs are 16px same-stroke SVGs; row download is not primary.
-  const action = page.getByRole("button", { name: "下载到NAS：a.mp4" });
-  await expect(action.locator("svg")).toHaveAttribute("width", "16");
-  expect(await action.evaluate((el) => el.className.includes("primary"))).toBe(
-    false,
+  // Legacy category active state: raised card chip with brand ink and weight.
+  const activeTab = page.getByRole("tab", { name: "全部", exact: true });
+  const activeStyle = await activeTab.evaluate((el) => {
+    const style = getComputedStyle(el);
+    return {
+      weight: style.fontWeight,
+      background: style.backgroundColor,
+      underline: style.boxShadow,
+    };
+  });
+  const idleStyle = await page
+    .getByRole("tab", { name: "最近", exact: true })
+    .evaluate((el) => getComputedStyle(el).backgroundColor);
+  expect(activeStyle.weight).toBe("600");
+  expect(activeStyle.underline).toContain(
+    "rgb(255, 104, 0) 0px -2px 0px 0px inset",
   );
+  expect(activeStyle.background).not.toBe(idleStyle);
+  // Row action glyphs are the legacy 16px same-stroke SVGs and the row
+  // download command keeps the legacy primary accent treatment. Mobile rows
+  // reveal their actions through the legacy ••• toggle first.
+  await page.getByRole("button", { name: "更多操作：a.mp4" }).click();
+  const action = page.getByRole("button", { name: "下载到NAS：a.mp4" });
+  const actionSvg = action.locator("svg");
+  await expect(actionSvg).toHaveAttribute("viewBox", "0 0 24 24");
+  const svgBox = await actionSvg.evaluate((el) => el.getBoundingClientRect());
+  expect(Math.round(svgBox.width)).toBe(16);
+  expect(
+    await action.evaluate((el) => el.className.includes("btn-primary")),
+  ).toBe(true);
   const folderColor = await page
     .locator("svg.folder-icon")
     .first()
     .evaluate((el) => getComputedStyle(el).color);
   expect(folderColor).toBe("rgb(255, 200, 61)");
-  await page.getByRole("button", { name: "浅色" }).click();
+  await page.getByRole("button", { name: "切换为日间模式" }).click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
   const lightFolderColor = await page
     .locator("svg.folder-icon")
@@ -470,7 +511,7 @@ test("files UI baseline: 320 toolbar/rows, touch 44px, icons, colors and desktop
   expect(lightFolderColor).toBe("rgb(217, 148, 0)");
   await page.getByRole("button", { name: "缩略图视图" }).click();
   const gap = await page
-    .locator("[class*='gridContainer']")
+    .locator("#fileGridContainer")
     .evaluate((el) => getComputedStyle(el).columnGap);
   expect(gap).toBe("8px");
   await page.getByRole("button", { name: "列表视图" }).click();
@@ -498,18 +539,21 @@ test("files UI baseline: 320 toolbar/rows, touch 44px, icons, colors and desktop
     .getByTitle("a.mp4")
     .evaluate((el) => el.getBoundingClientRect().width);
   expect(nameWidth).toBeGreaterThan(100);
+  // Mobile rows collapse the actions behind the legacy ••• toggle; the already
+  // expanded row keeps every command within two visual rows.
   const rowTops = await page.evaluate(() => {
     const nameSpan = document.querySelector<HTMLElement>("[title='a.mp4']");
     const row = nameSpan?.closest("tr");
     const buttons = row
       ? Array.from(
-          row.querySelectorAll<HTMLElement>("[class*='rowActions'] button"),
+          row.querySelectorAll<HTMLElement>(".actions-cell button"),
         ).filter((el) => el.offsetParent !== null)
       : [];
     return [
       ...new Set(buttons.map((el) => Math.round(el.getBoundingClientRect().y))),
     ];
   });
+  expect(rowTops.length).toBeGreaterThan(0);
   expect(rowTops.length).toBeLessThanOrEqual(2);
   await page.getByRole("checkbox", { name: "选择 a.mp4" }).check();
   const selectedXs: number[] = [];
@@ -544,9 +588,7 @@ test("files UI baseline: 320 toolbar/rows, touch 44px, icons, colors and desktop
       item.querySelector("[title='a.mp4']"),
     );
     const buttons = row
-      ? Array.from(
-          row.querySelectorAll<HTMLElement>("[class*='rowActions'] button"),
-        )
+      ? Array.from(row.querySelectorAll<HTMLElement>(".actions-cell button"))
       : [];
     return [
       ...new Set(
@@ -589,7 +631,7 @@ test("missing lazy chunk falls back to /legacy/ without auto reload or writes", 
   await page.route("**/ui-v2/assets/Page-*.min.js", (route) =>
     route.fulfill({ status: 404, body: "missing" }),
   );
-  await page.getByRole("link", { name: "日志", exact: true }).click();
+  await page.getByRole("link", { name: "系统运行日志", exact: true }).click();
   await expect(page.getByRole("alert")).toContainText("页面资源加载失败");
   const fallback = page.getByRole("link", { name: "进入旧版入口" });
   await expect(fallback).toHaveAttribute("href", "/legacy/");
@@ -615,7 +657,7 @@ test("manual log refresh runs through the shared poll group without overlap", as
   await page.goto(loopback.origin + "/next/#/logs");
   await expect(page.getByText("synthetic log row")).toBeVisible();
   const before = state.logsRequests;
-  await page.getByRole("button", { name: "刷新", exact: true }).click();
+  await page.getByRole("button", { name: /🔄 刷新/ }).click();
   await expect
     .poll(() => state.logsRequests, { timeout: 5000 })
     .toBeGreaterThan(before);

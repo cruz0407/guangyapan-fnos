@@ -12,7 +12,6 @@ import {
 } from "./tabMode";
 import { usePickCloudFolder } from "../../app/folderPickerContext";
 import { publishUploadsActive } from "../../app/transferBadge";
-import styles from "./transfers.module.css";
 
 export default function TransfersPage() {
   const notify = useNotify();
@@ -99,50 +98,44 @@ export default function TransfersPage() {
   const uploadLimit = settings?.upload_limit_kbps ?? 0;
 
   return (
-    <section aria-labelledby="transfers-title" className={styles.page}>
-      <h1 id="transfers-title" className={styles.title}>
-        传输任务
-      </h1>
-      <div className={styles.toolbar}>
-        <div role="group" aria-label="传输方向" className={styles.segment}>
+    <div className="official-card">
+      <h1 className="sr-only">传输任务</h1>
+      <div className="transfer-toolbar">
+        <div className="transfer-types" role="group" aria-label="传输方向">
           <button
             type="button"
+            id="transferTypeDlBtn"
             aria-pressed={direction === "download"}
-            className={
-              direction === "download" ? styles.segmentOn : styles.segmentOff
-            }
+            aria-controls="transferDownloadSection"
             onClick={() => setDirection("download")}
           >
             <Icon name="download" /> 本地下载
             {counts.downloadsActive > 0 ? (
-              <span className={styles.countBadge}>
-                {counts.downloadsActive}
-              </span>
+              <span id="badgeActiveDlCount">{counts.downloadsActive}</span>
             ) : null}
           </button>
           <button
             type="button"
+            id="transferTypeUpBtn"
             aria-pressed={direction === "upload"}
-            className={
-              direction === "upload" ? styles.segmentOn : styles.segmentOff
-            }
+            aria-controls="transferUploadSection"
             onClick={() => setDirection("upload")}
           >
             <Icon name="upload" /> 网盘上传
             {counts.uploadsActive > 0 ? (
-              <span className={styles.countBadge}>{counts.uploadsActive}</span>
+              <span id="badgeActiveUpCount">{counts.uploadsActive}</span>
             ) : null}
           </button>
         </div>
         <button
           type="button"
-          className={styles.limitChip}
+          id="transferLimitChip"
           title="调整下载和上传限速"
           aria-haspopup="dialog"
           onClick={() => setLimitOpen(true)}
         >
           <Icon name="settings" />
-          <span>
+          <span id="transferLimitSummary">
             下载 {formatTransferLimit(downloadLimit)} · 上传{" "}
             {formatTransferLimit(uploadLimit)}
           </span>
@@ -151,11 +144,15 @@ export default function TransfersPage() {
       </div>
 
       {settingsError ? (
-        <div role="alert" className={styles.errorBlock}>
-          <p>读取传输设置失败：{settingsError}</p>
+        <div
+          role="alert"
+          className="legacy-alert"
+          style={{ margin: "8px 20px 0" }}
+        >
+          <p style={{ margin: 0 }}>读取传输设置失败：{settingsError}</p>
           <button
             type="button"
-            className={styles.secondary}
+            className="btn-secondary btn-sm"
             onClick={() => void retrySettings()}
           >
             重试
@@ -164,17 +161,21 @@ export default function TransfersPage() {
       ) : null}
 
       {direction === "download" ? (
-        <DownloadsSection onCounts={handleCounts} />
+        <div id="transferDownloadSection">
+          <DownloadsSection onCounts={handleCounts} />
+        </div>
       ) : (
-        <UploadsPanel
-          target={uploadTarget}
-          onChooseTarget={() => void chooseUploadTarget()}
-          onActiveCount={handleUploadActive}
-          onOpenTransfers={() => setDirection("upload")}
-        />
+        <div id="transferUploadSection">
+          <UploadsPanel
+            target={uploadTarget}
+            onChooseTarget={() => void chooseUploadTarget()}
+            onActiveCount={handleUploadActive}
+            onOpenTransfers={() => setDirection("upload")}
+          />
+        </div>
       )}
 
       {limitOpen ? <LimitDialog onClose={() => setLimitOpen(false)} /> : null}
-    </section>
+    </div>
   );
 }

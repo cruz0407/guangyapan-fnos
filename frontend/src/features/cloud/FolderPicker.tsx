@@ -9,7 +9,6 @@ import {
 import { Dialog } from "../../shared/ui";
 import { loadCloudFolders } from "./api";
 import { errorMessage, pickDefaultDestination, type FolderNode } from "./model";
-import styles from "./folderPicker.module.css";
 
 interface FolderParent {
   parentId: string;
@@ -184,7 +183,7 @@ export function FolderPicker({
     if (children === undefined) return null;
     if (children.length === 0) {
       return (
-        <p className={styles.status} style={{ margin: "var(--s2)" }}>
+        <p className="legacy-notice" style={{ margin: "var(--s2)" }}>
           此目录下没有子文件夹
         </p>
       );
@@ -196,7 +195,7 @@ export function FolderPicker({
       return (
         <li key={folder.fileId} role="none">
           <div
-            className={styles.treeRow}
+            className="legacy-tree-row"
             style={{ paddingInlineStart: `${level * 16}px` }}
             role="treeitem"
             aria-selected={isSelected}
@@ -204,7 +203,7 @@ export function FolderPicker({
           >
             <button
               type="button"
-              className={styles.toggle}
+              className="styles.toggle"
               aria-label={`${isExpanded ? "折叠" : "展开"} ${folder.fileName}`}
               onClick={() => void toggle(folder.fileId)}
             >
@@ -212,7 +211,7 @@ export function FolderPicker({
             </button>
             <button
               type="button"
-              className={styles.node}
+              className="legacy-tree-row"
               aria-pressed={isSelected}
               title={folder.fileName}
               onClick={() => void select(folder.fileId)}
@@ -222,7 +221,7 @@ export function FolderPicker({
             {isSelected && <span aria-hidden="true">✓</span>}
           </div>
           {isExpanded && sub && (
-            <ul className={styles.treeGroup} role="group">
+            <ul className="legacy-tree" role="group">
               {renderChildren(folder.fileId, level + 1)}
             </ul>
           )}
@@ -237,26 +236,26 @@ export function FolderPicker({
 
   return (
     <Dialog title="选择网盘目录" onClose={onClose}>
-      <div className={styles.picker}>
-        <div className={styles.location}>
-          <span className={styles.locationLabel}>当前位置：</span>
-          <span className={styles.locationPath} title={selectedPath}>
+      <div className="legacy-stack">
+        <div className="legacy-row">
+          <span className="legacy-meta">当前位置：</span>
+          <span className="legacy-config-notice" title={selectedPath}>
             {selectedPath}
           </span>
-          {isDefault && <span className={styles.defaultBadge}>默认</span>}
+          {isDefault && <span className="legacy-badge">默认</span>}
         </div>
 
-        <ul className={styles.tree} role="tree" aria-label="网盘目录树">
+        <ul className="legacy-tree" role="tree" aria-label="网盘目录树">
           <li role="none">
             <div
-              className={styles.treeRow}
+              className="legacy-tree-row"
               role="treeitem"
               aria-selected={rootSelected}
               aria-expanded={rootExpanded}
             >
               <button
                 type="button"
-                className={styles.toggle}
+                className="styles.toggle"
                 aria-label={`${rootExpanded ? "折叠" : "展开"} 全部文件`}
                 onClick={() => void toggle("")}
               >
@@ -264,7 +263,7 @@ export function FolderPicker({
               </button>
               <button
                 type="button"
-                className={styles.node}
+                className="legacy-tree-row"
                 aria-pressed={rootSelected}
                 onClick={() => void select("")}
               >
@@ -273,9 +272,9 @@ export function FolderPicker({
               {rootSelected && <span aria-hidden="true">✓</span>}
             </div>
             {rootExpanded && rootChildren && (
-              <ul className={styles.treeGroup} role="group">
+              <ul className="legacy-tree" role="group">
                 {rootChildren.length === 0 ? (
-                  <p className={styles.status}>此目录下没有子文件夹</p>
+                  <p className="legacy-notice">此目录下没有子文件夹</p>
                 ) : (
                   renderChildren("", 1)
                 )}
@@ -286,7 +285,7 @@ export function FolderPicker({
 
         {loading.has("") && <p role="status">正在读取网盘目录…</p>}
         {error && (
-          <div role="alert" className={styles.error}>
+          <div role="alert" className="legacy-error">
             <p>{error}</p>
             <button type="button" onClick={() => setRootToken((n) => n + 1)}>
               重试
@@ -294,7 +293,7 @@ export function FolderPicker({
           </div>
         )}
 
-        <div className={styles.footer}>
+        <div className="legacy-row">
           <button
             type="button"
             onClick={restoreDefault}

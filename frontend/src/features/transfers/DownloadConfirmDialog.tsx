@@ -20,7 +20,6 @@ import {
   saveDownloadPrefs,
   useTransferSettings,
 } from "./settingsStore";
-import styles from "./transfers.module.css";
 
 export interface DownloadConfirmDialogProps {
   items: DownloadItem[];
@@ -375,39 +374,39 @@ export function DownloadConfirmDialog({
   if (duplicate) {
     return (
       <Dialog title="目标文件已存在" onClose={guardClose}>
-        <div className={styles.dialogBody}>
+        <div className="legacy-stack">
           <p>目标 NAS 目录中已存在同名文件：</p>
-          <p className={styles.duplicateName}>{duplicate.item.fileName}</p>
+          <p className="legacy-item-title">{duplicate.item.fileName}</p>
           <p>请选择处理方式：</p>
           {error ? (
-            <p role="alert" className={styles.errorText}>
+            <p role="alert" className="legacy-error">
               {error}
             </p>
           ) : null}
-          <div className={styles.duplicateActions}>
+          <div className="legacy-list">
             <button
               type="button"
-              className={styles.primary}
+              className="btn-primary btn-sm"
               disabled={busy}
               onClick={() => void resolveDuplicate("rename")}
             >
               📄 保留两份（自动重命名）
-              <span className={styles.duplicateHint}>
+              <span className="legacy-hint">
                 新文件名: {duplicate.suggestedName}
               </span>
             </button>
             <button
               type="button"
-              className={styles.warning}
+              className="legacy-warning"
               disabled={busy}
               onClick={() => void resolveDuplicate("overwrite")}
             >
               ⚠️ 覆盖原文件
-              <span className={styles.duplicateHint}>原文件将被替换</span>
+              <span className="legacy-hint">原文件将被替换</span>
             </button>
             <button
               type="button"
-              className={styles.secondary}
+              className="btn-secondary btn-sm"
               disabled={busy}
               onClick={guardClose}
             >
@@ -434,8 +433,8 @@ export function DownloadConfirmDialog({
   return (
     <>
       <Dialog title={title} onClose={guardClose}>
-        <div className={styles.dialogBody}>
-          <div className={styles.targetCard}>
+        <div className="legacy-stack">
+          <div className="legacy-item">
             <Icon
               name={items[0]?.resType === 2 ? "folder" : "file"}
               size={20}
@@ -449,13 +448,13 @@ export function DownloadConfirmDialog({
                   : summary.text}
               </strong>
               {items.length > 1 ? (
-                <ul className={styles.batchList}>
+                <ul className="legacy-list">
                   {items.map((item, index) => (
                     <li key={`${item.fileId}-${index}`}>
                       <span title={item.fileName}>
                         {index + 1}. {item.fileName}
                       </span>
-                      <span className={styles.fileSize}>
+                      <span className="legacy-meta">
                         {item.resType === 2
                           ? "文件夹"
                           : formatBytes(item.fileSize)}
@@ -467,20 +466,19 @@ export function DownloadConfirmDialog({
             </div>
           </div>
 
-          <div className={styles.fieldGroup}>
+          <div className="legacy-field">
             <label htmlFor="dl-confirm-target">选择 NAS 保存目录：</label>
-            <div className={styles.dialogRow}>
+            <div className="legacy-row">
               <input
                 id="dl-confirm-target"
                 type="text"
                 readOnly
-                className={styles.pathInput}
                 value={targetDir}
                 onClick={() => setFolderOpen(true)}
               />
               <button
                 type="button"
-                className={styles.secondary}
+                className="btn-secondary btn-sm"
                 onClick={() => setFolderOpen(true)}
               >
                 <Icon name="folder" /> 浏览目录
@@ -488,26 +486,26 @@ export function DownloadConfirmDialog({
             </div>
             {space && space.totalBytes > 0 ? (
               space.insufficient ? (
-                <p role="alert" className={styles.errorText}>
+                <p role="alert" className="legacy-error">
                   ⚠️ 空间不足：预估需 {formatBytes(space.pendingBytes)}
                   ，目标盘剩余 {formatBytes(space.freeBytes)}
                 </p>
               ) : (
-                <p className={styles.footerHint}>
+                <p className="legacy-hint">
                   💾 NAS 目标磁盘容量：剩余可用 {formatBytes(space.freeBytes)}{" "}
                   (总容量 {formatBytes(space.totalBytes)})
                 </p>
               )
             ) : null}
-            <p className={styles.footerHint}>
+            <p className="legacy-hint">
               💡 提示：可自由下载至 NAS
               任意存储卷或共享文件夹（选择文件夹下载时将自动保持内部子目录结构）。
             </p>
           </div>
 
-          <div className={styles.formGrid}>
+          <div className="legacy-grid">
             {batch ? (
-              <div className={styles.fieldGroup}>
+              <div className="legacy-field">
                 <label htmlFor="dl-confirm-conflict">同名文件处理策略：</label>
                 <select
                   id="dl-confirm-conflict"
@@ -520,7 +518,7 @@ export function DownloadConfirmDialog({
                 </select>
               </div>
             ) : null}
-            <div className={styles.fieldGroup}>
+            <div className="legacy-field">
               <label htmlFor="dl-confirm-concurrent">⚡ 同时下载任务上限</label>
               <input
                 id="dl-confirm-concurrent"
@@ -530,13 +528,13 @@ export function DownloadConfirmDialog({
                 value={concurrencyDraft}
                 onChange={(event) => setConcurrencyDraft(event.target.value)}
               />
-              <span className={styles.footerHint}>
+              <span className="legacy-hint">
                 超出限制的任务将自动排队依次下载
               </span>
             </div>
           </div>
 
-          <label className={styles.checkboxRow}>
+          <label className="legacy-row">
             <input
               type="checkbox"
               checked={setDefault}
@@ -546,15 +544,15 @@ export function DownloadConfirmDialog({
           </label>
 
           {error ? (
-            <p role="alert" className={styles.errorText}>
+            <p role="alert" className="legacy-error">
               {error}
             </p>
           ) : null}
 
-          <footer className={styles.dialogFooter}>
+          <footer className="modal-footer">
             <button
               type="button"
-              className={styles.primary}
+              className="btn-primary btn-sm"
               disabled={busy || space?.insufficient === true}
               onClick={() => void submitPrimary()}
             >

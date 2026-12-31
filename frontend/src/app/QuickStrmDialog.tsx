@@ -2,7 +2,6 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Dialog, useNotify } from "../shared/ui";
 import { startStrmSync } from "../features/strm/api";
 import { errorMessage } from "../features/strm/model";
-import styles from "./shell.module.css";
 
 export type QuickStrmTarget =
   | { kind: "folder"; id: string; name: string; path: string }
@@ -112,14 +111,14 @@ export function QuickStrmDialog({
         if (!busy) onClose();
       }}
     >
-      <div className={styles.quickStrm}>
-        <p className={styles.quickStrmTarget} title={displayName}>
+      <div className="legacy-stack">
+        <p className="legacy-item-title" title={displayName}>
           {isFolder ? "📁 " : "🎬 "}
           {displayName}
         </p>
-        <div className={styles.quickStrmRow}>
+        <div className="legacy-field">
           <label htmlFor={`${baseId}-out`}>STRM 输出目录（NAS 本地路径）</label>
-          <div className={styles.quickStrmInputRow}>
+          <div className="legacy-row">
             <input
               id={`${baseId}-out`}
               type="text"
@@ -137,7 +136,7 @@ export function QuickStrmDialog({
           </div>
         </div>
         {keepRowVisible && (
-          <label className={styles.quickStrmCheck}>
+          <label className="legacy-row">
             <input
               type="checkbox"
               checked={keepFolder}
@@ -146,7 +145,7 @@ export function QuickStrmDialog({
             保留根文件夹（在输出目录下保留该网盘文件夹名称）
           </label>
         )}
-        <label className={styles.quickStrmCheck}>
+        <label className="legacy-row">
           <input
             type="checkbox"
             checked={downloadSubtitles}
@@ -155,18 +154,18 @@ export function QuickStrmDialog({
           同时下载字幕文件（.srt / .ass / .vtt）
         </label>
         {error && (
-          <p role="alert" className={styles.quickStrmError}>
+          <p role="alert" className="legacy-error">
             {error}
           </p>
         )}
-        <div className={styles.quickStrmActions}>
+        <div className="legacy-row">
           <button
             type="button"
             className="primary"
             disabled={busy}
             onClick={() => void submit()}
           >
-            {busy ? "正在启动…" : "确认生成"}
+            {busy ? "正在启动…" : "⚡ 立即生成 STRM"}
           </button>
         </div>
       </div>

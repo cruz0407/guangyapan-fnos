@@ -29,7 +29,6 @@ import {
   saveDownloadPrefs,
   useTransferSettings,
 } from "./settingsStore";
-import styles from "./transfers.module.css";
 
 export interface TransferCounts {
   downloadsActive: number;
@@ -67,15 +66,15 @@ async function loadDownloads(
 function badgeClass(badge: string): string {
   switch (badge) {
     case "success":
-      return styles.badgeSuccess ?? "";
+      return "status-success";
     case "warning":
-      return styles.badgeWarning ?? "";
+      return "status-warning";
     case "failed":
-      return styles.badgeFailed ?? "";
+      return "status-failed";
     case "dim":
-      return styles.badgeDim ?? "";
+      return "status-dim";
     default:
-      return styles.badgeActive ?? "";
+      return "status-active";
   }
 }
 
@@ -325,12 +324,11 @@ export function DownloadsSection({
 
   return (
     <div role="tabpanel" aria-label="下载任务">
-      <div className={styles.filters}>
-        <div role="group" aria-label="下载任务筛选" className={styles.segment}>
+      <div className="transfer-filters">
+        <div role="group" aria-label="下载任务筛选">
           <button
             type="button"
             aria-pressed={tab === "active"}
-            className={tab === "active" ? styles.segmentOn : styles.segmentOff}
             onClick={() => setTab("active")}
           >
             进行中 <span>{activeList.length}</span>
@@ -338,14 +336,13 @@ export function DownloadsSection({
           <button
             type="button"
             aria-pressed={tab === "done"}
-            className={tab === "done" ? styles.segmentOn : styles.segmentOff}
             onClick={() => setTab("done")}
           >
             历史记录 <span>{doneList.length}</span>
           </button>
         </div>
-        <div className={styles.controls}>
-          <label className={styles.concurrency}>
+        <div className="transfer-controls">
+          <label className="transfer-concurrency">
             同时下载
             <input
               type="number"
@@ -364,7 +361,7 @@ export function DownloadsSection({
           {tab === "active" && activeList.length > 0 && !error ? (
             <button
               type="button"
-              className={styles.secondary}
+              className="btn-secondary btn-sm"
               title="取消全部下载任务"
               disabled={cancelAllBusy}
               onClick={() => void runRowAction("cancel-all", "cancel-all", {})}
@@ -375,7 +372,7 @@ export function DownloadsSection({
           {tab === "done" && doneList.length > 0 && !error ? (
             <button
               type="button"
-              className={styles.secondary}
+              className="btn-secondary btn-sm"
               title="清空已完成、取消及失败的下载记录"
               onClick={openClear}
             >
@@ -386,12 +383,12 @@ export function DownloadsSection({
       </div>
 
       {actionError ? (
-        <p role="alert" className={styles.actionError}>
+        <p role="alert" className="legacy-alert">
           {actionError}
         </p>
       ) : null}
 
-      <div className={styles.listHead} aria-hidden="true">
+      <div className="transfer-list-head" aria-hidden="true">
         <span>文件与路径</span>
         <span>状态与进度</span>
         <span>速度与剩余</span>
@@ -399,23 +396,23 @@ export function DownloadsSection({
       </div>
 
       {error ? (
-        <div role="alert" className={styles.errorBlock}>
+        <div role="alert" className="legacy-alert">
           <p>加载下载任务失败</p>
           <p>{error.message}</p>
           <button
             type="button"
-            className={styles.secondary}
+            className="btn-secondary btn-sm"
             onClick={() => refresh()}
           >
             重试
           </button>
         </div>
       ) : !data ? (
-        <div role="status" className={styles.emptyBlock}>
+        <div role="status" className="transfer-state">
           <p>正在加载下载任务…</p>
         </div>
       ) : displayList.length === 0 ? (
-        <div role="status" className={styles.emptyBlock}>
+        <div role="status" className="transfer-state">
           <p>{tab === "active" ? "暂无正在进行的下载任务" : "暂无下载历史"}</p>
           <p>
             {tab === "active"
@@ -424,7 +421,7 @@ export function DownloadsSection({
           </p>
         </div>
       ) : (
-        <ul className={styles.list}>
+        <ul>
           {displayList.map((task) => {
             let queuePos = "";
             if (task.status === "pending") {
@@ -436,24 +433,24 @@ export function DownloadsSection({
             return (
               <li
                 key={task.taskId}
-                className={`${styles.row} ${styles[`row_${view.statusKey}`] ?? ""}`}
+                className={`transfer-row transfer-row--${view.statusKey}`}
                 data-status={view.statusKey}
               >
-                <div className={styles.rowMain}>
-                  <span className={styles.rowIcon} aria-hidden="true">
+                <div className="transfer-row__main">
+                  <span className="transfer-row__icon" aria-hidden="true">
                     <Icon name="file" size={20} />
                   </span>
-                  <div className={styles.rowBody}>
-                    <span className={styles.rowName} title={task.fileName}>
+                  <div className="transfer-row__body">
+                    <span className="transfer-row__name" title={task.fileName}>
                       {task.fileName}
                     </span>
                     {view.pathText ? (
-                      <span className={styles.rowPath}>
+                      <span className="transfer-row__path">
                         <span>保存路径:</span>
                         <code title={view.pathText}>{view.pathText}</code>
                         <button
                           type="button"
-                          className={styles.iconButton}
+                          className="btn-sm btn-icon transfer-action-btn"
                           title="复制保存路径"
                           aria-label="复制保存路径"
                           onClick={() => void copyPath(view.pathText)}
@@ -464,19 +461,19 @@ export function DownloadsSection({
                     ) : null}
                   </div>
                 </div>
-                <div className={styles.rowProgress}>
-                  <div className={styles.rowTop}>
+                <div className="transfer-row__progress">
+                  <div className="transfer-row__top">
                     <span
-                      className={`${styles.badge} ${badgeClass(view.badge)}`}
+                      className={`status-badge transfer-row__badge ${badgeClass(view.badge)}`}
                     >
                       {view.statusText}
                     </span>
-                    <span className={styles.percent} aria-hidden="true">
+                    <span className="transfer-row__pct" aria-hidden="true">
                       {view.percent}%
                     </span>
                   </div>
                   <div
-                    className={styles.bar}
+                    className="progress-bar-bg transfer-row__bar"
                     role="progressbar"
                     aria-label="下载进度"
                     aria-valuemin={0}
@@ -486,15 +483,17 @@ export function DownloadsSection({
                     <div
                       className={
                         view.statusKey === "completed"
-                          ? styles.barDone
-                          : styles.barFill
+                          ? "progress-bar-fill"
+                          : "progress-bar-fill"
                       }
                       style={{ width: `${view.percent}%` }}
                     />
                   </div>
-                  <span className={styles.sizeText}>{view.sizeText}</span>
+                  <span className="transfer-row__meta-item">
+                    {view.sizeText}
+                  </span>
                 </div>
-                <div className={styles.rowMeta}>
+                <div className="transfer-row__meta">
                   {view.showSpeed ? (
                     <span>
                       <span>速度: </span>
@@ -504,17 +503,17 @@ export function DownloadsSection({
                   {view.showEta ? <span>{view.etaText}</span> : null}
                   {view.pausedNote ? <span>可点击「继续」断点续传</span> : null}
                   {view.errorText ? (
-                    <span className={styles.rowError}>
+                    <span className="transfer-row__error transfer-row__meta-item">
                       原因: {view.errorText}
                     </span>
                   ) : null}
                   {view.showMetaPlaceholder ? <span>—</span> : null}
                 </div>
-                <div className={styles.rowActions}>
+                <div className="transfer-row__actions">
                   {view.canRetry ? (
                     <button
                       type="button"
-                      className={styles.iconButton}
+                      className="btn-sm btn-icon transfer-action-btn"
                       title="重试下载"
                       aria-label={`重试下载 ${task.fileName}`}
                       disabled={busy}
@@ -530,7 +529,7 @@ export function DownloadsSection({
                   {view.canPause ? (
                     <button
                       type="button"
-                      className={styles.iconButton}
+                      className="btn-sm btn-icon transfer-action-btn"
                       title="暂停下载"
                       aria-label={`暂停下载 ${task.fileName}`}
                       disabled={busy}
@@ -546,7 +545,7 @@ export function DownloadsSection({
                   {view.canResume ? (
                     <button
                       type="button"
-                      className={styles.iconButton}
+                      className="btn-sm btn-icon transfer-action-btn"
                       title="继续下载"
                       aria-label={`继续下载 ${task.fileName}`}
                       disabled={busy}
@@ -562,7 +561,7 @@ export function DownloadsSection({
                   {view.canCancel ? (
                     <button
                       type="button"
-                      className={`${styles.iconButton} ${styles.iconDanger}`}
+                      className="btn-sm btn-icon transfer-action-btn transfer-action-btn--delete"
                       title="取消下载"
                       aria-label={`取消下载 ${task.fileName}`}
                       disabled={busy}
@@ -578,7 +577,7 @@ export function DownloadsSection({
                   ) : null}
                   <button
                     type="button"
-                    className={`${styles.iconButton} ${styles.iconDanger}`}
+                    className="btn-sm btn-icon transfer-action-btn transfer-action-btn--delete"
                     title="删除任务"
                     aria-label={`删除任务 ${task.fileName}`}
                     disabled={busy}
@@ -604,7 +603,7 @@ export function DownloadsSection({
             if (!deleteRef.current) setDeleteTarget(null);
           }}
         >
-          <div className={styles.dialogBody}>
+          <div className="legacy-stack">
             <p>
               {deleteTarget.kind === "single"
                 ? "确定要删除以下下载任务吗？"
@@ -616,11 +615,11 @@ export function DownloadsSection({
                 : `共 ${deleteTarget.count} 条下载任务记录`}
             </strong>
             {deleteTarget.kind === "single" && deleteTarget.task.path ? (
-              <p className={styles.pathBox}>
+              <p className="transfer-row__path">
                 NAS 路径: <code>{deleteTarget.task.path}</code>
               </p>
             ) : null}
-            <label className={styles.checkboxRow}>
+            <label className="legacy-row">
               <input
                 type="checkbox"
                 checked={deleteChecked}
@@ -629,14 +628,14 @@ export function DownloadsSection({
               <span>同时删除 NAS 硬盘上的对应文件（含未完成临时分片）</span>
             </label>
             {deleteError ? (
-              <p role="alert" className={styles.errorText}>
+              <p role="alert" className="legacy-error">
                 {deleteError}
               </p>
             ) : null}
-            <footer className={styles.dialogFooter}>
+            <footer className="modal-footer">
               <button
                 type="button"
-                className={styles.danger}
+                className="btn-danger btn-sm"
                 disabled={deleteBusy}
                 onClick={() => void confirmDelete()}
               >

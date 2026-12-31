@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { Dialog } from "../../shared/ui";
 import { ApiError } from "../../api/transport";
 import { fetchTextPreview, type TextPreviewItem } from "./api";
-import styles from "./preview.module.css";
 
 export interface TextPreviewDialogProps {
   selection: string | string[];
@@ -57,26 +56,24 @@ export function TextPreviewDialog({
   }, []);
 
   return (
-    <Dialog title="文本预览" onClose={onClose} className={styles.previewDialog}>
-      <p role="status" aria-live="polite" className={styles.status}>
+    <Dialog title="文本预览" onClose={onClose}>
+      <p role="status" aria-live="polite" className="legacy-notice">
         {status}
       </p>
       <div
         tabIndex={0}
         role="region"
         aria-label="文件内容"
-        className={styles.content}
+        className="legacy-preview-body"
       >
         {items.map((item, index) => (
-          <section key={index} className={styles.item}>
-            <h3 className={styles.itemTitle}>
+          <section key={index} className="legacy-item">
+            <h3 className="legacy-item-title">
               {item.ok
                 ? `${item.name} · ${item.bytes} 字节`
                 : `第 ${index + 1} 项：${item.message}`}
             </h3>
-            {item.ok && (
-              <pre className={styles.pre}>{item.content || "（空文本）"}</pre>
-            )}
+            {item.ok && <pre>{item.content || "（空文本）"}</pre>}
           </section>
         ))}
       </div>

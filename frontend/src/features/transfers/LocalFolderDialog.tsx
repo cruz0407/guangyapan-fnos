@@ -10,7 +10,6 @@ import {
 } from "./fs";
 import { errorMessage } from "./format";
 import { Icon } from "./icons";
-import styles from "./transfers.module.css";
 
 export interface LocalFolderDialogProps {
   title: string;
@@ -28,7 +27,9 @@ export function LocalFolderDialog({
   onClose,
 }: LocalFolderDialogProps) {
   const notify = useNotify();
-  const [browsePath, setBrowsePath] = useState(initialBrowsePath);
+  // Legacy `openFolderPicker` always loads the root ("") so every NAS share and
+  // volume is visible first, while remembering the current path as selected.
+  const [browsePath, setBrowsePath] = useState("");
   const [selected, setSelected] = useState(defaultDir || initialBrowsePath);
   const [data, setData] = useState<FsBrowse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -107,30 +108,22 @@ export function LocalFolderDialog({
 
   return (
     <Dialog title={title} onClose={onClose}>
-      <div className={styles.dialogBody}>
-        <nav aria-label="目录路径" className={styles.breadcrumbs}>
+      <div className="legacy-stack">
+        <nav aria-label="目录路径" className="legacy-row">
           {browsePath === "" ? (
             <span aria-current="page">🏠 全部共享文件夹与存储卷</span>
           ) : (
             <>
-              <button
-                type="button"
-                className={styles.crumbLink}
-                onClick={() => goTo("")}
-              >
+              <button type="button" onClick={() => goTo("")}>
                 🏠 根目录
               </button>
               {crumbs.map((crumb, index) => (
-                <span key={crumb.path} className={styles.crumbGroup}>
+                <span key={crumb.path} className="legacy-row">
                   <span aria-hidden="true">/</span>
                   {index === crumbs.length - 1 ? (
                     <span aria-current="page">{crumb.label}</span>
                   ) : (
-                    <button
-                      type="button"
-                      className={styles.crumbLink}
-                      onClick={() => goTo(crumb.path)}
-                    >
+                    <button type="button" onClick={() => goTo(crumb.path)}>
                       {crumb.label}
                     </button>
                   )}
@@ -139,10 +132,10 @@ export function LocalFolderDialog({
             </>
           )}
         </nav>
-        <div className={styles.dialogRow}>
+        <div className="legacy-row">
           <button
             type="button"
-            className={styles.secondary}
+            className="btn-secondary btn-sm"
             onClick={() => goTo("")}
           >
             🏠 全部共享文件夹与存储卷
@@ -150,25 +143,24 @@ export function LocalFolderDialog({
           {defaultDir ? (
             <button
               type="button"
-              className={styles.secondary}
+              className="btn-secondary btn-sm"
               onClick={() => goTo(defaultDir)}
             >
               📦 当前默认下载目录
             </button>
           ) : null}
         </div>
-        <div className={styles.dialogRow}>
+        <div className="legacy-row">
           <input
             type="text"
             readOnly
             aria-label="当前选定路径"
-            className={styles.pathInput}
             value={selected || browsePath}
             placeholder="当前选定路径..."
           />
           <button
             type="button"
-            className={styles.secondary}
+            className="btn-secondary btn-sm"
             disabled={!browsePath || browsePath === "/"}
             onClick={() => goTo(fsParent(browsePath))}
           >
@@ -176,7 +168,7 @@ export function LocalFolderDialog({
           </button>
           <button
             type="button"
-            className={styles.secondary}
+            className="btn-secondary btn-sm"
             onClick={() => {
               setMkdirOpen((value) => !value);
               setMkdirError("");
@@ -186,7 +178,7 @@ export function LocalFolderDialog({
           </button>
         </div>
         {mkdirOpen ? (
-          <div className={styles.mkdirRow}>
+          <div className="legacy-row">
             <input
               type="text"
               aria-label="新建文件夹名称"
@@ -199,40 +191,40 @@ export function LocalFolderDialog({
             />
             <button
               type="button"
-              className={styles.primary}
+              className="btn-primary btn-sm"
               disabled={mkdirBusy}
               onClick={() => void createFolder()}
             >
               {mkdirBusy ? "正在创建..." : "创建"}
             </button>
             {mkdirError ? (
-              <p role="alert" className={styles.errorText}>
+              <p role="alert" className="legacy-error">
                 {mkdirError}
               </p>
             ) : null}
           </div>
         ) : null}
-        <div className={styles.folderList}>
+        <div className="fs-browser-list">
           {loading ? (
             <p role="status">正在读取目录…</p>
           ) : error ? (
-            <div role="alert" className={styles.errorBlock}>
+            <div role="alert" className="legacy-alert">
               <p>读取目录失败：{error}</p>
               <button
                 type="button"
-                className={styles.secondary}
+                className="btn-secondary btn-sm"
                 onClick={() => setReload((n) => n + 1)}
               >
                 重试
               </button>
             </div>
           ) : folders.length === 0 ? (
-            <div className={styles.emptyBlock} role="status">
+            <div className="transfer-state" role="status">
               <p>当前文件夹下没有更深层的子文件夹。</p>
               <p>可直接点击“确定选择该目录”保存到此处。</p>
             </div>
           ) : (
-            <ul className={styles.folderItems}>
+            <ul>
               {folders.map((folder) => {
                 const cleanName = folder.name
                   .replace(/^💽\s*/, "")
@@ -243,12 +235,12 @@ export function LocalFolderDialog({
                   <li
                     key={folder.path}
                     className={
-                      isSelected ? styles.folderItemSelected : styles.folderItem
+                      isSelected ? "fs-folder-item selected" : "fs-folder-item"
                     }
                   >
                     <button
                       type="button"
-                      className={styles.folderSelect}
+                      className="fs-folder-left"
                       aria-pressed={isSelected}
                       onClick={() => setSelected(folder.path)}
                       title={cleanName}
@@ -258,7 +250,7 @@ export function LocalFolderDialog({
                     </button>
                     <button
                       type="button"
-                      className={styles.secondary}
+                      className="btn-secondary btn-sm"
                       aria-label={`进入 ${cleanName}`}
                       onClick={() => goTo(folder.path)}
                     >
@@ -270,13 +262,13 @@ export function LocalFolderDialog({
             </ul>
           )}
         </div>
-        <footer className={styles.dialogFooter}>
-          <span className={styles.footerHint}>
+        <footer className="modal-footer">
+          <span className="legacy-hint">
             选定: <code>{selected || browsePath || "--"}</code>
           </span>
           <button
             type="button"
-            className={styles.primary}
+            className="btn-primary btn-sm"
             disabled={!(selected || browsePath || defaultDir)}
             onClick={confirm}
           >

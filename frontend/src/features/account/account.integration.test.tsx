@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { SessionGate } from "../../app/SessionGate";
-import { AccountMenu, WebLockButton } from "./AccountMenu";
+import { AccountMenu } from "./AccountMenu";
 import { setSession } from "../../api/transport";
 
 beforeAll(() => {
@@ -75,7 +75,6 @@ describe("AccountMenu with SessionGate", () => {
     render(
       <SessionGate>
         <AccountMenu />
-        <WebLockButton />
       </SessionGate>,
     );
     const login = await screen.findByRole("button", { name: "登录云账号" });
@@ -83,16 +82,11 @@ describe("AccountMenu with SessionGate", () => {
     await screen.findByRole("heading", { name: "光鸭网盘 · 账号登录" });
     expect(calls.some((call) => call === "POST /api/auth/logout")).toBe(false);
     expect(screen.queryByText(/确定要退出当前光鸭网盘账号吗/)).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
     expect(
       screen.queryByRole("heading", { name: "光鸭网盘 · 账号登录" }),
     ).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "锁定" }));
-    await screen.findByLabelText("访问密码");
-    expect(
-      calls.filter((call) => call === "POST /api/web-auth/logout"),
-    ).toHaveLength(1);
     expect(
       calls.filter((call) => call === "POST /api/auth/logout"),
     ).toHaveLength(0);

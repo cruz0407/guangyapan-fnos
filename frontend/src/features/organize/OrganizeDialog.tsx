@@ -23,7 +23,6 @@ import {
   type OrganizeRow,
   type OrganizeState,
 } from "./model";
-import styles from "./organize.module.css";
 
 type Mode = "edit" | "sending" | "done" | "tracking" | "paused";
 
@@ -295,7 +294,15 @@ export function OrganizeDialog({
 
   if (invalidCount) {
     return (
-      <Dialog title="整理与详情" onClose={onClose}>
+      <Dialog
+        title="整理与详情"
+        onClose={onClose}
+        footer={
+          <button type="button" className="btn-secondary" onClick={onClose}>
+            关闭
+          </button>
+        }
+      >
         <p role="alert">请每次选择 1–50 项</p>
       </Dialog>
     );
@@ -385,8 +392,16 @@ export function OrganizeDialog({
   const hasPendingCopy = rows.some(pendingCopy);
 
   return (
-    <Dialog title={`整理与详情 · ${files.length} 项`} onClose={handleClose}>
-      <div className={styles.organizer}>
+    <Dialog
+      title={`整理与详情 · ${files.length} 项`}
+      onClose={handleClose}
+      footer={
+        <button type="button" className="btn-secondary" onClick={handleClose}>
+          关闭
+        </button>
+      }
+    >
+      <div className="legacy-stack">
         <p role="status" aria-live="polite">
           {status}
         </p>
@@ -401,9 +416,9 @@ export function OrganizeDialog({
           </button>
         )}
         {(mode === "edit" || mode === "sending") && (
-          <div className={styles.items}>
+          <div className="legacy-list">
             {files.map((file, index) => (
-              <section key={file.fileId} className={styles.item}>
+              <section key={file.fileId} className="legacy-item">
                 <label>
                   {file.fileName} · 新名称
                   <input
@@ -425,7 +440,7 @@ export function OrganizeDialog({
           </div>
         )}
         {mode === "edit" && (
-          <div className={styles.actions}>
+          <div className="legacy-row">
             <button
               type="button"
               onClick={() =>
@@ -460,7 +475,7 @@ export function OrganizeDialog({
           </div>
         )}
         {rows.length > 0 && (
-          <div className={styles.results}>
+          <div className="legacy-list">
             {rows.map((row) => {
               const file = files.find((f) => f.fileId === row.fileId);
               const title = `${file?.fileName ?? row.fileId}${

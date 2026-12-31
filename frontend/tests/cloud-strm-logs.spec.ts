@@ -28,6 +28,17 @@ test.beforeEach(async ({ page }) => {
   await page.route("**/api/fs/browse**", (route) => {
     const url = new URL(route.request().url());
     const path = url.searchParams.get("path") ?? "";
+    if (path === "") {
+      return route.fulfill(
+        jsonBody({
+          currentPath: "",
+          folders: [{ name: "STRM", path: "/vol1/1000/STRM", is_share: true }],
+          files: [],
+          freeBytes: 500 * 1024 ** 3,
+          totalBytes: 1000 * 1024 ** 3,
+        }),
+      );
+    }
     if (path === "/vol1/1000/STRM") {
       return route.fulfill(
         jsonBody({
@@ -97,13 +108,13 @@ test("logs center: safe text rows, filters, export blob and clear confirmation",
   await page.getByLabel("搜索日志").fill("");
 
   const downloadPromise = page.waitForEvent("download");
-  await page.getByRole("button", { name: "导出 TXT" }).click();
+  await page.getByRole("button", { name: /导出 TXT/ }).click();
   const download = await downloadPromise;
   expect(download.suggestedFilename()).toMatch(
     /^guangyapan_logs_\d{8}_\d{6}\.txt$/,
   );
 
-  await page.getByRole("button", { name: "清空", exact: true }).click();
+  await page.getByRole("button", { name: /🗑️ 清空/ }).click();
   const dialog = page.getByRole("dialog");
   await expect(
     dialog.getByText("确定要清空当前的系统运行日志吗？"),
@@ -131,14 +142,14 @@ test("cloud tasks: pause rejection, delete confirmation and download hand-off", 
   ).toBeVisible();
 
   await page.getByRole("button", { name: "删除 Bad.mp4" }).click();
-  const deleteDialog = page.getByRole("dialog", { name: "删除云任务记录？" });
+  const deleteDialog = page.getByRole("dialog", { name: "删除离线任务" });
   await expect(deleteDialog).toBeVisible();
   await expect(deleteDialog.getByRole("checkbox")).not.toBeChecked();
   await deleteDialog.getByRole("button", { name: "取消" }).click();
   await expect(page.getByText("Bad.mp4").first()).toBeVisible();
   await page.getByRole("button", { name: "删除 Bad.mp4" }).click();
   await page
-    .getByRole("dialog", { name: "删除云任务记录？" })
+    .getByRole("dialog", { name: "删除离线任务" })
     .getByRole("button", { name: "确定删除" })
     .click();
   await expect(page.getByText("Bad.mp4")).toHaveCount(0);
@@ -192,8 +203,10 @@ test("strm gateway: config, NAS output picker, sync start/stop and clear cache",
   );
 
   await page.getByRole("button", { name: "浏览 NAS 目录" }).click();
-  const picker = page.getByRole("dialog", { name: "选择 STRM 输出目录" });
+  const picker = page.getByRole("dialog", { name: "选择 NAS 目录 / 文件夹" });
   await expect(picker).toBeVisible();
+  // Legacy folder picker always opens on the NAS share root first.
+  await picker.getByRole("button", { name: "进入 STRM" }).click();
   await expect(picker.getByText("Movies").first()).toBeVisible();
   await picker.getByRole("button", { name: "Movies", exact: true }).click();
   await picker.getByRole("button", { name: "确定选择该目录" }).click();

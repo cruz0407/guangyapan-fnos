@@ -170,21 +170,91 @@ test.describe("single binary", () => {
         unlocked = false;
         return route.fulfill({ json: { success: true } });
       }
-      throw new Error("unexpected API");
+      if (path === "/api/settings") {
+        expect(r.method()).toBe("GET");
+        return route.fulfill({
+          json: {
+            download_dir: "/vol1/1000/downloads",
+            max_concurrent_downloads: 3,
+            max_concurrent_uploads: 2,
+            file_page_size: 20,
+            download_limit_kbps: 0,
+            upload_limit_kbps: 0,
+            download_buffer_kb: 512,
+            download_connections: 0,
+            download_diagnostics_enabled: false,
+            use_aria2: false,
+            web_password_enabled: true,
+            config_path: "/vol1/@appdata/guangyapan/config.json",
+            version: "1.4.1",
+            github_url: "https://github.com/cruz0407/guangyapan-fnos",
+          },
+        });
+      }
+      if (path === "/api/integration-config")
+        return route.fulfill({ json: { enabled: false } });
+      if (path === "/api/account/rights")
+        return route.fulfill({ json: { status: "ok", reported: false } });
+      if (path === "/api/version/check")
+        return route.fulfill({
+          json: {
+            current_version: "1.4.1",
+            latest_version: "1.4.1",
+            has_update: false,
+            release_url: "https://github.com/cruz0407/guangyapan-fnos/releases",
+            release_title: "",
+            release_notes: "",
+            published_at: "",
+            error: null,
+          },
+        });
+      if (path === "/api/update/status")
+        return route.fulfill({
+          json: {
+            ok: true,
+            supported: true,
+            support_reason: "",
+            fallback_manual: false,
+            release_url: "https://github.com/cruz0407/guangyapan-fnos/releases",
+            stage: "idle",
+            progress: 0,
+            message: "尚未开始更新",
+            needs_confirmation: false,
+            fingerprint: "",
+            target_version: "",
+            current_version: "1.4.1",
+            package_sha256: "",
+            error: "",
+            active: false,
+            stale: false,
+            can_retry: true,
+          },
+        });
+      if (path === "/api/auth/device-code") {
+        return route.fulfill({
+          json: {
+            device_code: "synthetic-device",
+            verification_uri_complete: "https://example.invalid/verify",
+            interval: 2,
+          },
+        });
+      }
+      throw new Error(`unexpected API ${r.method()} ${path}`);
     });
     await page.goto(origin + "/next/#/logs");
     await page.getByLabel("访问密码").fill("synthetic");
     expect(logs).toBe(0);
     await page.getByRole("button", { name: "解锁" }).click();
     await expect(page.getByText("private row")).toBeVisible();
-    await expect(page.getByText(/12 KB\/s/)).toBeVisible();
-    await page.getByRole("button", { name: "浅色" }).click();
+    await expect(page.locator("#globalDownSpeed")).toHaveText("12 KB/s");
+    await page.getByRole("button", { name: "切换为日间模式" }).click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
     expect(
       await page.evaluate(
         () => document.documentElement.scrollWidth <= innerWidth,
       ),
     ).toBe(true);
+    await page.getByRole("button", { name: "账号操作" }).click();
     const account = page.getByRole("button", { name: "退出云账号" });
     await account.click();
     await page.keyboard.press("Escape");
@@ -192,12 +262,16 @@ test.describe("single binary", () => {
     expect(logout).toBe(0);
     await account.click();
     await page.getByRole("button", { name: "确认退出" }).click();
+    // Legacy confirmLogout re-opens the login dialog after a successful logout.
     await expect(
-      page.getByRole("button", { name: "登录云账号" }),
+      page.getByRole("dialog", { name: "光鸭网盘 · 账号登录" }),
     ).toBeVisible();
     expect(logout).toBe(1);
-    await page.getByRole("button", { name: "锁定" }).click();
-    await expect(page.getByLabel("访问密码")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await page.getByRole("link", { name: "设置", exact: true }).click();
+    await page.getByRole("button", { name: /锁定当前会话/ }).click();
+    await expect(page.getByLabel("访问密码", { exact: true })).toBeVisible();
     await expect(page.getByText("private row")).toHaveCount(0);
     expect(
       await page.evaluate(() => localStorage.getItem("gyp_web_session")),
