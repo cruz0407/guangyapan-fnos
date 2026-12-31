@@ -1,6 +1,7 @@
 //! Experimental HDD read-ahead. Only the drain owns `Shared`; readers can
 //! neither advance a checkpoint nor hold HTTP leases while waiting for disk.
 use super::*;
+pub(crate) mod adaptive;
 #[cfg(test)]
 mod tests;
 use std::{
@@ -57,6 +58,7 @@ struct Source {
     identity: Arc<Representation>,
     token: CancellationToken,
     refused: AtomicBool,
+    adaptive: bool,
     active: std::sync::atomic::AtomicUsize,
     observer: Option<SegmentObserver>,
     limiter: Arc<RateLimiter>,
@@ -72,9 +74,12 @@ impl Source {
             .header("Accept-Encoding", "identity")
             .header("Range", format!("bytes={}-{}", b.start, b.end));
         let refused = || self.refused.store(true, Ordering::Relaxed);
-        let (response, _lease) =
+        let (response, lease) =
             pressure::send_controlled(&self.url, get, &RANGE_HTTP, &self.token, Some(&refused))
                 .await?;
+        if self.adaptive && (lease.setup > adaptive::MAX_SETUP || lease.recovering()) {
+            refused();
+        }
         validate_response(&response, &self.identity, b.start, b.end, self.total)?;
         let count = self.active.fetch_add(1, Ordering::Relaxed) + 1;
         if let Some(observer) = &self.observer {
@@ -199,6 +204,7 @@ pub(super) async fn run(job: SegmentJob, segments: Vec<Segment>) -> Result<(), W
             identity: job.representation,
             token: job.token.clone(),
             refused: AtomicBool::new(false),
+            adaptive: false,
             active: Default::default(),
             observer: job.opt.segment_observer.clone(),
             limiter: job.limiter.clone(),

@@ -2150,6 +2150,138 @@ async fn d53_scheduler_connections_provider_runs_parallel_range_and_publishes() 
     );
 }
 
+#[test]
+fn later_range_refusal_can_only_keep_the_exact_advanced_prefix() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let part = dir.path().join("prefix.part");
+    fs::write(&part, b"abc").unwrap();
+    let old = Receipt::capture(&part).unwrap();
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&part)
+        .unwrap()
+        .write_all(b"de")
+        .unwrap();
+    assert!(synced_prefix(&part, Some(9), Some(&old), 5).is_some());
+    for reported in [0, 3, 4, 6] {
+        assert!(synced_prefix(&part, Some(9), Some(&old), reported).is_none());
+    }
+    fs::rename(&part, dir.path().join("old")).unwrap();
+    fs::write(&part, b"abcde").unwrap();
+    assert!(synced_prefix(&part, Some(9), Some(&old), 5).is_none());
+}
+
+#[tokio::test]
+#[ignore = "isolated low-latency adaptive HDD scheduler and recovery probe"]
+async fn adaptive_hdd_queue_recovers_refusal_then_checks_digest_and_deletes_active() {
+    let total = download::segments::AUTO_DISPATCH_MIN;
+    let dir = tempfile::tempdir().unwrap();
+    let queue = dir.path().join("queue.json");
+    let path = dir.path().join("ordered.bin");
+    let mut previous: Option<(String, u64)> = None;
+    for stage in 0..3 {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/object", listener.local_addr().unwrap());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let count = hits.clone();
+        let resumed = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let seen = resumed.clone();
+        let server = tokio::spawn(async move {
+            let mut tasks = tokio::task::JoinSet::new();
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let index = count.fetch_add(1, Ordering::SeqCst);
+                let seen = seen.clone();
+                tasks.spawn(async move {
+                    let mut req=vec![];
+                    while !req.ends_with(b"\r\n\r\n") {
+                        let mut buf=[0;1024];
+                        let Ok(n)=socket.read(&mut buf).await else{return};
+                        if n==0{return;}
+                        req.extend_from_slice(&buf[..n]);
+                    }
+                    let head=String::from_utf8_lossy(&req).to_ascii_lowercase();
+                    let mut a=0;
+                    let mut b=total-1;
+                    let status=if let Some(value)=head.lines().find_map(|s|s.strip_prefix("range: bytes=")) {
+                        let (start,end)=value.split_once('-').unwrap();
+                        a=start.parse().unwrap();
+                        if end.is_empty(){seen.store(a,Ordering::SeqCst);}else{b=end.parse().unwrap();}
+                        format!("206 Partial Content\r\nContent-Range: bytes {a}-{b}/{total}")
+                    }else{"200 OK".to_string()};
+                    if stage==0 && index==7 {
+                        let _=socket.write_all(b"HTTP/1.1 429 Busy\r\nRetry-After: 120\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+                        return;
+                    }
+                    let len=b-a+1;
+                    let header=format!("HTTP/1.1 {status}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n");
+                    if socket.write_all(header.as_bytes()).await.is_err(){return;}
+                    let chunk=vec![9;256<<10];
+                    let began=tokio::time::Instant::now();
+                    for at in (0..len).step_by(chunk.len()) {
+                        let n=(len-at).min(chunk.len() as u64);
+                        if stage!=1 {tokio::time::sleep_until(began+Duration::from_secs_f64((at+n) as f64/(20<<20) as f64)).await;}
+                        if socket.write_all(&chunk[..n as usize]).await.is_err(){return;}
+                    }
+                });
+            }
+        });
+        let q = Arc::new(TransferQueue::open(queue.clone()));
+        let mut exec = Scheduler::new(q.clone(), 1, move |_| {
+            let url = url.clone();
+            async move { Some(url) }
+        })
+        .with_download_storage_kind(download::StorageKind::Rotational)
+        .with_download_limit_provider(|| Some(45000 * 1024));
+        exec.ordered_reads = None;
+        if stage == 1 {
+            let (id, saved) = previous.take().unwrap();
+            assert!(exec.retry(&id));
+            let failed = wait(&q, &id, "failed").await;
+            assert_eq!(resumed.load(Ordering::SeqCst), saved);
+            assert_eq!(failed["errorCode"], json!("DOWNLOAD_HASH_MISMATCH"));
+            assert!(!part_path(&path, &id, "adaptive").exists());
+        } else {
+            let key = if stage == 0 { "adaptive" } else { "delete" };
+            let id = exec.enqueue_with_md5(
+                key,
+                "ordered.bin",
+                dir.path().to_str().unwrap(),
+                total as i64,
+                Some("00000000000000000000000000000000"),
+            );
+            let part = part_path(&path, &id, key);
+            if stage == 0 {
+                let failed = wait(&q, &id, "failed").await;
+                assert!(failed["partIdentity"].is_object(), "{failed}");
+                assert!(hits.load(Ordering::SeqCst) >= 8);
+                let saved = fs::metadata(&part).unwrap().len();
+                assert!(saved > 0 && saved < total);
+                previous = Some((id, saved));
+            } else {
+                timeout(Duration::from_secs(10), async {
+                    while hits.load(Ordering::SeqCst) < 7 {
+                        sleep(Duration::from_millis(20)).await;
+                    }
+                })
+                .await
+                .unwrap();
+                exec.remove(Some(&id), true);
+                timeout(Duration::from_secs(5), async {
+                    while part.exists() {
+                        sleep(Duration::from_millis(20)).await;
+                    }
+                })
+                .await
+                .unwrap();
+                assert!(q.snapshot().get(&id).is_none());
+            }
+        }
+        assert!(!path.exists());
+        server.abort();
+    }
+}
+
 #[tokio::test]
 async fn ordered_hdd_bad_digest_never_publishes_and_cleans_sidecar() {
     // Stream a large synthetic representation without retaining a 256 MiB
@@ -2198,7 +2330,7 @@ async fn ordered_hdd_bad_digest_never_publishes_and_cleans_sidecar() {
         async move { Some(url) }
     })
     .with_download_storage_kind(download::StorageKind::Rotational);
-    exec.ordered_reads = true;
+    exec.ordered_reads = Some(true);
     let id = exec.enqueue_with_md5(
         "wrong",
         "movie.bin",

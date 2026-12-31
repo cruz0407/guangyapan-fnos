@@ -108,6 +108,16 @@ pub struct PartOptions {
     pub storage_kind: Option<StorageKind>,
     /// Explicit opt-in for the bounded rotational Range experiment.
     pub ordered_reads: bool,
+    /// Keep the v1.3.40 single stream even when a low-RTT pilot could help.
+    pub disable_adaptive_reads: bool,
+}
+
+pub fn ordered_override() -> Option<bool> {
+    match std::env::var("GUANGYAPAN_HDD_ORDERED").as_deref() {
+        Ok("1") => Some(true),
+        Ok("0") => Some(false),
+        _ => None,
+    }
 }
 
 /// Book a writable prefix once across refresh ticks. Unbooked bytes stay in
@@ -316,7 +326,12 @@ pub async fn fetch_to_part(
     let resume_from = effective_resume;
     let (tx, mut rx) = tokio::sync::watch::channel((resume_from, expected));
     let attempt = token.child_token();
-    let transfer = fetch_body(url, part, resume_from, opt, attempt.clone(), tx);
+    let adaptive = auto_sequential
+        && !opt.ordered_reads
+        && !opt.disable_adaptive_reads
+        && opt.auto_hint.is_none()
+        && resume_from == 0;
+    let transfer = fetch_body(url, part, resume_from, opt, attempt.clone(), tx, adaptive);
     tokio::pin!(transfer);
     let deadline = tokio::time::sleep(limit);
     tokio::pin!(deadline);
@@ -399,6 +414,7 @@ async fn fetch_body(
     opt: PartOptions,
     token: CancellationToken,
     tx: tokio::sync::watch::Sender<(u64, Option<u64>)>,
+    adaptive: bool,
 ) -> Result<u64, DownloadError> {
     let mut config = EngineConfig::default();
     config.http.max_retries = 0;
@@ -560,6 +576,14 @@ async fn fetch_body(
     if let Some(created) = &opt.part_created {
         created();
     }
+    use segments::ordered::adaptive::{Active, Next, Pilot, Trial};
+    let mut trial = if adaptive {
+        Trial::new(&opt, limiter.limit(), &response, &_http)
+    } else {
+        None
+    };
+    let mut body = Some((response, _http));
+    let mut active: Option<Box<Active>> = None;
     let mut received = 0u64;
     let mut pending: Vec<u8> = Vec::new();
     let mut eof = false;
@@ -569,7 +593,20 @@ async fn fetch_body(
             // of the (possibly much smaller) credit and write quantum.
             let cap = current_buffer_cap(opt.buffer_cap_provider.as_ref());
             let mut read_budget = batch_budget(limiter.limit(), cap);
-            while !eof && pending.len() < read_budget {
+            if pending.is_empty()
+                && let Some(window) = &mut active
+            {
+                match window.next(received).await? {
+                    Next::Data(data) => pending = data,
+                    Next::End => break,
+                    Next::Tail(tail) => {
+                        body = Some(tail);
+                        active = None;
+                    }
+                }
+            }
+            while active.is_none() && !eof && pending.len() < read_budget {
+                let response = &mut body.as_mut().ok_or(DownloadError::Transfer)?.0;
                 let Some(chunk) = network(&token, response.chunk()).await? else {
                     eof = true;
                     break;
@@ -618,7 +655,10 @@ async fn fetch_body(
                             current_buffer_cap(opt.buffer_cap_provider.as_ref()),
                         )
                         .max(1);
-                        if eof || limit_now.is_some_and(|rate| rate / 4 < MIN_BATCH as u64) {
+                        if active.is_some()
+                            || eof
+                            || limit_now.is_some_and(|rate| rate / 4 < MIN_BATCH as u64)
+                        {
                             remaining.min(budget)
                         } else if remaining >= budget {
                             budget
@@ -629,6 +669,7 @@ async fn fetch_body(
                     }
                     None => remaining,
                 };
+                let before_grant = trial.as_ref().map(|_| std::time::Instant::now());
                 let take = acquire_with_limit(
                     &limiter,
                     take,
@@ -638,12 +679,57 @@ async fn fetch_body(
                     opt.limit_provider.as_ref(),
                 )
                 .await?;
+                if let (Some(t), Some(start)) = (&mut trial, before_grant) {
+                    t.waited(start.elapsed());
+                }
+                let timed = (trial.is_some() || active.is_some()).then(std::time::Instant::now);
                 file.write_all(&pending[consumed..consumed + take]).await?;
+                if timed.is_some() {
+                    file.flush().await?;
+                }
                 #[cfg(test)]
                 d76_tests::probe_write(part, offset + received, take);
                 consumed += take;
                 received += take as u64;
                 let _ = tx.send((offset + received, expected));
+                if let Some(start) = timed {
+                    let service = start.elapsed();
+                    if let Some(window) = &mut active {
+                        window.observe(take, service, limiter.limit());
+                    }
+                    if let Some(verdict) = trial
+                        .as_mut()
+                        .and_then(|t| t.observe(take, service, limiter.limit()))
+                    {
+                        let candidate = trial.take().ok_or(DownloadError::Transfer)?;
+                        if verdict
+                            && !eof
+                            && let Some((response, lease)) = &mut body
+                            && !lease.recovering()
+                        {
+                            pending.drain(..consumed);
+                            consumed = 0;
+                            let pilot = Pilot {
+                                url,
+                                client: pool.client().clone(),
+                                token: token.clone(),
+                                limiter: limiter.clone(),
+                                opt: &opt,
+                                #[cfg(test)]
+                                part,
+                                file: &mut file,
+                            };
+                            if let Some(window) = pilot
+                                .try_pair(candidate, response, &mut pending, received)
+                                .await?
+                            {
+                                body = None;
+                                active = Some(Box::new(window));
+                            }
+                            break;
+                        }
+                    }
+                }
             }
             if consumed > 0 {
                 pending.drain(..consumed);

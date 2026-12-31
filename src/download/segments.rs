@@ -1081,7 +1081,7 @@ impl Coordinator {
                 }
                 discard_part(&part)?;
                 remove_segment_metadata(&part);
-                fetch_body(&url, &part, 0, opt, token, tx).await
+                fetch_body(&url, &part, 0, opt, token, tx, false).await
             }
             Some(WorkerFailure::Error(error)) => Err(error),
         }

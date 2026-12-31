@@ -102,6 +102,14 @@ impl Origin {
         self.changed.notify_one();
     }
 
+    fn recovery(status: u16) -> Duration {
+        if matches!(status, 502 | 504) {
+            Duration::from_secs(2)
+        } else {
+            RECOVERY
+        }
+    }
+
     fn wait_for(state: &State, now: Instant) -> Result<Option<Duration>, DownloadError> {
         let Some((until, status)) = state.pressure else {
             return Ok(None);
@@ -117,12 +125,7 @@ impl Origin {
         // probe. Recover the ordinary lane plan automatically after quiet time.
         // A gateway error is not evidence of a long-lived connection cap.
         // Serialize its first recovery wave, not a whole minute of traffic.
-        let recovery = if matches!(status, 502 | 504) {
-            Duration::from_secs(2)
-        } else {
-            RECOVERY
-        };
-        let remaining = (until + recovery).saturating_duration_since(now);
+        let remaining = (until + Self::recovery(status)).saturating_duration_since(now);
         Ok((state.active != 0 && !remaining.is_zero()).then_some(remaining))
     }
 
@@ -168,6 +171,17 @@ pub(super) struct Lease {
     origin: Arc<Origin>,
     _slot: SemaphorePermit<'static>,
     _auto: Option<tokio::sync::OwnedSemaphorePermit>,
+}
+
+impl Lease {
+    pub(super) fn recovering(&self) -> bool {
+        self.origin
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pressure
+            .is_some_and(|(until, status)| Instant::now() < until + Origin::recovery(status))
+    }
 }
 
 impl Drop for Lease {

@@ -85,6 +85,10 @@ static TRACE: Mutex<Vec<(std::time::Instant, u64, usize)>> = Mutex::new(Vec::new
 static SYNC_TIMES: Mutex<Vec<(std::time::Instant, Duration)>> = Mutex::new(Vec::new());
 static FIRST_DELAY_END: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
+pub(super) fn adaptive_sync_delay() -> u64 {
+    DELAY.load(Ordering::Relaxed)
+}
+
 pub(super) fn probe_sync(part: &std::path::Path, start: std::time::Instant) {
     if part.ends_with("checkpoint-probe.part") {
         SYNC_TIMES.lock().unwrap().push((start, start.elapsed()));
@@ -406,6 +410,7 @@ async fn checkpoint_concurrent_tails_commit_once_and_legacy_holes_are_not_truste
 }
 
 pub(super) struct FastRangeSource {
+    requests: Arc<AtomicU64>,
     pub(super) url: String,
     pub(super) peak: Arc<AtomicU64>,
     task: tokio::task::JoinHandle<()>,
@@ -428,7 +433,7 @@ async fn timed_source(total: u64, lag: Duration) -> FastRangeSource {
 }
 
 async fn skewed_source(total: u64, lag: Duration, tail_lag: Duration) -> FastRangeSource {
-    paced_source(total, lag, tail_lag, 0, 0).await
+    paced_source(total, lag, tail_lag, 0, 0, None).await
 }
 
 async fn paced_source(
@@ -437,10 +442,15 @@ async fn paced_source(
     tail_lag: Duration,
     per_mib_ms: u64,
     first_mib_ms: u64,
+    case: Option<String>,
 ) -> FastRangeSource {
+    let probe = case.is_some();
+    let scenario = case.unwrap_or_default();
     let active = Arc::new(AtomicU64::new(0));
     let peak = Arc::new(AtomicU64::new(0));
     let high = peak.clone();
+    let requests = Arc::new(AtomicU64::new(0));
+    let hits = requests.clone();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/fast", listener.local_addr().unwrap());
     let task = tokio::spawn(async move {
@@ -452,6 +462,8 @@ async fn paced_source(
             let block = block.clone();
             let active = active.clone();
             let high = high.clone();
+            let index = hits.fetch_add(1, Ordering::Relaxed);
+            let scenario = scenario.clone();
             tokio::spawn(async move {
                 struct Guard(Arc<AtomicU64>);
                 impl Drop for Guard {
@@ -463,7 +475,7 @@ async fn paced_source(
                     active.fetch_add(1, Ordering::Relaxed) + 1,
                     Ordering::Relaxed,
                 );
-                let _guard = Guard(active);
+                let _guard = Guard(active.clone());
                 if !lag.is_zero() {
                     tokio::time::sleep(lag).await;
                 }
@@ -487,12 +499,30 @@ async fn paced_source(
                 let range = text.lines().find_map(|line| {
                     let value = line.strip_prefix("range: bytes=")?;
                     let (start, end) = value.trim().split_once('-')?;
-                    Some((start.parse::<u64>().ok()?, end.parse::<u64>().ok()?))
+                    Some((
+                        start.parse::<u64>().ok()?,
+                        if end.is_empty() {
+                            total - 1
+                        } else {
+                            end.parse::<u64>().ok()?
+                        },
+                    ))
                 });
                 let (start, end) = match range {
                     Some((start, end)) if start <= end && end < total => (start, end),
                     _ => (0, total - 1),
                 };
+                if (index == 1 && scenario == "pilot429") || (index == 6 && scenario == "late503") {
+                    let status = if index == 1 { 429 } else { 503 };
+                    let reply = format!(
+                        "HTTP/1.1 {status} Busy\r\nRetry-After: 90\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = socket.write_all(reply.as_bytes()).await;
+                    return;
+                }
+                if index >= 6 && scenario == "late_rtt" {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
                 if start > 0 && end == total - 1 && !tail_lag.is_zero() {
                     tokio::time::sleep(tail_lag).await;
                 }
@@ -506,14 +536,34 @@ async fn paced_source(
                         end - start + 1
                     )
                 };
+                let header = if !probe || scenario == "no_tag" {
+                    header
+                } else {
+                    header.replacen(
+                        "Connection: close",
+                        "ETag: \"paced\"\r\nConnection: close",
+                        1,
+                    )
+                };
                 if socket.write_all(header.as_bytes()).await.is_err() {
                     return;
+                }
+                if index == 0 && scenario == "first" {
+                    tokio::time::sleep(Duration::from_millis(550)).await;
                 }
                 let mut sent = start;
                 let began = tokio::time::Instant::now();
                 let pace = if start == 0 { first_mib_ms } else { per_mib_ms };
                 while sent <= end {
-                    if pace > 0 {
+                    if index == 6 && scenario == "short" && sent > start {
+                        return;
+                    }
+                    if scenario == "shared" {
+                        tokio::time::sleep(Duration::from_millis(
+                            pace * active.load(Ordering::Relaxed) / 4,
+                        ))
+                        .await;
+                    } else if pace > 0 {
                         tokio::time::sleep_until(
                             // Charge the *end* of each block: short Range requests
                             // must not receive a free first 256 KiB per GET.
@@ -528,7 +578,14 @@ async fn paced_source(
                         .await;
                     }
                     let n = ((end - sent + 1) as usize).min(block.len());
-                    if socket.write_all(&block[..n]).await.is_err() {
+                    let pattern;
+                    let data = if scenario == "pattern" {
+                        pattern = vec![((sent >> 18) % 251) as u8; n];
+                        &pattern[..]
+                    } else {
+                        &block[..n]
+                    };
+                    if socket.write_all(data).await.is_err() {
                         return;
                     }
                     sent += n as u64;
@@ -536,7 +593,12 @@ async fn paced_source(
             });
         }
     });
-    FastRangeSource { url, task, peak }
+    FastRangeSource {
+        url,
+        task,
+        peak,
+        requests,
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -567,6 +629,7 @@ async fn auto_dispatch_probe() {
         Duration::ZERO,
         pace,
         first,
+        Some(std::env::var("AUTO_SCENARIO").unwrap_or_default()),
     )
     .await;
     let dir = tempfile::tempdir().unwrap();
@@ -581,6 +644,9 @@ async fn auto_dispatch_probe() {
     DISK.lock().unwrap().clear();
     let start = std::time::Instant::now();
     let mut prev = 0;
+    let scenario = std::env::var("AUTO_SCENARIO").unwrap_or_default();
+    let token = CancellationToken::new();
+    let limiter = Arc::new(RateLimiter::new((rate > 0).then_some(rate * 1024)));
     let observer = segments::SegmentObserver::default();
     let n = fetch_to_part(
         &source.url,
@@ -591,22 +657,85 @@ async fn auto_dispatch_probe() {
             connections: Some(connections),
             auto_hint: std::env::var("AUTO_HINT").ok().and_then(|s| s.parse().ok()),
             storage_kind: Some(storage),
-            ordered_reads: std::env::var("GUANGYAPAN_HDD_ORDERED").as_deref() == Ok("1"),
+            limiter: Some(limiter.clone()),
+            ordered_reads: ordered_override() == Some(true),
+            disable_adaptive_reads: ordered_override().is_some(),
             rate_bps: (rate > 0).then_some(rate * 1024),
             buffer_cap_provider: Some(Arc::new(|| Some(1 << 20))),
             segment_observer: Some(observer.clone()),
             ..Default::default()
         },
-        CancellationToken::new(),
+        token.clone(),
         Duration::from_secs(180),
         |p| {
             assert!(p.downloaded >= prev);
             prev = p.downloaded;
+            if observer.ordered_peak() >= 2 && p.downloaded >= 80 << 20 {
+                match scenario.as_str() {
+                    "pause" => token.cancel(),
+                    "hot" => limiter.set_limit(Some(32 << 20)),
+                    "late_disk" => SLOW_WRITE.store(90, Ordering::Relaxed),
+                    _ => (),
+                }
+            }
         },
     )
-    .await
-    .unwrap();
+    .await;
+    if matches!(scenario.as_str(), "pause" | "late503" | "short") {
+        match scenario.as_str() {
+            "pause" => assert!(matches!(n, Err(DownloadError::Cancelled))),
+            "late503" => assert!(matches!(n, Err(DownloadError::Status(503)))),
+            _ => assert!(matches!(n, Err(DownloadError::Transfer))),
+        }
+        let saved = std::fs::metadata(&part).unwrap().len();
+        assert!(saved > 0 && saved < total && !segments::meta_path(&part).exists());
+        assert!(observer.ordered_peak() >= 2);
+        eprintln!(
+            "scenario={scenario} saved={saved} requests={}",
+            source.requests.load(Ordering::Relaxed)
+        );
+        let fresh = fast_source(total).await;
+        let done = fetch_to_part(
+            &fresh.url,
+            &part,
+            saved,
+            PartOptions {
+                expected: Some(total),
+                storage_kind: Some(StorageKind::Rotational),
+                ..Default::default()
+            },
+            CancellationToken::new(),
+            Duration::from_secs(30),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(done, total);
+        assert_eq!(PAYLOAD.load(Ordering::Relaxed), total);
+        let trace = TRACE.lock().unwrap();
+        assert!(trace.windows(2).all(|p| p[0].1 + p[0].2 as u64 == p[1].1));
+        return;
+    }
+    let n = n.unwrap();
     let elapsed = start.elapsed().as_secs_f64();
+    let requests = source.requests.load(Ordering::Relaxed);
+    eprintln!(
+        "requests={requests} ordered_peak={}",
+        observer.ordered_peak()
+    );
+    if let Ok(want) = std::env::var("EXPECT_HDD") {
+        match want.as_str() {
+            "single" => assert_eq!(requests, 1),
+            "upgrade" => assert!(
+                requests > 4
+                    && observer.ordered_peak() >= 2
+                    && segments::segment_progress(&part).is_none()
+            ),
+            "reject" => assert_eq!(requests, 2),
+            "close" => assert!((5..60).contains(&requests) && observer.ordered_peak() >= 2),
+            _ => panic!("invalid expectation"),
+        }
+    }
     assert_eq!(n, total);
     assert_eq!(prev, total);
     assert_eq!(PAYLOAD.load(Ordering::Relaxed), total);
@@ -680,7 +809,16 @@ async fn auto_dispatch_probe() {
         if n == 0 {
             break;
         }
-        assert!(buf[..n].iter().all(|b| *b == 7));
+        if scenario == "pattern" {
+            assert!(
+                buf[..n]
+                    .iter()
+                    .enumerate()
+                    .all(|(i, b)| *b == (((count + i as u64) >> 18) % 251) as u8)
+            );
+        } else {
+            assert!(buf[..n].iter().all(|b| *b == 7));
+        }
         count += n as u64;
     }
     assert_eq!(count, total);

@@ -165,7 +165,7 @@ pub struct Scheduler {
     /// Test/embedding override for the destination storage class (`None` probes
     /// the host once per automatic or diagnostics-enabled attempt).
     download_storage_kind: Option<download::StorageKind>,
-    ordered_reads: bool,
+    ordered_reads: Option<bool>,
     /// D90: last attempt metadata per task id (storage, hint, configured).
     attempt_meta: Arc<Mutex<HashMap<String, AttemptMeta>>>,
 }
@@ -198,7 +198,7 @@ impl Scheduler {
         Self {
             queue,
             slots: Arc::new(AtomicUsize::new(clamp_concurrent(slots))),
-            ordered_reads: std::env::var("GUANGYAPAN_HDD_ORDERED").as_deref() == Ok("1"),
+            ordered_reads: download::ordered_override(),
             resolve: Some(Arc::new(move |id, request_id| {
                 Box::pin(resolve(id, request_id))
             })),
@@ -248,7 +248,7 @@ impl Scheduler {
             queue,
             slots: Arc::new(AtomicUsize::new(clamp_concurrent(slots))),
             resolve: None,
-            ordered_reads: false,
+            ordered_reads: Some(false),
             folder_lister: None,
             integration_cloud: None,
             summary_ema: Arc::new(Mutex::new(EtaState::default())),
@@ -1398,7 +1398,8 @@ impl Scheduler {
                     connections_provider: None,
                     // Classified once per attempt before the worker started.
                     storage_kind: Some(storage),
-                    ordered_reads: self.ordered_reads,
+                    ordered_reads: self.ordered_reads == Some(true),
+                    disable_adaptive_reads: self.ordered_reads.is_some(),
                     verify_legacy_resume: md5.is_some(),
                     segment_observer: diag_sampler.as_ref().map(|s| s.segments.clone()),
                     part_created: Some(Arc::new(move || {
@@ -1478,6 +1479,22 @@ impl Scheduler {
                         let _ = fs::remove_file(part);
                         download::segments::remove_segment_metadata(part);
                         self.clear_part_identity(id);
+                    } else if (error.is_busy_response()
+                        || matches!(error, download::DownloadError::Range))
+                        && configured == 0
+                        && storage == download::StorageKind::Rotational
+                        && resume_from == 0
+                        && self.ordered_reads.is_none()
+                        && let Some(current) =
+                            synced_prefix(part, total, checkpoint.as_ref(), diag_last_downloaded)
+                    {
+                        // The append loop flushed and synced before returning this
+                        // later GET failure. Do not adopt a replaced or longer file.
+                        let mut state = self.lock();
+                        if let Some(t) = state.tasks.get_mut(id) {
+                            t["partIdentity"] = current.to_json().unwrap_or(Value::Null);
+                        }
+                        state.commit_change(Some(id));
                     } else if matches!(error, download::DownloadError::Range) {
                         // Retryable range mismatch: keep the verified prefix untouched.
                     } else if matches!(
@@ -1688,6 +1705,22 @@ impl Scheduler {
 /// D53: a preallocated multi-connection part already has its full length, so
 /// the durable `.segmeta` (valid identity, missing ranges) also makes the
 /// failure resumable.
+fn synced_prefix(
+    part: &Path,
+    total: Option<u64>,
+    checkpoint: Option<&Receipt>,
+    written: u64,
+) -> Option<Receipt> {
+    let current = Receipt::capture(part)?;
+    let old = checkpoint?;
+    (written > 0
+        && written < total?
+        && written == current.len()
+        && (old == &current || old.advanced(&current, false))
+        && download::segments::segment_state(part) == download::segments::SegmentState::Absent)
+        .then_some(current)
+}
+
 fn resumable_failure(
     error: &download::DownloadError,
     part: &Path,
