@@ -1,0 +1,378 @@
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  min-width: 0;
+  padding-block: var(--s4);
+  border-top: 1px solid var(--line);
+}
+
+.card h2,
+.cardHeader h2 {
+  margin: 0;
+}
+
+.cardHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  flex-wrap: wrap;
+}
+
+.accountMenu {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.accountName {
+  max-width: 12rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.menuError {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  flex-wrap: wrap;
+}
+
+.controls {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  flex-wrap: wrap;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: var(--s3);
+  min-width: 0;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  min-width: 0;
+}
+
+.field label {
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.field input,
+.form textarea,
+.form input {
+  width: 100%;
+  min-width: 0;
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  max-width: none;
+}
+
+.form textarea {
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+  border: 1px solid var(--line);
+  border-radius: var(--control);
+  padding: var(--s2) var(--s3);
+  min-height: 5rem;
+  resize: vertical;
+  max-width: 100%;
+}
+
+.primaryButton,
+.secondaryButton,
+.dangerButton {
+  min-height: 44px;
+}
+
+.primaryButton {
+  background: var(--primary);
+  color: #241406;
+  border-color: transparent;
+  font-weight: 600;
+}
+
+.secondaryButton {
+  background: var(--surface);
+}
+
+.dangerButton {
+  color: #ffb4a8;
+  border-color: #7f3a33;
+}
+
+:global(:root[data-theme="light"]) .dangerButton {
+  color: #8a231a;
+  border-color: #c97970;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2rem;
+  padding-inline: var(--s2);
+  border: 1px solid var(--line);
+  border-radius: var(--control);
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+.statusLine {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.hint {
+  margin: 0;
+  font-size: 0.875rem;
+}
+
+.errorText {
+  margin: 0;
+  color: #ff9b8f;
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+:global(:root[data-theme="light"]) .errorText {
+  color: #a12622;
+}
+
+.errorBox {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  flex-wrap: wrap;
+  padding: var(--s2) var(--s3);
+  border: 1px solid #7f3a33;
+  border-radius: var(--control);
+  color: #ff9b8f;
+  font-size: 0.875rem;
+}
+
+:global(:root[data-theme="light"]) .errorBox {
+  border-color: #c97970;
+  color: #a12622;
+}
+
+.rightsGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: var(--s2) var(--s3);
+  margin: 0;
+}
+
+.rightsItem {
+  min-width: 0;
+  padding-block: var(--s2);
+  border-bottom: 1px solid var(--line);
+}
+
+.rightsItem dt {
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+
+.rightsItem dd {
+  margin: var(--s1) 0 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.loginBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  min-width: 0;
+}
+
+.tabs {
+  display: flex;
+  gap: var(--s1);
+  flex-wrap: wrap;
+}
+
+.tab {
+  flex: 1 1 6rem;
+  min-height: 44px;
+  padding-inline: var(--s2);
+  background: var(--surface);
+  color: var(--muted);
+  border-radius: var(--control);
+}
+
+.tabActive {
+  color: var(--accent);
+  border-color: var(--accent);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 0.3em;
+}
+
+.tabPanel {
+  padding-top: var(--s1);
+  min-width: 0;
+}
+
+.qrLayout {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--s2);
+  text-align: center;
+  min-width: 0;
+}
+
+.qrBox {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 200px;
+  max-width: 100%;
+  min-height: 200px;
+  padding: var(--s2);
+  background: #fff;
+  color: #111;
+  border: 1px solid var(--line);
+  border-radius: var(--menu);
+  overflow: hidden;
+}
+
+.qrCanvas {
+  display: grid;
+  place-items: center;
+  width: 168px;
+  height: 168px;
+  max-width: 100%;
+}
+
+.qrCanvas canvas,
+.qrCanvas img {
+  max-width: 100%;
+  height: auto;
+  display: block;
+}
+
+.qrStatus {
+  margin: 0;
+  color: #333;
+  font-size: 0.875rem;
+}
+
+.qrOverlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s2);
+  padding: var(--s3);
+  background: rgb(0 0 0 / 0.84);
+  color: #fff;
+  border-radius: inherit;
+}
+
+.qrOverlayText {
+  margin: 0;
+  color: #fff;
+  font-weight: 600;
+}
+
+.qrErrorBox {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--s2);
+  text-align: center;
+  color: #7a1f1f;
+}
+
+.qrErrorBox .errorText {
+  color: #7a1f1f;
+}
+
+.phoneRow,
+.codeRow {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+.prefix {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  min-height: 44px;
+  padding-inline: var(--s2);
+  border: 1px solid var(--line);
+  border-radius: var(--control);
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.phoneRow input,
+.codeRow input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.codeRow button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.smsMessage {
+  margin: 0;
+  padding: var(--s2) var(--s3);
+  border: 1px solid var(--line);
+  border-radius: var(--control);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 420px) {
+  .grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .row > * {
+    flex: 1 1 auto;
+  }
+}

@@ -1,0 +1,560 @@
+import { useEffect, useId, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { useNotify } from "../../shared/ui";
+import { saveSettingsPatch } from "./api";
+import { SETTINGS_QUERY_KEY } from "./hooks";
+import {
+  buildGeneralPatch,
+  buildTransferPatch,
+  formValuesKey,
+  formatDownloadConnections,
+  formatTransferLimit,
+  mergeSettings,
+  patchIsEmpty,
+  toFormValues,
+  transferLimitStatusText,
+  type Settings,
+  type SettingsFormValues,
+  type SettingsPatch,
+} from "./model";
+import styles from "./settings.module.css";
+
+export interface SettingsPanelProps {
+  settings: Settings | null;
+  loading: boolean;
+  error: string;
+  onRetry: () => void;
+  onPickFolder?: (
+    currentPath: string,
+  ) => Promise<string | null> | string | null;
+}
+
+function errorMessageOf(error: unknown, fallback: string): string {
+  if (error instanceof Error && error.message) return error.message;
+  return fallback;
+}
+
+export function SettingsPanel({
+  settings,
+  loading,
+  error,
+  onRetry,
+  onPickFolder,
+}: SettingsPanelProps) {
+  const notify = useNotify();
+  const client = useQueryClient();
+  const baseId = useId();
+  const [form, setForm] = useState<SettingsFormValues | null>(null);
+  const [baseline, setBaseline] = useState<SettingsFormValues | null>(null);
+  const [generalBusy, setGeneralBusy] = useState(false);
+  const [transferBusy, setTransferBusy] = useState(false);
+  const [generalError, setGeneralError] = useState("");
+  const [transferError, setTransferError] = useState("");
+  const [diagEnabled, setDiagEnabled] = useState(false);
+  const [diagBusy, setDiagBusy] = useState(false);
+  const [diagError, setDiagError] = useState("");
+
+  const aliveRef = useRef(true);
+  const generalBusyRef = useRef(false);
+  const transferBusyRef = useRef(false);
+  const diagBusyRef = useRef(false);
+  const generalControllerRef = useRef<AbortController | null>(null);
+  const transferControllerRef = useRef<AbortController | null>(null);
+  const diagControllerRef = useRef<AbortController | null>(null);
+  const pathRef = useRef<HTMLInputElement | null>(null);
+  const bufferRef = useRef<HTMLInputElement | null>(null);
+  const connectionsRef = useRef<HTMLInputElement | null>(null);
+
+  const persisted = settings ? toFormValues(settings) : null;
+  const persistedKey = persisted ? formValuesKey(persisted) : "";
+
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+      generalControllerRef.current?.abort();
+      transferControllerRef.current?.abort();
+      diagControllerRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!persisted) return;
+    setForm(persisted);
+    setBaseline(persisted);
+    // Sync only when persisted form fields change; password/version updates
+    // must not wipe unsaved edits in other sections.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [persistedKey]);
+
+  useEffect(() => {
+    setDiagEnabled(settings?.download_diagnostics_enabled === true);
+  }, [settings?.download_diagnostics_enabled]);
+
+  function updateForm<K extends keyof SettingsFormValues>(
+    key: K,
+    value: SettingsFormValues[K],
+  ) {
+    setForm((previous) =>
+      previous ? { ...previous, [key]: value } : previous,
+    );
+  }
+
+  function focusInvalid(field: string) {
+    if (field === "downloadDir") pathRef.current?.focus();
+    else if (field === "buffer") bufferRef.current?.focus();
+    else if (field === "connections") connectionsRef.current?.focus();
+  }
+
+  async function pickFolder() {
+    if (!form || !onPickFolder) return;
+    try {
+      const picked = await onPickFolder(form.downloadDir);
+      if (typeof picked === "string" && picked) {
+        updateForm("downloadDir", picked);
+        setGeneralError("");
+      }
+    } catch (failure) {
+      setGeneralError(`选择目录失败: ${errorMessageOf(failure, "请重试")}`);
+    }
+  }
+
+  async function submitGeneral() {
+    if (generalBusyRef.current || !form || !settings) return;
+    const result = buildGeneralPatch(form, settings);
+    if (!result.ok) {
+      setGeneralError(result.message);
+      focusInvalid(result.field);
+      return;
+    }
+    if (patchIsEmpty(result.patch)) {
+      setGeneralError("");
+      notify("没有需要保存的更改");
+      return;
+    }
+    generalBusyRef.current = true;
+    setGeneralBusy(true);
+    setGeneralError("");
+    generalControllerRef.current?.abort();
+    const controller = new AbortController();
+    generalControllerRef.current = controller;
+    try {
+      const saved = await saveSettingsPatch(result.patch, controller.signal);
+      if (!aliveRef.current || controller.signal.aborted) return;
+      client.setQueryData<Settings>(SETTINGS_QUERY_KEY, (previous) =>
+        previous ? mergeSettings(previous, saved, result.patch) : previous,
+      );
+      notify("NAS 下载目录、并发与分页设置已保存");
+    } catch (failure) {
+      if (!aliveRef.current || controller.signal.aborted) return;
+      const message = errorMessageOf(failure, "请重试");
+      setGeneralError(`保存失败: ${message}`);
+      if (baseline) setForm(baseline);
+    } finally {
+      if (aliveRef.current && !controller.signal.aborted) {
+        generalBusyRef.current = false;
+        setGeneralBusy(false);
+      }
+    }
+  }
+
+  async function submitTransfer() {
+    if (transferBusyRef.current || !form || !settings) return;
+    const result = buildTransferPatch(form, settings);
+    if (!result.ok) {
+      setTransferError(result.message);
+      focusInvalid(result.field);
+      return;
+    }
+    if (patchIsEmpty(result.patch)) {
+      setTransferError("");
+      notify("没有需要保存的更改");
+      return;
+    }
+    transferBusyRef.current = true;
+    setTransferBusy(true);
+    setTransferError("");
+    transferControllerRef.current?.abort();
+    const controller = new AbortController();
+    transferControllerRef.current = controller;
+    try {
+      const saved = await saveSettingsPatch(result.patch, controller.signal);
+      if (!aliveRef.current || controller.signal.aborted) return;
+      client.setQueryData<Settings>(SETTINGS_QUERY_KEY, (previous) =>
+        previous ? mergeSettings(previous, saved, result.patch) : previous,
+      );
+      notify(
+        `限速已保存：下载 ${formatTransferLimit(result.normalized.downloadLimitKbps)} / 上传 ${formatTransferLimit(result.normalized.uploadLimitKbps)} · 缓冲 ${result.normalized.downloadBufferKb} KB · 连接 ${formatDownloadConnections(result.normalized.downloadConnections)}`,
+      );
+    } catch (failure) {
+      if (!aliveRef.current || controller.signal.aborted) return;
+      const message = errorMessageOf(failure, "请重试");
+      setTransferError(`保存限速失败: ${message}`);
+      if (baseline) setForm(baseline);
+    } finally {
+      if (aliveRef.current && !controller.signal.aborted) {
+        transferBusyRef.current = false;
+        setTransferBusy(false);
+      }
+    }
+  }
+
+  async function toggleDiagnostics(desired: boolean) {
+    if (diagBusyRef.current) return;
+    const previous = diagEnabled;
+    diagBusyRef.current = true;
+    setDiagBusy(true);
+    setDiagError("");
+    diagControllerRef.current?.abort();
+    const controller = new AbortController();
+    diagControllerRef.current = controller;
+    const patch: SettingsPatch = { download_diagnostics_enabled: desired };
+    try {
+      const saved = await saveSettingsPatch(patch, controller.signal);
+      if (!aliveRef.current || controller.signal.aborted) return;
+      if (typeof saved.download_diagnostics_enabled !== "boolean")
+        throw new Error("设置响应格式异常");
+      const next = saved.download_diagnostics_enabled;
+      client.setQueryData<Settings>(SETTINGS_QUERY_KEY, (current) =>
+        current
+          ? mergeSettings(
+              current,
+              { ...saved, download_diagnostics_enabled: next },
+              patch,
+            )
+          : current,
+      );
+      setDiagEnabled(next);
+      notify(next ? "已开启下载详情诊断日志" : "已关闭下载详情诊断日志");
+    } catch (failure) {
+      if (!aliveRef.current || controller.signal.aborted) return;
+      const message = errorMessageOf(failure, "请重试");
+      setDiagEnabled(previous);
+      setDiagError(`保存下载详情诊断开关失败: ${message}`);
+      notify(`保存下载详情诊断开关失败: ${message}`);
+    } finally {
+      if (aliveRef.current && !controller.signal.aborted) {
+        diagBusyRef.current = false;
+        setDiagBusy(false);
+      }
+    }
+  }
+
+  if (!settings) {
+    if (loading)
+      return (
+        <section className={styles.card}>
+          <h2>系统设置</h2>
+          <p role="status">正在读取设置…</p>
+        </section>
+      );
+    if (error)
+      return (
+        <section className={styles.card}>
+          <h2>系统设置</h2>
+          <div className={styles.errorBox} role="alert">
+            <span>加载设置失败：{error}</span>
+            <button
+              type="button"
+              className={styles.secondaryButton}
+              onClick={onRetry}
+            >
+              重试加载设置
+            </button>
+          </div>
+        </section>
+      );
+    return null;
+  }
+
+  if (!form || !baseline) {
+    return (
+      <section className={styles.card}>
+        <h2>系统设置</h2>
+        <p role="status">正在读取设置…</p>
+      </section>
+    );
+  }
+
+  const bufferHintId = `${baseId}-diag-hint`;
+
+  return (
+    <div className={styles.stack}>
+      {error && (
+        <div className={styles.errorBox} role="alert">
+          <span>设置刷新失败：{error}</span>
+          <button
+            type="button"
+            className={styles.secondaryButton}
+            onClick={onRetry}
+          >
+            重试加载设置
+          </button>
+        </div>
+      )}
+
+      <section
+        className={styles.card}
+        aria-labelledby={`${baseId}-general-title`}
+      >
+        <h2 id={`${baseId}-general-title`}>NAS 落地下载目录与并发控制</h2>
+        <p>
+          指定光鸭网盘文件下载至飞牛 NAS
+          的本地共享文件夹路径，并设置最大同时下载个数。
+        </p>
+        <div className={styles.field}>
+          <label htmlFor={`${baseId}-download-dir`}>NAS 本地下载目录</label>
+          <div className={styles.pathRow}>
+            <input
+              ref={pathRef}
+              id={`${baseId}-download-dir`}
+              type="text"
+              aria-label="NAS 本地下载目录"
+              placeholder="/vol1/1000/下载/光鸭网盘"
+              value={form.downloadDir}
+              onChange={(event) => {
+                updateForm("downloadDir", event.target.value);
+                setGeneralError("");
+              }}
+            />
+            {onPickFolder && (
+              <button
+                type="button"
+                className={styles.secondaryButton}
+                onClick={() => void pickFolder()}
+              >
+                浏览...
+              </button>
+            )}
+          </div>
+        </div>
+        <div className={styles.numberRow}>
+          <div className={styles.numberCopy}>
+            <span className={styles.itemTitle}>最大同时下载个数限制</span>
+            <span className={styles.itemHint}>
+              超出数量的任务自动排队，前序完成后自动接力（1 ~ 16）
+            </span>
+          </div>
+          <div className={styles.numberControl}>
+            <input
+              id={`${baseId}-max-downloads`}
+              type="number"
+              aria-label="最大同时下载个数"
+              min={1}
+              max={16}
+              value={form.maxConcurrentDownloads}
+              onChange={(event) => {
+                updateForm("maxConcurrentDownloads", event.target.value);
+                setGeneralError("");
+              }}
+            />
+            <span>个</span>
+          </div>
+        </div>
+        <div className={styles.numberRow}>
+          <div className={styles.numberCopy}>
+            <span className={styles.itemTitle}>文件列表每页显示数量</span>
+            <span className={styles.itemHint}>
+              可设为 10、20、50、100 或任意自定义条数（输入 0 代表单页全部显示）
+            </span>
+          </div>
+          <div className={styles.numberControl}>
+            <input
+              id={`${baseId}-page-size`}
+              type="number"
+              aria-label="文件列表每页显示数量"
+              min={0}
+              max={5000}
+              value={form.filePageSize}
+              onChange={(event) => {
+                updateForm("filePageSize", event.target.value);
+                setGeneralError("");
+              }}
+            />
+            <span>条/页</span>
+          </div>
+        </div>
+        {settings.config_path && (
+          <p className={styles.configNotice}>
+            🛡️ 永久保留保护已开启（版本更新将自动保留下载与 STRM 配置）
+            <code title={`当前持久化配置路径: ${settings.config_path}`}>
+              {settings.config_path}
+            </code>
+          </p>
+        )}
+        {generalError && (
+          <p role="alert" className={styles.errorText}>
+            {generalError}
+          </p>
+        )}
+        <div className={styles.row}>
+          <button
+            type="button"
+            className={styles.primaryButton}
+            disabled={generalBusy}
+            onClick={() => void submitGeneral()}
+          >
+            {generalBusy ? "保存中..." : "保存配置"}
+          </button>
+        </div>
+      </section>
+
+      <section
+        className={styles.card}
+        aria-labelledby={`${baseId}-transfer-title`}
+      >
+        <h2 id={`${baseId}-transfer-title`}>🚦 传输限速</h2>
+        <p>
+          限制光鸭网盘下载 / 上传占用的带宽，所有任务合计生效；0 表示不限速。
+        </p>
+        <div className={styles.numberRow}>
+          <div className={styles.numberCopy}>
+            <span className={styles.itemTitle}>⬇️ 下载限速</span>
+            <span className={styles.itemHint}>
+              所有下载任务合计不超过该值；多连接分片仍受此合计限速，保存后立即生效（运行中下载在
+              250ms 内按新速率生效）
+            </span>
+          </div>
+          <div className={styles.numberControl}>
+            <input
+              id={`${baseId}-download-limit`}
+              type="number"
+              aria-label="下载限速 KB/s"
+              min={0}
+              max={1048576}
+              value={form.downloadLimitKbps}
+              onChange={(event) => {
+                updateForm("downloadLimitKbps", event.target.value);
+                setTransferError("");
+              }}
+            />
+            <span>KB/s</span>
+          </div>
+        </div>
+        <div className={styles.numberRow}>
+          <div className={styles.numberCopy}>
+            <span className={styles.itemTitle}>⬆️ 上传限速</span>
+            <span className={styles.itemHint}>
+              按长期平均速率，所有上传任务合计不超过该值；0
+              表示不限速。允许短时突发，重传计入，秒传不计。
+            </span>
+          </div>
+          <div className={styles.numberControl}>
+            <input
+              id={`${baseId}-upload-limit`}
+              type="number"
+              aria-label="上传限速 KB/s"
+              min={0}
+              max={1048576}
+              value={form.uploadLimitKbps}
+              onChange={(event) => {
+                updateForm("uploadLimitKbps", event.target.value);
+                setTransferError("");
+              }}
+            />
+            <span>KB/s</span>
+          </div>
+        </div>
+        <div className={styles.numberRow}>
+          <div className={styles.numberCopy}>
+            <span className={styles.itemTitle}>🧮 下载缓冲上限</span>
+            <span className={styles.itemHint}>
+              仅限速时作为每任务批量令牌桶上限；越大越少限速器开销，但内存和进度刷新延迟增加（64-8192
+              KB，默认 512）
+            </span>
+          </div>
+          <div className={styles.numberControl}>
+            <input
+              ref={bufferRef}
+              id={`${baseId}-buffer`}
+              type="number"
+              aria-label="下载缓冲上限 KB"
+              min={64}
+              max={8192}
+              step={64}
+              value={form.downloadBufferKb}
+              onChange={(event) => {
+                updateForm("downloadBufferKb", event.target.value);
+                setTransferError("");
+              }}
+            />
+            <span>KB</span>
+          </div>
+        </div>
+        <div className={styles.numberRow}>
+          <div className={styles.numberCopy}>
+            <span className={styles.itemTitle}>
+              🔀 下载连接数（多连接 Range 分片）
+            </span>
+            <span className={styles.itemHint}>
+              多连接 Range 分片，仅支持 Range
+              的大文件生效，仍受总下载限速；连接越多占用更多连接/内存；0
+              自动（0-16，默认 0）
+            </span>
+          </div>
+          <div className={styles.numberControl}>
+            <input
+              ref={connectionsRef}
+              id={`${baseId}-connections`}
+              type="number"
+              aria-label="下载连接数"
+              min={0}
+              max={16}
+              step={1}
+              value={form.downloadConnections}
+              onChange={(event) => {
+                updateForm("downloadConnections", event.target.value);
+                setTransferError("");
+              }}
+            />
+            <span>连接</span>
+          </div>
+        </div>
+        <div className={styles.switchRow}>
+          <div className={styles.numberCopy}>
+            <label htmlFor={`${baseId}-diag`} className={styles.itemTitle}>
+              📝 下载详情诊断日志（调试）
+            </label>
+            <span id={bufferHintId} className={styles.itemHint}>
+              默认关闭。开启后仅为进行中的下载任务在日志中心每秒记录一条脱敏诊断，并在限速变化、暂停、继续、完成、失败与取消时追加汇总，便于排查速度波动；不记录下载地址或凭据。关闭时仍保留普通下载开始/完成/暂停/取消日志。
+            </span>
+          </div>
+          <input
+            id={`${baseId}-diag`}
+            type="checkbox"
+            role="switch"
+            aria-label="下载详情诊断日志"
+            aria-describedby={bufferHintId}
+            className={styles.switch}
+            checked={diagEnabled}
+            disabled={diagBusy}
+            onChange={(event) => void toggleDiagnostics(event.target.checked)}
+          />
+        </div>
+        {diagError && (
+          <p role="alert" className={styles.errorText}>
+            {diagError}
+          </p>
+        )}
+        {transferError && (
+          <p role="alert" className={styles.errorText}>
+            {transferError}
+          </p>
+        )}
+        <div className={styles.row}>
+          <span className={styles.statusLine} role="status" aria-live="polite">
+            {transferLimitStatusText(settings)}
+          </span>
+          <button
+            type="button"
+            className={styles.primaryButton}
+            disabled={transferBusy}
+            onClick={() => void submitTransfer()}
+          >
+            {transferBusy ? "保存中..." : "保存限速"}
+          </button>
+        </div>
+      </section>
+    </div>
+  );
+}
