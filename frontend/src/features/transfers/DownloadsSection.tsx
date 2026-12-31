@@ -1,0 +1,651 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { Dialog, useNotify } from "../../shared/ui";
+import { classifyUploadTasks } from "../uploads/model";
+import { fetchUploads } from "../uploads/api";
+import type { UploadTask } from "../uploads/model";
+import {
+  publishDownloadsSummary,
+  useDownloadsSummaryOwner,
+} from "../../app/TransferSummary";
+import { fetchDownloadSummary, postTransferActionRequest } from "./api";
+import { errorMessage } from "./format";
+import { Icon } from "./icons";
+import {
+  activeDownloads,
+  clampConcurrency,
+  CONCURRENCY_DEFAULT,
+  defaultDeleteFileChecked,
+  doneDownloads,
+  downloadRowView,
+  evaluateTransferAction,
+  type DownloadTask,
+  type DownloadsSnapshot,
+  type TransferAction,
+} from "./model";
+import { transferPollGroup, useGroupedPolledQuery } from "./pollGroup";
+import {
+  ensureTransferSettings,
+  saveDownloadPrefs,
+  useTransferSettings,
+} from "./settingsStore";
+import styles from "./transfers.module.css";
+
+export interface TransferCounts {
+  downloadsActive: number;
+  downloadsDone: number;
+  uploadsActive: number;
+  uploadsDone: number;
+}
+
+interface DownloadsFeed extends DownloadsSnapshot {
+  uploads: UploadTask[];
+  uploadsError: string;
+}
+
+type DeleteTarget =
+  { kind: "single"; task: DownloadTask } | { kind: "all"; count: number };
+
+const DOWNLOADS_KEY = ["transfers", "downloads"] as const;
+
+async function loadDownloads(
+  previous: DownloadsFeed | undefined,
+  signal: AbortSignal,
+): Promise<DownloadsFeed> {
+  const snapshot = await fetchDownloadSummary(signal);
+  let uploads = previous?.uploads ?? [];
+  let uploadsError = "";
+  try {
+    uploads = await fetchUploads(signal);
+  } catch (cause) {
+    if (signal.aborted) throw cause;
+    uploadsError = errorMessage(cause, "加载上传任务失败");
+  }
+  return { ...snapshot, uploads, uploadsError };
+}
+
+function badgeClass(badge: string): string {
+  switch (badge) {
+    case "success":
+      return styles.badgeSuccess ?? "";
+    case "warning":
+      return styles.badgeWarning ?? "";
+    case "failed":
+      return styles.badgeFailed ?? "";
+    case "dim":
+      return styles.badgeDim ?? "";
+    default:
+      return styles.badgeActive ?? "";
+  }
+}
+
+export function DownloadsSection({
+  onCounts,
+}: {
+  onCounts?: (counts: TransferCounts) => void;
+}) {
+  const notify = useNotify();
+  const client = useQueryClient();
+  const settingsState = useTransferSettings();
+  const settings = settingsState.settings;
+  const [tab, setTab] = useState<"active" | "done">("active");
+  const [concurrencyDraft, setConcurrencyDraft] = useState(() =>
+    String(settings?.max_concurrent_downloads ?? CONCURRENCY_DEFAULT),
+  );
+  const [pendingKeys, setPendingKeys] = useState<ReadonlySet<string>>(
+    () => new Set<string>(),
+  );
+  const pendingRef = useRef<Set<string>>(new Set());
+  const [actionError, setActionError] = useState("");
+  const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
+  const [deleteChecked, setDeleteChecked] = useState(false);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
+  const deleteRef = useRef(false);
+
+  useDownloadsSummaryOwner(true);
+
+  const query = useGroupedPolledQuery(
+    transferPollGroup,
+    DOWNLOADS_KEY,
+    loadDownloads,
+    1500,
+    0.2,
+  );
+  const { data, error, refresh } = query;
+
+  useEffect(() => {
+    if (data && !error) publishDownloadsSummary(data.summary);
+  }, [data, error]);
+
+  useEffect(() => {
+    if (settingsState.status === "idle") {
+      void ensureTransferSettings().catch(() => {});
+    }
+  }, [settingsState.status]);
+
+  const storeConcurrent =
+    settings?.max_concurrent_downloads ?? CONCURRENCY_DEFAULT;
+  useEffect(() => {
+    setConcurrencyDraft(String(storeConcurrent));
+  }, [storeConcurrent]);
+
+  const downloads = data?.downloads ?? [];
+  const activeList = activeDownloads(downloads);
+  const doneList = doneDownloads(downloads);
+
+  useEffect(() => {
+    if (!data) return;
+    const uploads = classifyUploadTasks(data.uploads);
+    onCounts?.({
+      downloadsActive: activeList.length,
+      downloadsDone: doneList.length,
+      uploadsActive: uploads.active.length,
+      uploadsDone: uploads.done.length,
+    });
+  }, [data, activeList.length, doneList.length, onCounts]);
+
+  const syncPending = useCallback(() => {
+    setPendingKeys(new Set(pendingRef.current));
+  }, []);
+
+  const optimisticUpdate = useCallback(
+    (taskId: string, patch: Partial<DownloadTask>) => {
+      client.setQueryData<DownloadsFeed>(DOWNLOADS_KEY, (previous) =>
+        previous
+          ? {
+              ...previous,
+              downloads: previous.downloads.map((task) =>
+                task.taskId === taskId ? { ...task, ...patch } : task,
+              ),
+            }
+          : previous,
+      );
+    },
+    [client],
+  );
+
+  async function runRowAction(
+    key: string,
+    action: TransferAction,
+    body: Record<string, unknown>,
+    opts: { deleteFile?: boolean } = {},
+  ): Promise<boolean> {
+    if (pendingRef.current.has(key)) return false;
+    pendingRef.current.add(key);
+    syncPending();
+    setActionError("");
+    try {
+      const payload = await postTransferActionRequest(action, body);
+      const outcome = evaluateTransferAction(action, payload, opts);
+      notify(outcome.message);
+      if (outcome.ok) {
+        if (action === "pause") {
+          optimisticUpdate(String(body.taskId ?? ""), {
+            status: "paused",
+            speed: "已暂停",
+            eta: "--",
+          });
+        } else if (action === "resume") {
+          optimisticUpdate(String(body.taskId ?? ""), {
+            status: "pending",
+            speed: "排队等待中",
+            eta: "--",
+          });
+        }
+        return true;
+      }
+      setActionError(outcome.message);
+      return false;
+    } catch (cause) {
+      const base = errorMessage(cause, "网络错误");
+      const message =
+        action === "pause"
+          ? `暂停失败：${base}`
+          : action === "resume"
+            ? `继续失败：${base}`
+            : `操作失败或没有可处理的任务，请刷新后重试（${base}）`;
+      notify(message);
+      setActionError(message);
+      return false;
+    } finally {
+      pendingRef.current.delete(key);
+      syncPending();
+      refresh();
+    }
+  }
+
+  async function commitConcurrency() {
+    const next = clampConcurrency(concurrencyDraft);
+    setConcurrencyDraft(String(next));
+    if (next === storeConcurrent) return;
+    if (pendingRef.current.has("concurrency")) return;
+    pendingRef.current.add("concurrency");
+    syncPending();
+    setActionError("");
+    try {
+      await saveDownloadPrefs({ max_concurrent_downloads: next });
+      notify(`已将同时下载任务上限设为 ${next} 个`);
+    } catch (cause) {
+      setConcurrencyDraft(String(storeConcurrent));
+      const message = `保存并发设置失败：${errorMessage(cause, "保存失败")}`;
+      notify(message);
+      setActionError(message);
+    } finally {
+      pendingRef.current.delete("concurrency");
+      syncPending();
+      refresh();
+    }
+  }
+
+  function openDelete(task: DownloadTask) {
+    setDeleteTarget({ kind: "single", task });
+    setDeleteChecked(defaultDeleteFileChecked(task.status));
+    setDeleteError("");
+  }
+
+  function openClear() {
+    if (doneList.length === 0) {
+      notify("当前没有可清空的已完成/历史记录");
+      return;
+    }
+    setDeleteTarget({ kind: "all", count: doneList.length });
+    setDeleteChecked(false);
+    setDeleteError("");
+  }
+
+  async function confirmDelete() {
+    if (!deleteTarget || deleteRef.current) return;
+    deleteRef.current = true;
+    setDeleteBusy(true);
+    setDeleteError("");
+    const deleteFile = deleteChecked;
+    const action: TransferAction =
+      deleteTarget.kind === "single" ? "delete" : "clear-completed";
+    const body: Record<string, unknown> =
+      deleteTarget.kind === "single"
+        ? { taskId: deleteTarget.task.taskId, deleteFile }
+        : { deleteFile };
+    try {
+      const payload = await postTransferActionRequest(action, body);
+      const outcome = evaluateTransferAction(action, payload, { deleteFile });
+      notify(outcome.message);
+      if (outcome.ok) {
+        setDeleteTarget(null);
+        setActionError("");
+      } else {
+        setDeleteError(outcome.message);
+        setActionError(outcome.message);
+      }
+    } catch (cause) {
+      const message = `删除失败：${errorMessage(cause, "网络错误")}`;
+      setDeleteError(message);
+      setActionError(message);
+      notify(message);
+    } finally {
+      deleteRef.current = false;
+      setDeleteBusy(false);
+      refresh();
+    }
+  }
+
+  async function copyPath(pathText: string) {
+    if (!pathText) return;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(pathText);
+        notify("已复制保存路径");
+        return;
+      }
+    } catch {
+      /* fall through to execCommand fallback */
+    }
+    try {
+      const textArea = document.createElement("textarea");
+      textArea.value = pathText;
+      textArea.style.position = "fixed";
+      textArea.style.opacity = "0";
+      textArea.setAttribute("readonly", "");
+      document.body.appendChild(textArea);
+      textArea.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(textArea);
+      notify(ok ? "已复制保存路径" : "复制失败，请手动选择路径复制");
+    } catch {
+      notify("复制失败，请手动选择路径复制");
+    }
+  }
+
+  const displayList = tab === "active" ? activeList : doneList;
+  const rowBusy = (taskId: string) =>
+    Array.from(pendingKeys).some((key) => key.endsWith(`:${taskId}`));
+  const cancelAllBusy = pendingKeys.has("cancel-all");
+
+  let pendingIndex = 0;
+
+  return (
+    <div role="tabpanel" aria-label="下载任务">
+      <div className={styles.filters}>
+        <div role="group" aria-label="下载任务筛选" className={styles.segment}>
+          <button
+            type="button"
+            aria-pressed={tab === "active"}
+            className={tab === "active" ? styles.segmentOn : styles.segmentOff}
+            onClick={() => setTab("active")}
+          >
+            进行中 <span>{activeList.length}</span>
+          </button>
+          <button
+            type="button"
+            aria-pressed={tab === "done"}
+            className={tab === "done" ? styles.segmentOn : styles.segmentOff}
+            onClick={() => setTab("done")}
+          >
+            历史记录 <span>{doneList.length}</span>
+          </button>
+        </div>
+        <div className={styles.controls}>
+          <label className={styles.concurrency}>
+            同时下载
+            <input
+              type="number"
+              min={1}
+              max={16}
+              aria-label="同时下载任务上限"
+              value={concurrencyDraft}
+              onChange={(event) => setConcurrencyDraft(event.target.value)}
+              onBlur={() => void commitConcurrency()}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") event.currentTarget.blur();
+              }}
+            />
+            个
+          </label>
+          {tab === "active" && activeList.length > 0 && !error ? (
+            <button
+              type="button"
+              className={styles.secondary}
+              title="取消全部下载任务"
+              disabled={cancelAllBusy}
+              onClick={() => void runRowAction("cancel-all", "cancel-all", {})}
+            >
+              <Icon name="cancel" /> 全部取消
+            </button>
+          ) : null}
+          {tab === "done" && doneList.length > 0 && !error ? (
+            <button
+              type="button"
+              className={styles.secondary}
+              title="清空已完成、取消及失败的下载记录"
+              onClick={openClear}
+            >
+              <Icon name="delete" /> 清空下载历史
+            </button>
+          ) : null}
+        </div>
+      </div>
+
+      {actionError ? (
+        <p role="alert" className={styles.actionError}>
+          {actionError}
+        </p>
+      ) : null}
+
+      <div className={styles.listHead} aria-hidden="true">
+        <span>文件与路径</span>
+        <span>状态与进度</span>
+        <span>速度与剩余</span>
+        <span>操作</span>
+      </div>
+
+      {error ? (
+        <div role="alert" className={styles.errorBlock}>
+          <p>加载下载任务失败</p>
+          <p>{error.message}</p>
+          <button
+            type="button"
+            className={styles.secondary}
+            onClick={() => refresh()}
+          >
+            重试
+          </button>
+        </div>
+      ) : !data ? (
+        <div role="status" className={styles.emptyBlock}>
+          <p>正在加载下载任务…</p>
+        </div>
+      ) : displayList.length === 0 ? (
+        <div role="status" className={styles.emptyBlock}>
+          <p>{tab === "active" ? "暂无正在进行的下载任务" : "暂无下载历史"}</p>
+          <p>
+            {tab === "active"
+              ? "新的下载任务会显示在这里"
+              : "已完成、失败或取消的下载任务会保留在这里"}
+          </p>
+        </div>
+      ) : (
+        <ul className={styles.list}>
+          {displayList.map((task) => {
+            let queuePos = "";
+            if (task.status === "pending") {
+              pendingIndex += 1;
+              queuePos = String(pendingIndex);
+            }
+            const view = downloadRowView(task, queuePos);
+            const busy = rowBusy(task.taskId);
+            return (
+              <li
+                key={task.taskId}
+                className={`${styles.row} ${styles[`row_${view.statusKey}`] ?? ""}`}
+                data-status={view.statusKey}
+              >
+                <div className={styles.rowMain}>
+                  <span className={styles.rowIcon} aria-hidden="true">
+                    <Icon name="file" size={20} />
+                  </span>
+                  <div className={styles.rowBody}>
+                    <span className={styles.rowName} title={task.fileName}>
+                      {task.fileName}
+                    </span>
+                    {view.pathText ? (
+                      <span className={styles.rowPath}>
+                        <span>保存路径:</span>
+                        <code title={view.pathText}>{view.pathText}</code>
+                        <button
+                          type="button"
+                          className={styles.iconButton}
+                          title="复制保存路径"
+                          aria-label="复制保存路径"
+                          onClick={() => void copyPath(view.pathText)}
+                        >
+                          <Icon name="copy" />
+                        </button>
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+                <div className={styles.rowProgress}>
+                  <div className={styles.rowTop}>
+                    <span
+                      className={`${styles.badge} ${badgeClass(view.badge)}`}
+                    >
+                      {view.statusText}
+                    </span>
+                    <span className={styles.percent} aria-hidden="true">
+                      {view.percent}%
+                    </span>
+                  </div>
+                  <div
+                    className={styles.bar}
+                    role="progressbar"
+                    aria-label="下载进度"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={view.percent}
+                  >
+                    <div
+                      className={
+                        view.statusKey === "completed"
+                          ? styles.barDone
+                          : styles.barFill
+                      }
+                      style={{ width: `${view.percent}%` }}
+                    />
+                  </div>
+                  <span className={styles.sizeText}>{view.sizeText}</span>
+                </div>
+                <div className={styles.rowMeta}>
+                  {view.showSpeed ? (
+                    <span>
+                      <span>速度: </span>
+                      <strong>{view.speedText}</strong>
+                    </span>
+                  ) : null}
+                  {view.showEta ? <span>{view.etaText}</span> : null}
+                  {view.pausedNote ? <span>可点击「继续」断点续传</span> : null}
+                  {view.errorText ? (
+                    <span className={styles.rowError}>
+                      原因: {view.errorText}
+                    </span>
+                  ) : null}
+                  {view.showMetaPlaceholder ? <span>—</span> : null}
+                </div>
+                <div className={styles.rowActions}>
+                  {view.canRetry ? (
+                    <button
+                      type="button"
+                      className={styles.iconButton}
+                      title="重试下载"
+                      aria-label={`重试下载 ${task.fileName}`}
+                      disabled={busy}
+                      onClick={() =>
+                        void runRowAction(`retry:${task.taskId}`, "retry", {
+                          taskId: task.taskId,
+                        })
+                      }
+                    >
+                      <Icon name="retry" />
+                    </button>
+                  ) : null}
+                  {view.canPause ? (
+                    <button
+                      type="button"
+                      className={styles.iconButton}
+                      title="暂停下载"
+                      aria-label={`暂停下载 ${task.fileName}`}
+                      disabled={busy}
+                      onClick={() =>
+                        void runRowAction(`pause:${task.taskId}`, "pause", {
+                          taskId: task.taskId,
+                        })
+                      }
+                    >
+                      <Icon name="pause" />
+                    </button>
+                  ) : null}
+                  {view.canResume ? (
+                    <button
+                      type="button"
+                      className={styles.iconButton}
+                      title="继续下载"
+                      aria-label={`继续下载 ${task.fileName}`}
+                      disabled={busy}
+                      onClick={() =>
+                        void runRowAction(`resume:${task.taskId}`, "resume", {
+                          taskId: task.taskId,
+                        })
+                      }
+                    >
+                      <Icon name="resume" />
+                    </button>
+                  ) : null}
+                  {view.canCancel ? (
+                    <button
+                      type="button"
+                      className={`${styles.iconButton} ${styles.iconDanger}`}
+                      title="取消下载"
+                      aria-label={`取消下载 ${task.fileName}`}
+                      disabled={busy}
+                      onClick={() =>
+                        void runRowAction(`cancel:${task.taskId}`, "cancel", {
+                          taskId: task.taskId,
+                          reportResult: true,
+                        })
+                      }
+                    >
+                      <Icon name="cancel" />
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className={`${styles.iconButton} ${styles.iconDanger}`}
+                    title="删除任务"
+                    aria-label={`删除任务 ${task.fileName}`}
+                    disabled={busy}
+                    onClick={() => openDelete(task)}
+                  >
+                    <Icon name="delete" />
+                  </button>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      {deleteTarget ? (
+        <Dialog
+          title={
+            deleteTarget.kind === "single"
+              ? "删除下载任务"
+              : "清空已完成与历史记录"
+          }
+          onClose={() => {
+            if (!deleteRef.current) setDeleteTarget(null);
+          }}
+        >
+          <div className={styles.dialogBody}>
+            <p>
+              {deleteTarget.kind === "single"
+                ? "确定要删除以下下载任务吗？"
+                : "确定要清空全部已完成、已取消及失败的下载任务吗？"}
+            </p>
+            <strong>
+              {deleteTarget.kind === "single"
+                ? deleteTarget.task.fileName
+                : `共 ${deleteTarget.count} 条下载任务记录`}
+            </strong>
+            {deleteTarget.kind === "single" && deleteTarget.task.path ? (
+              <p className={styles.pathBox}>
+                NAS 路径: <code>{deleteTarget.task.path}</code>
+              </p>
+            ) : null}
+            <label className={styles.checkboxRow}>
+              <input
+                type="checkbox"
+                checked={deleteChecked}
+                onChange={(event) => setDeleteChecked(event.target.checked)}
+              />
+              <span>同时删除 NAS 硬盘上的对应文件（含未完成临时分片）</span>
+            </label>
+            {deleteError ? (
+              <p role="alert" className={styles.errorText}>
+                {deleteError}
+              </p>
+            ) : null}
+            <footer className={styles.dialogFooter}>
+              <button
+                type="button"
+                className={styles.danger}
+                disabled={deleteBusy}
+                onClick={() => void confirmDelete()}
+              >
+                {deleteBusy ? "正在删除..." : "确定删除"}
+              </button>
+            </footer>
+          </div>
+        </Dialog>
+      ) : null}
+    </div>
+  );
+}

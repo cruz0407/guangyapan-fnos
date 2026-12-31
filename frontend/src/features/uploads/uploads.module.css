@@ -1,0 +1,358 @@
+.panelTop {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  flex-wrap: wrap;
+  margin-bottom: var(--s2);
+}
+
+.dialogBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  min-width: 0;
+  max-height: min(70dvh, 34rem);
+  overflow-y: auto;
+}
+
+.dialogFooter {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--s2);
+  flex-wrap: wrap;
+  margin-top: var(--s2);
+}
+
+.primary,
+.secondary,
+.danger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s1);
+  min-height: 40px;
+  padding: var(--s2) var(--s3);
+  border-radius: var(--control);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: inherit;
+  font-size: 0.875rem;
+}
+
+.primary {
+  background: var(--primary);
+  border-color: transparent;
+  color: #241406;
+  font-weight: 600;
+}
+
+.danger {
+  background: #c62828;
+  border-color: transparent;
+  color: #fff;
+  font-weight: 600;
+}
+
+.iconButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0;
+  border-radius: var(--control);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.errorText {
+  margin: 0;
+  color: #ff8b8b;
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+
+:global([data-theme="light"]) .errorText {
+  color: #b42323;
+}
+
+.tabs {
+  display: flex;
+  gap: var(--s1);
+  padding: var(--s1);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: var(--menu);
+  flex-wrap: wrap;
+}
+
+.tabOn,
+.tabOff {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s1);
+  flex: 1;
+  min-width: 8rem;
+  min-height: 40px;
+  padding: var(--s2) var(--s3);
+  border-radius: var(--control);
+  border: 1px solid transparent;
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.tabOn {
+  background: var(--surface);
+  border-color: var(--accent);
+  color: var(--ink);
+}
+
+.tabOff {
+  background: transparent;
+  color: var(--muted);
+}
+
+.targetRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  padding: var(--s2) var(--s3);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: var(--menu);
+  flex-wrap: wrap;
+  font-size: 0.8125rem;
+}
+
+.targetRow strong {
+  color: var(--accent);
+  overflow-wrap: anywhere;
+}
+
+.fieldHint {
+  display: block;
+  font-size: 0.75rem;
+  color: var(--muted);
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+.rowGap {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.rowGap input {
+  flex: 1;
+  min-width: 10rem;
+}
+
+.dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--s1);
+  width: 100%;
+  padding: var(--s3);
+  background: var(--bg);
+  border: 2px dashed var(--line);
+  border-radius: var(--menu);
+  color: inherit;
+  text-align: center;
+  font-size: 0.8125rem;
+  min-height: 96px;
+  justify-content: center;
+}
+
+.dropzone:focus-within,
+.dropzone:hover {
+  border-color: var(--accent);
+}
+
+.dropzoneButton {
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  font-weight: 600;
+  min-height: 36px;
+  padding: var(--s1) var(--s2);
+}
+
+.selectedCard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  padding: var(--s2) var(--s3);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: var(--menu);
+  min-width: 0;
+}
+
+.selectedHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  flex-wrap: wrap;
+  font-size: 0.8125rem;
+  min-width: 0;
+}
+
+.selectedList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  max-height: 9rem;
+  overflow-y: auto;
+}
+
+.selectedList li {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  padding: var(--s1) var(--s2);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--control);
+  min-width: 0;
+  font-size: 0.75rem;
+}
+
+.selectedInfo {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  gap: 2px;
+}
+
+.selectedInfo code {
+  font-family: ui-monospace, monospace;
+  color: var(--muted);
+  font-size: 0.6875rem;
+}
+
+.ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.fileSize {
+  font-family: ui-monospace, monospace;
+  color: var(--muted);
+  font-size: 0.75rem;
+  flex-shrink: 0;
+}
+
+.noteCard {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--s2) var(--s3);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: var(--control);
+  font-size: 0.75rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.noteCard strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.progressSection {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  padding-top: var(--s1);
+}
+
+.progressHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  font-size: 0.8125rem;
+}
+
+.progressBar {
+  height: 8px;
+  border-radius: 4px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+
+.progressBar div {
+  height: 100%;
+  background: var(--primary);
+  border-radius: 4px;
+  transition: width 0.25s ease;
+}
+
+.progressMeta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  font-size: 0.75rem;
+  color: var(--muted);
+  min-width: 0;
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (max-width: 720px) {
+  .primary,
+  .secondary,
+  .danger,
+  .tabOn,
+  .tabOff,
+  .dropzoneButton {
+    min-height: 44px;
+  }
+
+  .iconButton {
+    width: 44px;
+    height: 44px;
+    min-height: 44px;
+  }
+
+  .rowGap input {
+    min-width: 0;
+  }
+}
