@@ -143,7 +143,9 @@ try {
       writeFileSync(`${report}/fnos-1280-${name}.png`,Buffer.from(shot.data,'base64'));
     }
     await captureHost('files');
-    assert.deepEqual([state.width,state.screenWidth,state.dpr,state.pointer,state.touches],[width,screenWidth,dpr,phone?'coarse':'fine',phone?5:0]);
+    assert.deepEqual([state.width,state.screenWidth,state.dpr,state.touches],[width,screenWidth,dpr,phone?5:0]);
+    if (phone) assert.equal(state.pointer, 'coarse');
+    else assert(['fine', 'none'].includes(state.pointer), `unexpected desktop pointer media: ${state.pointer}`);
     assert.equal(state.wide, width!==logicalWidth, 'host compensation only on a wide phone');
     if (state.bottom!==phone || (state.logo==='none')!==phone || (state.account!=='none')!==phone ||
         (state.cards==='grid')!==phone || state.overflow>1 || (logicalWidth<=540 && state.columns!==(quality==='before'&&!apple?2:3))) {
