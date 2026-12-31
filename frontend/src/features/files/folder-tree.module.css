@@ -1,0 +1,106 @@
+.picker {
+  display: grid;
+  gap: var(--s3);
+  min-width: 0;
+}
+
+.location {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  flex-wrap: wrap;
+  color: var(--accent);
+  border: 1px solid var(--line);
+  border-radius: var(--control);
+  padding: var(--s2);
+}
+
+.tree,
+.group {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: min(42vh, 320px);
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--control);
+  min-width: 0;
+}
+
+.group {
+  border: 0;
+  max-height: none;
+  overflow: visible;
+}
+
+.node {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-height: 44px;
+  padding: var(--s1) var(--s2);
+  cursor: pointer;
+  border-radius: var(--control);
+  min-width: 0;
+}
+
+.node:hover {
+  background: var(--surface);
+}
+
+.selected {
+  background: var(--surface);
+  outline: 1px solid var(--accent);
+}
+
+.arrow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  flex: none;
+  color: var(--muted);
+}
+
+.icon {
+  display: inline-flex;
+  flex: none;
+}
+
+.name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+}
+
+.check {
+  color: var(--accent);
+  flex: none;
+}
+
+.hint {
+  padding: var(--s2) var(--s4);
+  color: var(--muted);
+}
+
+.createForm {
+  display: grid;
+  gap: var(--s2);
+  border-top: 1px solid var(--line);
+  padding-top: var(--s3);
+}
+
+.footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--s2);
+  flex-wrap: wrap;
+}
