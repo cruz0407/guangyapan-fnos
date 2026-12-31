@@ -12,8 +12,8 @@
     "e2e": "playwright test",
     "build": "vite build && node scripts/assets.mjs --write",
     "verify": "vite build && node scripts/assets.mjs",
-    "format": "prettier --write src tests scripts *.ts *.json index.html !package-lock.json",
-    "format:check": "prettier --check src tests scripts *.ts *.json index.html !package-lock.json"
+    "format": "prettier --write src tests scripts *.ts package.json tsconfig.json index.html",
+    "format:check": "prettier --check src tests scripts *.ts package.json tsconfig.json index.html"
   },
   "dependencies": {
     "react": "^19.2.0",
