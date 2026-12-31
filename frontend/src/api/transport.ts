@@ -43,13 +43,24 @@ export function adoptSessionToken(value: string) {
 type AbortSignalWithAny = typeof AbortSignal & {
   any?: (signals: AbortSignal[]) => AbortSignal;
 };
+export interface SignalScope {
+  signal: AbortSignal;
+  dispose: () => void;
+}
 /**
  * `AbortSignal.any` compatibility layer for WebViews that predate it (fnOS
- * embedded host). Falls back to a manual composite controller.
+ * embedded host). The fallback registers abort listeners and returns a
+ * disposable scope so successful requests can release them (no listener leak
+ * across polling); native `AbortSignal.any` is returned untouched.
  */
-export function combineSignals(signals: AbortSignal[]): AbortSignal {
+export function combineSignalsWithCleanup(signals: AbortSignal[]): SignalScope {
   const any = (AbortSignal as AbortSignalWithAny).any;
-  if (typeof any === "function") return any.call(AbortSignal, signals);
+  if (typeof any === "function") {
+    return {
+      signal: any.call(AbortSignal, signals),
+      dispose: () => {},
+    };
+  }
   const controller = new AbortController();
   const aborted = signals.find((signal) => signal.aborted);
   if (aborted) {
@@ -58,10 +69,13 @@ export function combineSignals(signals: AbortSignal[]): AbortSignal {
     } catch {
       controller.abort();
     }
-    return controller.signal;
+    return { signal: controller.signal, dispose: () => {} };
   }
   const cleanups: Array<() => void> = [];
+  let disposed = false;
   const cleanup = () => {
+    if (disposed) return;
+    disposed = true;
     for (const remove of cleanups.splice(0)) remove();
   };
   for (const signal of signals) {
@@ -76,7 +90,10 @@ export function combineSignals(signals: AbortSignal[]): AbortSignal {
     signal.addEventListener("abort", onAbort, { once: true });
     cleanups.push(() => signal.removeEventListener("abort", onAbort));
   }
-  return controller.signal;
+  return { signal: controller.signal, dispose: cleanup };
+}
+export function combineSignals(signals: AbortSignal[]): AbortSignal {
+  return combineSignalsWithCleanup(signals).signal;
 }
 /** `AbortSignal.throwIfAborted` compatibility for older WebViews. */
 export function throwIfAborted(signal: AbortSignal): void {
@@ -152,8 +169,9 @@ interface Options {
   json?: unknown;
   signal?: AbortSignal;
 }
-function scoped(signal?: AbortSignal) {
-  return signal ? combineSignals([signal, lifetime.signal]) : lifetime.signal;
+function scoped(signal?: AbortSignal): SignalScope {
+  if (!signal) return { signal: lifetime.signal, dispose: () => {} };
+  return combineSignalsWithCleanup([signal, lifetime.signal]);
 }
 function request(path: string, { signal, json, method = "GET" }: Options) {
   const url = endpoint(path);
@@ -173,29 +191,40 @@ export async function api<T = unknown>(
   path: string,
   options: Options = {},
 ): Promise<T> {
-  const signal = scoped(options.signal);
-  const response = await request(path, { ...options, signal });
-  const text = await response.text();
-  // Ignore a late response (including stale 401) after logout even if the body was buffered.
-  throwIfAborted(signal);
-  return decode<T>(endpoint(path).pathname, response.status, text);
+  const scope = scoped(options.signal);
+  try {
+    const response = await request(path, {
+      ...options,
+      signal: scope.signal,
+    });
+    const text = await response.text();
+    // Ignore a late response (including stale 401) after logout even if the body was buffered.
+    throwIfAborted(scope.signal);
+    return decode<T>(endpoint(path).pathname, response.status, text);
+  } finally {
+    scope.dispose();
+  }
 }
 export async function exportLogs(signal?: AbortSignal) {
   const path = "/api/logs/export";
-  const active = scoped(signal);
-  const response = await request(path, { signal: active });
-  if (
-    !response.ok ||
-    response.headers.get("content-type")?.includes("application/json")
-  ) {
-    const text = await response.text();
-    throwIfAborted(active);
-    decode(path, response.status, text);
-    throw new ApiError("日志导出格式异常", response.status);
+  const scope = scoped(signal);
+  try {
+    const response = await request(path, { signal: scope.signal });
+    if (
+      !response.ok ||
+      response.headers.get("content-type")?.includes("application/json")
+    ) {
+      const text = await response.text();
+      throwIfAborted(scope.signal);
+      decode(path, response.status, text);
+      throw new ApiError("日志导出格式异常", response.status);
+    }
+    const file = await response.blob();
+    throwIfAborted(scope.signal);
+    return file;
+  } finally {
+    scope.dispose();
   }
-  const file = await response.blob();
-  throwIfAborted(active);
-  return file;
 }
 // Upload is intentionally separate: fetch has no portable upload progress callback.
 export function upload<T>(
@@ -206,16 +235,31 @@ export function upload<T>(
 ): Promise<T> {
   return new Promise((resolve, reject) => {
     const url = endpoint(path);
-    const active = scoped(signal);
-    throwIfAborted(active);
+    const scope = scoped(signal);
+    const active = scope.signal;
     const xhr = new XMLHttpRequest();
+    const abort = () => xhr.abort();
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      active.removeEventListener("abort", abort);
+      scope.dispose();
+    };
+    try {
+      throwIfAborted(active);
+    } catch (error) {
+      finish();
+      reject(error);
+      return;
+    }
     xhr.open("POST", url.href);
     headers().forEach((v, k) => {
       xhr.setRequestHeader(k, v);
     });
-    const abort = () => xhr.abort();
     xhr.upload.onprogress = (e) => onProgress(e.loaded, e.total);
     xhr.onload = () => {
+      finish();
       try {
         throwIfAborted(active);
         resolve(decode<T>(url.pathname, xhr.status, xhr.responseText));
@@ -223,9 +267,15 @@ export function upload<T>(
         reject(error);
       }
     };
-    xhr.onabort = () => reject(new DOMException("上传已取消", "AbortError"));
-    xhr.onerror = () => reject(new ApiError("上传连接失败", 0));
-    xhr.onloadend = () => active.removeEventListener("abort", abort);
+    xhr.onabort = () => {
+      finish();
+      reject(new DOMException("上传已取消", "AbortError"));
+    };
+    xhr.onerror = () => {
+      finish();
+      reject(new ApiError("上传连接失败", 0));
+    };
+    xhr.onloadend = () => finish();
     active.addEventListener("abort", abort, { once: true });
     xhr.send(body);
   });

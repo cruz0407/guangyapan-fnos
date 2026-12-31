@@ -250,10 +250,12 @@
 
 .sizeCol {
   width: 7rem;
+  white-space: nowrap;
 }
 
 .dateCol {
   width: 10.5rem;
+  white-space: nowrap;
 }
 
 .actionCol {
@@ -305,6 +307,7 @@
   color: var(--muted);
   font-size: 0.75rem;
   flex: none;
+  white-space: nowrap;
 }
 
 .rowActions {
@@ -521,10 +524,6 @@
     width: 5.5rem;
   }
 
-  .dateCol {
-    width: 8rem;
-  }
-
   .rowActions button {
     padding: var(--s1) var(--s1);
     font-size: 0.75rem;
@@ -584,6 +583,13 @@
   .table td {
     padding: 0;
     border: 0;
+  }
+
+  /* Must win over `.table td { display: block }` above: narrow screens use the
+     meta line only (one size, no duplicated desktop size/date columns). */
+  .table td.sizeCol,
+  .table td.dateCol {
+    display: none;
   }
 
   .table td[colspan] {

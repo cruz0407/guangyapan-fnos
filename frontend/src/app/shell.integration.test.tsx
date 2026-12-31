@@ -286,6 +286,12 @@ it("clears module-level feature state when the Web session locks", async () => {
   mockFetch(async (record) => {
     if (record.path === "/api/web-auth/status")
       return json({ enabled: true, authenticated: true });
+    if (record.path === "/api/user")
+      return json({
+        is_logged_in: true,
+        name: "合成用户",
+        nickname: "合成用户",
+      });
     return undefined;
   });
   resetTransferSettingsForTests({

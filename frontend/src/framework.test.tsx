@@ -3,6 +3,7 @@ import { render, screen, cleanup, waitFor } from "@testing-library/react";
 import {
   api,
   combineSignals,
+  combineSignalsWithCleanup,
   setSession,
   sessionExpired,
   exportLogs,
@@ -180,5 +181,169 @@ it("throws AbortError without AbortSignal.throwIfAborted (embedded WebView fallb
         "throwIfAborted",
         descriptor,
       );
+  }
+});
+
+function patchAbortListenerCounts(): {
+  counts: Map<AbortSignal, number>;
+  restore: () => void;
+} {
+  const counts = new Map<AbortSignal, number>();
+  const addOriginal = AbortSignal.prototype.addEventListener;
+  const removeOriginal = AbortSignal.prototype.removeEventListener;
+  const anyDescriptor = Object.getOwnPropertyDescriptor(AbortSignal, "any");
+  Object.defineProperty(AbortSignal, "any", {
+    configurable: true,
+    value: undefined,
+  });
+  AbortSignal.prototype.addEventListener = function (
+    this: AbortSignal,
+    type: string,
+    listener: EventListenerOrEventListenerObject | null,
+    options?: boolean | AddEventListenerOptions,
+  ) {
+    if (type === "abort") counts.set(this, (counts.get(this) ?? 0) + 1);
+    return addOriginal.call(this, type, listener as EventListener, options);
+  } as typeof AbortSignal.prototype.addEventListener;
+  AbortSignal.prototype.removeEventListener = function (
+    this: AbortSignal,
+    type: string,
+    listener: EventListenerOrEventListenerObject | null,
+    options?: boolean | EventListenerOptions,
+  ) {
+    if (type === "abort") counts.set(this, (counts.get(this) ?? 0) - 1);
+    return removeOriginal.call(this, type, listener as EventListener, options);
+  } as typeof AbortSignal.prototype.removeEventListener;
+  return {
+    counts,
+    restore: () => {
+      AbortSignal.prototype.addEventListener = addOriginal;
+      AbortSignal.prototype.removeEventListener = removeOriginal;
+      if (anyDescriptor)
+        Object.defineProperty(AbortSignal, "any", anyDescriptor);
+    },
+  };
+}
+
+it("releases combined abort listeners on dispose and after successful/failed api calls", async () => {
+  const patched = patchAbortListenerCounts();
+  try {
+    const source = new AbortController();
+    const scope = combineSignalsWithCleanup([
+      source.signal,
+      new AbortController().signal,
+    ]);
+    expect(patched.counts.get(source.signal)).toBe(1);
+    scope.dispose();
+    expect(patched.counts.get(source.signal)).toBe(0);
+    scope.dispose();
+    expect(patched.counts.get(source.signal)).toBe(0);
+
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(Response.json({ ok: true }))
+        .mockRejectedValueOnce(new TypeError("network down")),
+    );
+    const local = new AbortController();
+    await api("/api/user", { signal: local.signal });
+    await expect(api("/api/user", { signal: local.signal })).rejects.toThrow();
+    const live = Array.from(patched.counts.values()).filter(
+      (value) => value > 0,
+    );
+    expect(live).toEqual([]);
+  } finally {
+    patched.restore();
+  }
+});
+
+it("releases fallback abort listeners after upload success, error and abort", async () => {
+  const patched = patchAbortListenerCounts();
+  const originalXhr = globalThis.XMLHttpRequest;
+  class FakeXhr {
+    status = 200;
+    responseText = JSON.stringify({ uploadId: "u1" });
+    upload: { onprogress?: (event: ProgressEvent) => void } = {};
+    onload?: () => void;
+    onabort?: () => void;
+    onerror?: () => void;
+    onloadend?: () => void;
+    aborted = false;
+    mode: "success" | "error" | "abort" = "success";
+    open() {}
+    setRequestHeader() {}
+    abort() {
+      this.aborted = true;
+      this.onabort?.();
+      this.onloadend?.();
+    }
+    send() {
+      if (this.mode === "success") {
+        this.onload?.();
+        this.onloadend?.();
+      } else if (this.mode === "error") {
+        this.onerror?.();
+        this.onloadend?.();
+      }
+    }
+  }
+  let lastXhr: FakeXhr | undefined;
+  class TrackedXhr extends FakeXhr {
+    constructor() {
+      super();
+      lastXhr = this;
+    }
+  }
+  try {
+    vi.stubGlobal("XMLHttpRequest", TrackedXhr);
+    const ok = await upload<{ uploadId: string }>(
+      "/api/upload",
+      new Blob(["a"]),
+      vi.fn(),
+      new AbortController().signal,
+    );
+    expect(ok.uploadId).toBe("u1");
+
+    if (lastXhr) lastXhr.mode = "error";
+    const controller = new AbortController();
+    vi.stubGlobal(
+      "XMLHttpRequest",
+      class extends TrackedXhr {
+        constructor() {
+          super();
+          if (lastXhr) lastXhr.mode = "error";
+        }
+      },
+    );
+    await expect(
+      upload("/api/upload", new Blob(["b"]), vi.fn(), controller.signal),
+    ).rejects.toThrow();
+
+    vi.stubGlobal(
+      "XMLHttpRequest",
+      class extends TrackedXhr {
+        constructor() {
+          super();
+          if (lastXhr) lastXhr.mode = "abort";
+        }
+      },
+    );
+    const abortController = new AbortController();
+    const pending = upload(
+      "/api/upload",
+      new Blob(["c"]),
+      vi.fn(),
+      abortController.signal,
+    );
+    abortController.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    const live = Array.from(patched.counts.values()).filter(
+      (value) => value > 0,
+    );
+    expect(live).toEqual([]);
+  } finally {
+    vi.stubGlobal("XMLHttpRequest", originalXhr);
+    patched.restore();
   }
 });

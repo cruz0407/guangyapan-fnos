@@ -329,7 +329,10 @@ test("cross-tab Web session storage changes revalidate without reloading or losi
   const other = await context.newPage();
   try {
     await blockExternalOrigins(other, () => loopback.origin, []);
-    const state = await installShellRoutes(page, createShellState());
+    const state = await installShellRoutes(
+      page,
+      createShellState({ webPasswordEnabled: true }),
+    );
     await installShellRoutes(other, state);
     await page.goto(loopback.origin + "/next/#/files");
     await expect(page.getByTitle("a.mp4")).toBeVisible();
