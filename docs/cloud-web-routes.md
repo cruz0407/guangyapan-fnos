@@ -221,6 +221,12 @@
 - **保守回退**：只能解析到文件系统根 `/`（无法证明新目录落在哪个挂载）、祖先组件为悬空或成环符号链接、以及非 Linux 仍返回 `unknown`，保持原有自动多路区间调度；手动 1–16 连接、SSD 与未知介质策略、有序多读自动判定、GCRA 严格总限速、断点续传、5 秒显示平滑与删除任务文件清理均不变。
 - **诊断**：`storageKind`/`effectiveConnections`/`segMode` 字段语义不变，新目录首任务开启诊断后可直接核对 `storageKind=rotational`、`effectiveConnections=1`、`segMode=single`。
 
+## 1.4.1 Web 管理端旧版界面完整对齐（Rust 契约）
+
+- **入口与字节**：`GET /`、`/index.html`、`/next/`、`/next/index.html`、`/legacy/`、`/legacy/index.html` 的路由、缓存头、CSP 与旧版 `assets/web/index.html` / `src/static_assets.rs` 字节均与 1.4.0 保持一致；本版只更新新版前端构建快照（`assets/web-next/` 与 `src/static_assets_next.rs`）。
+- **界面与交互**：Web 管理端完整对齐旧版官方界面与交互（品牌/顶栏/侧栏/文件页完整工具栏与行操作/传输与上传/云添加/STRM/日志/回收站/设置及 12 个弹窗、旧版官方 CSS/SVG/响应式/深浅主题）；修复移动端行 `•••` 操作溢出与命中、登录三标签面板互斥与弹窗层级、网格卡片与文件名排版、搜索登录失效时打开新版登录弹窗。
+- **身份世代与接口保持**：`GET /api/account/identity-generation` 的鉴权、本地计算与响应形状不变；跨标签同步、旧版 `/legacy/` 登录/退出/切号触发新版复核的行为不变；既有 API/权限/登录、STRM、静态资源哈希与 404/HEAD/OPTIONS 契约不变。
+
 ## 1.4.0 React Web 管理端根入口、回退与身份世代（Rust 契约）
 
 - **入口**：`GET /`、`/index.html`、`/next/`、`/next/index.html` 返回同一新版 HTML（引用 `/ui-v2/assets/...` 前端构建快照），带 `Cache-Control: no-cache, no-store, must-revalidate`、`Referrer-Policy: no-referrer` 与同源 CSP；`HEAD /`、`HEAD /index.html` 返回真实新版长度与一致响应头，`HEAD /next/`、`/next/index.html` 仍按普通路径返回空 200 与 `Content-Length: 0`。
