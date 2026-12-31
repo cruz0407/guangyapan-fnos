@@ -241,9 +241,10 @@ export default function TrashPage() {
   const refreshing = query.isFetching && !query.isPending;
   const selectedSet = new Set(selected);
 
-  const totalInfo = queryError && !query.data
-    ? "回收站加载失败"
-    : `共 ${items.length} 项 (总共 ${items.length} 项)`;
+  const totalInfo =
+    queryError && !query.data
+      ? "回收站加载失败"
+      : `共 ${items.length} 项 (总共 ${items.length} 项)`;
 
   return (
     <div className="official-card">
@@ -258,11 +259,7 @@ export default function TrashPage() {
               title="将勾选的文件或文件夹还原恢复至原网盘目录"
               onClick={requestBatchRestore}
             >
-              <svg
-                className="tx-icon"
-                aria-hidden="true"
-                viewBox="0 0 24 24"
-              >
+              <svg className="tx-icon" aria-hidden="true" viewBox="0 0 24 24">
                 <path d="M9 4 4 9l5 5M4 9h10a6 6 0 0 1 0 12h-3" />
               </svg>
               还原选中项{" "}
@@ -276,11 +273,7 @@ export default function TrashPage() {
               title="彻底删除勾选的项目，无法撤销"
               onClick={requestBatchDelete}
             >
-              <svg
-                className="tx-icon"
-                aria-hidden="true"
-                viewBox="0 0 24 24"
-              >
+              <svg className="tx-icon" aria-hidden="true" viewBox="0 0 24 24">
                 <path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15m-8 4v7m4-7v7" />
               </svg>
               彻底删除{" "}
@@ -322,11 +315,7 @@ export default function TrashPage() {
                 });
               }}
             >
-              <svg
-                className="tx-icon"
-                aria-hidden="true"
-                viewBox="0 0 24 24"
-              >
+              <svg className="tx-icon" aria-hidden="true" viewBox="0 0 24 24">
                 <path d="M4 11a8 8 0 1 1 2 7M4 5v6h6" />
               </svg>
               刷新
@@ -359,7 +348,8 @@ export default function TrashPage() {
         style={{
           flex: 1,
           overflowY: "auto",
-          display: items.length === 0 && !loading && !queryError ? "none" : undefined,
+          display:
+            items.length === 0 && !loading && !queryError ? "none" : undefined,
         }}
       >
         <table className="file-table">
@@ -390,9 +380,7 @@ export default function TrashPage() {
               <th style={{ width: 130 }}>大小</th>
               <th style={{ width: 170 }}>删除时间</th>
               <th style={{ width: 130 }}>剩余保留</th>
-              <th
-                style={{ width: 180, textAlign: "right", paddingRight: 20 }}
-              >
+              <th style={{ width: 180, textAlign: "right", paddingRight: 20 }}>
                 操作
               </th>
             </tr>
@@ -446,31 +434,33 @@ export default function TrashPage() {
                 </td>
               </tr>
             )}
-            {!loading && !(queryError && !query.data) && filtered.length === 0 && (
-              <tr>
-                <td colSpan={6} style={{ textAlign: "center", padding: 40 }}>
-                  {items.length === 0 ? null : (
-                    <div>
-                      <p
-                        style={{
-                          color: "var(--text-muted)",
-                          marginBottom: 10,
-                        }}
-                      >
-                        未找到匹配「{search.trim()}」的项目
-                      </p>
-                      <button
-                        type="button"
-                        className="btn-secondary btn-sm"
-                        onClick={() => setSearch("")}
-                      >
-                        清除搜索
-                      </button>
-                    </div>
-                  )}
-                </td>
-              </tr>
-            )}
+            {!loading &&
+              !(queryError && !query.data) &&
+              filtered.length === 0 && (
+                <tr>
+                  <td colSpan={6} style={{ textAlign: "center", padding: 40 }}>
+                    {items.length === 0 ? null : (
+                      <div>
+                        <p
+                          style={{
+                            color: "var(--text-muted)",
+                            marginBottom: 10,
+                          }}
+                        >
+                          未找到匹配「{search.trim()}」的项目
+                        </p>
+                        <button
+                          type="button"
+                          className="btn-secondary btn-sm"
+                          onClick={() => setSearch("")}
+                        >
+                          清除搜索
+                        </button>
+                      </div>
+                    )}
+                  </td>
+                </tr>
+              )}
             {filtered.map((item) => {
               const isDir = item.resType === 2;
               const checked = selectedSet.has(item.fileId);
@@ -479,9 +469,7 @@ export default function TrashPage() {
                   key={item.fileId}
                   className={checked ? "row-selected" : undefined}
                   style={
-                    checked
-                      ? { background: "var(--bg-active)" }
-                      : undefined
+                    checked ? { background: "var(--bg-active)" } : undefined
                   }
                 >
                   <td style={{ textAlign: "center" }}>
@@ -506,24 +494,24 @@ export default function TrashPage() {
                   <td>
                     <div className="file-name-cell">
                       <span className="file-icon">
-                        {isDir ? <FolderIcon /> : <FileIcon fileName={item.fileName} />}
+                        {isDir ? (
+                          <FolderIcon />
+                        ) : (
+                          <FileIcon fileName={item.fileName} />
+                        )}
                       </span>
                       <span className="file-name-text" title={item.fileName}>
                         {item.fileName}
                       </span>
                     </div>
                   </td>
-                  <td
-                    style={{ color: "var(--text-muted)", fontSize: 12.5 }}
-                  >
+                  <td style={{ color: "var(--text-muted)", fontSize: 12.5 }}>
                     {isDir ? "--" : formatBytes(item.fileSize)}
                   </td>
                   <td style={{ color: "var(--text-muted)", fontSize: 12 }}>
                     {formatDate(item.utime || item.ctime)}
                   </td>
-                  <td
-                    style={{ color: "var(--text-muted)", fontSize: 12.5 }}
-                  >
+                  <td style={{ color: "var(--text-muted)", fontSize: 12.5 }}>
                     <span
                       style={{
                         background: "var(--bg-input)",

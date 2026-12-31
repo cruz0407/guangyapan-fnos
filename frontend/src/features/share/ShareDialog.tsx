@@ -23,7 +23,6 @@ import {
   type ShareCreateResult,
   type ShareItem,
 } from "./model";
-import styles from "./share.module.css";
 
 export interface ShareDialogProps {
   mode: "create" | "receive";
@@ -424,9 +423,9 @@ export function ShareDialog({
       }
       onClose={close}
     >
-      <div className={styles.share}>
+      <div className="legacy-stack">
         {createMode && (
-          <fieldset disabled={disabled} className={styles.fields}>
+          <fieldset disabled={disabled} className="legacy-stack">
             {!result && (
               <>
                 <label>
@@ -441,7 +440,7 @@ export function ShareDialog({
                     onChange={(event) => setTitle(event.target.value)}
                   />
                 </label>
-                <div className={styles.row}>
+                <div className="legacy-row">
                   <label>
                     提取方式
                     <select
@@ -484,7 +483,7 @@ export function ShareDialog({
                     onChange={(event) => setDuration(event.target.value)}
                   />
                 </label>
-                <label className={styles.check}>
+                <label className="legacy-checkbox">
                   <input
                     type="checkbox"
                     checked={guest}
@@ -506,7 +505,7 @@ export function ShareDialog({
         )}
 
         {createMode && result && (
-          <div className={styles.result}>
+          <div className="legacy-list">
             <label>
               分享信息
               <textarea
@@ -525,7 +524,7 @@ export function ShareDialog({
         )}
 
         {!createMode && (
-          <fieldset disabled={disabled} className={styles.fields}>
+          <fieldset disabled={disabled} className="legacy-stack">
             <label>
               光鸭分享链接
               <input
@@ -556,7 +555,7 @@ export function ShareDialog({
                 }}
               />
             </label>
-            <div className={styles.row}>
+            <div className="legacy-row">
               <label>
                 分享内搜索
                 <input
@@ -583,19 +582,19 @@ export function ShareDialog({
               </label>
               <button
                 type="button"
-                className={styles.inline}
+                className="legacy-row"
                 disabled={disabled}
                 onClick={() => list(false)}
               >
                 查看 / 搜索
               </button>
             </div>
-            <div className={styles.items} role="group" aria-label="分享内容">
+            <div className="legacy-list" role="group" aria-label="分享内容">
               {rows.length === 0 && (
-                <p className={styles.hint}>暂无已加载的分享内容</p>
+                <p className="legacy-hint">暂无已加载的分享内容</p>
               )}
               {rows.map((item) => (
-                <label key={item.id} className={styles.check}>
+                <label key={item.id} className="legacy-checkbox">
                   <input
                     type="checkbox"
                     checked={selected.includes(item.id)}
@@ -610,7 +609,7 @@ export function ShareDialog({
                 </label>
               ))}
             </div>
-            <div className={styles.row}>
+            <div className="legacy-row">
               {rows.length > 0 && (
                 <button type="button" disabled={disabled} onClick={selectAll}>
                   全选 / 取消全选
@@ -644,7 +643,7 @@ export function ShareDialog({
           </fieldset>
         )}
 
-        <p role="status" aria-live="polite" className={styles.notice}>
+        <p role="status" aria-live="polite" className="legacy-notice">
           {notice}
         </p>
         {showResume && (

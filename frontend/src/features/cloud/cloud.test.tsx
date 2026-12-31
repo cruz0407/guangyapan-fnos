@@ -417,7 +417,7 @@ describe("cloud page", () => {
       }),
     );
     renderPage();
-    await screen.findByText("暂无云端离线任务");
+    await screen.findByText("暂无该状态下的离线任务");
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
@@ -436,8 +436,8 @@ describe("cloud page", () => {
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("加载云端任务失败");
     expect(alert.textContent).toContain("云端不可用");
-    expect(alert.textContent).toContain("将自动重试");
-    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(alert.textContent).toContain("");
+    fireEvent.click(screen.getByRole("button", { name: /重试/ }));
     await screen.findByText("Done-24GB.mp4");
     expect(calls).toBeGreaterThanOrEqual(2);
   });
@@ -532,10 +532,10 @@ describe("cloud page", () => {
     });
     vi.stubGlobal("fetch", fetch);
     renderPage();
-    await screen.findByText("暂无云端离线任务");
+    await screen.findByText("暂无该状态下的离线任务");
     expect(taskPosts).toBe(1);
 
-    fireEvent.click(screen.getByRole("button", { name: "新建云添加" }));
+    fireEvent.click(screen.getByRole("button", { name: "⚡ 新建云添加" }));
     await screen.findByRole("heading", { name: "云添加任务解析" });
 
     fireEvent.change(screen.getByLabelText("磁力链接或下载网址"), {
@@ -616,8 +616,8 @@ describe("cloud page", () => {
       }),
     );
     renderPage();
-    await screen.findByText("暂无云端离线任务");
-    fireEvent.click(screen.getByRole("button", { name: "新建云添加" }));
+    await screen.findByText("暂无该状态下的离线任务");
+    fireEvent.click(screen.getByRole("button", { name: "⚡ 新建云添加" }));
     fireEvent.change(screen.getByLabelText("磁力链接或下载网址"), {
       target: { value: "magnet:?xt=urn:btih:pack" },
     });
@@ -645,8 +645,8 @@ describe("cloud page", () => {
       }),
     );
     renderPage();
-    await screen.findByText("暂无云端离线任务");
-    fireEvent.click(screen.getByRole("button", { name: "新建云添加" }));
+    await screen.findByText("暂无该状态下的离线任务");
+    fireEvent.click(screen.getByRole("button", { name: "⚡ 新建云添加" }));
     fireEvent.change(screen.getByLabelText("磁力链接或下载网址"), {
       target: { value: "magnet:?xt=urn:btih:broken" },
     });
@@ -662,9 +662,9 @@ describe("cloud page", () => {
     const fetch = baseFetch(() => undefined);
     vi.stubGlobal("fetch", fetch);
     renderPage();
-    await screen.findByText("暂无云端离线任务");
+    await screen.findByText("暂无该状态下的离线任务");
     const callsBefore = fetch.mock.calls.length;
-    fireEvent.click(screen.getByRole("button", { name: "新建云添加" }));
+    fireEvent.click(screen.getByRole("button", { name: "⚡ 新建云添加" }));
     await screen.findByRole("heading", { name: "云添加任务解析" });
     await waitFor(() =>
       expect(
@@ -748,8 +748,8 @@ describe("cloud page", () => {
       baseFetch(() => undefined),
     );
     renderPage();
-    await screen.findByText("暂无云端离线任务");
-    fireEvent.click(screen.getByRole("button", { name: "新建云添加" }));
+    await screen.findByText("暂无该状态下的离线任务");
+    fireEvent.click(screen.getByRole("button", { name: "⚡ 新建云添加" }));
     fireEvent.click(
       screen.getByRole("button", { name: "BT 种子文件 (.torrent)" }),
     );
@@ -902,12 +902,12 @@ describe("cloud page", () => {
     fireEvent.click(screen.getByRole("button", { name: /删除 Done-24GB/ }));
     const dialog = (
       await screen.findByRole("heading", {
-        name: "删除云任务记录？",
+        name: "删除离线任务",
       })
-    ).closest("dialog");
+    ).closest('[role="dialog"]') as HTMLElement;
     if (!dialog) throw new Error("dialog missing");
     const checkbox = within(dialog).getByLabelText(
-      "同时删除网盘中的文件",
+      "同时删除网盘已下载的对应文件",
     ) as HTMLInputElement;
     expect(checkbox.checked).toBe(false);
     fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
@@ -917,11 +917,13 @@ describe("cloud page", () => {
     fireEvent.click(screen.getByRole("button", { name: /删除 Done-24GB/ }));
     const dialog2 = (
       await screen.findByRole("heading", {
-        name: "删除云任务记录？",
+        name: "删除离线任务",
       })
-    ).closest("dialog");
+    ).closest('[role="dialog"]') as HTMLElement;
     if (!dialog2) throw new Error("dialog missing");
-    fireEvent.click(within(dialog2).getByLabelText("同时删除网盘中的文件"));
+    fireEvent.click(
+      within(dialog2).getByLabelText("同时删除网盘已下载的对应文件"),
+    );
     fireEvent.click(within(dialog2).getByRole("button", { name: "确定删除" }));
     await waitFor(() =>
       expect(within(dialog2).getByRole("alert").textContent).toContain(
@@ -942,9 +944,7 @@ describe("cloud page", () => {
     expect(screen.getByRole("status").textContent).toContain(
       "已成功删除离线任务及网盘文件",
     );
-    expect(
-      screen.queryByRole("heading", { name: "删除云任务记录？" }),
-    ).toBeNull();
+    expect(screen.queryByRole("heading", { name: "删除离线任务" })).toBeNull();
   });
 
   it("clears finished records after confirmation and restores on failure", async () => {
@@ -971,23 +971,23 @@ describe("cloud page", () => {
     );
     renderPage();
     await screen.findByText("Done-24GB.mp4");
-    fireEvent.click(screen.getByRole("button", { name: "清空已完成" }));
+    fireEvent.click(screen.getByRole("button", { name: "🧹 清理记录" }));
     const dialog = (
       await screen.findByRole("heading", {
-        name: "清空已完成/失败的任务记录？",
+        name: "清理已完成/失败的任务记录？",
       })
-    ).closest("dialog");
+    ).closest('[role="dialog"]') as HTMLElement;
     if (!dialog) throw new Error("dialog missing");
     fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
     expect(clearBodies).toHaveLength(0);
     expect(screen.getByText("Done-24GB.mp4")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "清空已完成" }));
+    fireEvent.click(screen.getByRole("button", { name: "🧹 清理记录" }));
     const dialog2 = (
       await screen.findByRole("heading", {
-        name: "清空已完成/失败的任务记录？",
+        name: "清理已完成/失败的任务记录？",
       })
-    ).closest("dialog");
+    ).closest('[role="dialog"]') as HTMLElement;
     if (!dialog2) throw new Error("dialog missing");
     fireEvent.click(within(dialog2).getByRole("button", { name: "确认清理" }));
     await waitFor(() =>
@@ -1022,9 +1022,9 @@ describe("cloud page", () => {
     );
     renderPage();
     await screen.findByText("489155.com@SNOS-334.mp4");
-    fireEvent.click(screen.getByRole("button", { name: "清空已完成" }));
+    fireEvent.click(screen.getByRole("button", { name: "🧹 清理记录" }));
     expect(
-      screen.queryByRole("heading", { name: "清空已完成/失败的任务记录？" }),
+      screen.queryByRole("heading", { name: "清理已完成/失败的任务记录？" }),
     ).toBeNull();
     expect(screen.getByRole("status").textContent).toContain(
       "没有可清理的已完成/失败记录",

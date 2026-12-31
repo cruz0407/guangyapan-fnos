@@ -205,7 +205,12 @@ export default function Logs() {
       >
         <div
           className="subtabs-left"
-          style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            flexWrap: "wrap",
+          }}
           role="group"
           aria-label="日志分类"
         >
@@ -498,7 +503,11 @@ export default function Logs() {
             filtered.map((row) => {
               const catKey = (row.category || "system").toLowerCase();
               return (
-                <div key={row.id} className="log-entry" id={`log-item-${row.id}`}>
+                <div
+                  key={row.id}
+                  className="log-entry"
+                  id={`log-item-${row.id}`}
+                >
                   <span className="log-entry-time">{row.time}</span>
                   <span className={`log-entry-cat log-cat-${catKey}`}>
                     {catLabels[catKey] || row.category}

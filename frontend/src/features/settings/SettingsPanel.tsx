@@ -16,7 +16,6 @@ import {
   type SettingsFormValues,
   type SettingsPatch,
 } from "./model";
-import styles from "./settings.module.css";
 
 export interface SettingsPanelProps {
   settings: Settings | null;
@@ -380,20 +379,20 @@ export function SettingsPanel({
   if (!settings) {
     if (loading)
       return (
-        <section className={styles.card}>
+        <section className="setting-card">
           <h2>系统设置</h2>
           <p role="status">正在读取设置…</p>
         </section>
       );
     if (error)
       return (
-        <section className={styles.card}>
+        <section className="setting-card">
           <h2>系统设置</h2>
-          <div className={styles.errorBox} role="alert">
+          <div className="legacy-alert" role="alert">
             <span>加载设置失败：{error}</span>
             <button
               type="button"
-              className={styles.secondaryButton}
+              className="btn-secondary btn-sm"
               onClick={onRetry}
             >
               重试加载设置
@@ -406,7 +405,7 @@ export function SettingsPanel({
 
   if (!form || !baseline) {
     return (
-      <section className={styles.card}>
+      <section className="setting-card">
         <h2>系统设置</h2>
         <p role="status">正在读取设置…</p>
       </section>
@@ -416,13 +415,13 @@ export function SettingsPanel({
   const bufferHintId = `${baseId}-diag-hint`;
 
   return (
-    <div className={styles.stack}>
+    <>
       {error && (
-        <div className={styles.errorBox} role="alert">
+        <div className="legacy-alert" role="alert">
           <span>设置刷新失败：{error}</span>
           <button
             type="button"
-            className={styles.secondaryButton}
+            className="btn-secondary btn-sm"
             onClick={onRetry}
           >
             重试加载设置
@@ -431,17 +430,19 @@ export function SettingsPanel({
       )}
 
       <section
-        className={styles.card}
+        className="setting-card"
         aria-labelledby={`${baseId}-general-title`}
       >
-        <h2 id={`${baseId}-general-title`}>NAS 落地下载目录与并发控制</h2>
+        <h2 className="setting-card-title" id={`${baseId}-general-title`}>
+          NAS 落地下载目录与并发控制
+        </h2>
         <p>
           指定光鸭网盘文件下载至飞牛 NAS
           的本地共享文件夹路径，并设置最大同时下载个数。
         </p>
-        <div className={styles.field}>
+        <div className="legacy-field">
           <label htmlFor={`${baseId}-download-dir`}>NAS 本地下载目录</label>
-          <div className={styles.pathRow}>
+          <div className="legacy-path-row">
             <input
               ref={pathRef}
               id={`${baseId}-download-dir`}
@@ -457,7 +458,7 @@ export function SettingsPanel({
             {onPickFolder && (
               <button
                 type="button"
-                className={styles.secondaryButton}
+                className="btn-secondary btn-sm"
                 onClick={() => void pickFolder()}
               >
                 浏览...
@@ -465,14 +466,14 @@ export function SettingsPanel({
             )}
           </div>
         </div>
-        <div className={styles.numberRow}>
-          <div className={styles.numberCopy}>
-            <span className={styles.itemTitle}>最大同时下载个数限制</span>
-            <span className={styles.itemHint}>
+        <div className="legacy-number-row">
+          <div className="legacy-number-copy">
+            <span className="legacy-item-title">最大同时下载个数限制</span>
+            <span className="legacy-item-hint">
               超出数量的任务自动排队，前序完成后自动接力（1 ~ 16）
             </span>
           </div>
-          <div className={styles.numberControl}>
+          <div className="legacy-number-control">
             <input
               id={`${baseId}-max-downloads`}
               type="number"
@@ -488,14 +489,14 @@ export function SettingsPanel({
             <span>个</span>
           </div>
         </div>
-        <div className={styles.numberRow}>
-          <div className={styles.numberCopy}>
-            <span className={styles.itemTitle}>文件列表每页显示数量</span>
-            <span className={styles.itemHint}>
+        <div className="legacy-number-row">
+          <div className="legacy-number-copy">
+            <span className="legacy-item-title">文件列表每页显示数量</span>
+            <span className="legacy-item-hint">
               可设为 10、20、50、100 或任意自定义条数（输入 0 代表单页全部显示）
             </span>
           </div>
-          <div className={styles.numberControl}>
+          <div className="legacy-number-control">
             <input
               id={`${baseId}-page-size`}
               type="number"
@@ -512,7 +513,7 @@ export function SettingsPanel({
           </div>
         </div>
         {settings.config_path && (
-          <p className={styles.configNotice}>
+          <p className="legacy-config-notice">
             🛡️ 永久保留保护已开启（版本更新将自动保留下载与 STRM 配置）
             <code title={`当前持久化配置路径: ${settings.config_path}`}>
               {settings.config_path}
@@ -520,14 +521,14 @@ export function SettingsPanel({
           </p>
         )}
         {generalError && (
-          <p role="alert" className={styles.errorText}>
+          <p role="alert" className="legacy-error">
             {generalError}
           </p>
         )}
-        <div className={styles.row}>
+        <div className="legacy-row">
           <button
             type="button"
-            className={styles.primaryButton}
+            className="btn-primary btn-sm"
             disabled={generalBusy}
             onClick={() => void submitGeneral()}
           >
@@ -537,22 +538,24 @@ export function SettingsPanel({
       </section>
 
       <section
-        className={styles.card}
+        className="setting-card"
         aria-labelledby={`${baseId}-transfer-title`}
       >
-        <h2 id={`${baseId}-transfer-title`}>🚦 传输限速</h2>
+        <h2 className="setting-card-title" id={`${baseId}-transfer-title`}>
+          🚦 传输限速
+        </h2>
         <p>
           限制光鸭网盘下载 / 上传占用的带宽，所有任务合计生效；0 表示不限速。
         </p>
-        <div className={styles.numberRow}>
-          <div className={styles.numberCopy}>
-            <span className={styles.itemTitle}>⬇️ 下载限速</span>
-            <span className={styles.itemHint}>
+        <div className="legacy-number-row">
+          <div className="legacy-number-copy">
+            <span className="legacy-item-title">⬇️ 下载限速</span>
+            <span className="legacy-item-hint">
               所有下载任务合计不超过该值；多连接分片仍受此合计限速，保存后立即生效（运行中下载在
               250ms 内按新速率生效）
             </span>
           </div>
-          <div className={styles.numberControl}>
+          <div className="legacy-number-control">
             <input
               id={`${baseId}-download-limit`}
               type="number"
@@ -568,15 +571,15 @@ export function SettingsPanel({
             <span>KB/s</span>
           </div>
         </div>
-        <div className={styles.numberRow}>
-          <div className={styles.numberCopy}>
-            <span className={styles.itemTitle}>⬆️ 上传限速</span>
-            <span className={styles.itemHint}>
+        <div className="legacy-number-row">
+          <div className="legacy-number-copy">
+            <span className="legacy-item-title">⬆️ 上传限速</span>
+            <span className="legacy-item-hint">
               按长期平均速率，所有上传任务合计不超过该值；0
               表示不限速。允许短时突发，重传计入，秒传不计。
             </span>
           </div>
-          <div className={styles.numberControl}>
+          <div className="legacy-number-control">
             <input
               id={`${baseId}-upload-limit`}
               type="number"
@@ -592,15 +595,15 @@ export function SettingsPanel({
             <span>KB/s</span>
           </div>
         </div>
-        <div className={styles.numberRow}>
-          <div className={styles.numberCopy}>
-            <span className={styles.itemTitle}>🧮 下载缓冲上限</span>
-            <span className={styles.itemHint}>
+        <div className="legacy-number-row">
+          <div className="legacy-number-copy">
+            <span className="legacy-item-title">🧮 下载缓冲上限</span>
+            <span className="legacy-item-hint">
               仅限速时作为每任务批量令牌桶上限；越大越少限速器开销，但内存和进度刷新延迟增加（64-8192
               KB，默认 512）
             </span>
           </div>
-          <div className={styles.numberControl}>
+          <div className="legacy-number-control">
             <input
               ref={bufferRef}
               id={`${baseId}-buffer`}
@@ -618,18 +621,18 @@ export function SettingsPanel({
             <span>KB</span>
           </div>
         </div>
-        <div className={styles.numberRow}>
-          <div className={styles.numberCopy}>
-            <span className={styles.itemTitle}>
+        <div className="legacy-number-row">
+          <div className="legacy-number-copy">
+            <span className="legacy-item-title">
               🔀 下载连接数（多连接 Range 分片）
             </span>
-            <span className={styles.itemHint}>
+            <span className="legacy-item-hint">
               多连接 Range 分片，仅支持 Range
               的大文件生效，仍受总下载限速；连接越多占用更多连接/内存；0
               自动（0-16，默认 0）
             </span>
           </div>
-          <div className={styles.numberControl}>
+          <div className="legacy-number-control">
             <input
               ref={connectionsRef}
               id={`${baseId}-connections`}
@@ -647,12 +650,12 @@ export function SettingsPanel({
             <span>连接</span>
           </div>
         </div>
-        <div className={styles.switchRow}>
-          <div className={styles.numberCopy}>
-            <label htmlFor={`${baseId}-diag`} className={styles.itemTitle}>
+        <div className="styles.switchRow">
+          <div className="legacy-number-copy">
+            <label htmlFor={`${baseId}-diag`} className="legacy-item-title">
               📝 下载详情诊断日志（调试）
             </label>
-            <span id={bufferHintId} className={styles.itemHint}>
+            <span id={bufferHintId} className="legacy-item-hint">
               默认关闭。开启后仅为进行中的下载任务在日志中心每秒记录一条脱敏诊断，并在限速变化、暂停、继续、完成、失败与取消时追加汇总，便于排查速度波动；不记录下载地址或凭据。关闭时仍保留普通下载开始/完成/暂停/取消日志。
             </span>
           </div>
@@ -662,29 +665,29 @@ export function SettingsPanel({
             role="switch"
             aria-label="下载详情诊断日志"
             aria-describedby={bufferHintId}
-            className={styles.switch}
+            className="btn-icon"
             checked={diagEnabled}
             disabled={diagBusy}
             onChange={(event) => void toggleDiagnostics(event.target.checked)}
           />
         </div>
         {diagError && (
-          <p role="alert" className={styles.errorText}>
+          <p role="alert" className="legacy-error">
             {diagError}
           </p>
         )}
         {transferError && (
-          <p role="alert" className={styles.errorText}>
+          <p role="alert" className="legacy-error">
             {transferError}
           </p>
         )}
-        <div className={styles.row}>
-          <span className={styles.statusLine} role="status" aria-live="polite">
+        <div className="legacy-row">
+          <span className="legacy-status-line" role="status" aria-live="polite">
             {transferLimitStatusText(settings)}
           </span>
           <button
             type="button"
-            className={styles.primaryButton}
+            className="btn-primary btn-sm"
             disabled={transferBusy}
             onClick={() => void submitTransfer()}
           >
@@ -692,6 +695,6 @@ export function SettingsPanel({
           </button>
         </div>
       </section>
-    </div>
+    </>
   );
 }

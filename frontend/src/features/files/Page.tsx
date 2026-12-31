@@ -126,7 +126,9 @@ export default function FilesPage(props: FilesPageProps = {}) {
   const [settingsError, setSettingsError] = useState("");
   const [actionError, setActionError] = useState("");
   const [uploadOpen, setUploadOpen] = useState(false);
-  const [expandedRows, setExpandedRows] = useState<Set<string>>(() => new Set());
+  const [expandedRows, setExpandedRows] = useState<Set<string>>(
+    () => new Set(),
+  );
 
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const selectedRef = useRef(selected);
@@ -151,7 +153,7 @@ export default function FilesPage(props: FilesPageProps = {}) {
   const actionAbortRef = useRef<AbortController | null>(null);
   const tableRef = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
-  const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const tabRefs = useRef<Record<string, HTMLElement | null>>({});
   const uploadBtnRef = useRef<HTMLButtonElement>(null);
   const pageSizeSaveSeqRef = useRef(0);
 
@@ -290,7 +292,7 @@ export default function FilesPage(props: FilesPageProps = {}) {
   }
 
   function onCategoryKey(
-    event: ReactKeyboardEvent<HTMLButtonElement>,
+    event: ReactKeyboardEvent<HTMLElement>,
     index: number,
   ) {
     let targetIndex = -1;
@@ -1063,9 +1065,7 @@ export default function FilesPage(props: FilesPageProps = {}) {
             <td className="col-size">
               {isDir ? "--" : formatBytes(item.fileSize)}
             </td>
-            <td className="col-time">
-              {formatDate(item.utime || item.ctime)}
-            </td>
+            <td className="col-time">{formatDate(item.utime || item.ctime)}</td>
             {renderRowActions(item)}
           </tr>,
         );
@@ -1281,7 +1281,9 @@ export default function FilesPage(props: FilesPageProps = {}) {
             <button
               type="button"
               className="btn-secondary btn-sm preview-text"
-              onClick={() => setPreview(Array.from(selectedRef.current, String))}
+              onClick={() =>
+                setPreview(Array.from(selectedRef.current, String))
+              }
             >
               预览文本
             </button>
@@ -1376,8 +1378,20 @@ export default function FilesPage(props: FilesPageProps = {}) {
       ? String(pageSize)
       : "custom";
     return (
-      <div className="file-pagination-bar" id="filePaginationBar" role="group" aria-label="分页">
-        <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+      <div
+        className="file-pagination-bar"
+        id="filePaginationBar"
+        role="group"
+        aria-label="分页"
+      >
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 12,
+            flexWrap: "wrap",
+          }}
+        >
           <span
             id="filePaginationInfo"
             style={{ color: "var(--text-secondary)", fontWeight: 500 }}
@@ -1455,7 +1469,12 @@ export default function FilesPage(props: FilesPageProps = {}) {
         </div>
         <div
           id="filePaginationControls"
-          style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 6,
+            flexWrap: "wrap",
+          }}
         >
           <button
             type="button"
@@ -1551,7 +1570,10 @@ export default function FilesPage(props: FilesPageProps = {}) {
             />
             <span>
               /{" "}
-              <strong id="fileTotalPagesText" style={{ color: "var(--text-main)" }}>
+              <strong
+                id="fileTotalPagesText"
+                style={{ color: "var(--text-main)" }}
+              >
                 {pageCount}
               </strong>{" "}
               页
@@ -2103,8 +2125,7 @@ export default function FilesPage(props: FilesPageProps = {}) {
                   <div
                     key={entry.id}
                     ref={(el) => {
-                      tabRefs.current[entry.id] =
-                        el as unknown as HTMLButtonElement | null;
+                      tabRefs.current[entry.id] = el;
                     }}
                     className={`cat-tab-item${activeEntry ? " active" : ""}`}
                     role="tab"
@@ -2112,12 +2133,7 @@ export default function FilesPage(props: FilesPageProps = {}) {
                     aria-selected={activeEntry}
                     data-cat={entry.id}
                     onClick={() => selectCategory(entry.id)}
-                    onKeyDown={(event) =>
-                      onCategoryKey(
-                        event as unknown as ReactKeyboardEvent<HTMLButtonElement>,
-                        index,
-                      )
-                    }
+                    onKeyDown={(event) => onCategoryKey(event, index)}
                   >
                     {entry.label}
                   </div>
@@ -2290,7 +2306,9 @@ export default function FilesPage(props: FilesPageProps = {}) {
                   id="fileSearchLoadMoreBtn"
                   style={{
                     display:
-                      search.loading || !search.hasMore ? "none" : "inline-flex",
+                      search.loading || !search.hasMore
+                        ? "none"
+                        : "inline-flex",
                   }}
                   disabled={search.loading}
                   onClick={loadMore}

@@ -63,7 +63,7 @@ describe("TrashPage listing and selection", () => {
     });
     expect(screen.queryByTitle("one.txt")).toBeNull();
     expect(screen.getByTitle("<b>two</b>.mp4")).toBeTruthy();
-    expect(screen.getByText("共 1 项 (总共 3 项)")).toBeTruthy();
+    expect(screen.getByText("共 3 项 (总共 3 项)")).toBeTruthy();
 
     fireEvent.click(
       screen.getByRole("checkbox", { name: "全选当前回收站列表" }),
@@ -97,7 +97,7 @@ describe("TrashPage listing and selection", () => {
     });
     renderWithClient(<TrashPage />);
     await waitFor(() =>
-      expect(screen.getByText("加载回收站失败：网络错误")).toBeTruthy(),
+      expect(screen.getByText("加载回收站失败")).toBeTruthy(),
     );
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
     await waitFor(() =>

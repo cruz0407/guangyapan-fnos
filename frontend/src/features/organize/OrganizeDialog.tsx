@@ -23,7 +23,6 @@ import {
   type OrganizeRow,
   type OrganizeState,
 } from "./model";
-import styles from "./organize.module.css";
 
 type Mode = "edit" | "sending" | "done" | "tracking" | "paused";
 
@@ -386,7 +385,7 @@ export function OrganizeDialog({
 
   return (
     <Dialog title={`整理与详情 · ${files.length} 项`} onClose={handleClose}>
-      <div className={styles.organizer}>
+      <div className="legacy-stack">
         <p role="status" aria-live="polite">
           {status}
         </p>
@@ -401,9 +400,9 @@ export function OrganizeDialog({
           </button>
         )}
         {(mode === "edit" || mode === "sending") && (
-          <div className={styles.items}>
+          <div className="legacy-list">
             {files.map((file, index) => (
-              <section key={file.fileId} className={styles.item}>
+              <section key={file.fileId} className="legacy-item">
                 <label>
                   {file.fileName} · 新名称
                   <input
@@ -425,7 +424,7 @@ export function OrganizeDialog({
           </div>
         )}
         {mode === "edit" && (
-          <div className={styles.actions}>
+          <div className="legacy-row">
             <button
               type="button"
               onClick={() =>
@@ -460,7 +459,7 @@ export function OrganizeDialog({
           </div>
         )}
         {rows.length > 0 && (
-          <div className={styles.results}>
+          <div className="legacy-list">
             {rows.map((row) => {
               const file = files.find((f) => f.fileId === row.fileId);
               const title = `${file?.fileName ?? row.fileId}${

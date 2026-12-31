@@ -83,7 +83,6 @@ export function useDownloadsSummaryOwner(active: boolean) {
   }, [active]);
 }
 
-
 function FastMeter({ data }: { data?: TransferSummaryData | null }) {
   return (
     <div

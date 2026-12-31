@@ -8,7 +8,6 @@ import {
   saveLimits,
   useTransferSettings,
 } from "./settingsStore";
-import styles from "./transfers.module.css";
 
 function clampLimit(raw: string): number {
   const n = parseInt(raw, 10);
@@ -99,19 +98,19 @@ export function LimitDialog({ onClose }: { onClose: () => void }) {
         if (!busyRef.current) onClose();
       }}
     >
-      <div className={styles.dialogBody}>
-        <p className={styles.footerHint}>
+      <div className="legacy-stack">
+        <p className="legacy-hint">
           下载、上传分别按长期平均速率限制，允许短时突发。上传重传计入，秒传不计。填{" "}
           <b>0</b> 表示不限速。保存后立即生效（运行中下载在 250ms
           内按新速率生效），在途上传按下一数据块调整。
         </p>
-        <p className={styles.footerHint}>
+        <p className="legacy-hint">
           当前：下载 {formatTransferLimit(storeDownload)} · 上传{" "}
           {formatTransferLimit(storeUpload)}
         </p>
-        <div className={styles.fieldGroup}>
+        <div className="legacy-field">
           <label htmlFor="transfer-limit-download">⬇️ 下载限速</label>
-          <div className={styles.dialogRow}>
+          <div className="legacy-row">
             <input
               id="transfer-limit-download"
               type="number"
@@ -121,12 +120,12 @@ export function LimitDialog({ onClose }: { onClose: () => void }) {
               value={downloadDraft}
               onChange={(event) => setDownloadDraft(event.target.value)}
             />
-            <span className={styles.footerHint}>KB/s</span>
+            <span className="legacy-hint">KB/s</span>
           </div>
         </div>
-        <div className={styles.fieldGroup}>
+        <div className="legacy-field">
           <label htmlFor="transfer-limit-upload">⬆️ 上传限速</label>
-          <div className={styles.dialogRow}>
+          <div className="legacy-row">
             <input
               id="transfer-limit-upload"
               type="number"
@@ -136,11 +135,11 @@ export function LimitDialog({ onClose }: { onClose: () => void }) {
               value={uploadDraft}
               onChange={(event) => setUploadDraft(event.target.value)}
             />
-            <span className={styles.footerHint}>KB/s</span>
+            <span className="legacy-hint">KB/s</span>
           </div>
         </div>
-        <div className={styles.fieldGroup}>
-          <label className={styles.checkboxRow}>
+        <div className="legacy-field">
+          <label className="legacy-row">
             <input
               type="checkbox"
               aria-label="开启下载详情诊断日志"
@@ -154,14 +153,14 @@ export function LimitDialog({ onClose }: { onClose: () => void }) {
           </label>
         </div>
         {error ? (
-          <p role="alert" className={styles.errorText}>
+          <p role="alert" className="legacy-error">
             {error}
           </p>
         ) : null}
-        <footer className={styles.dialogFooter}>
+        <footer className="modal-footer">
           <button
             type="button"
-            className={styles.primary}
+            className="btn-primary btn-sm"
             disabled={busy}
             onClick={() => void save()}
           >

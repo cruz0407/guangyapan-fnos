@@ -10,7 +10,6 @@ import { formatBytes } from "../transfers/format";
 import type { FsFileSelection } from "../transfers/fs";
 import { Icon } from "../transfers/icons";
 import { LocalFileDialog } from "../transfers/LocalFileDialog";
-import styles from "./uploads.module.css";
 import {
   isTerminalJobStatus,
   localizeJobStage,
@@ -127,16 +126,16 @@ export function UploadDialog({
           onClose();
         }}
       >
-        <div className={styles.dialogBody}>
-          <div className={styles.targetRow}>
+        <div className="legacy-stack">
+          <div className="legacy-item-header">
             <div>
-              <span className={styles.fieldHint}>保存到网盘目录：</span>
+              <span className="legacy-hint">保存到网盘目录：</span>
               <strong>{targetLabel}</strong>
             </div>
             {onChooseTarget ? (
               <button
                 type="button"
-                className={styles.secondary}
+                className="btn-secondary btn-sm"
                 onClick={onChooseTarget}
               >
                 <Icon name="folder" /> 更改目录
@@ -144,11 +143,10 @@ export function UploadDialog({
             ) : null}
           </div>
 
-          <div role="group" aria-label="上传来源" className={styles.tabs}>
+          <div role="group" aria-label="上传来源" className="subtabs">
             <button
               type="button"
               aria-pressed={tab === "nas"}
-              className={tab === "nas" ? styles.tabOn : styles.tabOff}
               onClick={() => setTab("nas")}
             >
               🖥️ NAS 磁盘文件（推荐）
@@ -156,7 +154,6 @@ export function UploadDialog({
             <button
               type="button"
               aria-pressed={tab === "browser"}
-              className={tab === "browser" ? styles.tabOn : styles.tabOff}
               onClick={() => setTab("browser")}
             >
               💻 本机电脑文件
@@ -164,27 +161,27 @@ export function UploadDialog({
           </div>
 
           {tab === "nas" ? (
-            <div className={styles.section}>
+            <div className="legacy-info-block">
               {nasFiles.length > 0 ? (
-                <div className={styles.selectedCard}>
-                  <div className={styles.selectedHead}>
+                <div className="legacy-item">
+                  <div className="legacy-item-header">
                     <strong>
                       已选择 {nasFiles.length} 个 NAS 文件
                       {nasTotalBytes > 0
                         ? ` (共 ${formatBytes(nasTotalBytes)})`
                         : ""}
                     </strong>
-                    <div className={styles.rowGap}>
+                    <div className="legacy-row">
                       <button
                         type="button"
-                        className={styles.secondary}
+                        className="btn-secondary btn-sm"
                         onClick={() => setPickerOpen(true)}
                       >
                         重新选择 / 增选
                       </button>
                       <button
                         type="button"
-                        className={styles.secondary}
+                        className="btn-secondary btn-sm"
                         onClick={() => {
                           setNasFiles([]);
                           setManualPath("");
@@ -194,24 +191,20 @@ export function UploadDialog({
                       </button>
                     </div>
                   </div>
-                  <ul className={styles.selectedList}>
+                  <ul className="legacy-list">
                     {nasFiles.map((file) => (
                       <li key={file.path}>
                         <Icon name="file" />
-                        <div className={styles.selectedInfo}>
-                          <span className={styles.ellipsis} title={file.name}>
-                            {file.name}
-                          </span>
-                          <code className={styles.ellipsis} title={file.path}>
-                            {file.path}
-                          </code>
+                        <div className="legacy-hint">
+                          <span title={file.name}>{file.name}</span>
+                          <code title={file.path}>{file.path}</code>
                         </div>
-                        <span className={styles.fileSize}>
+                        <span className="legacy-meta">
                           {file.size ? formatBytes(file.size) : "--"}
                         </span>
                         <button
                           type="button"
-                          className={styles.iconButton}
+                          className="btn-sm btn-icon transfer-action-btn"
                           title="移除此文件"
                           aria-label={`移除 ${file.name}`}
                           onClick={() =>
@@ -231,18 +224,18 @@ export function UploadDialog({
               ) : (
                 <button
                   type="button"
-                  className={styles.dropzone}
+                  className="dropzone"
                   onClick={() => setPickerOpen(true)}
                 >
                   <span aria-hidden="true">🖥️</span>
                   <strong>点击从 NAS 存储中浏览选择文件</strong>
-                  <span className={styles.fieldHint}>
+                  <span className="legacy-hint">
                     支持批量多选文件，直接利用 NAS
                     高速本地磁盘读取与网络直传，无需经过个人电脑中转
                   </span>
                 </button>
               )}
-              <div className={styles.rowGap}>
+              <div className="legacy-row">
                 <input
                   type="text"
                   aria-label="NAS 文件路径"
@@ -256,7 +249,7 @@ export function UploadDialog({
                 />
                 <button
                   type="button"
-                  className={styles.secondary}
+                  className="btn-secondary btn-sm"
                   onClick={() => setPickerOpen(true)}
                 >
                   <Icon name="folder" /> 浏览 NAS
@@ -264,28 +257,28 @@ export function UploadDialog({
               </div>
             </div>
           ) : (
-            <div className={styles.section}>
+            <div className="legacy-info-block">
               <div
-                className={styles.dropzone}
+                className="dropzone"
                 onDragOver={(event) => event.preventDefault()}
                 onDrop={handleDrop}
               >
                 <span aria-hidden="true">📤</span>
                 <button
                   type="button"
-                  className={styles.dropzoneButton}
+                  className="btn-secondary"
                   onClick={() => fileInputRef.current?.click()}
                 >
                   {browserFiles.length === 0
                     ? "点击选择或拖拽多个本机电脑文件到此处"
                     : `已选 ${browserFiles.length} 个文件，可继续点击或拖拽追加`}
                 </button>
-                <span className={styles.fieldHint}>
+                <span className="legacy-hint">
                   支持按住 Ctrl/Shift 键多选文件批量上传
                 </span>
                 <input
                   ref={fileInputRef}
-                  className={styles.srOnly}
+                  className="styles.srOnly"
                   type="file"
                   multiple
                   aria-label="选择本机文件"
@@ -293,44 +286,42 @@ export function UploadDialog({
                 />
               </div>
               {browserFiles.length > 0 ? (
-                <div className={styles.selectedCard}>
-                  <div className={styles.selectedHead}>
+                <div className="legacy-item">
+                  <div className="legacy-item-header">
                     <strong>
                       已选择 {browserFiles.length} 个本机文件 (共{" "}
                       {formatBytes(browserTotalBytes)})
                     </strong>
-                    <div className={styles.rowGap}>
+                    <div className="legacy-row">
                       <button
                         type="button"
-                        className={styles.secondary}
+                        className="btn-secondary btn-sm"
                         onClick={() => fileInputRef.current?.click()}
                       >
                         重新选择 / 增选
                       </button>
                       <button
                         type="button"
-                        className={styles.secondary}
+                        className="btn-secondary btn-sm"
                         onClick={() => setBrowserFiles([])}
                       >
                         清空
                       </button>
                     </div>
                   </div>
-                  <ul className={styles.selectedList}>
+                  <ul className="legacy-list">
                     {browserFiles.map((file, index) => (
                       <li key={`${file.name}-${file.size}-${index}`}>
                         <Icon name="file" />
-                        <div className={styles.selectedInfo}>
-                          <span className={styles.ellipsis} title={file.name}>
-                            {file.name}
-                          </span>
+                        <div className="legacy-hint">
+                          <span title={file.name}>{file.name}</span>
                         </div>
-                        <span className={styles.fileSize}>
+                        <span className="legacy-meta">
                           {formatBytes(file.size)}
                         </span>
                         <button
                           type="button"
-                          className={styles.iconButton}
+                          className="btn-sm btn-icon transfer-action-btn"
                           title="移除此文件"
                           aria-label={`移除 ${file.name}`}
                           onClick={() =>
@@ -346,7 +337,7 @@ export function UploadDialog({
                   </ul>
                 </div>
               ) : null}
-              <div className={styles.noteCard}>
+              <div className="legacy-info-block">
                 <strong>NAS 中转暂存目录：{stagingDir}</strong>
                 <span>
                   本机文件将高速传输至 NAS
@@ -358,18 +349,18 @@ export function UploadDialog({
           )}
 
           {job ? (
-            <div className={styles.progressSection}>
-              <div className={styles.progressHead}>
+            <div className="legacy-progress-panel">
+              <div className="legacy-progress-header">
                 <span
                   role={job.status === "failed" ? "alert" : "status"}
-                  className={job.status === "failed" ? styles.errorText : ""}
+                  className={job.status === "failed" ? "legacy-error" : ""}
                 >
                   {localizeJobStage(job)}
                 </span>
                 <strong>{job.percent}%</strong>
               </div>
               <div
-                className={styles.progressBar}
+                className="progress-bar-bg"
                 role="progressbar"
                 aria-label="上传进度"
                 aria-valuemin={0}
@@ -382,16 +373,16 @@ export function UploadDialog({
           ) : null}
 
           {localError ? (
-            <p role="alert" className={styles.errorText}>
+            <p role="alert" className="legacy-error">
               {localError}
             </p>
           ) : null}
 
-          <footer className={styles.dialogFooter}>
+          <footer className="modal-footer">
             {activeJob && onOpenTransfers ? (
               <button
                 type="button"
-                className={styles.secondary}
+                className="btn-secondary btn-sm"
                 onClick={() => {
                   onClose();
                   onOpenTransfers();
@@ -402,7 +393,7 @@ export function UploadDialog({
             ) : null}
             <button
               type="button"
-              className={styles.primary}
+              className="btn-primary btn-sm"
               disabled={Boolean(activeJob)}
               onClick={submit}
             >

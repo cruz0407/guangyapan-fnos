@@ -10,7 +10,6 @@ import { Dialog } from "../../shared/ui";
 import { listFiles, createFolder } from "./api";
 import { validateFolderName, type FileItem } from "./model";
 import { FolderIcon } from "./icons";
-import styles from "./folder-tree.module.css";
 
 export interface FolderSelection {
   id: string;
@@ -260,13 +259,12 @@ export function FolderTreePicker({
             aria-expanded={isExpanded}
             aria-label={folder.fileName}
             data-folder-id={folder.fileId}
-            className={`${styles.node} ${isSelected ? styles.selected : ""}`}
+            className={`legacy-tree-row${isSelected ? " legacy-selected" : ""}`}
             style={{ paddingLeft: 10 + level * 22 }}
             onClick={() => select(folder.fileId)}
             onKeyDown={(event) => onNodeKeyDown(event, folder.fileId)}
           >
             <span
-              className={styles.arrow}
               aria-hidden="true"
               onClick={(event) => {
                 event.stopPropagation();
@@ -275,22 +273,22 @@ export function FolderTreePicker({
             >
               {isExpanded ? "▼" : "▶"}
             </span>
-            <span className={styles.icon}>
+            <span>
               <FolderIcon />
             </span>
-            <span className={styles.name} title={folder.fileName}>
+            <span className="legacy-item-title" title={folder.fileName}>
               {folder.fileName}
             </span>
             {isSelected && (
-              <span className={styles.check} aria-hidden="true">
+              <span className="legacy-checkbox" aria-hidden="true">
                 ✓
               </span>
             )}
           </div>
           {isExpanded && (
-            <ul role="group" className={styles.group}>
+            <ul role="group" className="legacy-tree">
               {loading && sub === undefined && (
-                <li className={styles.hint} role="status">
+                <li className="legacy-hint" role="status">
                   正在读取子目录…
                 </li>
               )}
@@ -312,13 +310,13 @@ export function FolderTreePicker({
         if (!createBusy) onClose();
       }}
     >
-      <div className={styles.picker} aria-busy={loadingRoot}>
-        <p className={styles.location} aria-live="polite">
+      <div className="legacy-stack" aria-busy={loadingRoot}>
+        <p className="legacy-row" aria-live="polite">
           当前选择：
           <strong>{selectedPath}</strong>
         </p>
         {error && (
-          <div role="alert" className={styles.error}>
+          <div role="alert" className="legacy-error">
             <span>{error}</span>
             <button
               type="button"
@@ -329,7 +327,7 @@ export function FolderTreePicker({
           </div>
         )}
         {loadingRoot && <p role="status">正在读取网盘目录…</p>}
-        <ul role="tree" aria-label={title} className={styles.tree}>
+        <ul role="tree" aria-label={title} className="legacy-tree">
           <li role="none">
             <div
               role="treeitem"
@@ -338,13 +336,12 @@ export function FolderTreePicker({
               aria-expanded={rootExpanded}
               aria-label={ROOT_NAME}
               data-folder-id=""
-              className={`${styles.node} ${rootSelected ? styles.selected : ""}`}
+              className={`legacy-tree-row${rootSelected ? " legacy-selected" : ""}`}
               style={{ paddingLeft: 10 }}
               onClick={() => select("")}
               onKeyDown={(event) => onNodeKeyDown(event, "")}
             >
               <span
-                className={styles.arrow}
                 aria-hidden="true"
                 onClick={(event) => {
                   event.stopPropagation();
@@ -353,21 +350,21 @@ export function FolderTreePicker({
               >
                 {rootExpanded ? "▼" : "▶"}
               </span>
-              <span className={styles.icon}>
+              <span>
                 <FolderIcon />
               </span>
-              <span className={styles.name}>{ROOT_NAME}</span>
+              <span className="legacy-item-title">{ROOT_NAME}</span>
               {rootSelected && (
-                <span className={styles.check} aria-hidden="true">
+                <span className="legacy-checkbox" aria-hidden="true">
                   ✓
                 </span>
               )}
             </div>
             {rootExpanded && (
-              <ul role="group" className={styles.group}>
+              <ul role="group" className="legacy-tree">
                 {renderChildren("", 1)}
                 {loadingRoot && rootChildren.length === 0 && !error && (
-                  <li className={styles.hint} role="status">
+                  <li className="legacy-hint" role="status">
                     正在读取网盘目录…
                   </li>
                 )}
@@ -375,7 +372,7 @@ export function FolderTreePicker({
                   rootChildren.length === 0 &&
                   !error &&
                   folderCount === 0 && (
-                    <li className={styles.hint}>暂无子文件夹</li>
+                    <li className="legacy-hint">暂无子文件夹</li>
                   )}
               </ul>
             )}
@@ -388,11 +385,7 @@ export function FolderTreePicker({
           </button>
         )}
         {creating && (
-          <div
-            className={styles.createForm}
-            role="group"
-            aria-label="新建子文件夹"
-          >
+          <div className="legacy-row" role="group" aria-label="新建子文件夹">
             <label>
               新建文件夹名称
               <input
@@ -433,7 +426,7 @@ export function FolderTreePicker({
           </div>
         )}
 
-        <div className={styles.footer}>
+        <div className="legacy-row">
           <button
             type="button"
             className="primary"

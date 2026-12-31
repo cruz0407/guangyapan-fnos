@@ -481,11 +481,7 @@ export default function CloudPage({ onDownloadToNas }: Props = {}) {
     <div className="official-card">
       <h1 className="sr-only">云添加任务</h1>
       <div className="subtabs">
-        <div
-          className="subtabs-left"
-          role="group"
-          aria-label="云任务状态筛选"
-        >
+        <div className="subtabs-left" role="group" aria-label="云任务状态筛选">
           {FILTERS.map((item) => (
             <button
               key={item.id}

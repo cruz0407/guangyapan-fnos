@@ -31,7 +31,6 @@ import {
   type UpdateStatus,
   type VersionCheck,
 } from "./model";
-import styles from "./updates.module.css";
 
 const VERSION_KEY = ["updates", "version"] as const;
 const STATUS_KEY = ["updates", "status"] as const;
@@ -437,13 +436,15 @@ export function UpdateCard({ version, githubUrl }: UpdateCardProps) {
     : "--";
 
   return (
-    <section className={styles.card} aria-labelledby={titleId}>
-      <h2 id={titleId}>ℹ️ 应用介绍与更新检查</h2>
-      <p className={styles.versionLine}>
+    <section className="setting-card" aria-labelledby={titleId}>
+      <h2 className="setting-card-title" id={titleId}>
+        ℹ️ 应用介绍与更新检查
+      </h2>
+      <p className="legacy-lane">
         当前运行版本: <strong>{version ? `v${version}` : "读取中…"}</strong>
       </p>
-      <div className={styles.infoBlock}>
-        <div className={styles.infoRow}>
+      <div className="legacy-info-block">
+        <div className="legacy-info-row">
           <span>
             🌐 网页独立访问地址 (当前端口: <code>{access.port}</code>):
           </span>
@@ -451,13 +452,13 @@ export function UpdateCard({ version, githubUrl }: UpdateCardProps) {
             {access.origin}
           </a>
         </div>
-        <p className={styles.hint}>
+        <p className="legacy-hint">
           除在飞牛桌面点击图标以微应用窗口打开外，您也可以在任意局域网浏览器直接输入{" "}
           <code>{access.origin}</code> 独立全屏访问。
         </p>
       </div>
-      <div className={styles.infoBlock}>
-        <div className={styles.infoRow}>
+      <div className="legacy-info-block">
+        <div className="legacy-info-row">
           <a
             href={repoUrl || DEFAULT_REPO_URL}
             target="_blank"
@@ -465,36 +466,36 @@ export function UpdateCard({ version, githubUrl }: UpdateCardProps) {
           >
             GitHub 官方发布源
           </a>
-          <span className={styles.badge}>{badgeText}</span>
+          <span className="legacy-badge">{badgeText}</span>
         </div>
-        <div className={styles.desc}>{desc}</div>
+        <div className="legacy-desc">{desc}</div>
         {!fallbackManual &&
           status &&
           !supported &&
           latestVersion &&
           status.support_reason && (
-            <p className={styles.warningText}>
+            <p className="legacy-warning">
               应用内自动更新不可用：{status.support_reason}
             </p>
           )}
         {status?.blocked_reason && (
-          <p role="status" className={styles.warningText}>
+          <p role="status" className="legacy-warning">
             {status.blocked_reason}
           </p>
         )}
       </div>
 
       {actionError && (
-        <p role="alert" className={styles.errorText}>
+        <p role="alert" className="legacy-error">
           {actionError}
         </p>
       )}
       {statusError && (
-        <div className={styles.errorBox} role="alert">
+        <div className="legacy-alert" role="alert">
           <span>读取更新状态失败：{statusError}</span>
           <button
             type="button"
-            className={styles.secondaryButton}
+            className="btn-secondary btn-sm"
             disabled={statusQuery.isFetching}
             onClick={() => void statusQuery.refetch()}
           >
@@ -503,20 +504,20 @@ export function UpdateCard({ version, githubUrl }: UpdateCardProps) {
         </div>
       )}
       {statusQuery.isPending && !status && (
-        <p role="status" className={styles.hint}>
+        <p role="status" className="legacy-hint">
           正在读取更新状态…
         </p>
       )}
       {shouldPoll && <UpdateStatusPoller seqRef={seqRef} />}
 
       {status && stage !== "idle" && (
-        <div className={styles.progressPanel} aria-live="polite">
-          <div className={styles.progressHeader}>
+        <div className="legacy-progress-panel" aria-live="polite">
+          <div className="legacy-progress-header">
             <span role="status">{updateStageLabel(stage)}</span>
-            <span className={styles.progressPercent}>{progress}%</span>
+            <span className="legacy-progress-percent">{progress}%</span>
           </div>
           <div
-            className={styles.progressBar}
+            className="legacy-progress-bar"
             role="progressbar"
             aria-label="更新进度"
             aria-valuemin={0}
@@ -524,24 +525,24 @@ export function UpdateCard({ version, githubUrl }: UpdateCardProps) {
             aria-valuenow={progress}
           >
             <div
-              className={styles.progressFill}
-              style={{ width: `${progress}%` }}
+              className="legacy-progress-fill"
+              style={{ width: `progress%` }}
             />
           </div>
-          <p role="status" className={styles.hint}>
+          <p role="status" className="legacy-hint">
             {panelMessage}
           </p>
           {status.stale && (
-            <p role="status" className={styles.warningText}>
+            <p role="status" className="legacy-warning">
               上次更新已中断，可重新尝试；如仍异常请前往 GitHub Releases
               手动下载。
             </p>
           )}
-          <div className={styles.row}>
+          <div className="legacy-row">
             {stage === "success" && (
               <button
                 type="button"
-                className={styles.secondaryButton}
+                className="btn-secondary btn-sm"
                 onClick={() => window.location.reload()}
               >
                 🔄 重新加载页面
@@ -550,7 +551,7 @@ export function UpdateCard({ version, githubUrl }: UpdateCardProps) {
             {confirmNeeded && !confirmOpen && (
               <button
                 type="button"
-                className={styles.primaryButton}
+                className="btn-primary btn-sm"
                 disabled={confirming}
                 onClick={() => setDismissedFingerprint("")}
               >
@@ -561,10 +562,10 @@ export function UpdateCard({ version, githubUrl }: UpdateCardProps) {
         </div>
       )}
 
-      <div className={styles.row}>
+      <div className="legacy-row">
         <button
           type="button"
-          className={styles.secondaryButton}
+          className="btn-secondary btn-sm"
           disabled={checking || versionQuery.isFetching}
           onClick={() => void checkForUpdatesManual()}
         >
@@ -573,7 +574,7 @@ export function UpdateCard({ version, githubUrl }: UpdateCardProps) {
         {installVisible && (
           <button
             type="button"
-            className={styles.primaryButton}
+            className="btn-primary btn-sm"
             disabled={installDisabled}
             onClick={() => void startInAppUpdate()}
           >
@@ -582,7 +583,7 @@ export function UpdateCard({ version, githubUrl }: UpdateCardProps) {
         )}
         {showDownload && (
           <a
-            className={styles.primaryButton}
+            className="btn-primary btn-sm"
             href={downloadHref}
             target="_blank"
             rel="noopener noreferrer"
@@ -594,19 +595,19 @@ export function UpdateCard({ version, githubUrl }: UpdateCardProps) {
 
       {confirmOpen && status && (
         <Dialog title="确认安装未签名更新包" onClose={dismissConfirm}>
-          <div className={styles.confirmBody}>
+          <div className="legacy-stack">
             <p>
               应用中心未自动验证该安装包（未签名或需要手动确认）。请核对下方指纹，确认来源可信后再继续；如不确认可取消并前往
               GitHub Releases 手动下载安装。
             </p>
-            <div className={styles.confirmInfo}>
+            <div className="legacy-info-block">
               <p>
                 目标版本: <strong>{targetLabel}</strong>
               </p>
               <p>包校验指纹 (SHA256):</p>
               <code>{status.fingerprint}</code>
             </div>
-            <p className={styles.hint}>
+            <p className="legacy-hint">
               不会自动接受风险：必须由您明确确认后才会提交
               signatureConfirmation。也可选择
               <a
@@ -619,13 +620,13 @@ export function UpdateCard({ version, githubUrl }: UpdateCardProps) {
               。
             </p>
             {confirmError && (
-              <p role="alert" className={styles.errorText}>
+              <p role="alert" className="legacy-error">
                 {confirmError}
               </p>
             )}
             <button
               type="button"
-              className={styles.primaryButton}
+              className="btn-primary btn-sm"
               disabled={confirming}
               onClick={() => void confirmInAppUpdate()}
             >

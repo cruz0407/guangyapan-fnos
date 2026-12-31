@@ -11,7 +11,6 @@ import {
   formatAccountRightsField,
   isLoggedInProfile,
 } from "./model";
-import styles from "./account.module.css";
 
 export interface AccountRightsFieldView {
   key: string;
@@ -42,16 +41,18 @@ export function AccountRightsPanel({
 }: AccountRightsPanelProps) {
   const titleId = useId();
   return (
-    <section className={styles.card} aria-labelledby={titleId}>
-      <h2 id={titleId}>🦆 光鸭网盘账号状态</h2>
+    <section className="setting-card" aria-labelledby={titleId}>
+      <h2 className="setting-card-title" id={titleId}>
+        🦆 光鸭网盘账号状态
+      </h2>
       <p>{description}</p>
       {accountError && (
-        <div className={styles.errorBox} role="alert">
+        <div className="legacy-alert" role="alert">
           <span>{accountError}</span>
           {onRetryAccount && (
             <button
               type="button"
-              className={styles.secondaryButton}
+              className="btn-secondary btn-sm"
               onClick={onRetryAccount}
             >
               重试账号查询
@@ -59,22 +60,22 @@ export function AccountRightsPanel({
           )}
         </div>
       )}
-      <p role="status" className={styles.statusLine}>
+      <p role="status" className="legacy-status-line">
         {statusText}
       </p>
-      <dl className={styles.rightsGrid}>
+      <dl className="legacy-rights-grid">
         {fields.map((field) => (
-          <div key={field.key} className={styles.rightsItem}>
+          <div key={field.key} className="legacy-rights-item">
             <dt>{field.label}</dt>
             <dd>{field.value}</dd>
           </div>
         ))}
       </dl>
-      <div className={styles.row}>
+      <div className="legacy-row">
         {controls}
         <button
           type="button"
-          className={styles.secondaryButton}
+          className="btn-secondary btn-sm"
           disabled={rightsLoading}
           onClick={onRefresh}
         >

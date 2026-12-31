@@ -4,7 +4,6 @@ import { setSession } from "../../api/transport";
 import { Dialog, useNotify } from "../../shared/ui";
 import { updateWebPassword } from "./api";
 import { validatePasswordChange, validatePasswordDisable } from "./model";
-import styles from "./account.module.css";
 
 export interface WebPasswordViewProps {
   passwordEnabled: boolean;
@@ -183,10 +182,16 @@ export function WebPasswordView({
   }
 
   return (
-    <section className={styles.card} aria-labelledby={`${baseId}-title`}>
-      <div className={styles.cardHeader}>
-        <h2 id={`${baseId}-title`}>🔒 Web 访问密码与安全保护</h2>
-        <span className={styles.badge}>
+    <section className="setting-card" aria-labelledby={`${baseId}-title`}>
+      <div className="legacy-card-header">
+        <h2
+          className="setting-card-title"
+          style={{ marginBottom: 0 }}
+          id={`${baseId}-title`}
+        >
+          🔒 Web 访问密码与安全保护
+        </h2>
+        <span className="legacy-badge">
           {enabled ? "🔐 已启用密码保护" : "🔓 未启用"}
         </span>
       </div>
@@ -195,7 +200,7 @@ export function WebPasswordView({
         加密存储）。飞牛影视 / Emby / Infuse 播放 .strm 302 串流不受影响。
       </p>
       {enabled && (
-        <div className={styles.field}>
+        <div className="legacy-field">
           <label htmlFor={`${baseId}-current`}>当前访问密码</label>
           <input
             ref={currentRef}
@@ -212,8 +217,8 @@ export function WebPasswordView({
           />
         </div>
       )}
-      <div className={styles.grid}>
-        <div className={styles.field}>
+      <div className="legacy-grid">
+        <div className="legacy-field">
           <label htmlFor={`${baseId}-new`}>新访问密码</label>
           <input
             ref={newRef}
@@ -229,7 +234,7 @@ export function WebPasswordView({
             }}
           />
         </div>
-        <div className={styles.field}>
+        <div className="legacy-field">
           <label htmlFor={`${baseId}-confirm`}>确认新密码</label>
           <input
             ref={confirmRef}
@@ -247,14 +252,14 @@ export function WebPasswordView({
         </div>
       </div>
       {error && !disableOpen && (
-        <p role="alert" className={styles.errorText}>
+        <p role="alert" className="legacy-error">
           {error}
         </p>
       )}
-      <div className={styles.row}>
+      <div className="legacy-row">
         <button
           type="button"
-          className={styles.primaryButton}
+          className="btn-primary btn-sm"
           disabled={busy}
           onClick={() => void savePassword()}
         >
@@ -263,7 +268,7 @@ export function WebPasswordView({
         {enabled && (
           <button
             type="button"
-            className={styles.dangerButton}
+            className="btn-danger btn-sm"
             disabled={busy}
             onClick={requestDisable}
           >
@@ -273,7 +278,7 @@ export function WebPasswordView({
         {enabled && (
           <button
             type="button"
-            className={styles.secondaryButton}
+            className="btn-secondary btn-sm"
             disabled={busy}
             onClick={() => void lockSession()}
           >
@@ -295,13 +300,13 @@ export function WebPasswordView({
             确定要关闭 Web 访问密码保护吗？关闭后局域网内可直接打开管理页面。
           </p>
           {error && (
-            <p role="alert" className={styles.errorText}>
+            <p role="alert" className="legacy-error">
               {error}
             </p>
           )}
           <button
             type="button"
-            className={styles.dangerButton}
+            className="btn-danger btn-sm"
             disabled={busy}
             onClick={() => void disablePassword()}
           >

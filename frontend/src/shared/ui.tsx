@@ -98,7 +98,8 @@ export function Dialog({
         : null;
     const dialog = dialogRef.current;
     if (dialog) {
-      if (!dialog.getAttribute("tabindex")) dialog.setAttribute("tabindex", "-1");
+      if (!dialog.getAttribute("tabindex"))
+        dialog.setAttribute("tabindex", "-1");
       const first = dialog.querySelector<HTMLElement>(FOCUSABLE);
       (first ?? dialog).focus();
     }
@@ -121,7 +122,9 @@ export function Dialog({
       if (!dialog) return;
       const focusable = Array.from(
         dialog.querySelectorAll<HTMLElement>(FOCUSABLE),
-      ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+      ).filter(
+        (el) => el.offsetParent !== null || el === document.activeElement,
+      );
       if (focusable.length === 0) {
         event.preventDefault();
         dialog.focus();

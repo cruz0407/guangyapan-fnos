@@ -71,7 +71,7 @@ function strmPayload(enabled: boolean) {
       base_url: "",
       output_dir: "/vol1/1000/STRM",
       cloud_parent_id: "",
-      cloud_folder_path: "全部文件",
+      cloud_folder_path: "网盘文件",
       schedule_interval_min: 0,
       download_subtitles: true,
       download_metadata: false,
@@ -176,11 +176,11 @@ async function renderBridge(strmEnabled: boolean, onExtra?: FetchRoute) {
 it("wires the files upload action to the upload dialog and cloud folder tree", async () => {
   const { records } = await renderBridge(false);
   fireEvent.click(screen.getByRole("button", { name: "上传" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "上传文件" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: /上传文件$/ }));
   const dialog = await screen.findByRole("dialog", {
     name: "上传文件到光鸭网盘",
   });
-  expect(dialog.textContent).toContain("全部文件");
+  expect(dialog.textContent).toContain("网盘文件");
   fireEvent.click(screen.getByRole("button", { name: /更改目录/ }));
   const tree = await screen.findByRole("dialog", {
     name: "选择上传目标目录",
@@ -216,7 +216,7 @@ it("opens the shared download confirmation for a single file and cancels with ze
 it("opens the cloud add dialog with the current folder and hides STRM quick actions when disabled", async () => {
   const { records } = await renderBridge(false);
   expect(screen.queryByRole("button", { name: "生成 STRM" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "云添加 (磁链/BT)" }));
+  fireEvent.click(screen.getByRole("button", { name: /云添加/ }));
   const dialog = await screen.findByRole("dialog", {
     name: "云添加任务解析",
   });
@@ -245,7 +245,7 @@ it("posts the legacy quick STRM overrides from the files row action", async () =
   const post = records.find((r) => r.path === "/api/strm/sync");
   expect(post?.body).toMatchObject({
     cloudParentId: "d-movies",
-    cloudFolderPath: "全部文件/Movies",
+    cloudFolderPath: "网盘文件/Movies",
     outputDir: "/vol1/1000/STRM",
     keepRootFolder: true,
     downloadSubtitles: true,

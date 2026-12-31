@@ -25,7 +25,6 @@ import {
   type UploadTask,
 } from "./model";
 import { UploadDialog } from "./UploadDialog";
-import styles from "./uploads.module.css";
 
 export interface UploadTarget {
   parentId: string;
@@ -209,28 +208,28 @@ export function UploadsPanel({
 
   return (
     <div role="tabpanel" aria-label="上传任务">
-      <div className={styles.panelTop}>
+      <div className="legacy-row">
         <button
           type="button"
-          className={styles.primary}
+          className="btn-primary btn-sm"
           onClick={() => setUploadOpen(true)}
         >
           <Icon name="upload" /> 上传文件
         </button>
         <button
           type="button"
-          className={styles.secondary}
+          className="btn-secondary btn-sm"
           onClick={() => setFolderOpen(true)}
         >
           <Icon name="folder" /> 上传文件夹
         </button>
       </div>
 
-      <div className={listStyles.filters}>
+      <div className="listStyles.filters">
         <div
           role="group"
           aria-label="上传任务筛选"
-          className={listStyles.segment}
+          className="listStyles.segment"
         >
           <button
             type="button"
@@ -253,11 +252,11 @@ export function UploadsPanel({
             历史记录 <span>{done.length}</span>
           </button>
         </div>
-        <div className={listStyles.controls}>
+        <div className="listStyles.controls">
           {tab === "active" && active.length > 0 && !error ? (
             <button
               type="button"
-              className={listStyles.secondary}
+              className="listStyles.secondary"
               title="取消全部上传任务"
               onClick={openCancelAll}
             >
@@ -267,7 +266,7 @@ export function UploadsPanel({
           {tab === "done" && done.length > 0 && !error ? (
             <button
               type="button"
-              className={listStyles.secondary}
+              className="listStyles.secondary"
               title="清空已完成、取消及失败的上传记录"
               disabled={clearBusy}
               onClick={() => void clearHistory()}
@@ -279,12 +278,12 @@ export function UploadsPanel({
       </div>
 
       {actionError ? (
-        <p role="alert" className={listStyles.actionError}>
+        <p role="alert" className="listStyles.actionError">
           {actionError}
         </p>
       ) : null}
 
-      <div className={listStyles.listHead} aria-hidden="true">
+      <div className="listStyles.listHead" aria-hidden="true">
         <span>文件与路径</span>
         <span>状态与进度</span>
         <span>速度与剩余</span>
@@ -292,23 +291,23 @@ export function UploadsPanel({
       </div>
 
       {error ? (
-        <div role="alert" className={listStyles.errorBlock}>
+        <div role="alert" className="listStyles.errorBlock">
           <p>加载上传任务失败</p>
           <p>{error.message}</p>
           <button
             type="button"
-            className={listStyles.secondary}
+            className="listStyles.secondary"
             onClick={() => refresh()}
           >
             重试
           </button>
         </div>
       ) : !data ? (
-        <div role="status" className={listStyles.emptyBlock}>
+        <div role="status" className="listStyles.emptyBlock">
           <p>正在加载上传任务…</p>
         </div>
       ) : displayList.length === 0 ? (
-        <div role="status" className={listStyles.emptyBlock}>
+        <div role="status" className="listStyles.emptyBlock">
           <p>{tab === "active" ? "暂无正在进行的上传任务" : "暂无上传历史"}</p>
           <p>
             {tab === "active"
@@ -317,7 +316,7 @@ export function UploadsPanel({
           </p>
         </div>
       ) : (
-        <ul className={listStyles.list}>
+        <ul className="listStyles.list">
           {displayList.map((task) => {
             const view = uploadRowView(task);
             const busy = rowBusy(task.id);
@@ -329,20 +328,20 @@ export function UploadsPanel({
                 }`}
                 data-status={view.statusKey}
               >
-                <div className={listStyles.rowMain}>
-                  <span className={listStyles.rowIcon} aria-hidden="true">
+                <div className="listStyles.rowMain">
+                  <span className="listStyles.rowIcon" aria-hidden="true">
                     <Icon name={view.isFolder ? "folder" : "file"} size={20} />
                   </span>
-                  <div className={listStyles.rowBody}>
-                    <span className={listStyles.rowName} title={view.title}>
+                  <div className="listStyles.rowBody">
+                    <span className="listStyles.rowName" title={view.title}>
                       {view.title}
                     </span>
-                    <span className={listStyles.rowSource}>
+                    <span className="listStyles.rowSource">
                       {view.sourceBadge}
                     </span>
                     {view.currentFile ? (
                       <span
-                        className={listStyles.rowPath}
+                        className="listStyles.rowPath"
                         title={`当前文件: ${view.currentFile}`}
                       >
                         当前文件: {view.currentFile}
@@ -350,19 +349,19 @@ export function UploadsPanel({
                     ) : null}
                   </div>
                 </div>
-                <div className={listStyles.rowProgress}>
-                  <div className={listStyles.rowTop}>
+                <div className="listStyles.rowProgress">
+                  <div className="listStyles.rowTop">
                     <span
                       className={`${listStyles.badge} ${badgeClass(view.badge)}`}
                     >
                       {view.statusText}
                     </span>
-                    <span className={listStyles.percent} aria-hidden="true">
+                    <span className="listStyles.percent" aria-hidden="true">
                       {view.pctLabel}
                     </span>
                   </div>
                   <div
-                    className={listStyles.bar}
+                    className="listStyles.bar"
                     role="progressbar"
                     aria-label="上传进度"
                     aria-valuemin={0}
@@ -378,7 +377,7 @@ export function UploadsPanel({
                       style={{ width: `${view.pctWidth}%` }}
                     />
                   </div>
-                  <span className={listStyles.sizeText}>
+                  <span className="listStyles.sizeText">
                     {view.isFolder ? (
                       <>
                         已同步:{" "}
@@ -391,7 +390,7 @@ export function UploadsPanel({
                           ? ` · 秒传跳过: ${task.skippedFiles}`
                           : ""}
                         {task.failedFiles > 0 ? (
-                          <span className={listStyles.rowError}>
+                          <span className="listStyles.rowError">
                             {" "}
                             · 失败: {task.failedFiles}
                           </span>
@@ -406,7 +405,7 @@ export function UploadsPanel({
                     )}
                   </span>
                 </div>
-                <div className={listStyles.rowMeta}>
+                <div className="listStyles.rowMeta">
                   {view.showSpeed ? (
                     <span>
                       <span>速度: </span>
@@ -416,7 +415,7 @@ export function UploadsPanel({
                   {view.showEta ? <span>{view.etaText}</span> : null}
                   {view.showMetaPlaceholder ? <span>—</span> : null}
                 </div>
-                <div className={listStyles.rowActions}>
+                <div className="listStyles.rowActions">
                   {view.canCancel ? (
                     <button
                       type="button"
@@ -445,7 +444,7 @@ export function UploadsPanel({
             if (!confirmRef.current) setConfirm(null);
           }}
         >
-          <div className={styles.dialogBody}>
+          <div className="legacy-stack">
             <p>
               {confirm.kind === "single"
                 ? `确定要取消上传任务「${
@@ -456,14 +455,14 @@ export function UploadsPanel({
                 : `确定要取消全部 ${confirm.count} 个正在进行的上传任务吗？`}
             </p>
             {confirmError ? (
-              <p role="alert" className={styles.errorText}>
+              <p role="alert" className="legacy-error">
                 {confirmError}
               </p>
             ) : null}
-            <footer className={styles.dialogFooter}>
+            <footer className="modal-footer">
               <button
                 type="button"
-                className={styles.danger}
+                className="btn-danger btn-sm"
                 disabled={confirmBusy}
                 onClick={() => void confirmCancel()}
               >

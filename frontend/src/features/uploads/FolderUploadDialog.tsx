@@ -3,7 +3,6 @@ import { Dialog, useNotify } from "../../shared/ui";
 import { formatBytes } from "../transfers/format";
 import { Icon } from "../transfers/icons";
 import { LocalFolderDialog } from "../transfers/LocalFolderDialog";
-import styles from "./uploads.module.css";
 import {
   isTerminalJobStatus,
   localizeJobStage,
@@ -108,16 +107,16 @@ export function FolderUploadDialog({
           onClose();
         }}
       >
-        <div className={styles.dialogBody}>
-          <div className={styles.targetRow}>
+        <div className="legacy-stack">
+          <div className="legacy-item-header">
             <div>
-              <span className={styles.fieldHint}>保存到网盘目录：</span>
+              <span className="legacy-hint">保存到网盘目录：</span>
               <strong>{targetLabel}</strong>
             </div>
             {onChooseTarget ? (
               <button
                 type="button"
-                className={styles.secondary}
+                className="btn-secondary btn-sm"
                 onClick={onChooseTarget}
               >
                 <Icon name="folder" /> 更改目录
@@ -125,11 +124,10 @@ export function FolderUploadDialog({
             ) : null}
           </div>
 
-          <div role="group" aria-label="文件夹上传来源" className={styles.tabs}>
+          <div role="group" aria-label="文件夹上传来源" className="subtabs">
             <button
               type="button"
               aria-pressed={tab === "nas"}
-              className={tab === "nas" ? styles.tabOn : styles.tabOff}
               onClick={() => setTab("nas")}
             >
               🖥️ NAS 磁盘文件夹（推荐）
@@ -137,7 +135,6 @@ export function FolderUploadDialog({
             <button
               type="button"
               aria-pressed={tab === "browser"}
-              className={tab === "browser" ? styles.tabOn : styles.tabOff}
               onClick={() => setTab("browser")}
             >
               💻 本机电脑文件夹
@@ -145,22 +142,18 @@ export function FolderUploadDialog({
           </div>
 
           {tab === "nas" ? (
-            <div className={styles.section}>
+            <div className="legacy-info-block">
               {nasPath ? (
-                <div className={styles.selectedCard}>
-                  <div className={styles.selectedHead}>
+                <div className="legacy-item">
+                  <div className="legacy-item-header">
                     <Icon name="folder" />
-                    <div className={styles.selectedInfo}>
-                      <strong className={styles.ellipsis} title={nasName}>
-                        {nasName || "文件夹"}
-                      </strong>
-                      <code className={styles.ellipsis} title={nasPath}>
-                        {nasPath}
-                      </code>
+                    <div className="legacy-hint">
+                      <strong title={nasName}>{nasName || "文件夹"}</strong>
+                      <code title={nasPath}>{nasPath}</code>
                     </div>
                     <button
                       type="button"
-                      className={styles.secondary}
+                      className="btn-secondary btn-sm"
                       onClick={() => setPickerOpen(true)}
                     >
                       重新选择
@@ -170,18 +163,18 @@ export function FolderUploadDialog({
               ) : (
                 <button
                   type="button"
-                  className={styles.dropzone}
+                  className="dropzone"
                   onClick={() => setPickerOpen(true)}
                 >
                   <span aria-hidden="true">🖥️</span>
                   <strong>点击从 NAS 存储中选择要上传的文件夹</strong>
-                  <span className={styles.fieldHint}>
+                  <span className="legacy-hint">
                     NAS
                     后台递归遍历扫描目录树，智能秒传并同步入库，不占用个人电脑性能与网络
                   </span>
                 </button>
               )}
-              <div className={styles.rowGap}>
+              <div className="legacy-row">
                 <input
                   type="text"
                   aria-label="NAS 文件夹路径"
@@ -191,7 +184,7 @@ export function FolderUploadDialog({
                 />
                 <button
                   type="button"
-                  className={styles.secondary}
+                  className="btn-secondary btn-sm"
                   onClick={() => setPickerOpen(true)}
                 >
                   <Icon name="folder" /> 浏览 NAS
@@ -199,19 +192,19 @@ export function FolderUploadDialog({
               </div>
             </div>
           ) : (
-            <div className={styles.section}>
-              <div className={styles.dropzone}>
+            <div className="legacy-info-block">
+              <div className="dropzone">
                 <span aria-hidden="true">📁</span>
                 <button
                   type="button"
-                  className={styles.dropzoneButton}
+                  className="btn-secondary"
                   onClick={() => folderInputRef.current?.click()}
                 >
                   {browserFolder
                     ? `已选择文件夹：${browserFolder.folderName}`
                     : "点击选择本机电脑上的文件夹"}
                 </button>
-                <span className={styles.fieldHint}>
+                <span className="legacy-hint">
                   选择后自动提取完整子目录结构与文件清单流水线上传
                 </span>
                 <input
@@ -219,7 +212,7 @@ export function FolderUploadDialog({
                     folderInputRef.current = element;
                     if (element) element.setAttribute("webkitdirectory", "");
                   }}
-                  className={styles.srOnly}
+                  className="styles.srOnly"
                   type="file"
                   multiple
                   aria-label="选择本机文件夹"
@@ -227,14 +220,11 @@ export function FolderUploadDialog({
                 />
               </div>
               {browserFolder ? (
-                <div className={styles.selectedCard}>
-                  <div className={styles.selectedHead}>
+                <div className="legacy-item">
+                  <div className="legacy-item-header">
                     <Icon name="folder" />
-                    <div className={styles.selectedInfo}>
-                      <strong
-                        className={styles.ellipsis}
-                        title={browserFolder.folderName}
-                      >
+                    <div className="legacy-hint">
+                      <strong title={browserFolder.folderName}>
                         {browserFolder.folderName}
                       </strong>
                       <span>
@@ -245,7 +235,7 @@ export function FolderUploadDialog({
                     </div>
                     <button
                       type="button"
-                      className={styles.secondary}
+                      className="btn-secondary btn-sm"
                       onClick={() => folderInputRef.current?.click()}
                     >
                       重新选择
@@ -253,7 +243,7 @@ export function FolderUploadDialog({
                   </div>
                 </div>
               ) : null}
-              <div className={styles.noteCard}>
+              <div className="legacy-info-block">
                 <strong>流水线传输与 NAS 空间即时释放：</strong>
                 <span>
                   浏览器按目录树结构逐个流式传输至 NAS，NAS
@@ -265,18 +255,18 @@ export function FolderUploadDialog({
           )}
 
           {job ? (
-            <div className={styles.progressSection}>
-              <div className={styles.progressHead}>
+            <div className="legacy-progress-panel">
+              <div className="legacy-progress-header">
                 <span
                   role={job.status === "failed" ? "alert" : "status"}
-                  className={job.status === "failed" ? styles.errorText : ""}
+                  className={job.status === "failed" ? "legacy-error" : ""}
                 >
                   {localizeJobStage(job)}
                 </span>
                 <strong>{job.percent}%</strong>
               </div>
               <div
-                className={styles.progressBar}
+                className="progress-bar-bg"
                 role="progressbar"
                 aria-label="文件夹上传进度"
                 aria-valuemin={0}
@@ -285,10 +275,8 @@ export function FolderUploadDialog({
               >
                 <div style={{ width: `${job.percent}%` }} />
               </div>
-              <div className={styles.progressMeta}>
-                <span className={styles.ellipsis}>
-                  {job.currentFile || "--"}
-                </span>
+              <div className="legacy-progress-header">
+                <span>{job.currentFile || "--"}</span>
                 <span>
                   {job.totalFiles > 0
                     ? `${job.finishedFiles}/${job.totalFiles} 文件`
@@ -299,16 +287,16 @@ export function FolderUploadDialog({
           ) : null}
 
           {localError ? (
-            <p role="alert" className={styles.errorText}>
+            <p role="alert" className="legacy-error">
               {localError}
             </p>
           ) : null}
 
-          <footer className={styles.dialogFooter}>
+          <footer className="modal-footer">
             {activeJob && onOpenTransfers ? (
               <button
                 type="button"
-                className={styles.secondary}
+                className="btn-secondary btn-sm"
                 onClick={() => {
                   onClose();
                   onOpenTransfers();
@@ -319,7 +307,7 @@ export function FolderUploadDialog({
             ) : null}
             <button
               type="button"
-              className={styles.primary}
+              className="btn-primary btn-sm"
               disabled={Boolean(activeJob)}
               onClick={submit}
             >

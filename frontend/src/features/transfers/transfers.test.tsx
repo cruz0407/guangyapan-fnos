@@ -222,7 +222,7 @@ describe("TransferSummary handoff", () => {
     );
     await waitFor(() => expect(screen.getByText("a-movie.mkv")).toBeTruthy());
     await waitFor(() =>
-      expect(screen.getByText(/下载 18\.8 MB\/s/)).toBeTruthy(),
+      expect(screen.getAllByText(/18\.8 MB\/s/)[0]!).toBeTruthy(),
     );
     expect(
       requests.filter(

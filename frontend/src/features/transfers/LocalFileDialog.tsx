@@ -9,7 +9,6 @@ import {
   type FsFileSelection,
 } from "./fs";
 import { Icon } from "./icons";
-import styles from "./transfers.module.css";
 
 export interface LocalFileDialogProps {
   title: string;
@@ -122,30 +121,22 @@ export function LocalFileDialog({
 
   return (
     <Dialog title={title} onClose={onClose}>
-      <div className={styles.dialogBody}>
-        <nav aria-label="目录路径" className={styles.breadcrumbs}>
+      <div className="legacy-stack">
+        <nav aria-label="目录路径" className="legacy-row">
           {browsePath === "" ? (
             <span aria-current="page">🏠 全部共享文件夹与存储卷</span>
           ) : (
             <>
-              <button
-                type="button"
-                className={styles.crumbLink}
-                onClick={() => goTo("")}
-              >
+              <button type="button" onClick={() => goTo("")}>
                 🏠 根目录
               </button>
               {crumbs.map((crumb, index) => (
-                <span key={crumb.path} className={styles.crumbGroup}>
+                <span key={crumb.path} className="legacy-row">
                   <span aria-hidden="true">/</span>
                   {index === crumbs.length - 1 ? (
                     <span aria-current="page">{crumb.label}</span>
                   ) : (
-                    <button
-                      type="button"
-                      className={styles.crumbLink}
-                      onClick={() => goTo(crumb.path)}
-                    >
+                    <button type="button" onClick={() => goTo(crumb.path)}>
                       {crumb.label}
                     </button>
                   )}
@@ -154,10 +145,10 @@ export function LocalFileDialog({
             </>
           )}
         </nav>
-        <div className={styles.dialogRow}>
+        <div className="legacy-row">
           <button
             type="button"
-            className={styles.secondary}
+            className="btn-secondary btn-sm"
             onClick={() => goTo("")}
           >
             🏠 全部共享文件夹与存储卷
@@ -165,7 +156,7 @@ export function LocalFileDialog({
           {defaultDir ? (
             <button
               type="button"
-              className={styles.secondary}
+              className="btn-secondary btn-sm"
               onClick={() => goTo(defaultDir)}
             >
               📦 默认下载目录
@@ -173,7 +164,7 @@ export function LocalFileDialog({
           ) : null}
           <button
             type="button"
-            className={styles.secondary}
+            className="btn-secondary btn-sm"
             disabled={files.length === 0}
             onClick={toggleAllCurrent}
           >
@@ -181,61 +172,61 @@ export function LocalFileDialog({
           </button>
           <button
             type="button"
-            className={styles.secondary}
+            className="btn-secondary btn-sm"
             disabled={count === 0}
             onClick={() => setSelected(new Map())}
           >
             清空
           </button>
         </div>
-        <div className={styles.folderList}>
+        <div className="fs-browser-list">
           {loading ? (
             <p role="status">正在读取目录与文件…</p>
           ) : error ? (
-            <div role="alert" className={styles.errorBlock}>
+            <div role="alert" className="legacy-alert">
               <p>读取目录失败：{error}</p>
               <button
                 type="button"
-                className={styles.secondary}
+                className="btn-secondary btn-sm"
                 onClick={() => setReload((n) => n + 1)}
               >
                 重试
               </button>
             </div>
           ) : folders.length === 0 && files.length === 0 ? (
-            <div className={styles.emptyBlock} role="status">
+            <div className="transfer-state" role="status">
               <p>此目录为空</p>
               <p>未找到可上传的文件或子文件夹</p>
             </div>
           ) : (
-            <ul className={styles.folderItems}>
+            <ul>
               {folders.map((folder) => (
-                <li key={folder.path} className={styles.folderItem}>
+                <li key={folder.path} className="fs-folder-item">
                   <button
                     type="button"
-                    className={styles.folderSelect}
+                    className="fs-folder-left"
                     aria-label={`进入 ${folder.name}`}
                     onClick={() => goTo(folder.path)}
                   >
                     <Icon name="folder" />
                     <span>{folder.name}</span>
                   </button>
-                  <span className={styles.footerHint}>进入 ➔</span>
+                  <span className="legacy-hint">进入 ➔</span>
                 </li>
               ))}
               {files.map((file) => (
                 <li key={file.path}>
-                  <label className={styles.fileCheck}>
+                  <label>
                     <input
                       type="checkbox"
                       checked={selected.has(file.path)}
                       onChange={() => toggleFile(file)}
                     />
                     <Icon name="file" />
-                    <span className={styles.fileName} title={file.name}>
+                    <span className="legacy-item-title" title={file.name}>
                       {file.name}
                     </span>
-                    <span className={styles.fileSize}>
+                    <span className="legacy-meta">
                       {formatBytes(file.size)}
                     </span>
                   </label>
@@ -244,20 +235,20 @@ export function LocalFileDialog({
             </ul>
           )}
         </div>
-        <footer className={styles.dialogFooter}>
-          <span className={styles.footerHint} title={footerText}>
+        <footer className="modal-footer">
+          <span className="legacy-hint" title={footerText}>
             选定文件: <code>{footerText}</code>
           </span>
           <button
             type="button"
-            className={styles.primary}
+            className="btn-primary btn-sm"
             disabled={count === 0}
             onClick={() => onConfirm(selectedList)}
           >
             {confirmLabel}
           </button>
         </footer>
-        <p className={styles.srOnly} aria-live="polite">
+        <p className="styles.srOnly" aria-live="polite">
           {browsePath ? `当前目录 ${browsePath}` : "全部共享文件夹与存储卷"}
           {`，上级：${fsParent(browsePath) || "根"}`}
         </p>

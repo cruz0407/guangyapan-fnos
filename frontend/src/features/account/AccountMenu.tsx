@@ -5,7 +5,6 @@ import { logoutCloud } from "./api";
 import { LoginDialog } from "./LoginDialog";
 import { useAccountProfile, useCloudAccountChanged } from "./hooks";
 import { isLoggedInProfile } from "./model";
-import styles from "./account.module.css";
 
 function readAssets(assets: unknown): {
   used: number;
@@ -191,7 +190,7 @@ export function UserCapsule() {
         </div>
       </div>
       {profileQuery.error && (
-        <span className={styles.menuError} role="alert">
+        <span className="legacy-error" role="alert">
           读取账号失败
           <button type="button" onClick={() => void profileQuery.refetch()}>
             重试账号查询
@@ -215,7 +214,7 @@ export function UserCapsule() {
         >
           <p>确定要退出当前光鸭网盘账号吗？退出后将无法浏览和下载网盘文件。</p>
           {logoutError && (
-            <p role="alert" className={styles.errorText}>
+            <p role="alert" className="legacy-error">
               {logoutError}
             </p>
           )}

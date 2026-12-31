@@ -204,7 +204,8 @@ function StorageCapsule() {
   const quota = loggedIn
     ? `${formatBytes(used)} / ${formatBytes(total)}`
     : "-- / --";
-  const pct = total > 0 ? Math.min(100, Math.max(0.5, (used / total) * 100)) : 0;
+  const pct =
+    total > 0 ? Math.min(100, Math.max(0.5, (used / total) * 100)) : 0;
   return (
     <div className="storage-capsule" title="云盘存储空间">
       <StorageCloudIcon />

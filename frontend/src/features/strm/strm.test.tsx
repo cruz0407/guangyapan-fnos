@@ -446,7 +446,7 @@ describe("strm page", () => {
     expect(start.disabled).toBe(true);
     expect(screen.getAllByText("已关闭").length).toBeGreaterThanOrEqual(2);
     expect(screen.queryByRole("button", { name: "快捷 STRM" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "停止同步" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /停止同步/ })).toBeNull();
   });
 
   it("reveals the quick entry only when config is explicitly enabled", async () => {
@@ -507,7 +507,7 @@ describe("strm page", () => {
     expect(baseInput.value).toBe(buildAccessUrl("192.168.5.250"));
     expect(baseInput.value).not.toMatch(/8998|8999/);
     expect(baseInput.placeholder).toBe(buildAccessUrl("192.168.x.x"));
-    fireEvent.click(screen.getByRole("button", { name: "自动获取IP" }));
+    fireEvent.click(screen.getByRole("button", { name: /自动获取IP/ }));
     expect(baseInput.value).toBe(autoBaseUrl("192.168.5.250"));
     expect(screen.getByRole("status").textContent).toContain(
       `已填入 NAS 局域网网关地址: ${baseInput.value}`,
@@ -524,11 +524,11 @@ describe("strm page", () => {
     const base = screen.getByLabelText("STRM 网关地址") as HTMLInputElement;
     fireEvent.change(output, { target: { value: " /vol1/1000/新目录 " } });
     fireEvent.change(base, { target: { value: " http://nas.example:8999 " } });
-    fireEvent.click(screen.getByLabelText("覆盖更新同名 STRM"));
+    fireEvent.click(screen.getByLabelText(/覆盖更新同名 STRM/));
     fireEvent.change(screen.getByLabelText("定时同步间隔"), {
       target: { value: "360" },
     });
-    const save = screen.getByRole("button", { name: "保存配置" });
+    const save = screen.getByRole("button", { name: /保存配置/ });
     server.fetch.mockImplementationOnce(async () =>
       jsonResponse({ error: "写入失败" }, 500),
     );
@@ -624,7 +624,7 @@ describe("strm page", () => {
         }) as HTMLButtonElement
       ).disabled,
     ).toBe(true);
-    expect(screen.getByRole("button", { name: "停止同步" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /停止同步/ })).toBeTruthy();
     cleanup();
 
     const rejecting = startServer({ syncError: "当前已有同步任务正在运行" });
@@ -649,14 +649,14 @@ describe("strm page", () => {
     vi.stubGlobal("fetch", server.fetch);
     renderPage();
     await screen.findByText("正在同步中...");
-    fireEvent.click(screen.getByRole("button", { name: "停止同步" }));
+    fireEvent.click(screen.getByRole("button", { name: /停止同步/ }));
     await waitFor(() =>
       expect(screen.getByRole("status").textContent).toContain(
         "正在停止 STRM 同步任务...",
       ),
     );
     await screen.findByText("已停止");
-    expect(screen.queryByRole("button", { name: "停止同步" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /停止同步/ })).toBeNull();
     expect(server.posts.some((post) => post.path === "/api/strm/cancel")).toBe(
       true,
     );
@@ -667,12 +667,12 @@ describe("strm page", () => {
     vi.stubGlobal("fetch", server.fetch);
     renderPage();
     await screen.findByText(/尚未生成 STRM/);
-    fireEvent.click(screen.getByRole("button", { name: "清除已生成 STRM" }));
+    fireEvent.click(screen.getByRole("button", { name: /清除已生成 STRM/ }));
     const dialog = (
       await screen.findByRole("heading", {
         name: "清除已生成的 STRM 文件？",
       })
-    ).closest("dialog");
+    ).closest('[role="dialog"]') as HTMLElement;
     if (!dialog) throw new Error("dialog missing");
     expect(dialog.textContent).toContain("/vol1/1000/STRM");
     fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
@@ -681,12 +681,12 @@ describe("strm page", () => {
       screen.queryByRole("heading", { name: "清除已生成的 STRM 文件？" }),
     ).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "清除已生成 STRM" }));
+    fireEvent.click(screen.getByRole("button", { name: /清除已生成 STRM/ }));
     const dialog2 = (
       await screen.findByRole("heading", {
         name: "清除已生成的 STRM 文件？",
       })
-    ).closest("dialog");
+    ).closest('[role="dialog"]') as HTMLElement;
     if (!dialog2) throw new Error("dialog missing");
     fireEvent.click(within(dialog2).getByRole("button", { name: "确认清除" }));
     await waitFor(() =>
@@ -701,12 +701,12 @@ describe("strm page", () => {
     vi.stubGlobal("fetch", failing.fetch);
     renderPage();
     await screen.findByText(/尚未生成 STRM/);
-    fireEvent.click(screen.getByRole("button", { name: "清除已生成 STRM" }));
+    fireEvent.click(screen.getByRole("button", { name: /清除已生成 STRM/ }));
     const dialog3 = (
       await screen.findByRole("heading", {
         name: "清除已生成的 STRM 文件？",
       })
-    ).closest("dialog");
+    ).closest('[role="dialog"]') as HTMLElement;
     if (!dialog3) throw new Error("dialog missing");
     fireEvent.click(within(dialog3).getByRole("button", { name: "确认清除" }));
     await waitFor(() =>
@@ -723,9 +723,9 @@ describe("strm page", () => {
     const server = startServer({ cleared: 4 });
     vi.stubGlobal("fetch", server.fetch);
     renderPage();
-    await screen.findByRole("button", { name: "清空直链缓存 (2)" });
+    await screen.findByRole("button", { name: /清空直链缓存 \(2\)/ });
     expect(screen.getByText("302 缓存命中: 5 次")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "清空直链缓存 (2)" }));
+    fireEvent.click(screen.getByRole("button", { name: /清空直链缓存 \(2\)/ }));
     await waitFor(() =>
       expect(screen.getByRole("status").textContent).toContain(
         "已清空 4 条 302 直链缓存",
@@ -881,7 +881,7 @@ describe("strm page", () => {
     expect(
       screen.getByText("新增 2 个 · 更新 1 个 · 跳过 0 个 · 字幕 1 个"),
     ).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "停止同步" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /停止同步/ })).toBeNull();
     expect(calls).toBeGreaterThanOrEqual(2);
   });
 
@@ -920,7 +920,7 @@ describe("strm page", () => {
       </QueryClientProvider>,
     );
     await screen.findByText("同步已完成");
-    expect(screen.queryByRole("button", { name: "停止同步" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /停止同步/ })).toBeNull();
   });
 
   it("updates the cloud source folder through the shared folder picker", async () => {
@@ -928,12 +928,12 @@ describe("strm page", () => {
     vi.stubGlobal("fetch", server.fetch);
     renderPage();
     await screen.findByLabelText("云端同步目录路径");
-    fireEvent.click(screen.getByRole("button", { name: "选择网盘目录" }));
+    fireEvent.click(screen.getByRole("button", { name: /选择网盘目录/ }));
     const dialog = (
       await screen.findByRole("heading", {
         name: "选择网盘目录",
       })
-    ).closest("dialog");
+    ).closest('[role="dialog"]') as HTMLElement;
     if (!dialog) throw new Error("dialog missing");
     const movies = await within(dialog).findByRole("button", {
       name: "影视",
@@ -944,7 +944,7 @@ describe("strm page", () => {
       "云端同步目录路径",
     ) as HTMLInputElement;
     expect(pathInput.value).toBe("全部文件/影视");
-    fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
+    fireEvent.click(screen.getByRole("button", { name: /保存配置/ }));
     await waitFor(() =>
       expect(screen.getByRole("status").textContent).toContain(
         "STRM 映射与播放网关配置已保存",
