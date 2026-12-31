@@ -165,6 +165,7 @@ pub struct Scheduler {
     /// Test/embedding override for the destination storage class (`None` probes
     /// the host once per automatic or diagnostics-enabled attempt).
     download_storage_kind: Option<download::StorageKind>,
+    ordered_reads: bool,
     /// D90: last attempt metadata per task id (storage, hint, configured).
     attempt_meta: Arc<Mutex<HashMap<String, AttemptMeta>>>,
 }
@@ -197,6 +198,7 @@ impl Scheduler {
         Self {
             queue,
             slots: Arc::new(AtomicUsize::new(clamp_concurrent(slots))),
+            ordered_reads: std::env::var("GUANGYAPAN_HDD_ORDERED").as_deref() == Ok("1"),
             resolve: Some(Arc::new(move |id, request_id| {
                 Box::pin(resolve(id, request_id))
             })),
@@ -246,6 +248,7 @@ impl Scheduler {
             queue,
             slots: Arc::new(AtomicUsize::new(clamp_concurrent(slots))),
             resolve: None,
+            ordered_reads: false,
             folder_lister: None,
             integration_cloud: None,
             summary_ema: Arc::new(Mutex::new(EtaState::default())),
@@ -1395,6 +1398,7 @@ impl Scheduler {
                     connections_provider: None,
                     // Classified once per attempt before the worker started.
                     storage_kind: Some(storage),
+                    ordered_reads: self.ordered_reads,
                     verify_legacy_resume: md5.is_some(),
                     segment_observer: diag_sampler.as_ref().map(|s| s.segments.clone()),
                     part_created: Some(Arc::new(move || {

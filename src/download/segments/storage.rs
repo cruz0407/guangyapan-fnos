@@ -181,6 +181,17 @@ impl Shared {
     // The mutex fences even previously queued spawn_blocking jobs after abort.
     // Only return the reusable buffer / report progress after write_all succeeds.
     fn append(&self, index: usize, bytes: &[u8]) -> io::Result<u64> {
+        #[cfg(test)]
+        if self.part.ends_with("ordered-short-write.part") {
+            return self.append_with(index, bytes, |file, data, offset| {
+                write_at(file, &data[..data.len() / 2], offset)?;
+                Err(io::Error::from_raw_os_error(if cfg!(windows) {
+                    112
+                } else {
+                    28
+                }))
+            });
+        }
         self.append_with(index, bytes, write_at)
     }
 

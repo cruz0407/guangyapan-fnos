@@ -2151,6 +2151,69 @@ async fn d53_scheduler_connections_provider_runs_parallel_range_and_publishes() 
 }
 
 #[tokio::test]
+async fn ordered_hdd_bad_digest_never_publishes_and_cleans_sidecar() {
+    // Stream a large synthetic representation without retaining a 256 MiB
+    // fixture. A non-Range request would fail this test, not mask the route.
+    let total = download::segments::AUTO_DISPATCH_MIN;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/data", listener.local_addr().unwrap());
+    let count = Arc::new(AtomicUsize::new(0));
+    let hits = count.clone();
+    let server = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let hits = hits.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![];
+                while !buf.ends_with(b"\r\n\r\n") {
+                    let mut chunk = [0; 1024];
+                    let Ok(n) = socket.read(&mut chunk).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                }
+                let (a, b) =
+                    d53_req_range(&String::from_utf8_lossy(&buf).to_ascii_lowercase()).unwrap();
+                hits.fetch_add(1, Ordering::Relaxed);
+                let mut left = (b - a + 1) as usize;
+                let header = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {a}-{b}/{total}\r\nContent-Length: {left}\r\nConnection: close\r\n\r\n"
+                );
+                socket.write_all(header.as_bytes()).await.unwrap();
+                let chunk = vec![7; 65536];
+                while left > 0 {
+                    let n = left.min(chunk.len());
+                    socket.write_all(&chunk[..n]).await.unwrap();
+                    left -= n;
+                }
+            });
+        }
+    });
+    let q = Arc::new(TransferQueue::new());
+    let dir = tempfile::tempdir().unwrap();
+    let mut exec = Scheduler::new(q.clone(), 1, move |_| {
+        let url = url.clone();
+        async move { Some(url) }
+    })
+    .with_download_storage_kind(download::StorageKind::Rotational);
+    exec.ordered_reads = true;
+    let id = exec.enqueue_with_md5(
+        "wrong",
+        "movie.bin",
+        dir.path().to_str().unwrap(),
+        total as i64,
+        Some("00000000000000000000000000000000"),
+    );
+    let failed = wait(&q, &id, "failed").await;
+    server.abort();
+    assert_eq!(failed["errorCode"], json!("DOWNLOAD_HASH_MISMATCH"));
+    assert!(count.load(Ordering::Relaxed) > 16);
+    assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+}
+
+#[tokio::test]
 async fn d53_scheduler_multi_md5_mismatch_discards_part_and_segmeta() {
     let q = Arc::new(TransferQueue::new());
     let dir = tempfile::tempdir().unwrap();

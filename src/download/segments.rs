@@ -13,6 +13,7 @@ use std::{
 };
 use tokio::{sync::watch::Sender, task::JoinSet};
 mod dispatch;
+pub(super) mod ordered;
 pub use dispatch::DispatchStats;
 pub const AUTO_DISPATCH_MIN: u64 = dispatch::MIN_TOTAL;
 mod storage;
@@ -59,9 +60,17 @@ pub struct Segment {
 /// Optional in-memory counters for the active diagnostics sampler. These
 /// prefixes are never passed to recovery or used as evidence of durability.
 #[derive(Clone, Default)]
-pub struct SegmentObserver(Arc<Mutex<Vec<Segment>>>, Arc<Mutex<Option<DispatchStats>>>);
+pub struct SegmentObserver(
+    Arc<Mutex<Vec<Segment>>>,
+    Arc<Mutex<Option<DispatchStats>>>,
+    Arc<std::sync::atomic::AtomicUsize>,
+);
 
 impl SegmentObserver {
+    /// Maximum simultaneously validated responses during ordered read-ahead.
+    pub fn ordered_peak(&self) -> usize {
+        self.2.load(std::sync::atomic::Ordering::Relaxed)
+    }
     pub fn dispatch_stats(&self) -> Option<DispatchStats> {
         *self.1.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -970,6 +979,10 @@ impl Coordinator {
                 token: workers_token.clone(),
                 tx: tx.clone(),
             };
+            if opt.ordered_reads {
+                tasks.spawn(ordered::run(job, segments.clone()));
+                break;
+            }
             tasks.spawn(async move { run_segment(job).await });
         }
 
@@ -1064,6 +1077,7 @@ impl Coordinator {
                 if let Some(observer) = &opt.segment_observer {
                     observer.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
                     *observer.1.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    observer.2.store(0, std::sync::atomic::Ordering::Relaxed);
                 }
                 discard_part(&part)?;
                 remove_segment_metadata(&part);
@@ -1195,10 +1209,11 @@ pub async fn fetch_segmented<F: FnMut(Progress)>(
     // A sequential plan always uses the ordered dispatcher (even for small or
     // at most four-piece plans), so resume walks remaining ranges in file
     // offset order instead of descending gap size.
-    let dispatch = (sequential
-        || (configured == 0
-            && total >= dispatch::MIN_TOTAL
-            && meta.segments.len() > AUTO_CONNECTIONS as usize))
+    let dispatch = (!opt.ordered_reads
+        && (sequential
+            || (configured == 0
+                && total >= dispatch::MIN_TOTAL
+                && meta.segments.len() > AUTO_CONNECTIONS as usize)))
         .then(|| {
             dispatch::Dispatch::new(
                 &meta.segments,

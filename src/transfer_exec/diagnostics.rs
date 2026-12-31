@@ -730,6 +730,12 @@ impl Scheduler {
                 append_settings(&mut fields, &settings);
                 fields.extend(seg_fields);
                 fields.push(format!("activeSegments={active_segments}"));
+                let ordered_peak = live.ordered_peak();
+                if ordered_peak > 0 {
+                    fields.push(format!(
+                        "orderedReadersPeak={ordered_peak} orderedWriters=1"
+                    ));
+                }
                 if let Some(auto) = live.dispatch_stats() {
                     fields.push(format!(
                         "autoTarget={} autoPeak={} autoPending={} autoProbes={} autoReductions={} autoGrouped={}",

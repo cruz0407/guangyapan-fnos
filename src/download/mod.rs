@@ -106,6 +106,8 @@ pub struct PartOptions {
     /// Destination storage class. `None` probes the part's directory once;
     /// tests inject a value to exercise rotational/SSD routing deterministically.
     pub storage_kind: Option<StorageKind>,
+    /// Explicit opt-in for the bounded rotational Range experiment.
+    pub ordered_reads: bool,
 }
 
 /// Book a writable prefix once across refresh ticks. Unbooked bytes stay in
@@ -233,8 +235,20 @@ pub async fn fetch_to_part(
     };
     let hdd_auto = configured == 0 && storage == StorageKind::Rotational;
     let auto_sequential = hdd_auto && opt.auto_hint != Some(2);
-    let wants_segmented =
-        |total: u64| !auto_sequential && segments::plan_segments(total, configured).is_some();
+    let mut opt = opt;
+    let window = if opt.ordered_reads
+        && auto_sequential
+        && expected.is_some_and(|n| n >= segments::AUTO_DISPATCH_MIN)
+    {
+        segments::ordered::reserve(&opt)
+    } else {
+        None
+    };
+    opt.ordered_reads = window.is_some();
+    let wants_segmented = |total: u64| {
+        opt.ordered_reads
+            || (!auto_sequential && segments::plan_segments(total, configured).is_some())
+    };
     // D53: a `.segmeta` sidecar owns the deterministic part whenever present.
     // Valid incomplete plans resume missing ranges; corrupt or mismatched
     // metadata is discarded together with the part so data is never spliced

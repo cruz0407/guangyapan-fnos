@@ -347,6 +347,9 @@ pub struct RateLimiter {
     origin: Instant,
     state: Mutex<State>,
     issued: AtomicU64,
+    // Optional receive-side calendar shared only by ordered read-ahead
+    // windows. Never issue speculative reads against the write calendar.
+    read_ahead: std::sync::OnceLock<Box<RateLimiter>>,
 }
 
 impl RateLimiter {
@@ -357,6 +360,7 @@ impl RateLimiter {
         Self {
             origin: Instant::now(),
             issued: AtomicU64::new(0),
+            read_ahead: Default::default(),
             state: Mutex::new(State {
                 rate,
                 tat: 0,
@@ -365,6 +369,14 @@ impl RateLimiter {
                 applied: 0,
             }),
         }
+    }
+
+    pub(super) fn read_ahead(&self) -> &RateLimiter {
+        let gate = self
+            .read_ahead
+            .get_or_init(|| Box::new(Self::new(self.limit())));
+        gate.refresh_limit(|| self.limit());
+        gate
     }
 
     fn now_units(&self) -> u128 {

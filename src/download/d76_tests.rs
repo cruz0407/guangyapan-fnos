@@ -515,7 +515,15 @@ async fn paced_source(
                 while sent <= end {
                     if pace > 0 {
                         tokio::time::sleep_until(
-                            began + Duration::from_micros((sent - start) * pace * 1000 / (1 << 20)),
+                            // Charge the *end* of each block: short Range requests
+                            // must not receive a free first 256 KiB per GET.
+                            began
+                                + Duration::from_secs_f64(
+                                    ((end - start + 1).min(sent - start + block.len() as u64))
+                                        as f64
+                                        * pace as f64
+                                        / (1000.0 * MIB),
+                                ),
                         )
                         .await;
                     }
@@ -583,6 +591,7 @@ async fn auto_dispatch_probe() {
             connections: Some(connections),
             auto_hint: std::env::var("AUTO_HINT").ok().and_then(|s| s.parse().ok()),
             storage_kind: Some(storage),
+            ordered_reads: std::env::var("GUANGYAPAN_HDD_ORDERED").as_deref() == Ok("1"),
             rate_bps: (rate > 0).then_some(rate * 1024),
             buffer_cap_provider: Some(Arc::new(|| Some(1 << 20))),
             segment_observer: Some(observer.clone()),
@@ -604,6 +613,16 @@ async fn auto_dispatch_probe() {
     // A sequential single-stream plan has no sidecar; a Range plan proves its
     // complete v2 map.
     let progress = segments::segment_progress(&part);
+    if std::env::var("GUANGYAPAN_HDD_ORDERED").as_deref() == Ok("1")
+        && storage == StorageKind::Rotational
+        && connections == 0
+        && total >= segments::AUTO_DISPATCH_MIN
+        && (rate == 0 || rate >= 8192)
+        && std::env::var_os("AUTO_HINT").is_none()
+    {
+        assert_eq!(progress, Some(total));
+        assert!((2..=4).contains(&source.peak.load(Ordering::Relaxed)));
+    }
     assert!(
         progress == Some(total) || (progress.is_none() && !segments::meta_path(&part).exists()),
         "unexpected segment progress: {progress:?}"
@@ -629,7 +648,20 @@ async fn auto_dispatch_probe() {
         .step_by((trace.len() / 8).max(1))
         .map(|(t, _, _)| t.duration_since(start).as_millis())
         .collect();
-    eprintln!("auto-timing first_ms={first_ms} tail_ms={tail_ms} milestones={milestones:?}");
+    let jumps = trace
+        .windows(2)
+        .filter(|w| w[0].1 + w[0].2 as u64 != w[1].1)
+        .count();
+    if storage == StorageKind::Rotational
+        && connections == 0
+        && std::env::var_os("AUTO_HINT").is_none()
+    {
+        assert_eq!(trace[0].1, 0);
+        assert_eq!(jumps, 0);
+    }
+    eprintln!(
+        "auto-timing first_ms={first_ms} tail_ms={tail_ms} jumps={jumps} milestones={milestones:?}"
+    );
     eprintln!(
         "auto stats={:?} pace={pace} first={first} rate={rate} n={connections} seconds={elapsed:.5} mibps={:.5} peak={} pieces={} writes={} saves={} json={} max_gap_ms={max_gap} bins={bins:?}",
         observer.dispatch_stats(),
