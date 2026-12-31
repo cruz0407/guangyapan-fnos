@@ -9,7 +9,10 @@
 //!
 //! - Linux resolves the mount entry for the target directory from
 //!   `/proc/self/mountinfo` (longest component-wise mount point, octal escapes
-//!   decoded). Only known local block filesystems are considered.
+//!   decoded). Only known local block filesystems are considered. When the
+//!   target folder does not exist yet (a new download folder), the nearest
+//!   existing ancestor directory decides instead: the probe never creates
+//!   directories, and resolving only as far as `/` stays [`StorageKind::Unknown`].
 //! - A real block device number (for example an ext4/xfs/dm/md mount) is
 //!   resolved through `/sys/dev/block/<major>:<minor>`.
 //! - Btrfs uses an anonymous device number (`0:N`) without a sysfs node; only
@@ -333,17 +336,9 @@ fn btrfs_single_device(sysfs: &Path, node: &Path) -> bool {
 /// Pure classification over mountinfo text and a sysfs root. `resolve_source`
 /// maps a mount source path (for example `/dev/mapper/vol1`) to its block
 /// device `major:minor`; production stats the node, tests inject it.
-pub fn classify_with(
-    mountinfo: &str,
-    sysfs: &Path,
-    target: &Path,
-    resolve_source: &mut dyn FnMut(&str) -> Option<(u32, u32)>,
-) -> StorageKind {
-    classify_with_node(mountinfo, sysfs, target, resolve_source, &default_node)
-}
-
-/// Same as [`classify_with`] with an injectable device-node naming scheme so
-/// the parser can be tested on filesystems that forbid `:` in a path.
+///
+/// `device_node` names the sysfs node for a device number so the parser can be
+/// tested on filesystems that forbid `:` in a path.
 pub fn classify_with_node(
     mountinfo: &str,
     sysfs: &Path,
@@ -378,6 +373,76 @@ pub fn classify_with_node(
     resolve_node(&node)
 }
 
+/// Walk up from `dir` to the nearest directory that resolves to an absolute
+/// canonical path, so a target whose parent folders are created later still
+/// classifies against the mount that will hold it. Only read-only lookups are
+/// used (the probe never creates a directory). An unresolvable symlink
+/// component and a resolution that stops at filesystem root both return
+/// `None`, which keeps the conservative [`StorageKind::Unknown`].
+fn nearest_existing_ancestor(
+    dir: &Path,
+    canonicalize: &dyn Fn(&Path) -> std::io::Result<PathBuf>,
+    is_symlink: &dyn Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let mut candidate = if dir.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        dir.to_path_buf()
+    };
+    loop {
+        if let Ok(resolved) = canonicalize(&candidate) {
+            // Root alone proves nothing about where new folders under it
+            // would land (the mount below may differ).
+            return resolved.parent().is_some().then_some(resolved);
+        }
+        if is_symlink(&candidate) {
+            // A dangling or looping symlink hides the real destination.
+            return None;
+        }
+        let parent = candidate.parent()?;
+        candidate = if parent.as_os_str().is_empty() {
+            // A bare relative path only resolves against the current
+            // directory, which just failed to canonicalize.
+            if candidate.as_path() == Path::new(".") {
+                return None;
+            }
+            PathBuf::from(".")
+        } else {
+            parent.to_path_buf()
+        };
+    }
+}
+
+/// Read-only path lookup used by the Linux probe; injectable for tests.
+fn canonicalize_existing(path: &Path) -> std::io::Result<PathBuf> {
+    std::fs::canonicalize(path)
+}
+
+/// True only when `path` itself is a symlink (even a dangling one), without
+/// following it. `symlink_metadata` fails for a missing path.
+fn is_symlink_path(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+}
+
+/// Classify the storage behind `dir` (the directory that holds a `.part`),
+/// resolving a not-yet-existing directory through its nearest existing
+/// ancestor. All filesystem lookups are injected so the ancestor walk and the
+/// mount classification stay deterministic cross-platform.
+pub fn classify_dir(
+    mountinfo: &str,
+    sysfs: &Path,
+    dir: &Path,
+    canonicalize: &dyn Fn(&Path) -> std::io::Result<PathBuf>,
+    is_symlink: &dyn Fn(&Path) -> bool,
+    resolve_source: &mut dyn FnMut(&str) -> Option<(u32, u32)>,
+    device_node: &dyn Fn(&Path, u32, u32) -> PathBuf,
+) -> StorageKind {
+    let Some(target) = nearest_existing_ancestor(dir, canonicalize, is_symlink) else {
+        return StorageKind::Unknown;
+    };
+    classify_with_node(mountinfo, sysfs, &target, resolve_source, device_node)
+}
+
 /// Linux `dev_t` major/minor decomposition (glibc encoding).
 #[cfg(target_os = "linux")]
 fn dev_major(dev: u64) -> u32 {
@@ -389,7 +454,8 @@ fn dev_minor(dev: u64) -> u32 {
     ((dev & 0xff) | ((dev >> 12) & 0xffff_ff00)) as u32
 }
 
-/// Classify the storage behind the directory that holds `part`.
+/// Classify the storage behind the directory that holds `part`. The target
+/// folder may not exist yet; its nearest existing ancestor decides the mount.
 #[cfg(target_os = "linux")]
 pub fn classify_target(part: &Path) -> StorageKind {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
@@ -397,9 +463,6 @@ pub fn classify_target(part: &Path) -> StorageKind {
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let Ok(target) = std::fs::canonicalize(dir) else {
-        return StorageKind::Unknown;
-    };
     let Ok(mountinfo) = std::fs::read_to_string("/proc/self/mountinfo") else {
         return StorageKind::Unknown;
     };
@@ -411,7 +474,15 @@ pub fn classify_target(part: &Path) -> StorageKind {
         let device = meta.rdev();
         Some((dev_major(device), dev_minor(device)))
     };
-    classify_with(&mountinfo, Path::new("/sys"), &target, &mut resolve)
+    classify_dir(
+        &mountinfo,
+        Path::new("/sys"),
+        dir,
+        &canonicalize_existing,
+        &is_symlink_path,
+        &mut resolve,
+        &default_node,
+    )
 }
 
 /// Unknown devices never change automatic planning.
@@ -550,8 +621,7 @@ mod tests {
     /// NAS topology (two Btrfs volumes with anonymous `0:N` device numbers):
     /// `/vol1` = md0 (sdb, rotational) over dm; `/vol2` = md1 (sda3, SSD
     /// partition) over dm. Both mount sources resolve through dm -> md -> disk.
-    #[test]
-    fn nas_vol1_hdd_and_vol2_ssd_chains_are_distinguished() {
+    fn nas_sysfs() -> tempfile::TempDir {
         let sysfs = fake_sysfs();
         let root = sysfs.path();
         // SSD partition: sda3 lives under its parent disk directory (linked as
@@ -567,6 +637,44 @@ mod tests {
         // Btrfs instances list their single member device.
         std::fs::create_dir_all(root.join("fs/btrfs/uuid-vol1/devices/253-1")).unwrap();
         std::fs::create_dir_all(root.join("fs/btrfs/uuid-vol2/devices/253-2")).unwrap();
+        sysfs
+    }
+
+    /// The NAS mountinfo, including a rotating ext4 root so a mis-resolved
+    /// target that fell back to `/` would visibly flip to `Rotational`.
+    const NAS_MOUNTINFO: &str = "36 29 0:41 / /vol1 rw shared:1 - btrfs /dev/mapper/vol1 rw\n\
+                                  37 36 0:42 / /vol2 rw shared:2 - btrfs /dev/mapper/vol2 rw\n\
+                                  29 1 8:0 / / rw - ext4 /dev/sdb rw\n";
+
+    fn nas_resolve(source: &str) -> Option<(u32, u32)> {
+        match source {
+            "/dev/mapper/vol1" => Some((253, 1)),
+            "/dev/mapper/vol2" => Some((253, 2)),
+            _ => None,
+        }
+    }
+
+    /// Canonicalize against an explicit set of existing paths: anything else
+    /// fails like `ENOENT`, exactly like a target folder not created yet.
+    fn existing_paths(paths: &[&str]) -> impl Fn(&Path) -> std::io::Result<PathBuf> {
+        let paths: Vec<String> = paths.iter().map(|path| (*path).to_owned()).collect();
+        move |path: &Path| match path.to_str() {
+            Some(text) if paths.iter().any(|known| known == text) => Ok(PathBuf::from(text)),
+            _ => Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
+        }
+    }
+
+    fn no_symlinks(_path: &Path) -> bool {
+        false
+    }
+
+    /// NAS topology (two Btrfs volumes with anonymous `0:N` device numbers):
+    /// `/vol1` = md0 (sdb, rotational) over dm; `/vol2` = md1 (sda3, SSD
+    /// partition) over dm. Both mount sources resolve through dm -> md -> disk.
+    #[test]
+    fn nas_vol1_hdd_and_vol2_ssd_chains_are_distinguished() {
+        let sysfs = nas_sysfs();
+        let root = sysfs.path();
         let text = "36 29 0:41 / /vol1 rw shared:1 - btrfs /dev/mapper/vol1 rw\n\
                     37 36 0:42 / /vol2 rw shared:2 - btrfs /dev/mapper/vol2 rw\n";
         let mut resolve = |source: &str| match source {
@@ -582,6 +690,323 @@ mod tests {
             classify(text, root, Path::new("/vol2/test/x.part"), &mut resolve),
             StorageKind::NonRotational
         );
+    }
+
+    /// v1.3.41 real-device regression: the task target folder did not exist
+    /// yet when the attempt probed storage (`stage` creates it later), so
+    /// `canonicalize(parent)` failed and `/vol1` degraded to `Unknown` (the old
+    /// four-lane Range plan). The nearest existing ancestor decides instead.
+    #[test]
+    fn missing_target_folder_classifies_from_its_nearest_existing_ancestor() {
+        let sysfs = nas_sysfs();
+        let root = sysfs.path();
+        // Task 1798694506576_36: `.../11` existed, `.../11/SNOS-334` did not.
+        let exist1 = existing_paths(&[
+            "/",
+            "/vol1",
+            "/vol1/1000",
+            "/vol1/1000/飞牛影视",
+            "/vol1/1000/飞牛影视/11",
+        ]);
+        let mut resolve = nas_resolve;
+        let anc = StorageKind::Rotational;
+        assert_eq!(
+            classify_dir(
+                NAS_MOUNTINFO,
+                root,
+                Path::new("/vol1/1000/飞牛影视/11/SNOS-334"),
+                &exist1,
+                &no_symlinks,
+                &mut resolve,
+                &fake_node,
+            ),
+            anc
+        );
+        // Nested new folders under the same existing ancestor stay the same.
+        assert_eq!(
+            classify_dir(
+                NAS_MOUNTINFO,
+                root,
+                Path::new("/vol1/1000/飞牛影视/11/SNOS-334/包装/子目录"),
+                &exist1,
+                &no_symlinks,
+                &mut resolve,
+                &fake_node,
+            ),
+            anc
+        );
+        // Only `/vol1` exists: every new level below it still resolves there.
+        let exist_root = existing_paths(&["/", "/vol1"]);
+        assert_eq!(
+            classify_dir(
+                NAS_MOUNTINFO,
+                root,
+                Path::new("/vol1/新目录/再下一级/deep"),
+                &exist_root,
+                &no_symlinks,
+                &mut resolve,
+                &fake_node,
+            ),
+            anc
+        );
+        // The same missing-folder path string is unchanged by the pure parser
+        // (behavior for an existing target folder is identical).
+        assert_eq!(
+            classify(
+                NAS_MOUNTINFO,
+                root,
+                Path::new("/vol1/1000/飞牛影视/11/SNOS-334/x.part"),
+                &mut resolve,
+            ),
+            anc
+        );
+        // SSD volume with a missing leaf folder stays NonRotational.
+        let exist2 = existing_paths(&["/", "/vol2", "/vol2/test"]);
+        let ssd = classify_dir(
+            NAS_MOUNTINFO,
+            root,
+            Path::new("/vol2/test/新目录/子目录"),
+            &exist2,
+            &no_symlinks,
+            &mut resolve,
+            &fake_node,
+        );
+        assert_eq!(ssd, StorageKind::NonRotational);
+        // Automatic routing after classification: the HDD ancestor plans one
+        // sequential lane (effectiveConnections=1), SSD keeps four, and manual
+        // 1..=16 widths are untouched.
+        let plan = super::super::segments::planned_connections;
+        let mib = 1u64 << 20;
+        assert_eq!(plan(640 * mib, 0, None, anc), 1);
+        assert_eq!(plan(640 * mib, 0, None, ssd), 4);
+        assert_eq!(plan(640 * mib, 0, None, StorageKind::Unknown), 4);
+        for configured in 1..=16u64 {
+            assert_eq!(
+                plan(640 * mib, configured, None, anc),
+                configured as usize,
+                "manual width {configured} must stay manual"
+            );
+            assert_eq!(
+                plan(640 * mib, configured, None, ssd),
+                configured as usize,
+                "manual width {configured} must stay manual"
+            );
+        }
+    }
+
+    #[test]
+    fn root_only_dangling_symlink_and_relative_ancestors_are_conservative() {
+        let sysfs = nas_sysfs();
+        let root = sysfs.path();
+        let mut resolve = nas_resolve;
+        // Only `/` exists (a rotating ext4 mount here): nothing proves the new
+        // folders land on that disk, so the result stays conservative Unknown.
+        let only_root = existing_paths(&["/"]);
+        assert_eq!(
+            classify_dir(
+                NAS_MOUNTINFO,
+                root,
+                Path::new("/新目录/SNOS-334"),
+                &only_root,
+                &no_symlinks,
+                &mut resolve,
+                &fake_node,
+            ),
+            StorageKind::Unknown
+        );
+        // Nothing resolves at all.
+        let nothing = existing_paths(&[]);
+        assert_eq!(
+            classify_dir(
+                NAS_MOUNTINFO,
+                root,
+                Path::new("/vol1/新目录"),
+                &nothing,
+                &no_symlinks,
+                &mut resolve,
+                &fake_node,
+            ),
+            StorageKind::Unknown
+        );
+        // A dangling/looping symlink component hides the real destination.
+        let none = |_path: &Path| -> std::io::Result<PathBuf> {
+            Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+        };
+        let dangling = |path: &Path| path == Path::new("/vol1/link");
+        assert_eq!(
+            classify_dir(
+                NAS_MOUNTINFO,
+                root,
+                Path::new("/vol1/link/new"),
+                &none,
+                &dangling,
+                &mut resolve,
+                &fake_node,
+            ),
+            StorageKind::Unknown
+        );
+        // A relative target resolves against the current directory (`/vol2`).
+        let relative = |path: &Path| -> std::io::Result<PathBuf> {
+            if path == Path::new(".") {
+                Ok(PathBuf::from("/vol2"))
+            } else {
+                Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+            }
+        };
+        assert_eq!(
+            classify_dir(
+                NAS_MOUNTINFO,
+                root,
+                Path::new("newdir/sub"),
+                &relative,
+                &no_symlinks,
+                &mut resolve,
+                &fake_node,
+            ),
+            StorageKind::NonRotational
+        );
+    }
+
+    #[test]
+    fn real_missing_folder_ancestor_resolves_without_creating_directories() {
+        let tree = tempfile::tempdir().unwrap();
+        let base = tree.path().join("vol1/1000/11");
+        std::fs::create_dir_all(&base).unwrap();
+        let expected = std::fs::canonicalize(&base).unwrap();
+        let target = base.join("SNOS-334/包装/子目录");
+        let canonicalize = canonicalize_existing;
+        assert_eq!(
+            nearest_existing_ancestor(&target, &canonicalize, &is_symlink_path),
+            Some(expected.clone())
+        );
+        // The probe is read-only: no folder was created on the way up.
+        assert!(!base.join("SNOS-334").exists());
+        assert_eq!(std::fs::read_dir(&base).unwrap().count(), 0);
+        // An existing directory resolves to itself.
+        assert_eq!(
+            nearest_existing_ancestor(&base, &canonicalize, &is_symlink_path),
+            Some(expected)
+        );
+        // A symlinked ancestor is followed to its canonical target.
+        let real = tree.path().join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        let link = tree.path().join("link");
+        if link_dir(&real, &link) {
+            let resolved =
+                nearest_existing_ancestor(&link.join("new/sub"), &canonicalize, &is_symlink_path);
+            assert_eq!(resolved, Some(std::fs::canonicalize(&real).unwrap()));
+            assert!(!link.join("new").exists());
+        }
+    }
+
+    /// Linux entry point: a task path whose folder does not exist yet must
+    /// classify exactly like a sibling part in the existing ancestor, and the
+    /// probe must not create that folder.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_missing_folder_matches_its_existing_ancestor_classification() {
+        let tree = tempfile::tempdir().unwrap();
+        let base = tree.path().join("1000/飞牛影视/11");
+        std::fs::create_dir_all(&base).unwrap();
+        let existing_part = base.join(".guangyapan-existing.part");
+        let missing_part = base.join("SNOS-334/489155.com@SNOS-334.mp4");
+        assert_eq!(
+            classify_target(&missing_part),
+            classify_target(&existing_part)
+        );
+        assert!(!base.join("SNOS-334").exists());
+    }
+
+    /// Full route reproduction of the v1.3.41 bug: the storage class probed
+    /// for `/vol1/.../SNOS-334` while that folder does not exist yet drives a
+    /// fresh automatic transfer into the HDD single stream (one GET, no
+    /// sidecar), not the old four-lane segmented Range plan. When the probe
+    /// can only reach `/`, it stays `Unknown` and the four-lane plan remains.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn missing_new_target_folder_routes_auto_hdd_single_stream_not_four_lanes() {
+        use super::super::{PartOptions, fetch_to_part, segments};
+        use std::sync::atomic::Ordering;
+        use tokio_util::sync::CancellationToken;
+
+        let sysfs = nas_sysfs();
+        let root = sysfs.path();
+        let mut resolve = nas_resolve;
+        let exist_vol1 = existing_paths(&[
+            "/",
+            "/vol1",
+            "/vol1/1000",
+            "/vol1/1000/飞牛影视",
+            "/vol1/1000/飞牛影视/11",
+        ]);
+        let hdd = classify_dir(
+            NAS_MOUNTINFO,
+            root,
+            Path::new("/vol1/1000/飞牛影视/11/SNOS-334"),
+            &exist_vol1,
+            &no_symlinks,
+            &mut resolve,
+            &fake_node,
+        );
+        assert_eq!(hdd, StorageKind::Rotational);
+        let only_root = existing_paths(&["/"]);
+        let unknown = classify_dir(
+            NAS_MOUNTINFO,
+            root,
+            Path::new("/新目录/SNOS-334"),
+            &only_root,
+            &no_symlinks,
+            &mut resolve,
+            &fake_node,
+        );
+        assert_eq!(unknown, StorageKind::Unknown);
+
+        let total = (16u64 << 20) + 13;
+        for (storage, lanes) in [(hdd, 1u64), (unknown, 4u64)] {
+            let source = super::super::d76_tests::fast_source(total).await;
+            let dir = tempfile::tempdir().unwrap();
+            let part = dir.path().join(".guangyapan-task.part");
+            let n = fetch_to_part(
+                &source.url,
+                &part,
+                0,
+                PartOptions {
+                    expected: Some(total),
+                    connections: Some(0),
+                    storage_kind: Some(storage),
+                    ..Default::default()
+                },
+                CancellationToken::new(),
+                std::time::Duration::from_secs(30),
+                |_| {},
+            )
+            .await
+            .unwrap();
+            assert_eq!(n, total);
+            assert!(std::fs::read(&part).unwrap().iter().all(|byte| *byte == 7));
+            if lanes == 1 {
+                assert_eq!(
+                    source.peak.load(Ordering::Relaxed),
+                    1,
+                    "automatic HDD plan must issue one sequential GET"
+                );
+                assert!(
+                    matches!(segments::load_meta(&part), segments::MetaLoad::Absent),
+                    "single stream must not write a segment sidecar"
+                );
+            } else {
+                assert!(
+                    source.peak.load(Ordering::Relaxed) >= 2,
+                    "unknown storage keeps the four-lane Range plan"
+                );
+                match segments::load_meta(&part) {
+                    segments::MetaLoad::Valid(meta) => {
+                        assert_eq!(meta.segments.len(), 4);
+                        assert!(meta.is_complete());
+                    }
+                    other => panic!("expected four-segment sidecar, got {other:?}"),
+                }
+            }
+        }
     }
 
     #[test]
