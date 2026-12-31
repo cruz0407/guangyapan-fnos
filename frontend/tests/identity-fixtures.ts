@@ -168,6 +168,15 @@ export async function installIdentityFixtures(
       }),
     );
   });
+  await installOne(page, state, "**/api/account/identity-generation", (route) =>
+    route.fulfill(
+      json({
+        generation: state.loggedIn
+          ? "synthetic-identity-logged-in"
+          : "synthetic-identity-logged-out",
+      }),
+    ),
+  );
   await installOne(page, state, "**/api/user", (route) =>
     route.fulfill(
       json(

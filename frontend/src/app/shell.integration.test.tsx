@@ -7,6 +7,7 @@ import {
   fireEvent,
   act,
 } from "@testing-library/react";
+import { useEffect } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { HashRouter } from "react-router";
 import { SessionGate } from "./SessionGate";
@@ -110,8 +111,11 @@ function shellApi(strmEnabled: boolean, onExtra?: FetchRoute) {
         is_logged_in: true,
         name: "合成用户",
         nickname: "合成用户",
+        sub: "synthetic-sub",
         assets: { usedSpaceSize: 100, totalSpaceSize: 400, vipStatus: 1 },
       });
+    if (record.path === "/api/account/identity-generation")
+      return json({ generation: "shell-integration-gen-1" });
     if (record.path === "/api/strm/config")
       return json(strmPayload(strmEnabled));
     if (record.path.startsWith("/api/files?")) return json(filesPayload);
@@ -292,6 +296,8 @@ it("clears module-level feature state when the Web session locks", async () => {
         name: "合成用户",
         nickname: "合成用户",
       });
+    if (record.path === "/api/account/identity-generation")
+      return json({ generation: "shell-integration-gen-2" });
     return undefined;
   });
   resetTransferSettingsForTests({
@@ -378,4 +384,61 @@ it("keeps the non-chunk page error message with a /legacy/ fallback", () => {
   expect(
     screen.getByRole("link", { name: "进入旧版入口" }).getAttribute("href"),
   ).toBe("/legacy/");
+});
+
+it("treats a sub-only identity change as a new identity without extra profile fetches", async () => {
+  let sub = "identity-A";
+  let mounts = 0;
+  const { records } = mockFetch(async (record) => {
+    if (record.path === "/api/web-auth/status")
+      return json({ enabled: false, authenticated: true });
+    if (record.path === "/api/user")
+      return json({
+        is_logged_in: true,
+        name: "同名用户",
+        nickname: "同名用户",
+        sub,
+      });
+    if (record.path === "/api/account/identity-generation")
+      return json({ generation: "constant-local-generation" });
+    return undefined;
+  });
+  function Probe() {
+    useEffect(() => {
+      mounts += 1;
+    }, []);
+    return <p>private probe</p>;
+  }
+  render(
+    <SessionGate>
+      <Probe />
+    </SessionGate>,
+  );
+  await screen.findByText("private probe");
+  expect(records.filter((r) => r.path === "/api/user")).toHaveLength(1);
+  expect(mounts).toBe(1);
+
+  // Same identity focus verification: one /api/user, no remount.
+  act(() => {
+    window.dispatchEvent(new Event("focus"));
+  });
+  await waitFor(() =>
+    expect(records.filter((r) => r.path === "/api/user")).toHaveLength(2),
+  );
+  expect(mounts).toBe(1);
+
+  // Same display name, different sub: identity changes and the tree remounts
+  // from the verified payload without a second /api/user request.
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 450));
+  });
+  sub = "identity-B";
+  act(() => {
+    window.dispatchEvent(new Event("focus"));
+  });
+  await waitFor(() => expect(mounts).toBe(2));
+  expect(records.filter((r) => r.path === "/api/user")).toHaveLength(3);
+  expect(
+    records.filter((r) => r.path === "/api/account/identity-generation"),
+  ).toHaveLength(1);
 });

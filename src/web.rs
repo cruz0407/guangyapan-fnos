@@ -37,7 +37,7 @@ pub(crate) mod version_routes;
 
 #[path = "integration_http.rs"]
 mod integration_http;
-use crate::crypto::{hex_encode, random_bytes};
+use crate::crypto::{Sha256, hex_encode, random_bytes};
 use crate::static_assets;
 
 pub const APP_VERSION: &str = "1.2.19";
@@ -487,6 +487,7 @@ pub fn routes(state: Arc<AppState>) -> Router {
             "/api/integration-config",
             get(get_integration_config).post(post_integration_config),
         )
+        .route("/api/account/identity-generation", get(identity_generation))
         .route("/api/web-auth/status", get(web_auth_status))
         .route("/api/web-auth/login", post(web_auth_login))
         .route("/api/web-auth/logout", post(web_auth_logout))
@@ -1477,6 +1478,61 @@ async fn favicon_ico() -> Response {
         "image/x-icon",
         "no-cache, no-store, must-revalidate",
     )
+}
+
+fn identity_generation_salt() -> &'static [u8; 32] {
+    static SALT: OnceLock<[u8; 32]> = OnceLock::new();
+    SALT.get_or_init(random_bytes::<32>)
+}
+
+/// Opaque one-way identity generation derived from the local cloud session
+/// epoch, login presence and the private profile `sub`, keyed with a
+/// process-local random salt. It never returns or embeds raw `sub`, names,
+/// e-mails, tokens or credentials, and performs no cloud upstream request.
+fn opaque_identity_generation(epoch: u64, logged_in: bool, sub: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"guangya-identity-generation-v1\0");
+    hasher.update(identity_generation_salt());
+    hasher.update(&[0]);
+    hasher.update(if logged_in { b"1" } else { b"0" });
+    hasher.update(&epoch.to_be_bytes());
+    hasher.update(&[0]);
+    hasher.update(sub.as_bytes());
+    hex_encode(&hasher.finalize())
+}
+
+/// Read-only local identity generation check for the new Web shell (never
+/// contacts the cloud upstream). Web access-password protection uses the same
+/// `is_authenticated` gate as every other management API.
+async fn identity_generation(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if !is_authenticated(&state, &headers, Some(&query)) {
+        return unauthorized_response();
+    }
+    let shared_epoch = match &state.cloud {
+        Some(client) => Some(client.identity_epoch().await),
+        None => None,
+    };
+    let (config_logged_in, sub) = {
+        let store = lock_config(&state);
+        let data = store.data();
+        let logged_in = ["access_token", "refresh_token"].iter().any(|&key| {
+            data.get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .is_some_and(|value| !value.is_empty())
+        });
+        (logged_in, config_string(data, "sub"))
+    };
+    let logged_in = match &state.cloud {
+        Some(client) => client.has_credentials() || config_logged_in,
+        None => config_logged_in,
+    };
+    let generation = opaque_identity_generation(shared_epoch.unwrap_or_default(), logged_in, &sub);
+    json_response(StatusCode::OK, json!({"generation": generation}), None)
 }
 
 async fn web_auth_status(
@@ -3051,6 +3107,159 @@ mod tests {
         assert_eq!(
             next_head.headers.get("content-length").map(String::as_str),
             Some("0")
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn identity_generation_is_local_opaque_and_tracks_login_logout_switch() {
+        let (dir, store) = temp_config(
+            "identity-generation",
+            Some(json!({"web_session_secret": "s".repeat(64)})),
+        );
+        let state = test_state(store);
+        let config = state.config.clone();
+        let addr = spawn_routes(state).await;
+        let update = |map: Map<String, Value>| {
+            config.lock().unwrap().update(map).unwrap();
+        };
+
+        let initial = request(addr, "GET", "/api/account/identity-generation", &[], None).await;
+        assert_eq!(initial.status, 200);
+        assert!(initial.headers["cache-control"].contains("no-store"));
+        let first = initial.json();
+        let first_generation = first["generation"].as_str().unwrap().to_string();
+        assert_eq!(first_generation.len(), 64);
+        assert_eq!(first.as_object().unwrap().len(), 1);
+        assert!(first.get("generation").is_some());
+        assert!(!first.to_string().contains("sub"));
+
+        // Repeating while logged out must be stable (no per-request churn).
+        let repeated = request(addr, "GET", "/api/account/identity-generation", &[], None).await;
+        assert_eq!(repeated.json()["generation"], json!(first_generation));
+
+        // Login (tokens + sub) changes the generation.
+        update(Map::from_iter([
+            ("access_token".into(), json!("access-secret-A")),
+            ("refresh_token".into(), json!("refresh-secret-A")),
+            ("sub".into(), json!("identity-sub-A")),
+        ]));
+        let logged_in = request(addr, "GET", "/api/account/identity-generation", &[], None).await;
+        let gen_a = logged_in.json()["generation"].as_str().unwrap().to_string();
+        assert_ne!(gen_a, first_generation);
+        assert!(!logged_in.text().contains("identity-sub-A"));
+        assert!(!logged_in.text().contains("access-secret-A"));
+
+        // Ordinary token rotation (new access token, same sub) must not change it.
+        update(Map::from_iter([
+            ("access_token".into(), json!("access-secret-A-rotated")),
+            ("refresh_token".into(), json!("refresh-secret-A-rotated")),
+        ]));
+        let rotated = request(addr, "GET", "/api/account/identity-generation", &[], None).await;
+        assert_eq!(rotated.json()["generation"], json!(gen_a));
+
+        // Same display name but different sub is a different identity.
+        update(Map::from_iter([("sub".into(), json!("identity-sub-B"))]));
+        let switched = request(addr, "GET", "/api/account/identity-generation", &[], None).await;
+        let gen_b = switched.json()["generation"].as_str().unwrap().to_string();
+        assert_ne!(gen_b, gen_a);
+        assert!(!gen_b.contains("identity-sub-B"));
+
+        // Logout clears tokens/sub and changes the generation again.
+        update(Map::from_iter([
+            ("access_token".into(), json!("")),
+            ("refresh_token".into(), json!("")),
+            ("sub".into(), json!("")),
+        ]));
+        let logged_out = request(addr, "GET", "/api/account/identity-generation", &[], None).await;
+        assert_ne!(logged_out.json()["generation"], json!(gen_b));
+
+        // HEAD keeps the legacy protocol (200/0); OPTIONS stays standard 200/0.
+        let head = request(addr, "HEAD", "/api/account/identity-generation", &[], None).await;
+        assert_eq!(head.status, 200);
+        assert_eq!(head.headers["content-length"], "0");
+        let options = request(
+            addr,
+            "OPTIONS",
+            "/api/account/identity-generation",
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(options.status, 200);
+        assert_eq!(options.headers["content-length"], "0");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn identity_generation_requires_web_auth_when_password_enabled() {
+        let (dir, store) = temp_config(
+            "identity-generation-auth",
+            Some(json!({
+                "web_password_hash": auth::hash_password("identity-pass-123"),
+                "web_session_secret": "s".repeat(64),
+                "access_token": "access-secret",
+                "sub": "identity-sub-A"
+            })),
+        );
+        let addr = spawn_routes(test_state(store)).await;
+        let denied = request(addr, "GET", "/api/account/identity-generation", &[], None).await;
+        assert_eq!(denied.status, 401);
+        assert_eq!(
+            denied.json(),
+            json!({"error": "需要验证 Web 访问密码", "web_auth_required": true})
+        );
+        let bad = request(
+            addr,
+            "GET",
+            "/api/account/identity-generation",
+            &[("X-Web-Session", "forged")],
+            None,
+        )
+        .await;
+        assert_eq!(bad.status, 401);
+
+        let login = request(
+            addr,
+            "POST",
+            "/api/web-auth/login",
+            &[],
+            Some(r#"{"password":"identity-pass-123"}"#),
+        )
+        .await;
+        let token = login.json()["session_token"].as_str().unwrap().to_string();
+        let ok = request(
+            addr,
+            "GET",
+            "/api/account/identity-generation",
+            &[("X-Web-Session", token.as_str())],
+            None,
+        )
+        .await;
+        assert_eq!(ok.status, 200);
+        let payload = ok.json();
+        assert_eq!(
+            payload
+                .as_object()
+                .unwrap()
+                .keys()
+                .collect::<Vec<_>>()
+                .len(),
+            1
+        );
+        assert!(
+            payload["generation"]
+                .as_str()
+                .is_some_and(|g| g.len() == 64)
+        );
+        assert!(!ok.text().contains("identity-sub-A"));
+        assert!(!ok.text().contains("access-secret"));
+        // Web-only status route must remain unaffected and not expose cloud identity.
+        let status = request(addr, "GET", "/api/web-auth/status", &[], None).await;
+        assert_eq!(status.status, 200);
+        assert_eq!(
+            status.json(),
+            json!({"enabled": true, "authenticated": false})
         );
         fs::remove_dir_all(&dir).unwrap();
     }

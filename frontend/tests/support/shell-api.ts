@@ -4,6 +4,9 @@ import { jsonBody } from "./loopback";
 export interface ShellApiState {
   loggedIn: boolean;
   accountName: string;
+  identitySub: string;
+  identityRevision: number;
+  identityGenerationRequests: number;
   webPasswordEnabled: boolean;
   webAuthenticated: boolean;
   strmEnabled: boolean;
@@ -51,6 +54,9 @@ export function createShellState(
   return {
     loggedIn: true,
     accountName: "合成用户",
+    identitySub: "",
+    identityRevision: 0,
+    identityGenerationRequests: 0,
     webPasswordEnabled: false,
     webAuthenticated: true,
     strmEnabled: false,
@@ -78,6 +84,21 @@ export function createShellState(
     strmSyncBodies: [],
     ...overrides,
   };
+}
+
+function mockIdentityGeneration(state: ShellApiState): string {
+  const source = JSON.stringify([
+    state.loggedIn,
+    state.accountName,
+    state.identitySub,
+    state.identityRevision,
+  ]);
+  let hash = 2166136261;
+  for (let index = 0; index < source.length; index += 1) {
+    hash ^= source.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `gen-${(hash >>> 0).toString(16).padStart(8, "0")}-${source.length}`;
 }
 
 function strmPayload(state: ShellApiState) {
@@ -160,6 +181,15 @@ export async function installShellRoutes(
         authenticated: state.webAuthenticated,
       });
     if (path === "/api/web-auth/logout") return json({ success: true });
+    if (path === "/api/account/identity-generation") {
+      state.identityGenerationRequests += 1;
+      if (state.webPasswordEnabled && !state.webAuthenticated)
+        return json(
+          { error: "需要验证 Web 访问密码", web_auth_required: true },
+          401,
+        );
+      return json({ generation: mockIdentityGeneration(state) });
+    }
     if (path === "/api/user")
       return json(
         state.loggedIn
@@ -167,6 +197,7 @@ export async function installShellRoutes(
               is_logged_in: true,
               name: state.accountName,
               nickname: state.accountName,
+              sub: state.identitySub,
               assets: {
                 usedSpaceSize: 100,
                 totalSpaceSize: 400,

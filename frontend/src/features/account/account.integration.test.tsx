@@ -59,6 +59,8 @@ describe("AccountMenu with SessionGate", () => {
             name: "未登录",
             nickname: "未登录",
           });
+        if (url.pathname === "/api/account/identity-generation")
+          return json({ generation: "account-integration-gen-1" });
         if (url.pathname === "/api/auth/device-code" && init?.method === "POST")
           return json({
             device_code: "dev-code",
@@ -118,8 +120,15 @@ describe("AccountMenu with SessionGate", () => {
                 is_logged_in: true,
                 name: "合成用户",
                 nickname: "合成用户",
+                sub: "synthetic-account-sub",
               })
             : json({ is_logged_in: false, name: "未登录", nickname: "未登录" });
+        if (url.pathname === "/api/account/identity-generation")
+          return json({
+            generation: loggedIn
+              ? "account-integration-gen-logged-in"
+              : "account-integration-gen-logged-out",
+          });
         if (url.pathname === "/api/auth/logout" && init?.method === "POST") {
           loggedIn = false;
           return json({ code: 0, msg: "已退出登录" });

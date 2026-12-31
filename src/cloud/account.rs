@@ -380,6 +380,13 @@ impl CloudClient {
     pub async fn session_version(&self) -> SessionVersion {
         SessionVersion(self.session.lock().await.version)
     }
+    /// Local account session epoch: increments on login/logout/account switch
+    /// (`accept_with`/`logout`) and stays stable across token rotation/refresh.
+    /// Used by the local identity-generation endpoint; never exposes profile
+    /// fields or credentials.
+    pub async fn identity_epoch(&self) -> u64 {
+        self.session.lock().await.epoch
+    }
 }
 impl AccountPort for CloudClient {
     async fn login(&self, candidate: Login<'_>) -> Result<SessionVersion> {
