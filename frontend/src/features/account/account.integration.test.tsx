@@ -82,7 +82,7 @@ describe("AccountMenu with SessionGate", () => {
     await screen.findByRole("heading", { name: "光鸭网盘 · 账号登录" });
     expect(calls.some((call) => call === "POST /api/auth/logout")).toBe(false);
     expect(screen.queryByText(/确定要退出当前光鸭网盘账号吗/)).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
     expect(
       screen.queryByRole("heading", { name: "光鸭网盘 · 账号登录" }),
     ).toBeNull();

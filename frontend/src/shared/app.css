@@ -4498,6 +4498,14 @@ a.btn-secondary {
 }
 
 /* ---- Utility classes for React cards using legacy setting-card geometry ---- */
+/* Account dialogs mount in the header. Raise its stacking context above the
+   fixed mobile dock while the backdrop is present. */
+#top-header:has(.modal-backdrop) {
+  z-index: 101;
+}
+.legacy-stack[hidden] {
+  display: none;
+}
 .legacy-stack {
   display: flex;
   flex-direction: column;
@@ -4829,7 +4837,10 @@ body[data-theme="dark"] .legacy-warning {
   min-width: 0;
 }
 .legacy-preview-body pre {
-  margin: 0;
+  background: var(--bg-subtle);
+  border-radius: var(--radius-sm);
+  padding: 12px;
+  margin: 0 0 12px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   tab-size: 4;

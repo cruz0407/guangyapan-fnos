@@ -302,7 +302,8 @@ describe("FilesPage server search", () => {
         return json({ error: "登录状态已失效，请重新登录", code: 401 }, 401);
       return undefined;
     });
-    renderWithClient(<FilesPage />);
+    const openLogin = vi.fn();
+    renderWithClient(<FilesPage actions={{ openLogin }} />);
     await waitFor(() => expect(screen.getByTitle("a.mp4")).toBeTruthy());
     const input = screen.getByLabelText("搜索我的网盘全部文件");
     fireEvent.change(input, { target: { value: "boom" } });
@@ -316,9 +317,9 @@ describe("FilesPage server search", () => {
     await waitFor(() =>
       expect(screen.getByText("⚠️ 当前未登录或登录状态已失效")).toBeTruthy(),
     );
-    expect(
-      screen.getByRole("link", { name: /立即登录/ }).getAttribute("href"),
-    ).toBe("/legacy/");
+    expect(screen.queryByRole("link", { name: /立即登录/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /立即登录/ }));
+    expect(openLogin).toHaveBeenCalledTimes(1);
     expect(screen.queryByTitle("a.mp4")).toBeNull();
   });
 });

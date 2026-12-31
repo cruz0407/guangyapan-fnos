@@ -422,15 +422,19 @@ test("text preview escapes long unbroken content without narrow-screen overflow"
       scrollWidth: el.scrollWidth,
       whiteSpace: style?.whiteSpace,
       modalRadius: getComputedStyle(el).borderRadius,
-      bodyPadding: getComputedStyle(el.querySelector(".modal-body") ?? el)
-        .paddingLeft,
+      bodyPadding: getComputedStyle(el.querySelector(".modal-body")!)
+        .paddingInline,
+      previewRadius: style?.borderRadius,
+      previewPadding: style?.paddingInline,
       scriptCount: el.querySelectorAll("script").length,
     };
   });
   expect(dims.scrollWidth).toBeLessThanOrEqual(dims.clientWidth + 1);
   expect(dims.whiteSpace).toBe("pre-wrap");
   expect(dims.modalRadius).toBe("22px");
-  expect(Number.parseFloat(dims.bodyPadding)).toBeGreaterThan(0);
+  expect(dims.bodyPadding).toBe("12px");
+  expect(dims.previewRadius).toBe("8px");
+  expect(dims.previewPadding).toBe("12px");
   expect(dims.scriptCount).toBe(0);
   await expect(dialog).toContainText("<script>synthetic</script>");
   await page.keyboard.press("Escape");
@@ -467,12 +471,19 @@ test("files UI baseline: 320 toolbar/rows, touch 44px, icons, colors and desktop
   const activeTab = page.getByRole("tab", { name: "全部", exact: true });
   const activeStyle = await activeTab.evaluate((el) => {
     const style = getComputedStyle(el);
-    return { weight: style.fontWeight, background: style.backgroundColor };
+    return {
+      weight: style.fontWeight,
+      background: style.backgroundColor,
+      underline: style.boxShadow,
+    };
   });
   const idleStyle = await page
     .getByRole("tab", { name: "最近", exact: true })
     .evaluate((el) => getComputedStyle(el).backgroundColor);
-  expect(Number(activeStyle.weight)).toBeGreaterThanOrEqual(600);
+  expect(activeStyle.weight).toBe("600");
+  expect(activeStyle.underline).toContain(
+    "rgb(255, 104, 0) 0px -2px 0px 0px inset",
+  );
   expect(activeStyle.background).not.toBe(idleStyle);
   // Row action glyphs are the legacy 16px same-stroke SVGs and the row
   // download command keeps the legacy primary accent treatment. Mobile rows

@@ -715,7 +715,7 @@ export default function FilesPage(props: FilesPageProps = {}) {
       !isDir && isVideoFile(item.fileName) && fileActions.strmEnabled === true;
     return (
       <td
-        className={styles.actionCol}
+        className={`col-actions ${styles.actionCol}`}
         style={{ textAlign: "right", width: 300, whiteSpace: "nowrap" }}
       >
         <button
@@ -837,9 +837,9 @@ export default function FilesPage(props: FilesPageProps = {}) {
   function renderFileName(item: FileItem) {
     const parts = splitDisplayName(item.fileName, item.resType);
     return (
-      <span className={styles.fileNameText} title={item.fileName}>
-        <bdi>{parts.stem}</bdi>
-        {parts.ext && <span className={styles.ext}>{parts.ext}</span>}
+      <span className="file-name-text" title={item.fileName}>
+        <bdi className="file-stem">{parts.stem}</bdi>
+        {parts.ext && <span className="file-extension">{parts.ext}</span>}
       </span>
     );
   }
@@ -920,9 +920,14 @@ export default function FilesPage(props: FilesPageProps = {}) {
               >
                 登录后即可全盘搜索网盘文件
               </div>
-              <a className="btn-primary" href="/legacy/">
-                📱 立即登录（旧版入口）
-              </a>{" "}
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={fileActions.openLogin}
+                disabled={!fileActions.openLogin}
+              >
+                📱 立即登录
+              </button>{" "}
               <button
                 type="button"
                 className="btn-secondary btn-sm"
@@ -1173,7 +1178,7 @@ export default function FilesPage(props: FilesPageProps = {}) {
           const isDir = item.resType === 2;
           const checked = selected.has(item.fileId);
           return (
-            <article
+            <div
               key={item.fileId}
               style={{
                 background: checked ? "var(--bg-active)" : "var(--bg-card)",
@@ -1256,7 +1261,7 @@ export default function FilesPage(props: FilesPageProps = {}) {
               >
                 整理与详情
               </button>
-            </article>
+            </div>
           );
         })}
       </div>

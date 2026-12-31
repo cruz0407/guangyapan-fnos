@@ -93,12 +93,7 @@ function json(payload: unknown, status = 200): Response {
 
 function stubFetch(handler: FetchHandler) {
   const fn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    const raw =
-      typeof input === "string"
-        ? input
-        : input instanceof URL
-          ? input.href
-          : input.url;
+    const raw = input instanceof Request ? input.url : input;
     return handler(new URL(raw), init ?? {});
   });
   vi.stubGlobal("fetch", fn);
@@ -148,7 +143,7 @@ describe("AccountControls cloud login/logout dispatch", () => {
         String(input).includes("/api/auth/logout"),
       ),
     ).toBe(false);
-    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
     expect(document.activeElement).toBe(trigger);
   });
 
@@ -361,7 +356,7 @@ describe("LoginDialog QR flow", () => {
       await vi.advanceTimersByTimeAsync(2000);
     });
     expect(pollCalls).toBe(1);
-    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
     expect(onClose).toHaveBeenCalledTimes(1);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(10000);
@@ -381,7 +376,7 @@ describe("LoginDialog QR flow", () => {
       await vi.advanceTimersByTimeAsync(2000);
     });
     expect(screen.getByText("✅ 登录成功！")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
     await act(async () => {
       await vi.advanceTimersByTimeAsync(2000);
     });

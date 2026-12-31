@@ -558,7 +558,7 @@ export function LoginDialog({ onClose, onLoggedIn }: LoginDialogProps) {
       : "获取验证码";
 
   return (
-    <Dialog title="光鸭网盘 · 账号登录" onClose={handleClose}>
+    <Dialog title="光鸭网盘 · 账号登录" onClose={handleClose} hideCancel>
       <div className="legacy-stack">
         <div className="legacy-tabs" role="tablist" aria-label="登录方式">
           {(

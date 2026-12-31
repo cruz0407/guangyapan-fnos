@@ -271,7 +271,7 @@ test.describe("single binary", () => {
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await page.getByRole("link", { name: "设置", exact: true }).click();
     await page.getByRole("button", { name: /锁定当前会话/ }).click();
-    await expect(page.getByLabel("访问密码")).toBeVisible();
+    await expect(page.getByLabel("访问密码", { exact: true })).toBeVisible();
     await expect(page.getByText("private row")).toHaveCount(0);
     expect(
       await page.evaluate(() => localStorage.getItem("gyp_web_session")),

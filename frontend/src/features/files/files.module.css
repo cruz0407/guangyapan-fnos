@@ -292,16 +292,6 @@
   min-height: 44px;
 }
 
-.fileNameText {
-  min-width: 0;
-  flex: 1;
-  overflow-wrap: anywhere;
-}
-
-.ext {
-  color: var(--muted);
-}
-
 .meta {
   display: none;
   color: var(--muted);
@@ -617,16 +607,6 @@
 
   .nameButton {
     align-items: flex-start;
-  }
-
-  .fileNameText {
-    white-space: normal;
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
-    overflow-wrap: anywhere;
-    word-break: break-word;
   }
 
   .rowActions {
