@@ -144,7 +144,7 @@ test.describe("single binary", () => {
       if (path === "/api/strm/config")
         return route.fulfill({ status: 404, json: { error: "strm disabled" } });
       if (path === "/api/account/identity-generation")
-        return route.fulfill({ json: { generation: "embedded-gen-1" } });
+        return route.fulfill({ json: { generation: "e".repeat(64) } });
       if (path === "/api/transfers/summary") {
         expect(new URL(r.url()).search).toBe("?badge=1");
         return route.fulfill({

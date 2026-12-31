@@ -60,7 +60,7 @@ describe("AccountMenu with SessionGate", () => {
             nickname: "未登录",
           });
         if (url.pathname === "/api/account/identity-generation")
-          return json({ generation: "account-integration-gen-1" });
+          return json({ generation: "3".repeat(64) });
         if (url.pathname === "/api/auth/device-code" && init?.method === "POST")
           return json({
             device_code: "dev-code",
@@ -125,9 +125,7 @@ describe("AccountMenu with SessionGate", () => {
             : json({ is_logged_in: false, name: "未登录", nickname: "未登录" });
         if (url.pathname === "/api/account/identity-generation")
           return json({
-            generation: loggedIn
-              ? "account-integration-gen-logged-in"
-              : "account-integration-gen-logged-out",
+            generation: loggedIn ? "4".repeat(64) : "5".repeat(64),
           });
         if (url.pathname === "/api/auth/logout" && init?.method === "POST") {
           loggedIn = false;

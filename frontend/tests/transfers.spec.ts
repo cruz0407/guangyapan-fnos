@@ -125,7 +125,7 @@ test.describe("transfers route fixture", () => {
         return route.fulfill({ status: 404, json: { error: "unexpected" } });
       }
       if (path === "/api/account/identity-generation") {
-        return route.fulfill({ json: { generation: "transfers-gen-1" } });
+        return route.fulfill({ json: { generation: "a".repeat(64) } });
       }
       if (path === "/api/transfers/uploads") {
         return route.fulfill({ json: {} });

@@ -168,7 +168,7 @@ test("malformed generation check hides the old identity and retry recovers", asy
   await page.route("**/api/account/identity-generation", (route) =>
     malformed
       ? route.fulfill({ json: { unexpected: true } })
-      : route.fulfill({ json: { generation: "recovered-gen" } }),
+      : route.fulfill({ json: { generation: "c".repeat(64) } }),
   );
   // Wait for the visible 1500ms generation tick to fail safely.
   await expect(page.getByRole("alert")).toContainText("账号身份复核失败", {
@@ -180,7 +180,7 @@ test("malformed generation check hides the old identity and retry recovers", asy
   malformed = false;
   await page.unroute("**/api/account/identity-generation");
   await page.route("**/api/account/identity-generation", (route) =>
-    route.fulfill({ json: { generation: "recovered-gen" } }),
+    route.fulfill({ json: { generation: "c".repeat(64) } }),
   );
   await retry.click();
   await expect(page.getByTitle("a.mp4")).toBeVisible({ timeout: 5000 });

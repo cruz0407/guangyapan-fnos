@@ -76,7 +76,7 @@ test.describe("web v2 files/trash browser fixture", () => {
       if (url.pathname === "/api/web-auth/status")
         return route.fulfill({ json: { enabled: false, authenticated: true } });
       if (url.pathname === "/api/account/identity-generation")
-        return route.fulfill({ json: { generation: "files-browser-gen-1" } });
+        return route.fulfill({ json: { generation: "f".repeat(64) } });
       if (url.pathname === "/api/user")
         return route.fulfill({
           json: {

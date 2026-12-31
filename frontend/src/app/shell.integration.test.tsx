@@ -115,7 +115,7 @@ function shellApi(strmEnabled: boolean, onExtra?: FetchRoute) {
         assets: { usedSpaceSize: 100, totalSpaceSize: 400, vipStatus: 1 },
       });
     if (record.path === "/api/account/identity-generation")
-      return json({ generation: "shell-integration-gen-1" });
+      return json({ generation: "1".repeat(64) });
     if (record.path === "/api/strm/config")
       return json(strmPayload(strmEnabled));
     if (record.path.startsWith("/api/files?")) return json(filesPayload);
@@ -297,7 +297,7 @@ it("clears module-level feature state when the Web session locks", async () => {
         nickname: "合成用户",
       });
     if (record.path === "/api/account/identity-generation")
-      return json({ generation: "shell-integration-gen-2" });
+      return json({ generation: "2".repeat(64) });
     return undefined;
   });
   resetTransferSettingsForTests({
@@ -400,7 +400,7 @@ it("treats a sub-only identity change as a new identity without extra profile fe
         sub,
       });
     if (record.path === "/api/account/identity-generation")
-      return json({ generation: "constant-local-generation" });
+      return json({ generation: "a".repeat(64) });
     return undefined;
   });
   function Probe() {
@@ -440,5 +440,5 @@ it("treats a sub-only identity change as a new identity without extra profile fe
   expect(records.filter((r) => r.path === "/api/user")).toHaveLength(3);
   expect(
     records.filter((r) => r.path === "/api/account/identity-generation"),
-  ).toHaveLength(1);
+  ).toHaveLength(6);
 });

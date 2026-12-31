@@ -93,12 +93,16 @@ function mockIdentityGeneration(state: ShellApiState): string {
     state.identitySub,
     state.identityRevision,
   ]);
+  let out = "";
   let hash = 2166136261;
-  for (let index = 0; index < source.length; index += 1) {
-    hash ^= source.charCodeAt(index);
-    hash = Math.imul(hash, 16777619);
+  for (let round = 0; round < 8; round += 1) {
+    for (let index = 0; index < source.length; index += 1) {
+      hash ^= source.charCodeAt(index) + round * 31;
+      hash = Math.imul(hash, 16777619);
+    }
+    out += (hash >>> 0).toString(16).padStart(8, "0");
   }
-  return `gen-${(hash >>> 0).toString(16).padStart(8, "0")}-${source.length}`;
+  return out;
 }
 
 function strmPayload(state: ShellApiState) {

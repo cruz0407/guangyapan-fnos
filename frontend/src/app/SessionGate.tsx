@@ -95,6 +95,9 @@ function accountSeedOf(payload: unknown): AccountSeed {
   return copy;
 }
 
+const IDENTITY_GENERATION_PATTERN = /^[0-9a-f]{64}$/i;
+const MAX_IDENTITY_VERIFY_ATTEMPTS = 2;
+
 async function fetchIdentityGeneration(signal?: AbortSignal): Promise<string> {
   const payload = await api<unknown>("/api/account/identity-generation", {
     signal,
@@ -102,10 +105,31 @@ async function fetchIdentityGeneration(signal?: AbortSignal): Promise<string> {
   if (
     !isRecord(payload) ||
     typeof payload.generation !== "string" ||
-    !payload.generation
+    !IDENTITY_GENERATION_PATTERN.test(payload.generation)
   )
     throw new Error("身份世代响应异常");
   return payload.generation;
+}
+
+type VerifiedIdentity =
+  | { unstable: true }
+  | { unstable: false; payload: unknown; key: string; generation: string };
+
+/**
+ * Pairs `/api/user` with the local identity generation read immediately before
+ * and after it. If the generation moved while the profile request was in
+ * flight the result is stale and must not become a baseline or be mounted.
+ */
+async function verifyIdentityPair(
+  signal?: AbortSignal,
+): Promise<VerifiedIdentity> {
+  const before = await fetchIdentityGeneration(signal);
+  const payload = await api<unknown>("/api/user", { signal });
+  const after = await fetchIdentityGeneration(signal);
+  if (before !== after) return { unstable: true };
+  const key = identityKeyOf(payload);
+  if (key === null) throw new Error("账号信息格式异常");
+  return { unstable: false, payload, key, generation: after };
 }
 
 function isAbortLike(error: unknown): boolean {
@@ -266,19 +290,24 @@ export function SessionGate({ children }: { children: ReactNode }) {
     setIdentityError(message);
   }, []);
 
-  const applyVerifiedIdentity = useCallback((payload: unknown, key: string) => {
-    // Verified identity change (including same display name with a different
-    // `sub`): clear old cache/DOM/in-flight actions and mount a fresh tree
-    // seeded with the newly verified `/api/user` payload (no second fetch).
-    identityEpochRef.current += 1;
-    identityInFlightRef.current = null;
-    cancelSessionRequests();
-    resetFeatureSessionState();
-    baselineRef.current = key;
-    generationRef.current = null;
-    setAccountSeed(accountSeedOf(payload));
-    advance((n) => n + 1);
-  }, []);
+  const applyVerifiedIdentity = useCallback(
+    (payload: unknown, key: string, generation: string) => {
+      // Verified identity change (including same display name with a different
+      // `sub`): clear old cache/DOM/in-flight actions and mount a fresh tree
+      // seeded with the newly verified `/api/user` payload (no second fetch).
+      // The user payload and the local generation read around it are paired;
+      // the mounted tree never adopts an unverified generation.
+      identityEpochRef.current += 1;
+      identityInFlightRef.current = null;
+      cancelSessionRequests();
+      resetFeatureSessionState();
+      baselineRef.current = key;
+      generationRef.current = generation;
+      setAccountSeed(accountSeedOf(payload));
+      advance((n) => n + 1);
+    },
+    [],
+  );
 
   // Event-driven visible/focus revalidation: one `/api/user` identity check
   // (includes sub) when the page resumes focus/visibility/online.
@@ -292,20 +321,33 @@ export function SessionGate({ children }: { children: ReactNode }) {
     if (identityInFlightRef.current) return;
     const epoch = identityEpochRef.current;
     let tracked: Promise<void>;
-    tracked = api<unknown>("/api/user")
-      .then((payload) => {
-        if (!mountedRef.current || epoch !== identityEpochRef.current) return;
-        const key = identityKeyOf(payload);
-        if (key === null) {
-          failIdentityGuard("账号身份复核失败，请重试");
-          return;
-        }
-        if (baselineRef.current === null) {
-          baselineRef.current = key;
-          return;
-        }
-        if (key !== baselineRef.current) applyVerifiedIdentity(payload, key);
-      })
+    tracked = (async () => {
+      const verified = await verifyIdentityPair();
+      if (!mountedRef.current || epoch !== identityEpochRef.current) return;
+      if (verified.unstable) {
+        // Generation moved while `/api/user` was in flight: the profile result
+        // cannot be paired with a generation. Hide the old tree and re-verify
+        // through the bounded boot path (never adopt an unverified baseline).
+        refreshIdentityAfterChange();
+        return;
+      }
+      if (baselineRef.current === null) {
+        baselineRef.current = verified.key;
+        generationRef.current = verified.generation;
+        return;
+      }
+      if (verified.key !== baselineRef.current) {
+        applyVerifiedIdentity(
+          verified.payload,
+          verified.key,
+          verified.generation,
+        );
+        return;
+      }
+      // Same identity: keep tree/drafts; pair the generation observed around
+      // the verification (e.g., same-sub re-login epoch change is not a reset).
+      generationRef.current = verified.generation;
+    })()
       .catch((error: unknown) => {
         if (!mountedRef.current || epoch !== identityEpochRef.current) return;
         if (isAbortLike(error)) return;
@@ -317,7 +359,7 @@ export function SessionGate({ children }: { children: ReactNode }) {
       });
     identityInFlightRef.current = tracked;
     await tracked;
-  }, [applyVerifiedIdentity, failIdentityGuard]);
+  }, [applyVerifiedIdentity, failIdentityGuard, refreshIdentityAfterChange]);
 
   // Steady-state visible tick: only the lightweight local generation endpoint
   // (never cloud profile/rights). A changed generation unmounts the old tree
@@ -336,7 +378,8 @@ export function SessionGate({ children }: { children: ReactNode }) {
       .then((generation) => {
         if (!mountedRef.current || epoch !== identityEpochRef.current) return;
         if (generationRef.current === null) {
-          generationRef.current = generation;
+          // Never adopt a generation without a paired `/api/user` result.
+          refreshIdentityAfterChange();
           return;
         }
         if (generation === generationRef.current) return;
@@ -492,27 +535,33 @@ export function SessionGate({ children }: { children: ReactNode }) {
     identityPhaseRef.current = "boot";
     setIdentityPhase("boot");
     let tracked: Promise<void>;
-    tracked = Promise.all([
-      api<unknown>("/api/user", { signal: controller.signal }),
-      fetchIdentityGeneration(controller.signal),
-    ])
-      .then(([payload, generation]) => {
-        if (
-          controller.signal.aborted ||
-          !mountedRef.current ||
-          epoch !== identityEpochRef.current
-        )
+    tracked = (async () => {
+      let verified: Extract<VerifiedIdentity, { unstable: false }> | null =
+        null;
+      for (let attempt = 0; attempt < MAX_IDENTITY_VERIFY_ATTEMPTS; attempt++) {
+        if (controller.signal.aborted || epoch !== identityEpochRef.current)
           return;
-        const key = identityKeyOf(payload);
-        if (key === null) throw new Error("账号信息格式异常");
-        baselineRef.current = key;
-        generationRef.current = generation;
-        setAccountSeed(accountSeedOf(payload));
-        identityPhaseRef.current = "ready";
-        setIdentityPhase("ready");
-        setIdentityError("");
-        advance((n) => n + 1);
-      })
+        const result = await verifyIdentityPair(controller.signal);
+        if (!result.unstable) {
+          verified = result;
+          break;
+        }
+      }
+      if (
+        controller.signal.aborted ||
+        !mountedRef.current ||
+        epoch !== identityEpochRef.current
+      )
+        return;
+      if (!verified) throw new Error("账号身份复核期间状态变化，请重试");
+      baselineRef.current = verified.key;
+      generationRef.current = verified.generation;
+      setAccountSeed(accountSeedOf(verified.payload));
+      identityPhaseRef.current = "ready";
+      setIdentityPhase("ready");
+      setIdentityError("");
+      advance((n) => n + 1);
+    })()
       .catch((error: unknown) => {
         if (
           controller.signal.aborted ||

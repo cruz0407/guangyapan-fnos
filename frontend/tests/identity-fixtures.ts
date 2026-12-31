@@ -171,9 +171,7 @@ export async function installIdentityFixtures(
   await installOne(page, state, "**/api/account/identity-generation", (route) =>
     route.fulfill(
       json({
-        generation: state.loggedIn
-          ? "synthetic-identity-logged-in"
-          : "synthetic-identity-logged-out",
+        generation: state.loggedIn ? "1".repeat(64) : "0".repeat(64),
       }),
     ),
   );
