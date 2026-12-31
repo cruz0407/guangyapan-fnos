@@ -235,7 +235,6 @@ pub async fn fetch_to_part(
     };
     let hdd_auto = configured == 0 && storage == StorageKind::Rotational;
     let auto_sequential = hdd_auto && opt.auto_hint != Some(2);
-    let mut opt = opt;
     let window = if opt.ordered_reads
         && auto_sequential
         && expected.is_some_and(|n| n >= segments::AUTO_DISPATCH_MIN)
@@ -244,9 +243,8 @@ pub async fn fetch_to_part(
     } else {
         None
     };
-    opt.ordered_reads = window.is_some();
     let wants_segmented = |total: u64| {
-        opt.ordered_reads
+        window.is_some()
             || (!auto_sequential && segments::plan_segments(total, configured).is_some())
     };
     // D53: a `.segmeta` sidecar owns the deterministic part whenever present.
@@ -295,7 +293,7 @@ pub async fn fetch_to_part(
     }
     if segmented_fresh || segmented_resume.is_some() {
         let sequential = hdd_auto && opt.auto_hint != Some(2);
-        return segments::fetch_segmented(
+        return segments::fetch_admitted(
             segments::SegmentedRequest {
                 url: url.to_owned(),
                 part: part.to_path_buf(),
@@ -307,9 +305,11 @@ pub async fn fetch_to_part(
                 limit,
             },
             &mut notify,
+            window,
         )
         .await;
     }
+    drop(window);
     if effective_resume > 0 && expected.is_some_and(|expected| effective_resume >= expected) {
         return Err(DownloadError::Range);
     }

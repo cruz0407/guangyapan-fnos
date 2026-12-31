@@ -1106,6 +1106,16 @@ pub async fn fetch_segmented<F: FnMut(Progress)>(
     request: SegmentedRequest,
     notify: &mut F,
 ) -> Result<u64, DownloadError> {
+    // Direct callers have no storage classification or window admission.
+    fetch_admitted(request, notify, None).await
+}
+
+pub(super) async fn fetch_admitted<F: FnMut(Progress)>(
+    mut request: SegmentedRequest,
+    notify: &mut F,
+    window: Option<tokio::sync::SemaphorePermit<'static>>,
+) -> Result<u64, DownloadError> {
+    request.opt.ordered_reads = window.is_some();
     let SegmentedRequest {
         url,
         part,
