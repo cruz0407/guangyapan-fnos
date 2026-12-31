@@ -1,3 +1,7 @@
+/* Compatibility tokens for the CSS Modules carried over from the React v2
+   skeleton. The canonical design tokens now live in app.css (ported from the
+   legacy official UI); these aliases map the module variables onto them so
+   every module inherits the legacy light/dark palette. */
 :root {
   --s1: 4px;
   --s2: 8px;
@@ -6,130 +10,59 @@
   --control: 8px;
   --menu: 12px;
   --panel: 16px;
-  --bg: #141416;
-  --surface: #202023;
-  --ink: #f7f7f8;
-  --muted: #c4c4c9;
-  --accent: #ffaf63;
-  --line: #454549;
-  --primary: #ff963e;
-  color-scheme: dark;
-  font:
-    16px/1.55 system-ui,
-    sans-serif;
-  font-variant-numeric: tabular-nums;
+  --bad: #b91c1c;
+  --bad-bg: #fee2e2;
+  --ok: #087044;
+  --ok-bg: rgba(8, 112, 68, 0.1);
+  --warn: #b45309;
+  --warn-bg: rgba(245, 158, 11, 0.14);
+  --dim: #767676;
+  --dim-bg: #f3f3f3;
 }
-:root[data-theme="light"] {
-  --bg: #f6f6f8;
-  --surface: #fff;
-  --ink: #222226;
-  --muted: #595962;
-  --accent: #9c4300;
-  --line: #d8d8de;
+:root,
+body[data-theme="light"] {
+  --bg: #f2f2f7;
+  --surface: #ffffff;
+  --ink: #222222;
+  --muted: #595959;
+  --accent: #a64000;
+  --line: #e5e6eb;
+  --primary: #ff6800;
+  --active: #fff6ec;
+  --active-bg: #fff6ec;
   color-scheme: light;
 }
-* {
-  box-sizing: border-box;
+body[data-theme="dark"] {
+  --bg: #101012;
+  --surface: #202020;
+  --ink: #f3f4f6;
+  --muted: #94a3b8;
+  --accent: #ffac71;
+  --line: #333333;
+  --primary: #ff6800;
+  --active: #2a2018;
+  --active-bg: #2a2018;
+  --bad: #fca5a5;
+  --bad-bg: rgba(239, 68, 68, 0.15);
+  --ok: #70dda7;
+  --ok-bg: rgba(112, 221, 167, 0.12);
+  --warn: #fbbf24;
+  --warn-bg: rgba(245, 158, 11, 0.16);
+  --dim: #94a3b8;
+  --dim-bg: #2a2a2a;
+  color-scheme: dark;
 }
-body {
-  background: var(--bg);
-  color: var(--ink);
-  margin: 0;
-}
-h1,
-h2 {
-  font-size: 1.25rem;
-  font-weight: 600;
-  margin: 0 0 var(--s3);
-}
-p {
-  color: var(--muted);
-}
-a {
-  color: var(--accent);
-  text-underline-offset: 0.25em;
-}
+input,
 button,
-input {
-  background: var(--surface);
-  color: inherit;
-  font: inherit;
-  border: 1px solid var(--line);
-  border-radius: var(--control);
-  min-height: 44px;
-  padding: var(--s2) var(--s3);
+select,
+textarea {
+  min-height: 0;
   max-width: 100%;
 }
-button {
-  cursor: pointer;
-}
 button:disabled {
-  opacity: 0.65;
-  cursor: wait;
-}
-button.primary {
-  background: var(--primary);
-  color: #241406;
-  border-color: transparent;
-}
-input {
-  display: block;
-  width: 100%;
+  cursor: not-allowed;
 }
 :focus-visible {
-  outline: 3px solid var(--accent);
+  outline: 2px solid var(--brand);
   outline-offset: 2px;
-}
-.center {
-  display: grid;
-  min-height: 100dvh;
-  place-content: center;
-  padding: var(--s4);
-  gap: var(--s3);
-}
-form,
-dialog {
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--panel);
-  color: inherit;
-  padding: var(--s4);
-  max-width: min(30rem, 94vw);
-}
-dialog::backdrop {
-  background: #0008;
-}
-dialog button {
-  margin-right: var(--s2);
-}
-.toast:not(:empty) {
-  position: fixed;
-  bottom: calc(80px + env(safe-area-inset-bottom));
-  inset-inline: var(--s4);
-  margin: auto;
-  width: fit-content;
-  padding: var(--s3);
-  border: 1px solid var(--line);
-  background: var(--surface);
-  border-radius: var(--menu);
-}
-
-.folder-icon {
-  width: 1em;
-  height: 1em;
-  display: inline-block;
-  vertical-align: middle;
-  flex-shrink: 0;
-  color: #d99400;
-  fill: currentColor;
-}
-:root[data-theme="dark"] .folder-icon {
-  color: #ffc83d;
-}
-html.wide-phone {
-  zoom: var(--host-scale, 1);
-}
-dialog[open] {
-  max-height: 88dvh;
-  overflow: auto;
 }

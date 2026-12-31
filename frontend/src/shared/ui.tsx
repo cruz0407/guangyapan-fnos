@@ -1,14 +1,15 @@
 import {
   Component,
   createContext,
+  useCallback,
   useContext,
   useState,
   useEffect,
-  useLayoutEffect,
   useRef,
   useId,
   type ReactNode,
 } from "react";
+
 export class ErrorBoundary extends Component<
   { children: ReactNode },
   { failed: boolean; chunkError: boolean }
@@ -36,6 +37,7 @@ export class ErrorBoundary extends Component<
           <a href="/legacy/">进入旧版入口</a>
           <button
             type="button"
+            className="btn-primary"
             onClick={() => {
               window.location.reload();
             }}
@@ -47,51 +49,150 @@ export class ErrorBoundary extends Component<
     return this.props.children;
   }
 }
+
+const FOCUSABLE =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+export interface DialogProps {
+  title: string;
+  onClose: () => void;
+  children: ReactNode;
+  /** Legacy `.modal` inline width (e.g. "420px") and any extra class. */
+  width?: string;
+  className?: string;
+  /** Footer buttons (legacy `.modal-footer`). Defaults to a 取消 button. */
+  footer?: ReactNode;
+  /** Hide the default 取消 footer when the body already owns its actions. */
+  hideCancel?: boolean;
+  /** Prevent closing through Esc/backdrop while a write is in flight. */
+  busy?: boolean;
+  /** Accessible heading id suffix for tests targeting a named heading. */
+  bodyClassName?: string;
+}
+
+/**
+ * Legacy modal (`assets/web/index.html` `.modal-backdrop` / `.modal` /
+ * `.modal-header` / `.modal-body` / `.modal-footer`) with the existing React
+ * accessibility contract: role dialog, aria-modal, Esc close, Tab cycling and
+ * focus restore to the trigger.
+ */
 export function Dialog({
   title,
   onClose,
   children,
+  width,
   className = "",
-}: {
-  title: string;
-  onClose: () => void;
-  children: ReactNode;
-  className?: string;
-}) {
-  const ref = useRef<HTMLDialogElement>(null);
+  footer,
+  hideCancel = false,
+  busy = false,
+  bodyClassName = "",
+}: DialogProps) {
   const id = useId();
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const trigger = document.activeElement;
-    // Compatibility for WebViews that predate native modal dialogs.
-    if (typeof el.showModal === "function") el.showModal();
-    else el.setAttribute("open", "");
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    triggerRef.current =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    const dialog = dialogRef.current;
+    if (dialog) {
+      if (!dialog.getAttribute("tabindex")) dialog.setAttribute("tabindex", "-1");
+      const first = dialog.querySelector<HTMLElement>(FOCUSABLE);
+      (first ?? dialog).focus();
+    }
     return () => {
-      if (typeof el.close === "function") el.close();
-      else el.removeAttribute("open");
-      if (trigger instanceof HTMLElement && trigger.isConnected)
-        trigger.focus();
+      const trigger = triggerRef.current;
+      if (trigger && trigger.isConnected) trigger.focus();
     };
   }, []);
-  return (
-    <dialog
-      ref={ref}
-      className={className || undefined}
-      aria-labelledby={id}
-      onCancel={(event) => {
+
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        if (busy) return;
         event.preventDefault();
         onClose();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const dialog = dialogRef.current;
+      if (!dialog) return;
+      const focusable = Array.from(
+        dialog.querySelectorAll<HTMLElement>(FOCUSABLE),
+      ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+      if (focusable.length === 0) {
+        event.preventDefault();
+        dialog.focus();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (!first || !last) return;
+      const active = document.activeElement;
+      if (event.shiftKey && (active === first || active === dialog)) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => document.removeEventListener("keydown", onKeyDown, true);
+  }, [onClose, busy]);
+
+  const close = useCallback(() => {
+    if (!busy) onClose();
+  }, [busy, onClose]);
+
+  return (
+    <div
+      className="modal-backdrop"
+      style={{ display: "flex" }}
+      aria-hidden="false"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) close();
       }}
     >
-      <h2 id={id}>{title}</h2>
-      {children}
-      <button type="button" onClick={onClose}>
-        取消
-      </button>
-    </dialog>
+      <div
+        ref={dialogRef}
+        className={`modal ${className}`.trim()}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={id}
+        tabIndex={-1}
+        style={width ? { width } : undefined}
+      >
+        <div className="modal-header">
+          <h2 className="modal-title" id={id}>
+            {title}
+          </h2>
+          <button
+            type="button"
+            className="close-btn"
+            aria-label="关闭"
+            onClick={close}
+          >
+            ×
+          </button>
+        </div>
+        <div className={`modal-body ${bodyClassName}`.trim()}>{children}</div>
+        {footer ? (
+          <div className="modal-footer">{footer}</div>
+        ) : hideCancel ? null : (
+          <div className="modal-footer">
+            <button type="button" className="btn-secondary" onClick={close}>
+              取消
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
+
 const Notify = createContext<(message: string) => void>(() => {});
 export function useNotify() {
   return useContext(Notify);

@@ -1,46 +1,244 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useSession } from "../../app/SessionGate";
-import { useNotify } from "../../shared/ui";
-import { AccountControls } from "./AccountControls";
+import { Dialog, useNotify } from "../../shared/ui";
+import { logoutCloud } from "./api";
+import { LoginDialog } from "./LoginDialog";
 import { useAccountProfile, useCloudAccountChanged } from "./hooks";
 import { isLoggedInProfile } from "./model";
 import styles from "./account.module.css";
 
+function readAssets(assets: unknown): {
+  used: number;
+  total: number;
+  vipStatus: number;
+  vipExpire: number;
+} {
+  if (typeof assets !== "object" || assets === null)
+    return { used: 0, total: 0, vipStatus: 0, vipExpire: 0 };
+  const record = assets as Record<string, unknown>;
+  const num = (value: unknown) =>
+    typeof value === "number" && Number.isFinite(value) ? value : 0;
+  return {
+    used: num(record.usedSpaceSize),
+    total: num(record.totalSpaceSize),
+    vipStatus: num(record.vipStatus),
+    vipExpire: num(record.vipExpireTime),
+  };
+}
+
+/** Legacy `initUser` vip label: 普通用户 / 会员已生效 / VIP (YYYY-MM-DD). */
+function vipLabel(assets: ReturnType<typeof readAssets>): string {
+  if (assets.vipStatus !== 2) return "普通用户";
+  if (!assets.vipExpire) return "会员已生效";
+  const date = new Date(assets.vipExpire * 1000);
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `VIP (${date.getFullYear()}-${month}-${day})`;
+}
+
 /**
- * Header account menu. Logged out dispatches only to the login dialog; logged
- * in opens the explicit logout confirmation. Web access lock/logout stays an
- * independent control (`WebLockButton`).
+ * Legacy header account capsule (`#userCardBox`) with the hover/click
+ * dropdown (`#accountDropdown`). Logged out dispatches only to the login
+ * dialog; logged in opens the explicit logout confirmation. Web access
+ * lock/logout stays an independent control on the settings page.
  */
-export function AccountMenu() {
+export function UserCapsule() {
   const profileQuery = useAccountProfile();
   const onChanged = useCloudAccountChanged();
-  if (profileQuery.isPending) return <span role="status">读取账号…</span>;
-  if (profileQuery.error)
-    return (
-      <span className={styles.menuError}>
-        <span role="alert">读取账号失败</span>
-        <button type="button" onClick={() => void profileQuery.refetch()}>
-          重试账号查询
-        </button>
-      </span>
-    );
+  const notify = useNotify();
+  const [loginOpen, setLoginOpen] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
+  const [logoutError, setLogoutError] = useState("");
+  const [menuOpen, setMenuOpen] = useState(false);
+  const busyRef = useRef(false);
+  const aliveRef = useRef(true);
+
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
+
   const profile = profileQuery.data ?? null;
   const loggedIn = isLoggedInProfile(profile);
-  const name = profile?.name || profile?.nickname || "";
+  const name = profileQuery.isPending
+    ? "连接中..."
+    : loggedIn
+      ? profile?.name || profile?.nickname || ""
+      : "未登录";
+  const avatar = profileQuery.isPending
+    ? "🦆"
+    : loggedIn
+      ? name.substring(0, 1).toUpperCase()
+      : "👤";
+  const assets = readAssets(profile?.assets);
+  const vip = profileQuery.isPending
+    ? "SVIP"
+    : loggedIn
+      ? vipLabel(assets)
+      : "请登录后使用";
+
+  async function confirmLogout() {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setLoggingOut(true);
+    setLogoutError("");
+    try {
+      await logoutCloud();
+      if (!aliveRef.current) return;
+      notify("已成功退出登录");
+      setConfirmOpen(false);
+      setLoggingOut(false);
+      busyRef.current = false;
+      onChanged();
+    } catch (error) {
+      if (!aliveRef.current) return;
+      const message =
+        error instanceof Error && error.message ? error.message : "请重试";
+      setLogoutError(`退出失败: ${message}`);
+      setLoggingOut(false);
+      busyRef.current = false;
+    }
+  }
+
+  function handleCapsuleAction() {
+    setMenuOpen(false);
+    if (loggedIn) {
+      setLogoutError("");
+      setConfirmOpen(true);
+    } else {
+      setLoginOpen(true);
+    }
+  }
+
   return (
-    <span className={styles.accountMenu}>
-      {loggedIn && name && <span className={styles.accountName}>{name}</span>}
-      <AccountControls
-        loggedIn={loggedIn}
-        loginLabel="登录云账号"
-        logoutLabel="退出云账号"
-        onChanged={onChanged}
-      />
-    </span>
+    <>
+      <div
+        className="user-profile-capsule"
+        id="userCardBox"
+        onClick={handleCapsuleAction}
+        onBlur={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget))
+            setMenuOpen(false);
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") setMenuOpen(false);
+        }}
+      >
+        <button
+          type="button"
+          id="mobileAccountToggle"
+          aria-label="账号操作"
+          aria-controls="accountDropdown"
+          aria-expanded={menuOpen}
+          onClick={(event) => {
+            event.stopPropagation();
+            if (!loggedIn) {
+              handleCapsuleAction();
+              return;
+            }
+            setMenuOpen((open) => !open);
+          }}
+        />
+        <div className="user-avatar-circle" id="userAvatarText">
+          {avatar}
+        </div>
+        <span className="user-name-label" id="userNameText">
+          {name}
+        </span>
+        <span className="vip-tag" id="userVipText">
+          {vip}
+        </span>
+        <div
+          className="user-dropdown-menu"
+          id="accountDropdown"
+          onClick={(event) => event.stopPropagation()}
+        >
+          <div
+            className="user-dropdown-item"
+            style={{
+              fontWeight: 600,
+              borderBottom: "1px solid var(--border-subtle)",
+              marginBottom: 4,
+            }}
+          >
+            <span>🦆 个人空间</span>
+          </div>
+          <button
+            type="button"
+            className="user-dropdown-item"
+            onClick={() => {
+              setMenuOpen(false);
+              setLoginOpen(true);
+            }}
+          >
+            <span>🔄 切换/重新登录</span>
+          </button>
+          <button
+            type="button"
+            className="user-dropdown-item danger"
+            id="userActionBtn"
+            aria-label={loggedIn ? "退出云账号" : "登录云账号"}
+            onClick={(event) => {
+              event.stopPropagation();
+              handleCapsuleAction();
+            }}
+          >
+            <span>{loggedIn ? "🚪 退出登录" : "🔑 登录"}</span>
+          </button>
+        </div>
+      </div>
+      {profileQuery.error && (
+        <span className={styles.menuError} role="alert">
+          读取账号失败
+          <button type="button" onClick={() => void profileQuery.refetch()}>
+            重试账号查询
+          </button>
+        </span>
+      )}
+      {loginOpen && (
+        <LoginDialog
+          onClose={() => setLoginOpen(false)}
+          onLoggedIn={() => {
+            onChanged();
+          }}
+        />
+      )}
+      {confirmOpen && (
+        <Dialog
+          title="退出云账号？"
+          onClose={() => {
+            if (!loggingOut) setConfirmOpen(false);
+          }}
+        >
+          <p>确定要退出当前光鸭网盘账号吗？退出后将无法浏览和下载网盘文件。</p>
+          {logoutError && (
+            <p role="alert" className={styles.errorText}>
+              {logoutError}
+            </p>
+          )}
+          <button
+            type="button"
+            className="primary"
+            disabled={loggingOut}
+            onClick={() => void confirmLogout()}
+          >
+            {loggingOut ? "正在退出…" : "确认退出"}
+          </button>
+        </Dialog>
+      )}
+    </>
   );
 }
 
-/** Independent Web session lock, shown only when a Web password is enabled. */
+/** Legacy export name kept for existing component/integration tests. */
+export function AccountMenu() {
+  return <UserCapsule />;
+}
+
+/** Independent Web session lock (legacy settings `lockWebSessionBtn`). */
 export function WebLockButton() {
   const session = useSession();
   const notify = useNotify();
@@ -57,8 +255,13 @@ export function WebLockButton() {
     }
   }
   return (
-    <button type="button" disabled={busy} onClick={() => void lock()}>
-      锁定
+    <button
+      type="button"
+      className="btn-secondary btn-sm"
+      disabled={busy}
+      onClick={() => void lock()}
+    >
+      🔒 锁定当前会话
     </button>
   );
 }

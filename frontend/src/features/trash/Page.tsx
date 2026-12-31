@@ -12,7 +12,6 @@ import {
   type TrashItem,
   type TrashList,
 } from "./model";
-import styles from "./trash.module.css";
 
 const TRASH_KEY = ["trash", "list"] as const;
 
@@ -242,39 +241,65 @@ export default function TrashPage() {
   const refreshing = query.isFetching && !query.isPending;
   const selectedSet = new Set(selected);
 
+  const totalInfo = queryError && !query.data
+    ? "回收站加载失败"
+    : `共 ${items.length} 项 (总共 ${items.length} 项)`;
+
   return (
-    <section aria-labelledby="trash-title" className={styles.page}>
-      <h1 id="trash-title">回收站</h1>
-      <div className={styles.toolbar} role="group" aria-label="回收站操作">
-        <div className={styles.tools}>
-          <div className={styles.actions}>
+    <div className="official-card">
+      <h1 className="sr-only">回收站</h1>
+      <div className="trash-toolbar" role="group" aria-label="回收站操作">
+        <div className="trash-tools">
+          <div className="trash-actions">
             <button
               type="button"
+              id="trashBatchRestoreBtn"
               disabled={selected.length === 0 || busy}
+              title="将勾选的文件或文件夹还原恢复至原网盘目录"
               onClick={requestBatchRestore}
             >
-              还原选中项 <span>{selected.length}</span>
+              <svg
+                className="tx-icon"
+                aria-hidden="true"
+                viewBox="0 0 24 24"
+              >
+                <path d="M9 4 4 9l5 5M4 9h10a6 6 0 0 1 0 12h-3" />
+              </svg>
+              还原选中项{" "}
+              <span id="trashSelectedRestoreCount">{selected.length}</span>
             </button>
             <button
               type="button"
-              className={styles.danger}
+              className="trash-danger"
+              id="trashBatchDeleteBtn"
               disabled={selected.length === 0 || busy}
+              title="彻底删除勾选的项目，无法撤销"
               onClick={requestBatchDelete}
             >
-              彻底删除 <span>{selected.length}</span>
+              <svg
+                className="tx-icon"
+                aria-hidden="true"
+                viewBox="0 0 24 24"
+              >
+                <path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15m-8 4v7m4-7v7" />
+              </svg>
+              彻底删除{" "}
+              <span id="trashSelectedDeleteCount">{selected.length}</span>
             </button>
             <button
               type="button"
-              className={styles.danger}
+              className="trash-danger trash-clear"
               disabled={busy}
+              title="一键清空回收站内的所有文件与文件夹"
               onClick={requestClear}
             >
               清空回收站
             </button>
           </div>
-          <div className={styles.query}>
+          <div className="trash-query">
             <input
               type="search"
+              id="trashSearchInput"
               aria-label="搜索回收站文件"
               placeholder="搜索回收站文件"
               value={search}
@@ -282,6 +307,7 @@ export default function TrashPage() {
             />
             <button
               type="button"
+              title="刷新回收站列表"
               disabled={refreshing || busy}
               onClick={() => {
                 void query.refetch().then((result) => {
@@ -296,6 +322,13 @@ export default function TrashPage() {
                 });
               }}
             >
+              <svg
+                className="tx-icon"
+                aria-hidden="true"
+                viewBox="0 0 24 24"
+              >
+                <path d="M4 11a8 8 0 1 1 2 7M4 5v6h6" />
+              </svg>
               刷新
             </button>
           </div>
@@ -304,154 +337,280 @@ export default function TrashPage() {
       </div>
 
       {actionError && (
-        <p role="alert" className={styles.alert}>
+        <div
+          role="alert"
+          style={{
+            margin: "8px 14px 0",
+            padding: "8px 12px",
+            borderRadius: 8,
+            border: "1px solid rgba(248,113,113,.45)",
+            background: "rgba(248,113,113,.12)",
+            color: "#b91c1c",
+            fontSize: 12.5,
+          }}
+        >
           {actionError}
-        </p>
-      )}
-
-      {loading && <p role="status">正在加载回收站文件...</p>}
-
-      {queryError && !query.data && (
-        <div role="alert" className={styles.alert}>
-          <span>加载回收站失败：{queryError}</span>
-          <button type="button" onClick={() => void query.refetch()}>
-            重试
-          </button>
         </div>
       )}
 
-      {queryError && query.data && (
-        <div role="alert" className={styles.alert}>
-          <span>加载回收站失败：{queryError}</span>
-          <button type="button" onClick={() => void query.refetch()}>
-            重试
-          </button>
-        </div>
-      )}
-
-      {query.data && items.length === 0 && !loading && (
-        <div className={styles.empty}>
-          <img src="/empty.png" alt="" />
-          <p className={styles.emptyTitle}>回收站空空如也</p>
-          <p>没有被删除的文件，所有云盘数据均安全在库</p>
-        </div>
-      )}
-
-      {query.data && items.length > 0 && (
-        <div className={styles.tableWrap}>
-          <table className={styles.table}>
-            <thead>
-              <tr>
-                <th className={styles.checkCol}>
+      <div
+        className="file-table-wrap"
+        id="trashTableWrap"
+        style={{
+          flex: 1,
+          overflowY: "auto",
+          display: items.length === 0 && !loading && !queryError ? "none" : undefined,
+        }}
+      >
+        <table className="file-table">
+          <thead>
+            <tr>
+              <th style={{ width: 44, textAlign: "center" }}>
+                <label>
                   <input
                     ref={selectAllRef}
                     type="checkbox"
+                    id="selectAllTrashCheck"
                     aria-label="全选当前回收站列表"
+                    style={{
+                      cursor: "pointer",
+                      width: 16,
+                      height: 16,
+                      accentColor: "var(--brand)",
+                    }}
                     checked={
                       filtered.length > 0 &&
                       filtered.every((item) => selectedSet.has(item.fileId))
                     }
                     onChange={(event) => toggleAll(event.target.checked)}
                   />
-                </th>
-                <th>文件名</th>
-                <th className={styles.sizeCol}>大小</th>
-                <th className={styles.dateCol}>删除时间</th>
-                <th className={styles.leftCol}>剩余保留</th>
-                <th className={styles.actionCol}>操作</th>
+                </label>
+              </th>
+              <th>文件名</th>
+              <th style={{ width: 130 }}>大小</th>
+              <th style={{ width: 170 }}>删除时间</th>
+              <th style={{ width: 130 }}>剩余保留</th>
+              <th
+                style={{ width: 180, textAlign: "right", paddingRight: 20 }}
+              >
+                操作
+              </th>
+            </tr>
+          </thead>
+          <tbody id="trashTableBody">
+            {loading && (
+              <tr>
+                <td
+                  colSpan={6}
+                  style={{
+                    textAlign: "center",
+                    color: "var(--text-muted)",
+                    padding: 50,
+                  }}
+                  role="status"
+                >
+                  正在加载回收站文件...
+                </td>
               </tr>
-            </thead>
-            <tbody>
-              {filtered.length === 0 && (
-                <tr>
-                  <td colSpan={6} className={styles.noMatch}>
-                    <p>未找到匹配「{search.trim()}」的项目</p>
-                    <button type="button" onClick={() => setSearch("")}>
-                      清除搜索
+            )}
+            {queryError && !query.data && !loading && (
+              <tr>
+                <td colSpan={6} style={{ textAlign: "center", padding: 40 }}>
+                  <div role="alert">
+                    <div
+                      style={{
+                        color: "#ef4444",
+                        fontWeight: 600,
+                        marginBottom: 10,
+                      }}
+                    >
+                      加载回收站失败
+                    </div>
+                    <div
+                      style={{
+                        color: "var(--text-muted)",
+                        fontSize: 12,
+                        marginBottom: 12,
+                      }}
+                    >
+                      {queryError}
+                    </div>
+                    <button
+                      type="button"
+                      className="btn-secondary btn-sm"
+                      onClick={() => void query.refetch()}
+                    >
+                      重试
                     </button>
-                  </td>
-                </tr>
-              )}
-              {filtered.map((item) => {
-                const isDir = item.resType === 2;
-                const checked = selectedSet.has(item.fileId);
-                return (
-                  <tr
-                    key={item.fileId}
-                    className={checked ? styles.selectedRow : undefined}
-                  >
-                    <td className={styles.checkCol}>
+                  </div>
+                </td>
+              </tr>
+            )}
+            {!loading && !(queryError && !query.data) && filtered.length === 0 && (
+              <tr>
+                <td colSpan={6} style={{ textAlign: "center", padding: 40 }}>
+                  {items.length === 0 ? null : (
+                    <div>
+                      <p
+                        style={{
+                          color: "var(--text-muted)",
+                          marginBottom: 10,
+                        }}
+                      >
+                        未找到匹配「{search.trim()}」的项目
+                      </p>
+                      <button
+                        type="button"
+                        className="btn-secondary btn-sm"
+                        onClick={() => setSearch("")}
+                      >
+                        清除搜索
+                      </button>
+                    </div>
+                  )}
+                </td>
+              </tr>
+            )}
+            {filtered.map((item) => {
+              const isDir = item.resType === 2;
+              const checked = selectedSet.has(item.fileId);
+              return (
+                <tr
+                  key={item.fileId}
+                  className={checked ? "row-selected" : undefined}
+                  style={
+                    checked
+                      ? { background: "var(--bg-active)" }
+                      : undefined
+                  }
+                >
+                  <td style={{ textAlign: "center" }}>
+                    <label onClick={(event) => event.stopPropagation()}>
                       <input
                         type="checkbox"
+                        className="trash-item-cb"
                         aria-label={`选择 ${item.fileName}`}
+                        style={{
+                          cursor: "pointer",
+                          width: 16,
+                          height: 16,
+                          accentColor: "var(--brand)",
+                        }}
                         checked={checked}
                         onChange={(event) =>
                           toggleOne(item.fileId, event.target.checked)
                         }
                       />
-                    </td>
-                    <td>
-                      <span className={styles.fileName}>
-                        {isDir ? (
-                          <FolderIcon />
-                        ) : (
-                          <FileIcon fileName={item.fileName} />
-                        )}
-                        <span title={item.fileName}>{item.fileName}</span>
+                    </label>
+                  </td>
+                  <td>
+                    <div className="file-name-cell">
+                      <span className="file-icon">
+                        {isDir ? <FolderIcon /> : <FileIcon fileName={item.fileName} />}
                       </span>
-                    </td>
-                    <td className={styles.sizeCol}>
-                      {isDir ? "--" : formatBytes(item.fileSize)}
-                    </td>
-                    <td className={styles.dateCol}>
-                      {formatDate(item.utime || item.ctime)}
-                    </td>
-                    <td className={styles.leftCol}>
-                      <span className={styles.leftBadge}>
-                        {leftDaysText(item.leftTime)}
+                      <span className="file-name-text" title={item.fileName}>
+                        {item.fileName}
                       </span>
-                    </td>
-                    <td className={styles.actionCol}>
-                      <div className={styles.rowActions}>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          aria-label={`还原 ${item.fileName}`}
-                          onClick={() => restoreSingle(item)}
-                        >
-                          还原
-                        </button>
-                        <button
-                          type="button"
-                          className={styles.danger}
-                          disabled={busy}
-                          aria-label={`彻底删除 ${item.fileName}`}
-                          onClick={() => requestDeleteOne(item)}
-                        >
-                          彻底删除
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                    </div>
+                  </td>
+                  <td
+                    style={{ color: "var(--text-muted)", fontSize: 12.5 }}
+                  >
+                    {isDir ? "--" : formatBytes(item.fileSize)}
+                  </td>
+                  <td style={{ color: "var(--text-muted)", fontSize: 12 }}>
+                    {formatDate(item.utime || item.ctime)}
+                  </td>
+                  <td
+                    style={{ color: "var(--text-muted)", fontSize: 12.5 }}
+                  >
+                    <span
+                      style={{
+                        background: "var(--bg-input)",
+                        padding: "2px 7px",
+                        borderRadius: 4,
+                        fontWeight: 500,
+                        color: "var(--brand)",
+                        border: "1px solid var(--border-subtle)",
+                      }}
+                    >
+                      {leftDaysText(item.leftTime)}
+                    </span>
+                  </td>
+                  <td>
+                    <div
+                      className="actions-cell"
+                      style={{ justifyContent: "flex-end", gap: 6 }}
+                    >
+                      <button
+                        type="button"
+                        disabled={busy}
+                        title="还原恢复该文件"
+                        aria-label={`还原 ${item.fileName}`}
+                        onClick={() => restoreSingle(item)}
+                      >
+                        <span>还原</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="trash-danger"
+                        disabled={busy}
+                        title="彻底永久删除该文件"
+                        aria-label={`彻底删除 ${item.fileName}`}
+                        onClick={() => requestDeleteOne(item)}
+                      >
+                        <span>彻底删除</span>
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      {query.data && items.length === 0 && !loading && (
+        <div
+          id="trashEmptyContainer"
+          style={{ padding: "60px 0", textAlign: "center" }}
+        >
+          <img
+            src="/empty.png"
+            className="empty-duck-img"
+            alt="回收站空空如也"
+          />
+          <div className="empty-title">回收站空空如也</div>
+          <div className="empty-sub">
+            没有被删除的文件，所有云盘数据均安全在库
+          </div>
         </div>
       )}
 
-      <div className={styles.footer}>
-        <div>
-          <span>
-            共 {filtered.length} 项 (总共 {items.length} 项)
+      <div className="file-pagination-bar" id="trashFooterBar">
+        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          <span
+            id="trashTotalInfo"
+            style={{ color: "var(--text-secondary)", fontWeight: 500 }}
+          >
+            {totalInfo}
           </span>
-          {selected.length > 0 && (
-            <span aria-live="polite" className={styles.selectedInfo}>
-              已选中 {selected.length} 项
-            </span>
-          )}
+          <span
+            id="trashSelectedInfo"
+            aria-live="polite"
+            style={{
+              color: "var(--brand)",
+              fontWeight: 600,
+              fontSize: 12,
+              display: selected.length > 0 ? "inline" : "none",
+            }}
+          >
+            已选中 {selected.length} 项
+          </span>
         </div>
-        <span>提示：还原后文件将直接放回其原本所在的网盘文件夹中</span>
+        <div style={{ fontSize: 12, color: "var(--text-dim)" }}>
+          提示：还原后文件将直接放回其原本所在的网盘文件夹中
+        </div>
       </div>
 
       {confirm && (
@@ -497,6 +656,6 @@ export default function TrashPage() {
           )}
         </ConfirmDialog>
       )}
-    </section>
+    </div>
   );
 }

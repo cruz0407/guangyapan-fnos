@@ -83,11 +83,27 @@ export function useDownloadsSummaryOwner(active: boolean) {
   }, [active]);
 }
 
-function SummaryText({ data }: { data: TransferSummaryData }) {
+
+function FastMeter({ data }: { data?: TransferSummaryData | null }) {
   return (
-    <span>
-      下载 {data.downloadSpeed} · 上传 {data.uploadSpeed} · {data.etaText}
-    </span>
+    <div
+      className="global-speed-meter"
+      id="globalSpeedMeter"
+      title="所有任务合计速度与预计完成时间"
+    >
+      <div className="gsm-row">
+        <span className="gsm-down">
+          ↓ <b id="globalDownSpeed">{data?.downloadSpeed || "0 KB/s"}</b>
+        </span>
+        <span className="gsm-sep">·</span>
+        <span className="gsm-up">
+          ↑ <b id="globalUpSpeed">{data?.uploadSpeed || "0 KB/s"}</b>
+        </span>
+      </div>
+      <div className="gsm-eta" id="globalEtaText">
+        {data?.etaText || "当前无进行中的任务"}
+      </div>
+    </div>
   );
 }
 
@@ -105,9 +121,16 @@ function BadgeSummary() {
       typeof data.activeCount === "number" ? data.activeCount : null,
     );
   }, [data, error]);
-  if (error) return <span>传输状态暂不可用</span>;
-  if (!data) return null;
-  return <SummaryText data={data} />;
+  return (
+    <>
+      <FastMeter data={error ? null : data} />
+      {error ? (
+        <span className="sr-only" role="status">
+          传输状态暂不可用
+        </span>
+      ) : null}
+    </>
+  );
 }
 
 // Once the downloads page is connected, replace this owner there with a
@@ -134,8 +157,8 @@ export function TransferSummary({
     );
   }, [current.owner, current.data]);
   if (current.owner) {
-    return current.data ? <SummaryText data={current.data} /> : null;
+    return <FastMeter data={current.data} />;
   }
-  if (transfersRoute && tab !== "upload") return null;
+  if (transfersRoute && tab !== "upload") return <FastMeter data={null} />;
   return <BadgeSummary />;
 }
