@@ -5,6 +5,8 @@ mod crypto;
 mod integration;
 mod speed;
 mod static_assets;
+// Generated snapshot is checked in so Cargo never needs a Node runtime.
+mod static_assets_next;
 mod transfer_host;
 mod transfers;
 mod update;

@@ -220,3 +220,10 @@
 - **只读探测**：祖先查找只用 `canonicalize` / `symlink_metadata`，**不创建任何目录**；目标目录仍由下载写入阶段的 `create_dir_all` 创建，创建时机与失败语义不变。已有目录的判定与之前完全一致。
 - **保守回退**：只能解析到文件系统根 `/`（无法证明新目录落在哪个挂载）、祖先组件为悬空或成环符号链接、以及非 Linux 仍返回 `unknown`，保持原有自动多路区间调度；手动 1–16 连接、SSD 与未知介质策略、有序多读自动判定、GCRA 严格总限速、断点续传、5 秒显示平滑与删除任务文件清理均不变。
 - **诊断**：`storageKind`/`effectiveConnections`/`segMode` 字段语义不变，新目录首任务开启诊断后可直接核对 `storageKind=rotational`、`effectiveConnections=1`、`segMode=single`。
+
+## 1.4.0 React Web 管理端根入口、回退与身份世代（Rust 契约）
+
+- **入口**：`GET /`、`/index.html`、`/next/`、`/next/index.html` 返回同一新版 HTML（引用 `/ui-v2/assets/...` 前端构建快照），带 `Cache-Control: no-cache, no-store, must-revalidate`、`Referrer-Policy: no-referrer` 与同源 CSP；`HEAD /`、`HEAD /index.html` 返回真实新版长度与一致响应头，`HEAD /next/`、`/next/index.html` 仍按普通路径返回空 200 与 `Content-Length: 0`。
+- **旧版回退**：`/legacy/` 与 `/legacy/index.html` 固定返回旧版 `assets/web/index.html` 原始字节（无新版 CSP、旧缓存头），`HEAD` 返回真实旧长度；旧共享图标、QR 与品牌资源地址不变，不设 SPA 通配，未知路径仍返回 404。
+- **身份世代**：`GET /api/account/identity-generation` 使用现有 Web 访问鉴权，无缓存返回仅含 `generation` 字段的 64 位十六进制不透明标识；该标识由进程内随机盐、本地会话 epoch、登录态与账号 `sub` 计算 SHA-256，不访问云端、不返回账号名、`sub`、令牌或凭据。前端稳态仅轮询本地世代，身份复核前后配对世代，跨标签页通过无秘密广播标记同步，旧版 `/legacy/` 的登录、退出与切号也会触发新版清理与复核。
+- **静态与协议保持**：哈希资源按清单返回正确 MIME、`immutable` 一年与 `nosniff`；普通 GET/HEAD/OPTIONS、STRM、JSON charset 与未知 404 行为保持不变；旧版 `assets/web/index.html` 与 `src/static_assets.rs` 字节不变。

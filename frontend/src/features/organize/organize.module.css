@@ -1,0 +1,34 @@
+.organizer {
+  display: grid;
+  gap: var(--s3);
+  min-width: 0;
+}
+
+.items,
+.results {
+  display: grid;
+  gap: var(--s2);
+  max-height: min(48vh, 360px);
+  overflow-y: auto;
+  min-width: 0;
+}
+
+.item {
+  min-width: 0;
+}
+
+.results section {
+  display: grid;
+  gap: var(--s1);
+  padding: var(--s2);
+  border: 1px solid var(--line);
+  border-radius: var(--control);
+  overflow-wrap: anywhere;
+  font-size: 0.875rem;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}

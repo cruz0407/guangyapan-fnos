@@ -37,7 +37,7 @@ pub(crate) mod version_routes;
 
 #[path = "integration_http.rs"]
 mod integration_http;
-use crate::crypto::{hex_encode, random_bytes};
+use crate::crypto::{Sha256, hex_encode, random_bytes};
 use crate::static_assets;
 
 pub const APP_VERSION: &str = "1.2.19";
@@ -446,9 +446,31 @@ pub fn routes(state: Arc<AppState>) -> Router {
     let uploads = Arc::new(cloud_routes::UploadRuntime::with_config(
         state.config.clone(),
     ));
-    let router = Router::<Arc<AppState>>::new()
-        .route("/", get(index).head(index_head))
-        .route("/index.html", get(index).head(index_head))
+    let mut assets = Router::<Arc<AppState>>::new();
+    for &(path, mime, bytes) in crate::static_assets_next::ASSETS {
+        assets = assets.route(
+            path,
+            get(move || async move {
+                let mut response =
+                    static_response(bytes, mime, "public, max-age=31536000, immutable");
+                response.headers_mut().insert(
+                    header::X_CONTENT_TYPE_OPTIONS,
+                    HeaderValue::from_static("nosniff"),
+                );
+                response
+            }),
+        );
+    }
+    let router = assets
+        .route("/next/", get(next_index))
+        .route("/next/index.html", get(next_index))
+        .route("/", get(next_index).head(next_index_head))
+        .route("/index.html", get(next_index).head(next_index_head))
+        .route("/legacy/", get(legacy_index).head(legacy_index_head))
+        .route(
+            "/legacy/index.html",
+            get(legacy_index).head(legacy_index_head),
+        )
         .route("/qrcode.min.js", get(qrcode_js))
         .route("/empty.png", get(empty_png))
         .route("/brand_guangya_txt.svg", get(brand_svg))
@@ -466,6 +488,7 @@ pub fn routes(state: Arc<AppState>) -> Router {
             "/api/integration-config",
             get(get_integration_config).post(post_integration_config),
         )
+        .route("/api/account/identity-generation", get(identity_generation))
         .route("/api/web-auth/status", get(web_auth_status))
         .route("/api/web-auth/login", post(web_auth_login))
         .route("/api/web-auth/logout", post(web_auth_logout))
@@ -501,9 +524,10 @@ pub fn routes(state: Arc<AppState>) -> Router {
 ///
 /// - OPTIONS answers 200 with an empty body and the legacy Allow-Methods/Headers
 ///   lists; only STRM paths advertise `Access-Control-Allow-Origin: *`.
-/// - HEAD keeps the real Content-Length for `/` and `/index.html`, delegates STRM
-///   paths to the gateway, and returns an empty 200 with `Content-Length: 0` for
-///   every other path.
+/// - HEAD keeps the real Content-Length for `/`, `/index.html` and the fixed
+///   `/legacy/` fallback (both HTML entries serve their own real length), delegates
+///   STRM paths to the gateway, and returns an empty 200 with `Content-Length: 0`
+///   for every other path (including `/next/` aliases).
 async fn protocol_compat(request: Request, next: Next) -> Response {
     let method = request.method().clone();
     let path = request.uri().path().to_string();
@@ -526,6 +550,8 @@ async fn protocol_compat(request: Request, next: Next) -> Response {
     if method == Method::HEAD
         && path != "/"
         && path != "/index.html"
+        && path != "/legacy/"
+        && path != "/legacy/index.html"
         && !path.starts_with("/strm/")
         && path != "/api/strm/stream"
     {
@@ -1314,7 +1340,46 @@ async fn post_integration_config(
     )
 }
 
-async fn index() -> Response {
+const NEXT_INDEX_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'self'";
+
+/// Single source for `/`, `/index.html`, `/next/` and `/next/index.html` (GET
+/// and matching root/index HEAD). Byte length, cache, CSP and referrer headers
+/// are identical across every alias.
+fn next_index_response(include_body: bool) -> Response {
+    let body = if include_body {
+        Body::from(crate::static_assets_next::INDEX)
+    } else {
+        Body::empty()
+    };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .header(
+            header::CONTENT_LENGTH,
+            crate::static_assets_next::INDEX.len().to_string(),
+        )
+        .header(header::CACHE_CONTROL, "no-cache, no-store, must-revalidate")
+        .header(header::PRAGMA, "no-cache")
+        .header(header::EXPIRES, "0")
+        .header(header::REFERRER_POLICY, "no-referrer")
+        .header(header::CONTENT_SECURITY_POLICY, NEXT_INDEX_CSP)
+        .body(body)
+        .expect("valid next index response")
+}
+
+async fn next_index() -> Response {
+    next_index_response(true)
+}
+
+async fn next_index_head() -> Response {
+    next_index_response(false)
+}
+
+/// Reversible legacy entry at a fixed `/legacy/` path. Serves the exact
+/// legacy HTML bytes with the legacy inline-script-compatible headers (no CSP,
+/// no-store) so both the current root and this fixed fallback remain usable
+/// until the coordinator flips the root switch.
+async fn legacy_index() -> Response {
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
@@ -1326,10 +1391,10 @@ async fn index() -> Response {
         .header(header::PRAGMA, "no-cache")
         .header(header::EXPIRES, "0")
         .body(Body::from(static_assets::INDEX_HTML))
-        .expect("valid index response")
+        .expect("valid legacy index response")
 }
 
-async fn index_head() -> Response {
+async fn legacy_index_head() -> Response {
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
@@ -1338,7 +1403,7 @@ async fn index_head() -> Response {
             static_assets::INDEX_HTML.len().to_string(),
         )
         .body(Body::empty())
-        .expect("valid index HEAD response")
+        .expect("valid legacy index HEAD response")
 }
 
 fn static_response(
@@ -1404,6 +1469,61 @@ async fn favicon_ico() -> Response {
         "image/x-icon",
         "no-cache, no-store, must-revalidate",
     )
+}
+
+fn identity_generation_salt() -> &'static [u8; 32] {
+    static SALT: OnceLock<[u8; 32]> = OnceLock::new();
+    SALT.get_or_init(random_bytes::<32>)
+}
+
+/// Opaque one-way identity generation derived from the local cloud session
+/// epoch, login presence and the private profile `sub`, keyed with a
+/// process-local random salt. It never returns or embeds raw `sub`, names,
+/// e-mails, tokens or credentials, and performs no cloud upstream request.
+fn opaque_identity_generation(epoch: u64, logged_in: bool, sub: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"guangya-identity-generation-v1\0");
+    hasher.update(identity_generation_salt());
+    hasher.update(&[0]);
+    hasher.update(if logged_in { b"1" } else { b"0" });
+    hasher.update(&epoch.to_be_bytes());
+    hasher.update(&[0]);
+    hasher.update(sub.as_bytes());
+    hex_encode(&hasher.finalize())
+}
+
+/// Read-only local identity generation check for the new Web shell (never
+/// contacts the cloud upstream). Web access-password protection uses the same
+/// `is_authenticated` gate as every other management API.
+async fn identity_generation(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if !is_authenticated(&state, &headers, Some(&query)) {
+        return unauthorized_response();
+    }
+    let shared_epoch = match &state.cloud {
+        Some(client) => Some(client.identity_epoch().await),
+        None => None,
+    };
+    let (config_logged_in, sub) = {
+        let store = lock_config(&state);
+        let data = store.data();
+        let logged_in = ["access_token", "refresh_token"].iter().any(|&key| {
+            data.get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .is_some_and(|value| !value.is_empty())
+        });
+        (logged_in, config_string(data, "sub"))
+    };
+    let logged_in = match &state.cloud {
+        Some(client) => client.has_credentials() || config_logged_in,
+        None => config_logged_in,
+    };
+    let generation = opaque_identity_generation(shared_epoch.unwrap_or_default(), logged_in, &sub);
+    json_response(StatusCode::OK, json!({"generation": generation}), None)
 }
 
 async fn web_auth_status(
@@ -2856,6 +2976,377 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn next_assets_are_public_exact_and_do_not_replace_legacy() {
+        let (dir, store) = temp_config("next-assets", None);
+        let addr = spawn_routes(test_state(store)).await;
+        let expected_new = crate::static_assets_next::INDEX.len().to_string();
+        let new_aliases = [
+            request(addr, "GET", "/", &[], None).await,
+            request(addr, "GET", "/index.html", &[], None).await,
+            request(addr, "GET", "/next/", &[], None).await,
+            request(addr, "GET", "/next/index.html", &[], None).await,
+        ];
+        for response in &new_aliases {
+            assert_eq!(response.status, 200);
+            assert_eq!(response.body, crate::static_assets_next::INDEX);
+            assert_eq!(
+                response.headers.get("content-type").map(String::as_str),
+                Some("text/html; charset=utf-8")
+            );
+            assert_eq!(
+                response.headers.get("content-length").map(String::as_str),
+                Some(expected_new.as_str())
+            );
+            assert!(
+                response
+                    .headers
+                    .get("cache-control")
+                    .is_some_and(|v| v.contains("no-store"))
+            );
+            assert!(
+                response
+                    .headers
+                    .get("content-security-policy")
+                    .is_some_and(|v| v.contains("script-src 'self'"))
+            );
+            assert_eq!(
+                response.headers.get("referrer-policy").map(String::as_str),
+                Some("no-referrer")
+            );
+            assert!(String::from_utf8_lossy(&response.body).contains("/ui-v2/assets/"));
+            assert!(
+                String::from_utf8_lossy(&response.body).contains("href=\"/legacy/\""),
+                "new root shell keeps the inline /legacy/ fallback link"
+            );
+        }
+        for head_path in ["/", "/index.html"] {
+            let head = request(addr, "HEAD", head_path, &[], None).await;
+            assert_eq!(head.status, 200, "HEAD {head_path}");
+            assert!(head.body.is_empty(), "HEAD {head_path}");
+            assert_eq!(
+                head.headers.get("content-type").map(String::as_str),
+                Some("text/html; charset=utf-8")
+            );
+            assert_eq!(
+                head.headers.get("content-length").map(String::as_str),
+                Some(expected_new.as_str()),
+                "root HEAD must expose the new shell length"
+            );
+            assert!(
+                head.headers
+                    .get("cache-control")
+                    .is_some_and(|v| v.contains("no-store"))
+            );
+            assert!(
+                head.headers
+                    .get("content-security-policy")
+                    .is_some_and(|v| v.contains("script-src 'self'"))
+            );
+            assert_eq!(
+                head.headers.get("referrer-policy").map(String::as_str),
+                Some("no-referrer")
+            );
+        }
+        for head_path in ["/next/", "/next/index.html"] {
+            let head = request(addr, "HEAD", head_path, &[], None).await;
+            assert_eq!(head.status, 200, "HEAD {head_path}");
+            assert!(head.body.is_empty(), "HEAD {head_path}");
+            assert_eq!(
+                head.headers.get("content-length").map(String::as_str),
+                Some("0"),
+                "next alias HEAD keeps the ordinary empty 200/0 protocol"
+            );
+        }
+        let legacy = request(addr, "GET", "/legacy/", &[], None).await;
+        assert_eq!(legacy.status, 200);
+        assert_eq!(legacy.body, static_assets::INDEX_HTML);
+        assert_eq!(
+            legacy.headers.get("content-type").map(String::as_str),
+            Some("text/html; charset=utf-8")
+        );
+        assert_eq!(
+            legacy.headers.get("content-length").map(String::as_str),
+            Some(static_assets::INDEX_HTML.len().to_string().as_str())
+        );
+        assert!(
+            legacy
+                .headers
+                .get("cache-control")
+                .is_some_and(|v| v.contains("no-store"))
+        );
+        assert!(!legacy.headers.contains_key("content-security-policy"));
+        let legacy_head = request(addr, "HEAD", "/legacy/", &[], None).await;
+        assert_eq!(legacy_head.status, 200);
+        assert!(legacy_head.body.is_empty());
+        assert_eq!(
+            legacy_head
+                .headers
+                .get("content-length")
+                .map(String::as_str),
+            Some(static_assets::INDEX_HTML.len().to_string().as_str())
+        );
+        let legacy_alias = request(addr, "GET", "/legacy/index.html", &[], None).await;
+        assert_eq!(legacy_alias.status, 200);
+        assert_eq!(legacy_alias.body, static_assets::INDEX_HTML);
+        let legacy_missing = request(addr, "GET", "/legacy/not-real.js", &[], None).await;
+        assert_eq!(legacy_missing.status, 404);
+        for path in [
+            "/next/files",
+            "/ui-v2/assets/missing.js",
+            "/ui-v2/inventory.json",
+        ] {
+            assert_eq!(request(addr, "GET", path, &[], None).await.status, 404);
+        }
+        let inventory: Vec<Value> =
+            serde_json::from_str(include_str!("../assets/web-next/inventory.json")).unwrap();
+        assert_eq!(inventory.len(), crate::static_assets_next::ASSETS.len() + 1);
+        for item in inventory {
+            let path = item["path"].as_str().unwrap();
+            let asset = request(addr, "GET", path, &[], None).await;
+            assert_eq!(asset.status, 200, "{path}");
+            assert_eq!(asset.headers["content-type"], item["mime"]);
+            assert_eq!(asset.body.len(), item["length"].as_u64().unwrap() as usize);
+            assert_eq!(
+                asset.headers["content-length"],
+                asset.body.len().to_string()
+            );
+            assert_eq!(
+                crate::crypto::hex_encode(&crate::crypto::Sha256::digest(&asset.body)),
+                item["sha256"]
+            );
+            if path != "/next/" {
+                assert!(asset.headers["cache-control"].contains("immutable"));
+                assert_eq!(asset.headers["x-content-type-options"], "nosniff");
+            }
+        }
+        let head = request(addr, "HEAD", "/next/", &[], None).await;
+        assert_eq!(head.headers["content-length"], "0");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn legacy_entry_is_fixed_reversible_fallback_without_replacing_new_entry() {
+        let (dir, store) = temp_config("legacy-entry", None);
+        let addr = spawn_routes(test_state(store)).await;
+        let root = request(addr, "GET", "/", &[], None).await;
+        let index = request(addr, "GET", "/index.html", &[], None).await;
+        let legacy = request(addr, "GET", "/legacy/", &[], None).await;
+        let next = request(addr, "GET", "/next/", &[], None).await;
+        let next_alias = request(addr, "GET", "/next/index.html", &[], None).await;
+        assert_eq!(root.status, 200);
+        assert_eq!(root.body, crate::static_assets_next::INDEX);
+        assert_eq!(index.body, root.body);
+        assert_eq!(next.body, root.body);
+        assert_eq!(next_alias.body, root.body);
+        assert_eq!(legacy.status, 200);
+        assert_eq!(legacy.body, static_assets::INDEX_HTML);
+        assert_ne!(root.body, legacy.body);
+        assert_ne!(root.body, static_assets::INDEX_HTML);
+        assert_ne!(next.body, static_assets::INDEX_HTML);
+        assert!(
+            root.headers
+                .get("content-security-policy")
+                .is_some_and(|v| v.contains("script-src 'self'"))
+        );
+        assert!(
+            next.headers
+                .get("content-security-policy")
+                .is_some_and(|v| v.contains("script-src 'self'"))
+        );
+        assert!(!legacy.headers.contains_key("content-security-policy"));
+        let root_head = request(addr, "HEAD", "/", &[], None).await;
+        assert_eq!(
+            root_head.headers.get("content-length").map(String::as_str),
+            Some(crate::static_assets_next::INDEX.len().to_string().as_str())
+        );
+        let index_head = request(addr, "HEAD", "/index.html", &[], None).await;
+        assert_eq!(
+            index_head.headers.get("content-length").map(String::as_str),
+            Some(crate::static_assets_next::INDEX.len().to_string().as_str())
+        );
+        // Legacy shared assets stay reachable from the fixed fallback path.
+        for path in ["/favicon.ico", "/icon.png", "/qrcode.min.js", "/empty.png"] {
+            let asset = request(addr, "GET", path, &[], None).await;
+            assert_eq!(asset.status, 200, "{path}");
+        }
+        // HEAD on the fallback matches the legacy root contract (real length).
+        let legacy_head = request(addr, "HEAD", "/legacy/", &[], None).await;
+        assert_eq!(legacy_head.status, 200);
+        assert_eq!(
+            legacy_head
+                .headers
+                .get("content-length")
+                .map(String::as_str),
+            Some(static_assets::INDEX_HTML.len().to_string().as_str())
+        );
+        // Missing legacy sub-paths never fall back to the new entry or loop.
+        for path in ["/legacy/missing.js", "/legacy/next/"] {
+            let missing = request(addr, "GET", path, &[], None).await;
+            assert_eq!(missing.status, 404, "{path}");
+        }
+        // Ordinary HEAD protocol is unchanged for the other routes.
+        let next_head = request(addr, "HEAD", "/next/", &[], None).await;
+        assert_eq!(
+            next_head.headers.get("content-length").map(String::as_str),
+            Some("0")
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn identity_generation_is_local_opaque_and_tracks_login_logout_switch() {
+        let (dir, store) = temp_config(
+            "identity-generation",
+            Some(json!({"web_session_secret": "s".repeat(64)})),
+        );
+        let state = test_state(store);
+        let config = state.config.clone();
+        let addr = spawn_routes(state).await;
+        let update = |map: Map<String, Value>| {
+            config.lock().unwrap().update(map).unwrap();
+        };
+
+        let initial = request(addr, "GET", "/api/account/identity-generation", &[], None).await;
+        assert_eq!(initial.status, 200);
+        assert!(initial.headers["cache-control"].contains("no-store"));
+        let first = initial.json();
+        let first_generation = first["generation"].as_str().unwrap().to_string();
+        assert_eq!(first_generation.len(), 64);
+        assert_eq!(first.as_object().unwrap().len(), 1);
+        assert!(first.get("generation").is_some());
+        assert!(!first.to_string().contains("sub"));
+
+        // Repeating while logged out must be stable (no per-request churn).
+        let repeated = request(addr, "GET", "/api/account/identity-generation", &[], None).await;
+        assert_eq!(repeated.json()["generation"], json!(first_generation));
+
+        // Login (tokens + sub) changes the generation.
+        update(Map::from_iter([
+            ("access_token".into(), json!("access-secret-A")),
+            ("refresh_token".into(), json!("refresh-secret-A")),
+            ("sub".into(), json!("identity-sub-A")),
+        ]));
+        let logged_in = request(addr, "GET", "/api/account/identity-generation", &[], None).await;
+        let gen_a = logged_in.json()["generation"].as_str().unwrap().to_string();
+        assert_ne!(gen_a, first_generation);
+        assert!(!logged_in.text().contains("identity-sub-A"));
+        assert!(!logged_in.text().contains("access-secret-A"));
+
+        // Ordinary token rotation (new access token, same sub) must not change it.
+        update(Map::from_iter([
+            ("access_token".into(), json!("access-secret-A-rotated")),
+            ("refresh_token".into(), json!("refresh-secret-A-rotated")),
+        ]));
+        let rotated = request(addr, "GET", "/api/account/identity-generation", &[], None).await;
+        assert_eq!(rotated.json()["generation"], json!(gen_a));
+
+        // Same display name but different sub is a different identity.
+        update(Map::from_iter([("sub".into(), json!("identity-sub-B"))]));
+        let switched = request(addr, "GET", "/api/account/identity-generation", &[], None).await;
+        let gen_b = switched.json()["generation"].as_str().unwrap().to_string();
+        assert_ne!(gen_b, gen_a);
+        assert!(!gen_b.contains("identity-sub-B"));
+
+        // Logout clears tokens/sub and changes the generation again.
+        update(Map::from_iter([
+            ("access_token".into(), json!("")),
+            ("refresh_token".into(), json!("")),
+            ("sub".into(), json!("")),
+        ]));
+        let logged_out = request(addr, "GET", "/api/account/identity-generation", &[], None).await;
+        assert_ne!(logged_out.json()["generation"], json!(gen_b));
+
+        // HEAD keeps the legacy protocol (200/0); OPTIONS stays standard 200/0.
+        let head = request(addr, "HEAD", "/api/account/identity-generation", &[], None).await;
+        assert_eq!(head.status, 200);
+        assert_eq!(head.headers["content-length"], "0");
+        let options = request(
+            addr,
+            "OPTIONS",
+            "/api/account/identity-generation",
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(options.status, 200);
+        assert_eq!(options.headers["content-length"], "0");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn identity_generation_requires_web_auth_when_password_enabled() {
+        let (dir, store) = temp_config(
+            "identity-generation-auth",
+            Some(json!({
+                "web_password_hash": auth::hash_password("identity-pass-123"),
+                "web_session_secret": "s".repeat(64),
+                "access_token": "access-secret",
+                "sub": "identity-sub-A"
+            })),
+        );
+        let addr = spawn_routes(test_state(store)).await;
+        let denied = request(addr, "GET", "/api/account/identity-generation", &[], None).await;
+        assert_eq!(denied.status, 401);
+        assert_eq!(
+            denied.json(),
+            json!({"error": "需要验证 Web 访问密码", "web_auth_required": true})
+        );
+        let bad = request(
+            addr,
+            "GET",
+            "/api/account/identity-generation",
+            &[("X-Web-Session", "forged")],
+            None,
+        )
+        .await;
+        assert_eq!(bad.status, 401);
+
+        let login = request(
+            addr,
+            "POST",
+            "/api/web-auth/login",
+            &[],
+            Some(r#"{"password":"identity-pass-123"}"#),
+        )
+        .await;
+        let token = login.json()["session_token"].as_str().unwrap().to_string();
+        let ok = request(
+            addr,
+            "GET",
+            "/api/account/identity-generation",
+            &[("X-Web-Session", token.as_str())],
+            None,
+        )
+        .await;
+        assert_eq!(ok.status, 200);
+        let payload = ok.json();
+        assert_eq!(
+            payload
+                .as_object()
+                .unwrap()
+                .keys()
+                .collect::<Vec<_>>()
+                .len(),
+            1
+        );
+        assert!(
+            payload["generation"]
+                .as_str()
+                .is_some_and(|g| g.len() == 64)
+        );
+        assert!(!ok.text().contains("identity-sub-A"));
+        assert!(!ok.text().contains("access-secret"));
+        // Web-only status route must remain unaffected and not expose cloud identity.
+        let status = request(addr, "GET", "/api/web-auth/status", &[], None).await;
+        assert_eq!(status.status, 200);
+        assert_eq!(
+            status.json(),
+            json!({"enabled": true, "authenticated": false})
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn protocol_head_options_and_json_charset_match_legacy() {
         let (dir, store) = temp_config(
             "protocol-compat",
@@ -2883,18 +3374,47 @@ mod tests {
         );
 
         let root = request(addr, "GET", "/", &[], None).await;
-        let head_root = request(addr, "HEAD", "/", &[], None).await;
+        assert_eq!(root.body, crate::static_assets_next::INDEX);
+        assert!(
+            root.headers
+                .get("content-security-policy")
+                .is_some_and(|v| v.contains("script-src 'self'"))
+        );
+        assert_eq!(
+            root.headers.get("referrer-policy").map(String::as_str),
+            Some("no-referrer")
+        );
         let expected_root_len = root.body.len().to_string();
-        assert_eq!(head_root.status, 200);
-        assert!(head_root.body.is_empty());
-        assert_eq!(
-            head_root.headers.get("content-length").map(String::as_str),
-            Some(expected_root_len.as_str())
-        );
-        assert_eq!(
-            head_root.headers.get("content-type").map(String::as_str),
-            Some("text/html; charset=utf-8")
-        );
+        for head_path in ["/", "/index.html"] {
+            let head_root = request(addr, "HEAD", head_path, &[], None).await;
+            assert_eq!(head_root.status, 200, "HEAD {head_path}");
+            assert!(head_root.body.is_empty(), "HEAD {head_path}");
+            assert_eq!(
+                head_root.headers.get("content-length").map(String::as_str),
+                Some(expected_root_len.as_str()),
+                "HEAD {head_path} must report the new shell length"
+            );
+            assert_eq!(
+                head_root.headers.get("content-type").map(String::as_str),
+                Some("text/html; charset=utf-8")
+            );
+            assert!(
+                head_root
+                    .headers
+                    .get("cache-control")
+                    .is_some_and(|v| v.contains("no-store"))
+            );
+            assert!(
+                head_root
+                    .headers
+                    .get("content-security-policy")
+                    .is_some_and(|v| v.contains("script-src 'self'"))
+            );
+            assert_eq!(
+                head_root.headers.get("referrer-policy").map(String::as_str),
+                Some("no-referrer")
+            );
+        }
 
         for path in [
             "/api/settings",

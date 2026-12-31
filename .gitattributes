@@ -1,6 +1,9 @@
 # Response bytes are part of the legacy HTTP contract: never apply EOL
 # conversion during checkout, commit, git archive or packaging.
 assets/web/** -text
+assets/web-next/** -text
+frontend/** text eol=lf
+src/static_assets_next.rs text eol=lf
 
 # D25: packaging/lifecycle shell scripts, manifest and verifier fixtures must
 # remain LF-only on every checkout so FPK verify and CR assertions are stable.

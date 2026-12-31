@@ -1,0 +1,203 @@
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  min-width: 0;
+  padding-block: var(--s4);
+  border-top: 1px solid var(--line);
+}
+
+.card h2 {
+  margin: 0;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  min-width: 0;
+}
+
+.field label {
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.pathRow {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+.pathRow input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.numberRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--s3);
+  align-items: center;
+  padding-block: var(--s2);
+  border-bottom: 1px solid var(--line);
+}
+
+.numberCopy {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  min-width: 0;
+}
+
+.itemTitle {
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.itemHint {
+  font-size: 0.8125rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.numberControl {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--s2);
+  flex: 0 0 auto;
+}
+
+.numberControl input {
+  width: 6.5rem;
+  max-width: 100%;
+  text-align: center;
+  font-weight: 700;
+}
+
+.numberControl span {
+  font-size: 0.8125rem;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.switchRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--s3);
+  align-items: center;
+  padding-block: var(--s2);
+  border-bottom: 1px solid var(--line);
+}
+
+.switch {
+  width: 24px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0;
+  flex: 0 0 auto;
+  accent-color: var(--primary);
+}
+
+.configNotice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+.configNotice code {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+}
+
+.statusLine {
+  font-size: 0.8125rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.primaryButton,
+.secondaryButton {
+  min-height: 44px;
+}
+
+.primaryButton {
+  background: var(--primary);
+  color: #241406;
+  border-color: transparent;
+  font-weight: 600;
+}
+
+.secondaryButton {
+  background: var(--surface);
+}
+
+.errorText {
+  margin: 0;
+  color: #ff9b8f;
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+:global(:root[data-theme="light"]) .errorText {
+  color: #a12622;
+}
+
+.errorBox {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  flex-wrap: wrap;
+  padding: var(--s2) var(--s3);
+  border: 1px solid #7f3a33;
+  border-radius: var(--control);
+  color: #ff9b8f;
+  font-size: 0.875rem;
+}
+
+:global(:root[data-theme="light"]) .errorBox {
+  border-color: #c97970;
+  color: #a12622;
+}
+
+@media (max-width: 420px) {
+  .pathRow {
+    flex-wrap: wrap;
+  }
+  .pathRow input {
+    flex: 1 1 100%;
+  }
+  .numberRow,
+  .switchRow {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .numberControl {
+    justify-content: flex-start;
+  }
+  .numberControl input {
+    width: 100%;
+    max-width: 10rem;
+  }
+}
