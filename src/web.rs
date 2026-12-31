@@ -463,8 +463,9 @@ pub fn routes(state: Arc<AppState>) -> Router {
     }
     let router = assets
         .route("/next/", get(next_index))
-        .route("/", get(index).head(index_head))
-        .route("/index.html", get(index).head(index_head))
+        .route("/next/index.html", get(next_index))
+        .route("/", get(next_index).head(next_index_head))
+        .route("/index.html", get(next_index).head(next_index_head))
         .route("/legacy/", get(legacy_index).head(legacy_index_head))
         .route(
             "/legacy/index.html",
@@ -523,9 +524,10 @@ pub fn routes(state: Arc<AppState>) -> Router {
 ///
 /// - OPTIONS answers 200 with an empty body and the legacy Allow-Methods/Headers
 ///   lists; only STRM paths advertise `Access-Control-Allow-Origin: *`.
-/// - HEAD keeps the real Content-Length for `/` and `/index.html`, delegates STRM
-///   paths to the gateway, and returns an empty 200 with `Content-Length: 0` for
-///   every other path.
+/// - HEAD keeps the real Content-Length for `/`, `/index.html` and the fixed
+///   `/legacy/` fallback (both HTML entries serve their own real length), delegates
+///   STRM paths to the gateway, and returns an empty 200 with `Content-Length: 0`
+///   for every other path (including `/next/` aliases).
 async fn protocol_compat(request: Request, next: Next) -> Response {
     let method = request.method().clone();
     let path = request.uri().path().to_string();
@@ -1338,38 +1340,39 @@ async fn post_integration_config(
     )
 }
 
-async fn next_index() -> Response {
-    let mut response = static_response(
-        crate::static_assets_next::INDEX,
-        "text/html; charset=utf-8",
-        "no-cache, no-store, must-revalidate",
-    );
-    let headers = response.headers_mut();
-    headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
-    headers.insert(header::EXPIRES, HeaderValue::from_static("0"));
-    headers.insert(
-        header::REFERRER_POLICY,
-        HeaderValue::from_static("no-referrer"),
-    );
-    headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(
-        "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'self'",
-    ));
-    response
-}
+const NEXT_INDEX_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'self'";
 
-async fn index() -> Response {
+/// Single source for `/`, `/index.html`, `/next/` and `/next/index.html` (GET
+/// and matching root/index HEAD). Byte length, cache, CSP and referrer headers
+/// are identical across every alias.
+fn next_index_response(include_body: bool) -> Response {
+    let body = if include_body {
+        Body::from(crate::static_assets_next::INDEX)
+    } else {
+        Body::empty()
+    };
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
         .header(
             header::CONTENT_LENGTH,
-            static_assets::INDEX_HTML.len().to_string(),
+            crate::static_assets_next::INDEX.len().to_string(),
         )
         .header(header::CACHE_CONTROL, "no-cache, no-store, must-revalidate")
         .header(header::PRAGMA, "no-cache")
         .header(header::EXPIRES, "0")
-        .body(Body::from(static_assets::INDEX_HTML))
-        .expect("valid index response")
+        .header(header::REFERRER_POLICY, "no-referrer")
+        .header(header::CONTENT_SECURITY_POLICY, NEXT_INDEX_CSP)
+        .body(body)
+        .expect("valid next index response")
+}
+
+async fn next_index() -> Response {
+    next_index_response(true)
+}
+
+async fn next_index_head() -> Response {
+    next_index_response(false)
 }
 
 /// Reversible legacy entry at a fixed `/legacy/` path. Serves the exact
@@ -1401,18 +1404,6 @@ async fn legacy_index_head() -> Response {
         )
         .body(Body::empty())
         .expect("valid legacy index HEAD response")
-}
-
-async fn index_head() -> Response {
-    Response::builder()
-        .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
-        .header(
-            header::CONTENT_LENGTH,
-            static_assets::INDEX_HTML.len().to_string(),
-        )
-        .body(Body::empty())
-        .expect("valid index HEAD response")
 }
 
 fn static_response(
@@ -2988,8 +2979,84 @@ mod tests {
     async fn next_assets_are_public_exact_and_do_not_replace_legacy() {
         let (dir, store) = temp_config("next-assets", None);
         let addr = spawn_routes(test_state(store)).await;
-        let root = request(addr, "GET", "/", &[], None).await;
-        assert_eq!(root.body, static_assets::INDEX_HTML);
+        let expected_new = crate::static_assets_next::INDEX.len().to_string();
+        let new_aliases = [
+            request(addr, "GET", "/", &[], None).await,
+            request(addr, "GET", "/index.html", &[], None).await,
+            request(addr, "GET", "/next/", &[], None).await,
+            request(addr, "GET", "/next/index.html", &[], None).await,
+        ];
+        for response in &new_aliases {
+            assert_eq!(response.status, 200);
+            assert_eq!(response.body, crate::static_assets_next::INDEX);
+            assert_eq!(
+                response.headers.get("content-type").map(String::as_str),
+                Some("text/html; charset=utf-8")
+            );
+            assert_eq!(
+                response.headers.get("content-length").map(String::as_str),
+                Some(expected_new.as_str())
+            );
+            assert!(
+                response
+                    .headers
+                    .get("cache-control")
+                    .is_some_and(|v| v.contains("no-store"))
+            );
+            assert!(
+                response
+                    .headers
+                    .get("content-security-policy")
+                    .is_some_and(|v| v.contains("script-src 'self'"))
+            );
+            assert_eq!(
+                response.headers.get("referrer-policy").map(String::as_str),
+                Some("no-referrer")
+            );
+            assert!(String::from_utf8_lossy(&response.body).contains("/ui-v2/assets/"));
+            assert!(
+                String::from_utf8_lossy(&response.body).contains("href=\"/legacy/\""),
+                "new root shell keeps the inline /legacy/ fallback link"
+            );
+        }
+        for head_path in ["/", "/index.html"] {
+            let head = request(addr, "HEAD", head_path, &[], None).await;
+            assert_eq!(head.status, 200, "HEAD {head_path}");
+            assert!(head.body.is_empty(), "HEAD {head_path}");
+            assert_eq!(
+                head.headers.get("content-type").map(String::as_str),
+                Some("text/html; charset=utf-8")
+            );
+            assert_eq!(
+                head.headers.get("content-length").map(String::as_str),
+                Some(expected_new.as_str()),
+                "root HEAD must expose the new shell length"
+            );
+            assert!(
+                head.headers
+                    .get("cache-control")
+                    .is_some_and(|v| v.contains("no-store"))
+            );
+            assert!(
+                head.headers
+                    .get("content-security-policy")
+                    .is_some_and(|v| v.contains("script-src 'self'"))
+            );
+            assert_eq!(
+                head.headers.get("referrer-policy").map(String::as_str),
+                Some("no-referrer")
+            );
+        }
+        for head_path in ["/next/", "/next/index.html"] {
+            let head = request(addr, "HEAD", head_path, &[], None).await;
+            assert_eq!(head.status, 200, "HEAD {head_path}");
+            assert!(head.body.is_empty(), "HEAD {head_path}");
+            assert_eq!(
+                head.headers.get("content-length").map(String::as_str),
+                Some("0"),
+                "next alias HEAD keeps the ordinary empty 200/0 protocol"
+            );
+        }
         let legacy = request(addr, "GET", "/legacy/", &[], None).await;
         assert_eq!(legacy.status, 200);
         assert_eq!(legacy.body, static_assets::INDEX_HTML);
@@ -3023,11 +3090,6 @@ mod tests {
         assert_eq!(legacy_alias.body, static_assets::INDEX_HTML);
         let legacy_missing = request(addr, "GET", "/legacy/not-real.js", &[], None).await;
         assert_eq!(legacy_missing.status, 404);
-        let page = request(addr, "GET", "/next/", &[], None).await;
-        assert_eq!(page.status, 200);
-        assert!(page.headers["cache-control"].contains("no-store"));
-        assert!(page.headers["content-security-policy"].contains("script-src 'self'"));
-        assert!(String::from_utf8_lossy(&page.body).contains("/ui-v2/assets/"));
         for path in [
             "/next/files",
             "/ui-v2/assets/missing.js",
@@ -3067,21 +3129,41 @@ mod tests {
         let (dir, store) = temp_config("legacy-entry", None);
         let addr = spawn_routes(test_state(store)).await;
         let root = request(addr, "GET", "/", &[], None).await;
+        let index = request(addr, "GET", "/index.html", &[], None).await;
         let legacy = request(addr, "GET", "/legacy/", &[], None).await;
         let next = request(addr, "GET", "/next/", &[], None).await;
+        let next_alias = request(addr, "GET", "/next/index.html", &[], None).await;
         assert_eq!(root.status, 200);
-        assert_eq!(root.body, static_assets::INDEX_HTML);
+        assert_eq!(root.body, crate::static_assets_next::INDEX);
+        assert_eq!(index.body, root.body);
+        assert_eq!(next.body, root.body);
+        assert_eq!(next_alias.body, root.body);
         assert_eq!(legacy.status, 200);
         assert_eq!(legacy.body, static_assets::INDEX_HTML);
-        assert_eq!(root.body, legacy.body);
-        assert_eq!(next.status, 200);
+        assert_ne!(root.body, legacy.body);
+        assert_ne!(root.body, static_assets::INDEX_HTML);
         assert_ne!(next.body, static_assets::INDEX_HTML);
+        assert!(
+            root.headers
+                .get("content-security-policy")
+                .is_some_and(|v| v.contains("script-src 'self'"))
+        );
         assert!(
             next.headers
                 .get("content-security-policy")
                 .is_some_and(|v| v.contains("script-src 'self'"))
         );
         assert!(!legacy.headers.contains_key("content-security-policy"));
+        let root_head = request(addr, "HEAD", "/", &[], None).await;
+        assert_eq!(
+            root_head.headers.get("content-length").map(String::as_str),
+            Some(crate::static_assets_next::INDEX.len().to_string().as_str())
+        );
+        let index_head = request(addr, "HEAD", "/index.html", &[], None).await;
+        assert_eq!(
+            index_head.headers.get("content-length").map(String::as_str),
+            Some(crate::static_assets_next::INDEX.len().to_string().as_str())
+        );
         // Legacy shared assets stay reachable from the fixed fallback path.
         for path in ["/favicon.ico", "/icon.png", "/qrcode.min.js", "/empty.png"] {
             let asset = request(addr, "GET", path, &[], None).await;
@@ -3292,18 +3374,47 @@ mod tests {
         );
 
         let root = request(addr, "GET", "/", &[], None).await;
-        let head_root = request(addr, "HEAD", "/", &[], None).await;
+        assert_eq!(root.body, crate::static_assets_next::INDEX);
+        assert!(
+            root.headers
+                .get("content-security-policy")
+                .is_some_and(|v| v.contains("script-src 'self'"))
+        );
+        assert_eq!(
+            root.headers.get("referrer-policy").map(String::as_str),
+            Some("no-referrer")
+        );
         let expected_root_len = root.body.len().to_string();
-        assert_eq!(head_root.status, 200);
-        assert!(head_root.body.is_empty());
-        assert_eq!(
-            head_root.headers.get("content-length").map(String::as_str),
-            Some(expected_root_len.as_str())
-        );
-        assert_eq!(
-            head_root.headers.get("content-type").map(String::as_str),
-            Some("text/html; charset=utf-8")
-        );
+        for head_path in ["/", "/index.html"] {
+            let head_root = request(addr, "HEAD", head_path, &[], None).await;
+            assert_eq!(head_root.status, 200, "HEAD {head_path}");
+            assert!(head_root.body.is_empty(), "HEAD {head_path}");
+            assert_eq!(
+                head_root.headers.get("content-length").map(String::as_str),
+                Some(expected_root_len.as_str()),
+                "HEAD {head_path} must report the new shell length"
+            );
+            assert_eq!(
+                head_root.headers.get("content-type").map(String::as_str),
+                Some("text/html; charset=utf-8")
+            );
+            assert!(
+                head_root
+                    .headers
+                    .get("cache-control")
+                    .is_some_and(|v| v.contains("no-store"))
+            );
+            assert!(
+                head_root
+                    .headers
+                    .get("content-security-policy")
+                    .is_some_and(|v| v.contains("script-src 'self'"))
+            );
+            assert_eq!(
+                head_root.headers.get("referrer-policy").map(String::as_str),
+                Some("no-referrer")
+            );
+        }
 
         for path in [
             "/api/settings",

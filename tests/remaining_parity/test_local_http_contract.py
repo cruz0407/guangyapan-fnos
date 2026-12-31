@@ -14,6 +14,7 @@ import os
 import re
 import sys
 import unittest
+from pathlib import Path
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
@@ -83,6 +84,51 @@ class LocalHttpParityTest(unittest.TestCase):
         self.assertEqual(self.guard.snapshot(), [],
                          "HTTP-01: static UI must not call external network")
 
+        if _is_rust_target():
+            # Final root-switch candidate: `/` and `/index.html` serve the new
+            # embedded shell with the same bytes/headers as the `/next/`
+            # aliases; the fixed `/legacy/` entry preserves the legacy bytes.
+            csp = root.header("Content-Security-Policy") or ""
+            self.assertIn("script-src 'self'", csp,
+                          "HTTP-01: new root shell must keep same-origin CSP")
+            self.assertIn("object-src 'none'", csp,
+                          "HTTP-01: new root shell must keep object-src none")
+            self.assertEqual(root.header("Referrer-Policy"), "no-referrer",
+                             "HTTP-01: new root shell must set no-referrer")
+            self.assertIn(b"/ui-v2/assets/", root.body,
+                          "HTTP-01: GET / must serve the new embedded shell")
+            self.assertIn(b'href="/legacy/"', root.body,
+                          "HTTP-01: new root shell keeps the /legacy/ fallback link")
+            for alias_path in ("/next/", "/next/index.html"):
+                alias = server.request("GET", alias_path)
+                self.assertEqual(alias.status, 200, f"HTTP-01: {alias_path} alias status")
+                self.assertEqual(alias.body, root.body,
+                                 f"HTTP-01: {alias_path} must match root bytes")
+                self.assertEqual(alias.header("Content-Length"), str(len(root.body)),
+                                 f"HTTP-01: {alias_path} length")
+                self.assertEqual(alias.header("Content-Security-Policy"), csp,
+                                 f"HTTP-01: {alias_path} CSP")
+                self.assertEqual(alias.header("Referrer-Policy"), "no-referrer",
+                                 f"HTTP-01: {alias_path} referrer")
+                self.assertIn("no-store", (alias.header("Cache-Control") or "").lower(),
+                              f"HTTP-01: {alias_path} no-store")
+
+            old_path = Path(__file__).resolve().parents[2] / "assets" / "web" / "index.html"
+            old_bytes = old_path.read_bytes()
+            self.assertEqual(len(old_bytes), 674249,
+                             "HTTP-01: sealed legacy HTML byte length stays pinned")
+            for legacy_path in ("/legacy/", "/legacy/index.html"):
+                legacy = server.request("GET", legacy_path)
+                self.assertEqual(legacy.status, 200, f"HTTP-01: {legacy_path} status")
+                self.assertEqual(legacy.body, old_bytes,
+                                 f"HTTP-01: {legacy_path} must keep legacy bytes")
+                self.assertEqual(legacy.header("Content-Length"), str(len(old_bytes)),
+                                 f"HTTP-01: {legacy_path} legacy length")
+                self.assertIn("no-store", (legacy.header("Cache-Control") or "").lower(),
+                              f"HTTP-01: {legacy_path} no-store")
+                self.assertIsNone(legacy.header("Content-Security-Policy"),
+                                  f"HTTP-01: {legacy_path} must not inherit new CSP")
+
         qr = server.request("GET", "/qrcode.min.js")
         self.assertEqual(qr.status, 200, "HTTP-02: qrcode.min.js must be served")
         self.assertIn("application/javascript", (qr.header("Content-Type") or "").lower(),
@@ -133,6 +179,42 @@ class LocalHttpParityTest(unittest.TestCase):
                          "HTTP-06: HEAD / must expose GET body length")
         self.assertIn("text/html", (head_root.header("Content-Type") or "").lower(),
                       "HTTP-06: HEAD / must keep HTML Content-Type")
+        if _is_rust_target():
+            self.assertEqual(head_root.header("Content-Security-Policy"),
+                             get_root.header("Content-Security-Policy"),
+                             "HTTP-06: root HEAD must mirror GET CSP")
+            self.assertEqual(head_root.header("Referrer-Policy"), "no-referrer",
+                             "HTTP-06: root HEAD must mirror no-referrer")
+            self.assertIn("no-store",
+                          (head_root.header("Cache-Control") or "").lower(),
+                          "HTTP-06: root HEAD must mirror no-store")
+            self.assertIn(b"/ui-v2/assets/", get_root.body,
+                          "HTTP-06: GET / body is the new embedded shell")
+            head_index = server.request("HEAD", "/index.html")
+            self.assertEqual(head_index.status, 200, "HTTP-06: HEAD /index.html status")
+            self.assertEqual(head_index.body, b"", "HTTP-06: HEAD /index.html empty")
+            self.assertEqual(head_index.header("Content-Length"), str(len(get_root.body)),
+                             "HTTP-06: HEAD /index.html new shell length")
+            for alias_path in ("/next/", "/next/index.html"):
+                head_alias = server.request("HEAD", alias_path)
+                self.assertEqual(head_alias.status, 200,
+                                 f"HTTP-06: HEAD {alias_path} ordinary 200")
+                self.assertEqual(head_alias.body, b"",
+                                 f"HTTP-06: HEAD {alias_path} empty body")
+                self.assertEqual(head_alias.header("Content-Length"), "0",
+                                 f"HTTP-06: HEAD {alias_path} keeps legacy 0 length")
+            old_bytes_len = str((Path(__file__).resolve().parents[2]
+                                 / "assets" / "web" / "index.html").stat().st_size)
+            self.assertEqual(old_bytes_len, "674249",
+                             "HTTP-06: legacy HTML length pinned")
+            for legacy_path in ("/legacy/", "/legacy/index.html"):
+                head_legacy = server.request("HEAD", legacy_path)
+                self.assertEqual(head_legacy.status, 200,
+                                 f"HTTP-06: HEAD {legacy_path} status")
+                self.assertEqual(head_legacy.body, b"",
+                                 f"HTTP-06: HEAD {legacy_path} empty body")
+                self.assertEqual(head_legacy.header("Content-Length"), old_bytes_len,
+                                 f"HTTP-06: HEAD {legacy_path} legacy length")
 
         head_other = server.request("HEAD", "/api/settings")
         self.assertEqual(head_other.status, 200, "HTTP-07: HEAD other path is empty 200")
