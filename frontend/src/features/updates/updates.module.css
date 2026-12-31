@@ -1,0 +1,206 @@
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  min-width: 0;
+  padding-block: var(--s4);
+  border-top: 1px solid var(--line);
+}
+
+.card h2 {
+  margin: 0;
+}
+
+.card p {
+  margin: 0;
+}
+
+.versionLine {
+  font-size: 0.9375rem;
+}
+
+.infoBlock {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  min-width: 0;
+  padding: var(--s3);
+  background: var(--bg);
+  border-radius: var(--control);
+}
+
+.infoRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.infoRow code {
+  overflow-wrap: anywhere;
+}
+
+.desc {
+  font-size: 0.875rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.desc strong {
+  color: var(--accent);
+}
+
+.hint {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.warningText {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--accent);
+  overflow-wrap: anywhere;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2rem;
+  padding-inline: var(--s2);
+  border: 1px solid var(--line);
+  border-radius: var(--control);
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+.progressPanel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  padding: var(--s3);
+  background: var(--bg);
+  border-radius: var(--control);
+  min-width: 0;
+}
+
+.progressHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  flex-wrap: wrap;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.progressPercent {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.progressBar {
+  height: 8px;
+  background: var(--line);
+  border-radius: var(--control);
+  overflow: hidden;
+}
+
+.progressFill {
+  height: 100%;
+  background: var(--primary);
+  transition: width 0.25s;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.primaryButton,
+.secondaryButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: var(--s2) var(--s3);
+  border-radius: var(--control);
+  text-decoration: none;
+  max-width: 100%;
+}
+
+.primaryButton {
+  background: var(--primary);
+  color: #241406;
+  border: 1px solid transparent;
+  font-weight: 600;
+}
+
+.secondaryButton {
+  background: var(--surface);
+}
+
+.errorText {
+  margin: 0;
+  color: #ff9b8f;
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+:global(:root[data-theme="light"]) .errorText {
+  color: #a12622;
+}
+
+.errorBox {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  flex-wrap: wrap;
+  padding: var(--s2) var(--s3);
+  border: 1px solid #7f3a33;
+  border-radius: var(--control);
+  color: #ff9b8f;
+  font-size: 0.875rem;
+}
+
+:global(:root[data-theme="light"]) .errorBox {
+  border-color: #c97970;
+  color: #a12622;
+}
+
+.confirmBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  min-width: 0;
+}
+
+.confirmInfo {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  padding: var(--s3);
+  background: var(--bg);
+  border-radius: var(--control);
+  min-width: 0;
+}
+
+.confirmInfo code {
+  display: block;
+  word-break: break-all;
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, monospace;
+  font-size: 0.8125rem;
+}
+
+@media (max-width: 420px) {
+  .row > * {
+    flex: 1 1 auto;
+  }
+}
