@@ -1,0 +1,117 @@
+import { it, expect, vi, afterEach } from "vitest";
+import { render, screen, cleanup, waitFor } from "@testing-library/react";
+import {
+  api,
+  setSession,
+  sessionExpired,
+  exportLogs,
+  upload,
+} from "./api/transport";
+import { mergeLogs } from "./features/logs/model";
+import { SessionGate } from "./app/SessionGate";
+import { startPoll } from "./shared/poll";
+afterEach(() => {
+  cleanup();
+  setSession("");
+  vi.useRealTimers();
+});
+it("never forwards credentials to another origin", async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  setSession("synthetic");
+  await expect(api("//example.invalid/api/logs")).rejects.toThrow();
+  expect(fetch).not.toHaveBeenCalled();
+});
+it("distinguishes permissions, business failure, invalid responses and expired sessions", async () => {
+  const expired = vi.fn();
+  window.addEventListener(sessionExpired, expired, { once: true });
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ error: "拒绝" }, { status: 403 }))
+    .mockResolvedValueOnce(Response.json({ success: false, error: "无效" }))
+    .mockResolvedValueOnce(new Response("html"))
+    .mockResolvedValueOnce(
+      Response.json({ web_auth_required: true }, { status: 401 }),
+    );
+  vi.stubGlobal("fetch", fetch);
+  await expect(api("/api/logs")).rejects.toMatchObject({ status: 403 });
+  await expect(api("/api/logs")).rejects.toThrow("无效");
+  await expect(api("/api/logs")).rejects.toThrow("JSON");
+  expect(expired).not.toHaveBeenCalled();
+  await expect(api("/api/logs")).rejects.toThrow();
+  expect(expired).toHaveBeenCalledTimes(1);
+});
+it("gates private data before login", async () => {
+  const fetch = vi.fn(async () =>
+    Response.json({ enabled: true, authenticated: false }),
+  );
+  vi.stubGlobal("fetch", fetch);
+  render(
+    <SessionGate>
+      <p>private</p>
+    </SessionGate>,
+  );
+  await waitFor(() => expect(screen.getByLabelText("访问密码")).toBeTruthy());
+  expect(screen.queryByText("private")).toBeNull();
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+it("rejects late responses after account changes even when a transport ignores abort", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json({ old: true })),
+  );
+  const pending = api("/api/user");
+  setSession("replacement");
+  await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+});
+it("exports with a session header and no credential in the URL", async () => {
+  setSession("fixture");
+  const fetch = vi.fn(
+    async (_url: URL, _options: RequestInit) => new Response("synthetic"),
+  );
+  vi.stubGlobal("fetch", fetch);
+  const result = await exportLogs();
+  expect(result.size).toBe(9);
+  const [url, opts] = fetch.mock.calls[0] ?? [];
+  expect(url?.search).toBe("");
+  expect(new Headers(opts?.headers).get("X-Web-Session")).toBe("fixture");
+});
+it("rejects pre-cancelled uploads before sending", async () => {
+  const send = vi.spyOn(XMLHttpRequest.prototype, "send");
+  await expect(
+    upload("/api/upload", new Blob(), vi.fn(), AbortSignal.abort()),
+  ).rejects.toMatchObject({ name: "AbortError" });
+  expect(send).not.toHaveBeenCalled();
+});
+it("pauses on hidden and resumes once", async () => {
+  vi.useFakeTimers();
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  const run = vi.fn(async () => {});
+  const stop = startPoll(run, 100);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(run).not.toHaveBeenCalled();
+  hidden.mockReturnValue(false);
+  document.dispatchEvent(new Event("visibilitychange"));
+  await vi.advanceTimersByTimeAsync(1);
+  expect(run).toHaveBeenCalledTimes(1);
+  hidden.mockReturnValue(true);
+  document.dispatchEvent(new Event("visibilitychange"));
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(run).toHaveBeenCalledTimes(1);
+  stop();
+});
+it("deduplicates logs and discards rows on restart", () => {
+  const row = { id: 2, message: "ok" };
+  const prev = { logs: [row], max_id: 2 };
+  expect(mergeLogs(prev, prev).logs).toHaveLength(1);
+  expect(mergeLogs(prev, { logs: [], max_id: 0 }).logs).toEqual([]);
+});
+it("does not overlap slow polls and aborts on disposal", async () => {
+  vi.useFakeTimers();
+  const run = vi.fn((_signal: AbortSignal) => new Promise<void>(() => {}));
+  const stop = startPoll(run, 100);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(run).toHaveBeenCalledTimes(1);
+  stop();
+  expect(run.mock.calls[0]?.[0].aborted).toBe(true);
+});

@@ -446,7 +446,23 @@ pub fn routes(state: Arc<AppState>) -> Router {
     let uploads = Arc::new(cloud_routes::UploadRuntime::with_config(
         state.config.clone(),
     ));
-    let router = Router::<Arc<AppState>>::new()
+    let mut assets = Router::<Arc<AppState>>::new();
+    for &(path, mime, bytes) in crate::static_assets_next::ASSETS {
+        assets = assets.route(
+            path,
+            get(move || async move {
+                let mut response =
+                    static_response(bytes, mime, "public, max-age=31536000, immutable");
+                response.headers_mut().insert(
+                    header::X_CONTENT_TYPE_OPTIONS,
+                    HeaderValue::from_static("nosniff"),
+                );
+                response
+            }),
+        );
+    }
+    let router = assets
+        .route("/next/", get(next_index))
         .route("/", get(index).head(index_head))
         .route("/index.html", get(index).head(index_head))
         .route("/qrcode.min.js", get(qrcode_js))
@@ -1312,6 +1328,25 @@ async fn post_integration_config(
         json!({"success": true, "enabled": enabled}),
         None,
     )
+}
+
+async fn next_index() -> Response {
+    let mut response = static_response(
+        crate::static_assets_next::INDEX,
+        "text/html; charset=utf-8",
+        "no-cache, no-store, must-revalidate",
+    );
+    let headers = response.headers_mut();
+    headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+    headers.insert(header::EXPIRES, HeaderValue::from_static("0"));
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(
+        "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'self'",
+    ));
+    response
 }
 
 async fn index() -> Response {
@@ -2852,6 +2887,51 @@ mod tests {
         assert_eq!(missing.status, 404);
         assert_eq!(missing.json(), json!({"error": "Not Found"}));
 
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn next_assets_are_public_exact_and_do_not_replace_legacy() {
+        let (dir, store) = temp_config("next-assets", None);
+        let addr = spawn_routes(test_state(store)).await;
+        let root = request(addr, "GET", "/", &[], None).await;
+        assert_eq!(root.body, static_assets::INDEX_HTML);
+        let page = request(addr, "GET", "/next/", &[], None).await;
+        assert_eq!(page.status, 200);
+        assert!(page.headers["cache-control"].contains("no-store"));
+        assert!(page.headers["content-security-policy"].contains("script-src 'self'"));
+        assert!(String::from_utf8_lossy(&page.body).contains("/ui-v2/assets/"));
+        for path in [
+            "/next/files",
+            "/ui-v2/assets/missing.js",
+            "/ui-v2/inventory.json",
+        ] {
+            assert_eq!(request(addr, "GET", path, &[], None).await.status, 404);
+        }
+        let inventory: Vec<Value> =
+            serde_json::from_str(include_str!("../assets/web-next/inventory.json")).unwrap();
+        assert_eq!(inventory.len(), crate::static_assets_next::ASSETS.len() + 1);
+        for item in inventory {
+            let path = item["path"].as_str().unwrap();
+            let asset = request(addr, "GET", path, &[], None).await;
+            assert_eq!(asset.status, 200, "{path}");
+            assert_eq!(asset.headers["content-type"], item["mime"]);
+            assert_eq!(asset.body.len(), item["length"].as_u64().unwrap() as usize);
+            assert_eq!(
+                asset.headers["content-length"],
+                asset.body.len().to_string()
+            );
+            assert_eq!(
+                crate::crypto::hex_encode(&crate::crypto::Sha256::digest(&asset.body)),
+                item["sha256"]
+            );
+            if path != "/next/" {
+                assert!(asset.headers["cache-control"].contains("immutable"));
+                assert_eq!(asset.headers["x-content-type-options"], "nosniff");
+            }
+        }
+        let head = request(addr, "HEAD", "/next/", &[], None).await;
+        assert_eq!(head.headers["content-length"], "0");
         fs::remove_dir_all(&dir).unwrap();
     }
 

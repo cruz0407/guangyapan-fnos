@@ -1,0 +1,44 @@
+---
+name: Web next embedded contract
+'on':
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.16.0'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: dtolnay/rust-toolchain@da2b554c362a8fbda0a607a8a294b84449b1f5a4
+      - name: Validate committed snapshot without rewriting it
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run format:check
+          npm run typecheck
+          npm test
+          npm run verify
+      - name: Build embedded server without a dist directory
+        run: |
+          rm -r frontend/dist
+          cargo fetch --locked
+          cargo build --offline --locked --bin guangyapan-rs
+          cargo test --offline --locked --bin guangyapan-rs static_assets::tests
+          cargo test --offline --locked --bin guangyapan-rs next_assets
+      - name: Exercise both frontends using the runner browser
+        run: |
+          export CHROME_BIN="$(command -v google-chrome)"
+          test -x "$CHROME_BIN"
+          npm --prefix frontend run e2e
+          for script in tests/ui_parity/*.mjs; do node "$script"; done

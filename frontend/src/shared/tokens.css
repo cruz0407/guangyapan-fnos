@@ -1,0 +1,115 @@
+:root {
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --control: 8px;
+  --menu: 12px;
+  --panel: 16px;
+  --bg: #141416;
+  --surface: #202023;
+  --ink: #f7f7f8;
+  --muted: #c4c4c9;
+  --accent: #ffaf63;
+  --line: #454549;
+  --primary: #ff963e;
+  color-scheme: dark;
+  font:
+    16px/1.55 system-ui,
+    sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+:root[data-theme="light"] {
+  --bg: #f6f6f8;
+  --surface: #fff;
+  --ink: #222226;
+  --muted: #595962;
+  --accent: #9c4300;
+  --line: #d8d8de;
+  color-scheme: light;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  background: var(--bg);
+  color: var(--ink);
+  margin: 0;
+}
+h1,
+h2 {
+  font-size: 1.25rem;
+  font-weight: 600;
+  margin: 0 0 var(--s3);
+}
+p {
+  color: var(--muted);
+}
+a {
+  color: var(--accent);
+  text-underline-offset: 0.25em;
+}
+button,
+input {
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+  border: 1px solid var(--line);
+  border-radius: var(--control);
+  min-height: 44px;
+  padding: var(--s2) var(--s3);
+  max-width: 100%;
+}
+button {
+  cursor: pointer;
+}
+button:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+button.primary {
+  background: var(--primary);
+  color: #241406;
+  border-color: transparent;
+}
+input {
+  display: block;
+  width: 100%;
+}
+:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+.center {
+  display: grid;
+  min-height: 100dvh;
+  place-content: center;
+  padding: var(--s4);
+  gap: var(--s3);
+}
+form,
+dialog {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--panel);
+  color: inherit;
+  padding: var(--s4);
+  max-width: min(30rem, 94vw);
+}
+dialog::backdrop {
+  background: #0008;
+}
+dialog button {
+  margin-right: var(--s2);
+}
+.toast:not(:empty) {
+  position: fixed;
+  bottom: calc(80px + env(safe-area-inset-bottom));
+  inset-inline: var(--s4);
+  margin: auto;
+  width: fit-content;
+  padding: var(--s3);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: var(--menu);
+}
