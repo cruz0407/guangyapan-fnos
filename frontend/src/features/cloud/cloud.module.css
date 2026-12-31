@@ -1,0 +1,522 @@
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  min-width: 0;
+}
+
+.header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--s3);
+  flex-wrap: wrap;
+}
+
+.summary {
+  margin: 0;
+  font-size: 0.875rem;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  flex-wrap: wrap;
+}
+
+.filters,
+.toolbarActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+.filters button[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.error {
+  margin: 0;
+  padding: var(--s2) var(--s3);
+  border: 1px solid var(--line);
+  border-radius: var(--control);
+  background: var(--bg);
+  color: var(--ink);
+}
+
+.errorBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  flex-wrap: wrap;
+  padding: var(--s3);
+  border: 1px solid var(--line);
+  border-radius: var(--control);
+  background: var(--bg);
+}
+
+.empty {
+  margin: 0;
+  padding: var(--s4);
+  text-align: center;
+  color: var(--muted);
+}
+
+.taskList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--control);
+  background: var(--bg);
+}
+
+.taskRow {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  padding: var(--s3);
+  border-bottom: 1px solid var(--line);
+  min-width: 0;
+}
+
+.taskRow:last-child {
+  border-bottom: none;
+}
+
+.taskHead {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.taskTitle {
+  font-weight: 600;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  flex: 1 1 12rem;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px var(--s2);
+  border: 1px solid var(--line);
+  border-radius: var(--control);
+  font-size: 0.8125rem;
+  white-space: nowrap;
+}
+
+.badgeActive {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.badgeSuccess {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.badgeWarning {
+  color: var(--muted);
+  border-style: dashed;
+}
+
+.badgeFailed {
+  color: #ff9a9a;
+  border-color: #ff9a9a;
+}
+
+.taskActions {
+  display: flex;
+  gap: var(--s2);
+  flex-wrap: wrap;
+}
+
+.taskActions button {
+  flex: 0 1 auto;
+}
+
+.progress {
+  height: 8px;
+  border-radius: var(--control);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+
+.progressFill {
+  height: 100%;
+  background: var(--primary);
+}
+
+.taskDetails {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2) var(--s4);
+  font-size: 0.8125rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.failText {
+  color: #ff9a9a;
+}
+
+.taskId {
+  font-family: ui-monospace, monospace;
+}
+
+/* ------------------------- Cloud add dialog ------------------------- */
+
+.dialog {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  min-width: 0;
+  width: min(40rem, 88vw);
+}
+
+.tabs {
+  display: flex;
+  gap: var(--s1);
+  flex-wrap: wrap;
+}
+
+.tabs button {
+  flex: 1 1 8rem;
+}
+
+.tabs button[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  font-size: 0.875rem;
+  min-width: 0;
+}
+
+.field textarea {
+  width: 100%;
+  padding: var(--s2) var(--s3);
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: var(--control);
+  font: inherit;
+  resize: vertical;
+}
+
+.dropzone {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s2);
+  min-height: 9rem;
+  padding: var(--s4);
+  border: 1px dashed var(--line);
+  border-radius: var(--control);
+  background: var(--bg);
+  text-align: center;
+  cursor: pointer;
+}
+
+.dropzoneIcon {
+  font-size: 1.75rem;
+}
+
+.hint {
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+.hiddenInput {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  border: 0;
+  opacity: 0;
+}
+
+.dialogFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  flex-wrap: wrap;
+}
+
+.dialogActions {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
+.resourceHeader {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  padding: var(--s3);
+  border: 1px solid var(--line);
+  border-radius: var(--control);
+  background: var(--bg);
+  min-width: 0;
+}
+
+.typeBadge {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--control);
+  border: 1px solid var(--accent);
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.resourceInfo {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+}
+
+.titleField input {
+  font-weight: 600;
+}
+
+.resourceMeta {
+  display: flex;
+  gap: var(--s4);
+  flex-wrap: wrap;
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+.visuallyHidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+}
+
+.filterBar {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  flex-wrap: wrap;
+  font-size: 0.875rem;
+}
+
+.selectedCount {
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+
+.groupFilters {
+  display: flex;
+  gap: var(--s3);
+  margin-left: auto;
+}
+
+.inlineCheck {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  min-height: 44px;
+  cursor: pointer;
+  font-size: 0.875rem;
+}
+
+.inlineCheck input {
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  padding: 0;
+  display: inline-block;
+  accent-color: var(--accent);
+}
+
+.fileTable {
+  border: 1px solid var(--line);
+  border-radius: var(--control);
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.fileHead {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 4.5rem 6.5rem;
+  gap: var(--s2);
+  padding: var(--s2) var(--s3);
+  font-size: 0.8125rem;
+  color: var(--muted);
+  border-bottom: 1px solid var(--line);
+}
+
+.fileHead span:nth-child(2) {
+  text-align: center;
+}
+
+.fileHead span:nth-child(3) {
+  text-align: right;
+}
+
+.fileList {
+  max-height: 16rem;
+  overflow: auto;
+}
+
+.emptyFiles {
+  margin: 0;
+  padding: var(--s4);
+  text-align: center;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.fileRows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.fileRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 4.5rem 6.5rem;
+  gap: var(--s2);
+  align-items: center;
+  padding: var(--s2) var(--s3);
+  border-bottom: 1px solid var(--line);
+  font-size: 0.875rem;
+  min-width: 0;
+}
+
+.fileRow:last-child {
+  border-bottom: none;
+}
+
+.fileNameCell {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-width: 0;
+  cursor: pointer;
+}
+
+.fileNameCell input {
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  padding: 0;
+  flex-shrink: 0;
+  accent-color: var(--accent);
+}
+
+.fileBadge {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--line);
+  border-radius: var(--control);
+  font-size: 0.6875rem;
+  color: var(--muted);
+}
+
+.fileName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fileExt {
+  text-align: center;
+  color: var(--muted);
+  font-family: ui-monospace, monospace;
+  font-size: 0.8125rem;
+}
+
+.fileSize {
+  text-align: right;
+  color: var(--muted);
+  font-family: ui-monospace, monospace;
+  font-size: 0.8125rem;
+  white-space: nowrap;
+}
+
+.destButton {
+  flex: 1 1 14rem;
+  min-width: 0;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.875rem;
+}
+
+@media (max-width: 640px) {
+  .dialog {
+    width: 100%;
+  }
+  .fileHead {
+    display: none;
+  }
+  .fileRow {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: var(--s1);
+  }
+  .fileNameCell {
+    grid-column: 1 / -1;
+  }
+  .fileExt {
+    text-align: left;
+    padding-left: calc(16px + var(--s2) + 22px + var(--s2));
+  }
+  .groupFilters {
+    margin-left: 0;
+    width: 100%;
+  }
+  .dialogActions {
+    margin-left: 0;
+    width: 100%;
+  }
+  .dialogActions button {
+    flex: 1 1 auto;
+  }
+  .taskActions {
+    width: 100%;
+  }
+  .taskActions button {
+    flex: 1 1 auto;
+  }
+}

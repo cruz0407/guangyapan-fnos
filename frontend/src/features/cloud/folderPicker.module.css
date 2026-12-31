@@ -1,0 +1,124 @@
+.picker {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  min-width: 0;
+}
+
+.location {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  padding: var(--s2) var(--s3);
+  border: 1px solid var(--line);
+  border-radius: var(--control);
+  background: var(--bg);
+  font-size: 0.875rem;
+  min-width: 0;
+}
+
+.locationLabel {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.locationPath {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.defaultBadge {
+  flex-shrink: 0;
+  font-size: 0.75rem;
+  padding: 2px var(--s2);
+  border: 1px solid var(--accent);
+  border-radius: var(--control);
+  color: var(--accent);
+}
+
+.tree {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  min-height: 8rem;
+  max-height: 45vh;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--control);
+  background: var(--bg);
+}
+
+.treeGroup {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.treeRow {
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+  padding-block: var(--s1);
+  padding-inline-end: var(--s2);
+  min-width: 0;
+}
+
+.toggle {
+  flex-shrink: 0;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+}
+
+.node {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  border-color: transparent;
+  background: transparent;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.node[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+  background: var(--surface);
+}
+
+.treeRow > span[aria-hidden] {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.footer {
+  display: flex;
+  gap: var(--s2);
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.footer .spacer {
+  margin-left: auto;
+}
+
+.status {
+  margin: var(--s3);
+  text-align: center;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.error {
+  margin: var(--s3);
+  color: var(--ink);
+  font-size: 0.875rem;
+}
