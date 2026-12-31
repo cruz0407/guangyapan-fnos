@@ -143,6 +143,59 @@ export async function saveDownloadDiagnostics(
   return value;
 }
 
+function sameTransferSettings(
+  left: TransferSettings,
+  right: TransferSettings,
+): boolean {
+  return (
+    left.download_dir === right.download_dir &&
+    left.max_concurrent_downloads === right.max_concurrent_downloads &&
+    left.download_limit_kbps === right.download_limit_kbps &&
+    left.upload_limit_kbps === right.upload_limit_kbps &&
+    left.download_buffer_kb === right.download_buffer_kb &&
+    left.download_connections === right.download_connections &&
+    left.download_diagnostics_enabled === right.download_diagnostics_enabled
+  );
+}
+
+/**
+ * Integration bridge: applies a persisted `/api/settings` snapshot coming from
+ * the settings page (or another owner) without issuing another request. Shared
+ * so concurrency/limit/diagnostics edits stay consistent across the transfers
+ * toolbar, the download confirmation dialog and the settings page.
+ */
+export function applyTransferSettingsFromServer(
+  patch: Partial<TransferSettings>,
+): void {
+  const next = mergeTransferSettings(state.settings, patch);
+  if (
+    state.status === "ready" &&
+    state.settings &&
+    sameTransferSettings(state.settings, next)
+  )
+    return;
+  setState({
+    status: "ready",
+    settings: next,
+    error: state.status === "error" ? state.error : "",
+  });
+}
+
+/** Snapshot of the transfer-owned fields for syncing into other caches. */
+export function transferSettingsSnapshot(
+  settings: TransferSettings,
+): TransferSettings {
+  return {
+    download_dir: settings.download_dir,
+    max_concurrent_downloads: settings.max_concurrent_downloads,
+    download_limit_kbps: settings.download_limit_kbps,
+    upload_limit_kbps: settings.upload_limit_kbps,
+    download_buffer_kb: settings.download_buffer_kb,
+    download_connections: settings.download_connections,
+    download_diagnostics_enabled: settings.download_diagnostics_enabled,
+  };
+}
+
 /**
  * Clears the cached settings (call from SessionGate on web lock / account
  * switch, together with `resetUploadJobs()`).

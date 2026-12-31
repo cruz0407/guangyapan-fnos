@@ -41,11 +41,17 @@ export interface CloudAddSubmission {
 interface Props {
   onClose: () => void;
   onSubmitted: (submission: CloudAddSubmission) => void;
+  /** Optional destination preset supplied by the integrator (files view). */
+  initialDestination?: { id: string; path: string };
 }
 
 type SourceTab = "magnet" | "torrent";
 
-export function CloudAddDialog({ onClose, onSubmitted }: Props) {
+export function CloudAddDialog({
+  onClose,
+  onSubmitted,
+  initialDestination,
+}: Props) {
   const [tab, setTab] = useState<SourceTab>("magnet");
   const [magnet, setMagnet] = useState("");
   const [torrent, setTorrent] = useState<File | null>(null);
@@ -57,8 +63,10 @@ export function CloudAddDialog({ onClose, onSubmitted }: Props) {
   const [wrapFolder, setWrapFolder] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState("");
-  const [parentId, setParentId] = useState("");
-  const [parentPath, setParentPath] = useState("全部文件");
+  const [parentId, setParentId] = useState(initialDestination?.id ?? "");
+  const [parentPath, setParentPath] = useState(
+    initialDestination?.path || "全部文件",
+  );
   const [quota, setQuota] = useState("--");
   const [pickerOpen, setPickerOpen] = useState(false);
 
@@ -92,19 +100,23 @@ export function CloudAddDialog({ onClose, onSubmitted }: Props) {
       } catch {
         /* quota unavailable keeps "--" */
       }
-      try {
-        const folders = await loadCloudFolders("", controller.signal);
-        if (controller.signal.aborted || !mountedRef.current) return;
-        const dest = pickDefaultDestination(folders);
-        if (dest.id) {
-          setParentId(dest.id);
-          setParentPath(dest.path);
+      if (!initialDestination) {
+        try {
+          const folders = await loadCloudFolders("", controller.signal);
+          if (controller.signal.aborted || !mountedRef.current) return;
+          const dest = pickDefaultDestination(folders);
+          if (dest.id) {
+            setParentId(dest.id);
+            setParentPath(dest.path);
+          }
+        } catch {
+          /* default to 全部文件 */
         }
-      } catch {
-        /* default to 全部文件 */
       }
     })();
     return () => controller.abort();
+    // initialDestination is a mount-time preset; later prop changes are ignored.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const close = useCallback(() => {

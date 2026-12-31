@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { usePolledQuery } from "../../shared/usePolledQuery";
+import { sharedPollGroup, useGroupedPolledQuery } from "../../shared/pollGroup";
 import { Dialog, useNotify } from "../../shared/ui";
 import {
   LOG_CATEGORIES,
@@ -36,7 +36,12 @@ export default function Logs() {
     },
     [],
   );
-  const { data, error, refetch } = usePolledQuery(KEY, load, POLL_MS);
+  const { data, error, refetch } = useGroupedPolledQuery(
+    sharedPollGroup,
+    KEY,
+    load,
+    POLL_MS,
+  );
 
   const [category, setCategory] = useState<LogCategory>("all");
   const [level, setLevel] = useState<LogLevel>("ALL");

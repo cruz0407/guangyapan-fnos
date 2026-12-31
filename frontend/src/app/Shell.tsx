@@ -1,12 +1,30 @@
 import { lazy, Suspense, useState, useEffect } from "react";
-import { HashRouter, NavLink, Route, Routes, Navigate } from "react-router";
-import { api } from "../api/transport";
-import { Dialog, Notifications, useNotify } from "../shared/ui";
-import { useAccount, useSession } from "./SessionGate";
-import styles from "./shell.module.css";
+import {
+  HashRouter,
+  NavLink,
+  Route,
+  Routes,
+  Navigate,
+  useLocation,
+  useNavigate,
+} from "react-router";
+import { AccountMenu, WebLockButton } from "../features/account/AccountMenu";
+import { useFileActions } from "../features/files/actions";
+import { StrmQuickEntry } from "../features/strm/QuickEntry";
+import { Notifications } from "../shared/ui";
+import { FeatureBridge, usePickNasFolder } from "./FeatureBridge";
+import { useSession } from "./SessionGate";
 import { TransferSummary } from "./TransferSummary";
+import styles from "./shell.module.css";
 
+const Files = lazy(() => import("../features/files/Page"));
+const Transfers = lazy(() => import("../features/transfers/Page"));
+const Cloud = lazy(() => import("../features/cloud/Page"));
+const Strm = lazy(() => import("../features/strm/Page"));
 const Logs = lazy(() => import("../features/logs/Page"));
+const Trash = lazy(() => import("../features/trash/Page"));
+const Settings = lazy(() => import("../features/settings/Page"));
+
 const views = [
   ["files", "文件"],
   ["transfers", "传输"],
@@ -16,86 +34,43 @@ const views = [
   ["trash", "回收站"],
   ["settings", "设置"],
 ] as const;
-function Legacy({ label }: { label: string }) {
+
+function CloudRoute() {
+  const actions = useFileActions();
   return (
-    <section>
-      <h1>{label}</h1>
-      <p>此功能请使用完整版。</p>
-      <a href="/">返回完整版首页</a>
-    </section>
+    <Cloud
+      onDownloadToNas={(fileId, fileName) => {
+        void actions.download?.(
+          [{ fileId, fileName, resType: 1, fileSize: 0 }],
+          { parentId: "", path: "全部文件" },
+        );
+      }}
+    />
   );
 }
-function Account() {
-  const session = useSession();
-  const user = useAccount();
-  const notify = useNotify();
-  const [confirm, setConfirm] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  async function logout(cloud: boolean) {
-    if (busy) return;
-    setBusy(true);
-    setError("");
-    try {
-      if (cloud) {
-        await api("/api/auth/logout", { method: "POST" });
-        session.resetAccount();
-      } else {
-        await session.logoutWeb();
+
+function StrmRoute() {
+  const pickNasFolder = usePickNasFolder();
+  return (
+    <Strm
+      onBrowseOutputDir={(current) =>
+        pickNasFolder("选择 STRM 输出目录", current)
       }
-    } catch {
-      if (cloud) setError("退出失败，请重试");
-      else notify("锁定失败，请重试");
-    } finally {
-      setBusy(false);
-    }
-  }
-  return (
-    <>
-      {user.isPending && <span>读取账号…</span>}
-      {user.error && (
-        <button type="button" onClick={() => void user.refetch()}>
-          重试账号查询
-        </button>
-      )}
-      {user.data?.is_logged_in === false && (
-        <a href="/">登录云账号（完整版）</a>
-      )}
-      {user.data?.is_logged_in && (
-        <button type="button" onClick={() => setConfirm(true)}>
-          退出云账号
-        </button>
-      )}
-      {session.passwordEnabled && (
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => void logout(false)}
-        >
-          锁定
-        </button>
-      )}
-      {confirm && (
-        <Dialog
-          title="退出云账号？"
-          onClose={() => {
-            if (!busy) setConfirm(false);
-          }}
-        >
-          <p>退出后将无法浏览和下载网盘文件。</p>
-          <p role="alert">{error}</p>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void logout(true)}
-          >
-            确认退出
-          </button>
-        </Dialog>
-      )}
-    </>
+    />
   );
 }
+
+function SettingsRoute() {
+  const session = useSession();
+  const pickNasFolder = usePickNasFolder();
+  return (
+    <Settings
+      onPickFolder={(current) => pickNasFolder("选择 NAS 下载目录", current)}
+      onPasswordEnabledChange={session.updatePasswordEnabled}
+    />
+  );
+}
+
 function initialTheme() {
   try {
     if (localStorage.getItem("gyp_theme") === "light") return "light";
@@ -123,44 +98,55 @@ function Theme() {
     </button>
   );
 }
+
+function ShellLayout() {
+  const navigate = useNavigate();
+  const location = useLocation();
+  return (
+    <div className={styles.shell}>
+      <header className={styles.header}>
+        <a href="/" className={styles.brand}>
+          <img src="/icon.png" alt="" width="32" height="32" />
+          返回完整版
+        </a>
+        <TransferSummary transfersRoute={location.pathname === "/transfers"} />
+        <StrmQuickEntry label="快捷 STRM" onOpen={() => navigate("/strm")} />
+        <Theme />
+        <AccountMenu />
+        <WebLockButton />
+      </header>
+      <nav className={styles.nav} aria-label="主导航">
+        {views.map(([path, label]) => (
+          <NavLink key={path} to={`/${path}`}>
+            {label}
+          </NavLink>
+        ))}
+      </nav>
+      <main className={styles.content}>
+        <Suspense fallback={<p role="status">加载中…</p>}>
+          <Routes>
+            <Route path="files" element={<Files />} />
+            <Route path="transfers" element={<Transfers />} />
+            <Route path="offline" element={<CloudRoute />} />
+            <Route path="strm" element={<StrmRoute />} />
+            <Route path="logs" element={<Logs />} />
+            <Route path="trash" element={<Trash />} />
+            <Route path="settings" element={<SettingsRoute />} />
+            <Route path="*" element={<Navigate to="/files" replace />} />
+          </Routes>
+        </Suspense>
+      </main>
+    </div>
+  );
+}
+
 export function Shell() {
   return (
     <Notifications>
       <HashRouter>
-        <div className={styles.shell}>
-          <header className={styles.header}>
-            <a href="/" className={styles.brand}>
-              <img src="/icon.png" alt="" width="32" height="32" />
-              返回完整版
-            </a>
-            <TransferSummary />
-            <Theme />
-            <Account />
-          </header>
-          <nav className={styles.nav} aria-label="主导航">
-            {views.map(([path, label]) => (
-              <NavLink key={path} to={`/${path}`}>
-                {label}
-              </NavLink>
-            ))}
-          </nav>
-          <main className={styles.content}>
-            <Suspense fallback={<p role="status">加载中…</p>}>
-              <Routes>
-                {views.map(([path, label]) => (
-                  <Route
-                    key={path}
-                    path={path}
-                    element={
-                      path === "logs" ? <Logs /> : <Legacy label={label} />
-                    }
-                  />
-                ))}
-                <Route path="*" element={<Navigate to="/logs" replace />} />
-              </Routes>
-            </Suspense>
-          </main>
-        </div>
+        <FeatureBridge>
+          <ShellLayout />
+        </FeatureBridge>
       </HashRouter>
     </Notifications>
   );

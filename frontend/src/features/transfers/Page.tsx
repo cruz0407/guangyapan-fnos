@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import { useNotify } from "../../shared/ui";
 import { UploadsPanel } from "../uploads/Page";
 import { DownloadsSection, type TransferCounts } from "./DownloadsSection";
@@ -6,6 +6,7 @@ import { errorMessage, formatTransferLimit } from "./format";
 import { Icon } from "./icons";
 import { LimitDialog } from "./LimitDialog";
 import { ensureTransferSettings, useTransferSettings } from "./settingsStore";
+import { setTransfersTabMode } from "./tabMode";
 import styles from "./transfers.module.css";
 
 export default function TransfersPage() {
@@ -21,6 +22,11 @@ export default function TransfersPage() {
     uploadsActive: 0,
     uploadsDone: 0,
   });
+
+  useLayoutEffect(() => {
+    setTransfersTabMode(direction);
+    return () => setTransfersTabMode("unmounted");
+  }, [direction]);
 
   useEffect(() => {
     if (settingsState.status === "idle") {

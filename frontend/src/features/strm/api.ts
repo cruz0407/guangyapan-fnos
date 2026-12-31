@@ -30,6 +30,10 @@ export interface StrmSyncRequest {
   cloudFolderPath: string;
   outputDir: string;
   reason: string;
+  /** Quick-generate options accepted by `/api/strm/sync` (legacy quick modal). */
+  downloadSubtitles?: boolean;
+  keepRootFolder?: boolean;
+  singleFile?: { fileId: string; fileName: string };
 }
 
 export async function fetchStrmConfig(signal?: AbortSignal) {

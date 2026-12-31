@@ -136,7 +136,13 @@ test.describe("single binary", () => {
       }
       expect(r.headers()["x-web-session"]).toBe("fixture");
       if (path === "/api/user")
-        return route.fulfill({ json: { is_logged_in: cloud } });
+        return route.fulfill({
+          json: cloud
+            ? { is_logged_in: true, name: "合成用户", nickname: "合成用户" }
+            : { is_logged_in: false },
+        });
+      if (path === "/api/strm/config")
+        return route.fulfill({ status: 404, json: { error: "strm disabled" } });
       if (path === "/api/transfers/summary") {
         expect(new URL(r.url()).search).toBe("?badge=1");
         return route.fulfill({
@@ -164,7 +170,7 @@ test.describe("single binary", () => {
       }
       throw new Error("unexpected API");
     });
-    await page.goto(origin + "/next/");
+    await page.goto(origin + "/next/#/logs");
     await page.getByLabel("访问密码").fill("synthetic");
     expect(logs).toBe(0);
     await page.getByRole("button", { name: "解锁" }).click();
@@ -184,7 +190,9 @@ test.describe("single binary", () => {
     expect(logout).toBe(0);
     await account.click();
     await page.getByRole("button", { name: "确认退出" }).click();
-    await expect(page.getByText("登录云账号（完整版）")).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "登录云账号" }),
+    ).toBeVisible();
     expect(logout).toBe(1);
     await page.getByRole("button", { name: "锁定" }).click();
     await expect(page.getByLabel("访问密码")).toBeVisible();

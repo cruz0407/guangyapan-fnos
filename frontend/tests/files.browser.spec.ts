@@ -5,16 +5,10 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { once } from "node:events";
 
-// Browser fixture for business line A. It runs against the embedded binary only
-// after the integrator wires Files/Trash into Shell and rebuilds the snapshot:
-//   RUN_FILES_BROWSER_FIXTURE=1 npm --prefix frontend run e2e
+// Browser fixture for business line A, enabled by the integrator after Shell
+// wired the Files/Trash routes into the embedded snapshot.
 // Synthetic API mocks only; no cloud account, NAS or external origin is used.
 test.describe("web v2 files/trash browser fixture", () => {
-  test.skip(
-    process.env.RUN_FILES_BROWSER_FIXTURE !== "1",
-    "Enable after Shell routes and embedded snapshot are rebuilt by the integrator",
-  );
-
   let origin = "";
   let cleanup: () => Promise<void> = async () => {};
   const external: string[] = [];
@@ -211,7 +205,9 @@ test.describe("web v2 files/trash browser fixture", () => {
     const deleteButton = page.getByRole("button", { name: "删除：a.mp4" });
     await deleteButton.click();
     await page.getByRole("button", { name: "删除", exact: true }).click();
-    await expect(page.getByText(/删除失败：synthetic reject/)).toBeVisible();
+    await expect(
+      page.getByRole("alert").filter({ hasText: "删除失败：synthetic reject" }),
+    ).toBeVisible();
     await expect(page.getByTitle("a.mp4")).toBeVisible();
     await deleteButton.click();
     await page.getByRole("button", { name: "删除", exact: true }).click();

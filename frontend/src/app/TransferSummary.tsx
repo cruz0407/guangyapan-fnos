@@ -1,6 +1,7 @@
 import { useLayoutEffect, useSyncExternalStore } from "react";
 import { api } from "../api/transport";
-import { usePolledQuery } from "../shared/usePolledQuery";
+import { sharedPollGroup, useGroupedPolledQuery } from "../shared/pollGroup";
+import { useTransfersTabMode } from "../features/transfers/tabMode";
 
 export interface TransferSummaryData {
   downloadSpeed: string;
@@ -86,7 +87,13 @@ function SummaryText({ data }: { data: TransferSummaryData }) {
 }
 
 function BadgeSummary() {
-  const { data, error } = usePolledQuery(key, load, 1200, 0.2);
+  const { data, error } = useGroupedPolledQuery(
+    sharedPollGroup,
+    key,
+    load,
+    1200,
+    0.2,
+  );
   if (error) return <span>传输状态暂不可用</span>;
   if (!data) return null;
   return <SummaryText data={data} />;
@@ -94,10 +101,19 @@ function BadgeSummary() {
 
 // Once the downloads page is connected, replace this owner there with a
 // subscriber to its ?downloads=1 snapshot. Never run both clocks together.
-export function TransferSummary() {
+// The shell additionally reports the active route so the lazy-loaded
+// transfers page never lets the badge poll slip out before its downloads list
+// registers ownership; switching to the uploads tab restores the badge clock.
+export function TransferSummary({
+  transfersRoute = false,
+}: {
+  transfersRoute?: boolean;
+} = {}) {
   const current = useTransferSummaryFeed();
+  const tab = useTransfersTabMode();
   if (current.owner) {
     return current.data ? <SummaryText data={current.data} /> : null;
   }
+  if (transfersRoute && tab !== "upload") return null;
   return <BadgeSummary />;
 }

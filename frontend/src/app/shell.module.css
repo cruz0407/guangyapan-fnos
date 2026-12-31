@@ -84,3 +84,50 @@
     font-size: 0.875rem;
   }
 }
+
+.quickStrm {
+  display: grid;
+  gap: var(--s3);
+  min-width: 0;
+}
+.quickStrmTarget {
+  margin: 0;
+  color: var(--ink);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.quickStrmRow {
+  display: grid;
+  gap: var(--s2);
+}
+.quickStrmInputRow {
+  display: flex;
+  gap: var(--s2);
+  flex-wrap: wrap;
+}
+.quickStrmInputRow input {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+.quickStrmCheck {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-height: 44px;
+}
+.quickStrmCheck input {
+  width: auto;
+  min-height: 0;
+}
+.quickStrmError {
+  margin: 0;
+  color: #ff8a80;
+}
+:global([data-theme="light"]) .quickStrmError {
+  color: #b3261e;
+}
+.quickStrmActions {
+  display: flex;
+  gap: var(--s2);
+  flex-wrap: wrap;
+}

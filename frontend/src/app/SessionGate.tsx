@@ -14,6 +14,7 @@ import {
   sessionExpired,
 } from "../api/transport";
 import { createClient } from "./query";
+import { resetFeatureSessionState } from "./sessionCleanup";
 
 interface WebStatus {
   enabled: boolean;
@@ -28,6 +29,8 @@ interface Session {
   passwordEnabled: boolean;
   logoutWeb: () => Promise<void>;
   resetAccount: () => void;
+  /** Keeps the independent Web lock control in sync with the settings page. */
+  updatePasswordEnabled: (enabled: boolean) => void;
 }
 const Context = createContext<Session | null>(null);
 export function useSession() {
@@ -112,6 +115,7 @@ export function SessionGate({ children }: { children: ReactNode }) {
   const [attempt, retry] = useState(0);
   const [generation, advance] = useState(0);
   function lock() {
+    resetFeatureSessionState();
     setStatus({ enabled: true, authenticated: false });
     setSession("");
   }
@@ -168,7 +172,11 @@ export function SessionGate({ children }: { children: ReactNode }) {
     },
     resetAccount: () => {
       cancelSessionRequests();
+      resetFeatureSessionState();
       advance((n) => n + 1);
+    },
+    updatePasswordEnabled: (enabled: boolean) => {
+      setStatus((previous) => (previous ? { ...previous, enabled } : previous));
     },
   };
   return (

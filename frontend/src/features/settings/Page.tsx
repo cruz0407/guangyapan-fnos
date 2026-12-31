@@ -10,7 +10,19 @@ import styles from "./settings.module.css";
 
 export { SettingsPanel } from "./SettingsPanel";
 
-export default function SettingsPage() {
+export interface SettingsPageProps {
+  /** NAS directory picker supplied by the integrator (feature B dialog). */
+  onPickFolder?: (
+    currentPath: string,
+  ) => Promise<string | null> | string | null;
+  /** Lets the header Web lock button follow password enable/disable live. */
+  onPasswordEnabledChange?: (enabled: boolean) => void;
+}
+
+export default function SettingsPage({
+  onPickFolder,
+  onPasswordEnabledChange,
+}: SettingsPageProps = {}) {
   const query = useSettingsQuery();
   const client = useQueryClient();
   const settings = query.data ?? null;
@@ -23,6 +35,7 @@ export default function SettingsPage() {
         loading={query.isPending}
         error={loadError}
         onRetry={() => void query.refetch()}
+        onPickFolder={onPickFolder}
       />
       <AccountRightsCard />
       <WebPasswordCard
@@ -33,6 +46,7 @@ export default function SettingsPage() {
               ? { ...previous, web_password_enabled: enabled }
               : previous,
           );
+          onPasswordEnabledChange?.(enabled);
         }}
       />
       <IntegrationCard />

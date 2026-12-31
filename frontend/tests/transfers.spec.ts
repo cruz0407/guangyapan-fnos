@@ -164,7 +164,7 @@ test.describe("transfers route fixture", () => {
       return;
     }
     await expect(page.getByRole("heading", { name: "传输任务" })).toBeVisible();
-    await expect(page.getByText("示例影片.mkv")).toBeVisible();
+    await expect(page.getByText("示例影片.mkv", { exact: true })).toBeVisible();
     await expect(page.getByText(/下载 18\.8 MB\/s/)).toBeVisible();
     await expect(page.getByText(/预计 59 秒/).first()).toBeVisible();
     expect(
@@ -201,7 +201,7 @@ test.describe("transfers route fixture", () => {
       return;
     }
     await page.getByRole("button", { name: /网盘上传/ }).click();
-    await page.getByRole("button", { name: "上传文件" }).click();
+    await page.getByRole("button", { name: "上传文件", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "上传文件到光鸭网盘" });
     await expect(dialog).toBeVisible();
     await dialog.getByRole("button", { name: "开始上传" }).click();

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { usePolledQuery } from "../../shared/usePolledQuery";
+import { sharedPollGroup, useGroupedPolledQuery } from "../../shared/pollGroup";
 import { Dialog, useNotify } from "../../shared/ui";
 import {
   clearStrmCache,
@@ -67,7 +67,8 @@ interface Props {
 export default function StrmPage({ onBrowseOutputDir }: Props = {}) {
   const client = useQueryClient();
   const notify = useNotify();
-  const { data, error, refetch } = usePolledQuery(
+  const { data, error, refetch } = useGroupedPolledQuery(
+    sharedPollGroup,
     STRM_QUERY_KEY,
     loadStrm,
     POLL_MS,
