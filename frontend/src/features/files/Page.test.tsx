@@ -104,9 +104,9 @@ describe("FilesPage directory, category and layout", () => {
     await waitFor(() => expect(screen.getByTitle("Movies")).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "打开文件夹：Movies" }));
     await waitFor(() => expect(screen.getByTitle("inside.mkv")).toBeTruthy());
-    expect(screen.getByText("网盘文件")).toBeTruthy();
+    expect(screen.getByText("全部文件")).toBeTruthy();
     expect(screen.getByText("Movies")).toBeTruthy();
-    fireEvent.click(screen.getByText("网盘文件"));
+    fireEvent.click(screen.getByText("全部文件"));
     await waitFor(() => expect(screen.getByTitle("a.mp4")).toBeTruthy());
   });
 });
@@ -557,18 +557,18 @@ describe("FilesPage previews and action boundaries", () => {
     fireEvent.click(screen.getByRole("button", { name: "下载到NAS：a.mp4" }));
     expect(download).toHaveBeenCalledWith(
       [{ fileId: "f1", fileName: "a.mp4", resType: 1, fileSize: 1024 }],
-      { parentId: "", path: "网盘文件" },
+      { parentId: "", path: "全部文件" },
     );
     fireEvent.click(screen.getByRole("button", { name: "上传" }));
     fireEvent.click(screen.getByRole("menuitem", { name: /上传文件夹$/ }));
     expect(upload).toHaveBeenCalledWith(
-      { parentId: "", path: "网盘文件" },
+      { parentId: "", path: "全部文件" },
       "folder",
     );
     fireEvent.click(screen.getByRole("button", { name: /云添加/ }));
-    expect(cloudAdd).toHaveBeenCalledWith({ parentId: "", path: "网盘文件" });
+    expect(cloudAdd).toHaveBeenCalledWith({ parentId: "", path: "全部文件" });
     fireEvent.click(screen.getByRole("button", { name: "生成 STRM" }));
-    expect(strmFolder).toHaveBeenCalledWith({ parentId: "", path: "网盘文件" });
+    expect(strmFolder).toHaveBeenCalledWith({ parentId: "", path: "全部文件" });
     unmount();
 
     mockFetch((record) => {

@@ -7,6 +7,7 @@ import {
   type ReactNode,
 } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { publishUpdateAvailable } from "../../app/shellBadges";
 import { Dialog, useNotify } from "../../shared/ui";
 import { usePolledQuery } from "../../shared/usePolledQuery";
 import {
@@ -124,6 +125,13 @@ export function UpdateCard({ version, githubUrl }: UpdateCardProps) {
     queryKey: VERSION_KEY,
     queryFn: ({ signal }) => readVersionCheck(false, signal),
   });
+  // Legacy `checkForUpdates` lights the settings dock dot when a release is
+  // available and hides it when the current version is up to date.
+  const hasUpdate = versionQuery.data?.has_update === true;
+  useEffect(() => {
+    publishUpdateAvailable(hasUpdate);
+    return () => publishUpdateAvailable(false);
+  }, [hasUpdate]);
   const statusQuery = useQuery<UpdateStatus>({
     queryKey: STATUS_KEY,
     queryFn: ({ signal }) => readUpdateStatus(signal),
@@ -440,8 +448,11 @@ export function UpdateCard({ version, githubUrl }: UpdateCardProps) {
       <h2 className="setting-card-title" id={titleId}>
         ℹ️ 应用介绍与更新检查
       </h2>
-      <p className="legacy-lane">
-        当前运行版本: <strong>{version ? `v${version}` : "读取中…"}</strong>
+      <p className="setting-card-desc">
+        当前运行版本:{" "}
+        <strong style={{ color: "var(--brand)" }}>
+          {version ? `v${version}` : "读取中…"}
+        </strong>
       </p>
       <div className="legacy-info-block">
         <div className="legacy-info-row">
@@ -464,7 +475,7 @@ export function UpdateCard({ version, githubUrl }: UpdateCardProps) {
             target="_blank"
             rel="noopener noreferrer"
           >
-            GitHub 官方发布源
+            GitHub 官方发布源:
           </a>
           <span className="legacy-badge">{badgeText}</span>
         </div>
@@ -569,7 +580,7 @@ export function UpdateCard({ version, githubUrl }: UpdateCardProps) {
           disabled={checking || versionQuery.isFetching}
           onClick={() => void checkForUpdatesManual()}
         >
-          {checking ? "⏳ 检查中..." : "🔄 检查最新版本"}
+          {checking ? "⏳ 检查中..." : "🔍 检查更新"}
         </button>
         {installVisible && (
           <button

@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { useSession } from "../../app/SessionGate";
 import { Dialog, useNotify } from "../../shared/ui";
 import { logoutCloud } from "./api";
+import { useFileActions } from "../files/actions";
+import { requestLoginPrompt } from "../../app/loginPrompt";
 import { LoginDialog } from "./LoginDialog";
 import { useAccountProfile, useCloudAccountChanged } from "./hooks";
 import { isLoggedInProfile } from "./model";
@@ -45,6 +47,7 @@ export function UserCapsule() {
   const profileQuery = useAccountProfile();
   const onChanged = useCloudAccountChanged();
   const notify = useNotify();
+  const fileActions = useFileActions();
   const [loginOpen, setLoginOpen] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
@@ -92,6 +95,12 @@ export function UserCapsule() {
       setLoggingOut(false);
       busyRef.current = false;
       onChanged();
+      // Legacy confirmLogout re-opens the login dialog after a successful
+      // logout; the private tree remounts on the new identity generation.
+      if (fileActions.openLogin) {
+        fileActions.openLogin();
+        requestLoginPrompt();
+      }
     } catch (error) {
       if (!aliveRef.current) return;
       const message =
@@ -103,7 +112,6 @@ export function UserCapsule() {
   }
 
   function handleCapsuleAction() {
-    setMenuOpen(false);
     if (loggedIn) {
       setLogoutError("");
       setConfirmOpen(true);
@@ -119,7 +127,13 @@ export function UserCapsule() {
         id="userCardBox"
         onClick={handleCapsuleAction}
         onBlur={(event) => {
-          if (!event.currentTarget.contains(event.relatedTarget))
+          const next = event.relatedTarget;
+          if (
+            next &&
+            !event.currentTarget.contains(next) &&
+            !loginOpen &&
+            !confirmOpen
+          )
             setMenuOpen(false);
         }}
         onKeyDown={(event) => {

@@ -4816,3 +4816,30 @@ body[data-theme="dark"] .legacy-warning {
   height: 15px;
   accent-color: var(--brand);
 }
+.user-profile-capsule:focus-within .user-dropdown-menu {
+  display: flex;
+}
+
+/* Legacy `#textPreviewBody` content rules for the React text preview modal. */
+.legacy-preview-body {
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+  min-width: 0;
+}
+.legacy-preview-body pre {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+  font-family:
+    ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono",
+    "Courier New", monospace;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.legacy-preview-body h3 {
+  margin: 8px 0;
+  font-size: 14px;
+}

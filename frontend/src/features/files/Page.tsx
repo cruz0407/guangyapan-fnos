@@ -112,7 +112,7 @@ export default function FilesPage(props: FilesPageProps = {}) {
   const loggedOut = account.data?.is_logged_in === false;
 
   const [stack, setStack] = useState<Breadcrumb[]>([
-    { id: "", name: "网盘文件" },
+    { id: "", name: "全部文件" },
   ]);
   const parentId = stack[stack.length - 1]?.id ?? "";
   const currentPath = stack.map((crumb) => crumb.name).join("/");
@@ -1904,35 +1904,37 @@ export default function FilesPage(props: FilesPageProps = {}) {
                   云添加<span className="desktop-text"> (磁链/BT)</span>
                 </span>
               </button>
-              {fileActions.strmEnabled === true && (
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  id="toolbarQuickStrmBtn"
-                  title="将当前网盘目录一键生成为本地 STRM 影视库文件"
-                  onClick={() => handleStrmFolder(currentTarget)}
+              <button
+                type="button"
+                className="btn-secondary"
+                id="toolbarQuickStrmBtn"
+                style={{
+                  display:
+                    fileActions.strmEnabled === true ? undefined : "none",
+                }}
+                title="将当前网盘目录一键生成为本地 STRM 影视库文件"
+                onClick={() => handleStrmFolder(currentTarget)}
+              >
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  style={{ color: "var(--brand)" }}
+                  aria-hidden="true"
                 >
-                  <svg
-                    width="16"
-                    height="16"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    style={{ color: "var(--brand)" }}
-                    aria-hidden="true"
-                  >
-                    <rect x="2" y="3" width="20" height="18" rx="3" />
-                    <polygon
-                      points="10 9.5 16 12.5 10 15.5 10 9.5"
-                      fill="currentColor"
-                    />
-                  </svg>
-                  <span>生成 STRM</span>
-                </button>
-              )}
+                  <rect x="2" y="3" width="20" height="18" rx="3" />
+                  <polygon
+                    points="10 9.5 16 12.5 10 15.5 10 9.5"
+                    fill="currentColor"
+                  />
+                </svg>
+                <span>生成 STRM</span>
+              </button>
               <button
                 type="button"
                 className={selected.size > 0 ? "btn-primary" : "btn-secondary"}
@@ -1965,17 +1967,18 @@ export default function FilesPage(props: FilesPageProps = {}) {
                     : "批量下载"}
                 </span>
               </button>
-              {selected.size > 0 && (
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  id="batchOrganizeBtn"
-                  title="批量重命名、复制或查看详情"
-                  onClick={() => openOrganizer(selectedItems())}
-                >
-                  整理与详情
-                </button>
-              )}
+              <button
+                type="button"
+                className="btn-secondary"
+                id="batchOrganizeBtn"
+                title="批量重命名、复制或查看详情"
+                style={{
+                  display: selected.size > 0 ? "inline-flex" : "none",
+                }}
+                onClick={() => openOrganizer(selectedItems())}
+              >
+                整理与详情
+              </button>
               <button
                 type="button"
                 className="btn-secondary"
@@ -1983,49 +1986,53 @@ export default function FilesPage(props: FilesPageProps = {}) {
               >
                 转存分享
               </button>
-              {selected.size > 0 && (
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  id="createShareBtn"
-                  onClick={openShareCreate}
-                >
-                  创建分享
-                </button>
-              )}
-              {selected.size > 0 && (
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  id="batchMoveBtn"
-                  title="批量移动所选文件或文件夹"
-                  onClick={openMoveSelected}
-                >
-                  <span>
-                    📦 批量移动 (
-                    <span id="batchMoveCountText">{selected.size}</span>)
-                  </span>
-                </button>
-              )}
-              {selected.size > 0 && (
-                <button
-                  type="button"
-                  className="btn-danger"
-                  id="batchDeleteBtn"
-                  title="批量删除所选文件或文件夹"
-                  onClick={() =>
-                    setConfirm({
-                      kind: "delete",
-                      ids: Array.from(selectedRef.current),
-                    })
-                  }
-                >
-                  <span>
-                    🗑️ 批量删除 (
-                    <span id="batchDeleteCountText">{selected.size}</span>)
-                  </span>
-                </button>
-              )}
+              <button
+                type="button"
+                className="btn-secondary"
+                id="createShareBtn"
+                hidden={selected.size === 0}
+                style={{
+                  display: selected.size > 0 ? "inline-flex" : "none",
+                }}
+                onClick={openShareCreate}
+              >
+                创建分享
+              </button>
+              <button
+                type="button"
+                className="btn-secondary"
+                id="batchMoveBtn"
+                title="批量移动所选文件或文件夹"
+                style={{
+                  display: selected.size > 0 ? "inline-flex" : "none",
+                }}
+                onClick={openMoveSelected}
+              >
+                <span>
+                  📦 批量移动 (
+                  <span id="batchMoveCountText">{selected.size}</span>)
+                </span>
+              </button>
+              <button
+                type="button"
+                className="btn-danger"
+                id="batchDeleteBtn"
+                title="批量删除所选文件或文件夹"
+                style={{
+                  display: selected.size > 0 ? "inline-flex" : "none",
+                }}
+                onClick={() =>
+                  setConfirm({
+                    kind: "delete",
+                    ids: Array.from(selectedRef.current),
+                  })
+                }
+              >
+                <span>
+                  🗑️ 批量删除 (
+                  <span id="batchDeleteCountText">{selected.size}</span>)
+                </span>
+              </button>
             </div>
 
             <div className="toolbar-right">

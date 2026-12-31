@@ -165,7 +165,7 @@ export function QuickStrmDialog({
             disabled={busy}
             onClick={() => void submit()}
           >
-            {busy ? "正在启动…" : "确认生成"}
+            {busy ? "正在启动…" : "⚡ 立即生成 STRM"}
           </button>
         </div>
       </div>

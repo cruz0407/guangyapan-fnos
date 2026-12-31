@@ -117,7 +117,7 @@ function StrmRoute() {
   return (
     <Strm
       onBrowseOutputDir={(current) =>
-        pickNasFolder("选择 STRM 输出目录", current)
+        pickNasFolder("选择 NAS 目录 / 文件夹", current)
       }
     />
   );
@@ -128,7 +128,9 @@ function SettingsRoute() {
   const pickNasFolder = usePickNasFolder();
   return (
     <Settings
-      onPickFolder={(current) => pickNasFolder("选择 NAS 下载目录", current)}
+      onPickFolder={(current) =>
+        pickNasFolder("选择 NAS 目录 / 文件夹", current)
+      }
       onPasswordEnabledChange={session.updatePasswordEnabled}
     />
   );
@@ -239,7 +241,6 @@ function ShellLayout() {
       return (
         <span className="rail-badge" id="activeDlBadge">
           <span aria-hidden="true">{activeTransfers}</span>
-          <span className="sr-only">{`，${activeTransfers} 个进行中任务`}</span>
         </span>
       );
     if (path === "offline" && badges.cloudActive > 0)
@@ -280,7 +281,7 @@ function ShellLayout() {
 
   return (
     <div id="app-container">
-      <aside id="nav-rail" aria-label="主导航">
+      <nav id="nav-rail" aria-label="主导航">
         <div className="rail-top">
           <NavLink
             to="/files"
@@ -299,7 +300,11 @@ function ShellLayout() {
               className={({ isActive }) =>
                 `rail-btn${isActive ? " active" : ""}`
               }
-              aria-label={view.aria}
+              aria-label={
+                view.path === "transfers" && activeTransfers > 0
+                  ? `${view.aria}，${activeTransfers} 个进行中任务`
+                  : view.aria
+              }
               title={view.title}
             >
               <div className="rail-btn-icon">{view.icon}</div>
@@ -320,7 +325,7 @@ function ShellLayout() {
             {themeInfo.glyph}
           </button>
         </div>
-      </aside>
+      </nav>
       <div id="main-wrapper">
         <header id="top-header">
           <HeaderLeft transfersRoute={location.pathname === "/transfers"} />

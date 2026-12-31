@@ -379,11 +379,27 @@ export function FolderTreePicker({
           </li>
         </ul>
 
-        {allowCreate && !creating && (
-          <button type="button" onClick={() => setCreating(true)}>
-            新建子文件夹
+        <div className="legacy-row">
+          <button
+            type="button"
+            className="btn-secondary btn-sm"
+            onClick={() => {
+              setSelectedId("");
+              setSelectedPath(ROOT_NAME);
+            }}
+          >
+            恢复默认
           </button>
-        )}
+          {allowCreate && !creating && (
+            <button
+              type="button"
+              className="btn-secondary btn-sm"
+              onClick={() => setCreating(true)}
+            >
+              新建文件夹
+            </button>
+          )}
+        </div>
         {creating && (
           <div className="legacy-row" role="group" aria-label="新建子文件夹">
             <label>

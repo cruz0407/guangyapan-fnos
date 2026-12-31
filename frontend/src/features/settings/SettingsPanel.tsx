@@ -470,7 +470,7 @@ export function SettingsPanel({
           <div className="legacy-number-copy">
             <span className="legacy-item-title">最大同时下载个数限制</span>
             <span className="legacy-item-hint">
-              超出数量的任务自动排队，前序完成后自动接力（1 ~ 16）
+              超出数量的任务自动排队，前序完成后自动接力（可手动输入 1 ~ 16）
             </span>
           </div>
           <div className="legacy-number-control">
@@ -512,20 +512,28 @@ export function SettingsPanel({
             <span>条/页</span>
           </div>
         </div>
-        {settings.config_path && (
-          <p className="legacy-config-notice">
-            🛡️ 永久保留保护已开启（版本更新将自动保留下载与 STRM 配置）
-            <code title={`当前持久化配置路径: ${settings.config_path}`}>
-              {settings.config_path}
-            </code>
-          </p>
-        )}
         {generalError && (
           <p role="alert" className="legacy-error">
             {generalError}
           </p>
         )}
-        <div className="legacy-row">
+        <div className="legacy-row" style={{ justifyContent: "space-between" }}>
+          <label
+            className="legacy-row"
+            style={{
+              gap: 6,
+              fontSize: 12,
+              color: "var(--text-muted)",
+              cursor: "pointer",
+            }}
+          >
+            <input
+              type="checkbox"
+              id={`${baseId}-set-default`}
+              defaultChecked
+            />{" "}
+            同时设为默认保存路径
+          </label>
           <button
             type="button"
             className="btn-primary btn-sm"
@@ -535,6 +543,45 @@ export function SettingsPanel({
             {generalBusy ? "保存中..." : "保存配置"}
           </button>
         </div>
+        {settings.config_path && (
+          <div
+            style={{
+              marginTop: 10,
+              padding: "8px 10px",
+              background: "rgba(16, 185, 129, 0.08)",
+              borderRadius: 6,
+              border: "1px solid rgba(16, 185, 129, 0.25)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 6,
+              flexWrap: "wrap",
+              fontSize: 11.5,
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 6,
+                color: "var(--success-ink)",
+                fontWeight: 500,
+              }}
+            >
+              <span>🛡️ 永久保留保护已开启</span>
+              <span style={{ color: "var(--text-muted)", fontSize: 11 }}>
+                (版本更新将自动保留下载与STRM配置)
+              </span>
+            </div>
+            <div
+              className="legacy-config-notice"
+              id="settingConfigPathNotice"
+              title={`当前持久化配置路径: ${settings.config_path}`}
+            >
+              {settings.config_path}
+            </div>
+          </div>
+        )}
       </section>
 
       <section
@@ -551,8 +598,8 @@ export function SettingsPanel({
           <div className="legacy-number-copy">
             <span className="legacy-item-title">⬇️ 下载限速</span>
             <span className="legacy-item-hint">
-              所有下载任务合计不超过该值；多连接分片仍受此合计限速，保存后立即生效（运行中下载在
-              250ms 内按新速率生效）
+              所有下载任务合计不超过该值；多连接分片仍受此合计限速，保存后运行中任务
+              250ms 内按新速率生效
             </span>
           </div>
           <div className="legacy-number-control">

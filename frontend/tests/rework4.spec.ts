@@ -94,6 +94,7 @@ test("P1: A->B->cloud logout hides B and returns to the logged-out shell", async
   state.files = { list: [], total: 0 };
   // Let the visible local generation tick observe the logout.
   await expect(page.getByTitle("row1.mkv")).toHaveCount(0, { timeout: 5000 });
+  await page.locator("#userCardBox").hover();
   await expect(
     page.getByRole("banner").getByRole("button", { name: "登录云账号" }),
   ).toBeVisible();

@@ -60,7 +60,12 @@ export function TextPreviewDialog({
       <p role="status" aria-live="polite" className="legacy-notice">
         {status}
       </p>
-      <div tabIndex={0} role="region" aria-label="文件内容">
+      <div
+        tabIndex={0}
+        role="region"
+        aria-label="文件内容"
+        className="legacy-preview-body"
+      >
         {items.map((item, index) => (
           <section key={index} className="legacy-item">
             <h3 className="legacy-item-title">

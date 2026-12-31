@@ -746,8 +746,8 @@ function StrmView({
                     marginTop: 4,
                   }}
                 >
-                  在飞牛影视 / Emby / Jellyfin
-                  媒体库中添加该NAS目录即可自动刮削海报墙。
+                  在飞牛影视 / Emby / Jellyfin 媒体库中添加该 NAS
+                  目录即可自动刮削海报墙。
                 </div>
               </div>
 

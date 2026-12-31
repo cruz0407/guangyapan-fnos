@@ -422,6 +422,11 @@ export function ShareDialog({
         createMode ? `创建分享（${idsRef.current.length} 项）` : "转存分享"
       }
       onClose={close}
+      footer={
+        <button type="button" className="btn-secondary" onClick={close}>
+          关闭
+        </button>
+      }
     >
       <div className="legacy-stack">
         {createMode && (

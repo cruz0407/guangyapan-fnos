@@ -72,7 +72,7 @@ describe("ShareDialog create", () => {
     await waitFor(() =>
       expect(screen.getByText("已复制分享信息。")).toBeTruthy(),
     );
-    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "关闭" }).pop()!);
     expect(onClose).toHaveBeenCalled();
   });
 
@@ -465,7 +465,7 @@ describe("ShareDialog restore save and status", () => {
     fireEvent.click(screen.getByRole("button", { name: "查看 / 搜索" }));
     await waitFor(() => expect(pending.resolve).toBeTruthy());
     const radio = screen.getByLabelText("光鸭分享链接") as HTMLInputElement;
-    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "关闭" }).pop()!);
     expect(onClose).toHaveBeenCalled();
     expect(radio.disabled).toBe(false);
     pending.resolve?.(
@@ -506,7 +506,7 @@ describe("ShareDialog restore save and status", () => {
     fireEvent.click(screen.getByLabelText("item0.mp4"));
     fireEvent.click(screen.getByRole("button", { name: "转存所选（1/100）" }));
     await waitFor(() => expect(saveSignal).toBeTruthy());
-    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "关闭" }).pop()!);
     expect(onClose2).toHaveBeenCalled();
     expect(saveSignal?.aborted).toBe(true);
     expect(document.body.textContent).toContain(

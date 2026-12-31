@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Dialog, useNotify } from "../../shared/ui";
 import { logoutCloud } from "./api";
+import { useFileActions } from "../files/actions";
+import { requestLoginPrompt } from "../../app/loginPrompt";
 import { LoginDialog } from "./LoginDialog";
 
 export interface AccountControlsProps {
@@ -20,6 +22,7 @@ export function AccountControls({
   onChanged,
 }: AccountControlsProps) {
   const notify = useNotify();
+  const fileActions = useFileActions();
   const [loginOpen, setLoginOpen] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
@@ -47,6 +50,12 @@ export function AccountControls({
       setLoggingOut(false);
       busyRef.current = false;
       onChanged?.();
+      // Legacy confirmLogout re-opens the login dialog after a successful
+      // logout; the private tree remounts on the new identity generation.
+      if (fileActions.openLogin) {
+        fileActions.openLogin();
+        requestLoginPrompt();
+      }
     } catch (error) {
       if (!aliveRef.current) return;
       const message =

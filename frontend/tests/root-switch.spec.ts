@@ -101,8 +101,14 @@ test("new shell boots at root / and legacy entry remains usable", async ({
     page.getByRole("heading", { name: "文件", exact: true }),
   ).toBeVisible();
   await expect(page.getByText("当前未登录光鸭网盘账号")).toBeVisible();
-  const legacyLink = page.getByRole("link", { name: "返回旧版入口" });
-  await expect(legacyLink).toHaveAttribute("href", "/legacy/");
+  await expect(
+    page.getByRole("link", { name: "光鸭网盘首页" }).first(),
+  ).toBeVisible();
+  // The legacy entry is no longer shown in the new header (user opted to keep
+  // the new UI as root); the sealed /legacy/ fallback still answers 200.
+  await expect(page.getByRole("link", { name: "返回旧版入口" })).toHaveCount(0);
+  const legacy = await page.request.get(loopback.origin + "/legacy/");
+  expect(legacy.status()).toBe(200);
   expect(errors).toEqual([]);
 });
 

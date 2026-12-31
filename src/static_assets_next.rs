@@ -2,29 +2,19 @@
 pub const INDEX: &[u8] = include_bytes!("../assets/web-next/index.html");
 pub const ASSETS: &[(&str, &str, &[u8])] = &[
     (
-        "/ui-v2/assets/ConfirmDialog-BZcm6VQD.min.js",
+        "/ui-v2/assets/ConfirmDialog-Dtb8hhj1.min.js",
         "application/javascript; charset=utf-8",
-        include_bytes!("../assets/web-next/assets/ConfirmDialog-BZcm6VQD.min.js"),
+        include_bytes!("../assets/web-next/assets/ConfirmDialog-Dtb8hhj1.min.js"),
     ),
     (
-        "/ui-v2/assets/Page-B6vPeTIx.min.js",
+        "/ui-v2/assets/Page-A9XWvzhE.min.js",
         "application/javascript; charset=utf-8",
-        include_bytes!("../assets/web-next/assets/Page-B6vPeTIx.min.js"),
+        include_bytes!("../assets/web-next/assets/Page-A9XWvzhE.min.js"),
     ),
     (
-        "/ui-v2/assets/Page-B9GpkXgi.min.js",
+        "/ui-v2/assets/Page-BG1oKjQu.min.js",
         "application/javascript; charset=utf-8",
-        include_bytes!("../assets/web-next/assets/Page-B9GpkXgi.min.js"),
-    ),
-    (
-        "/ui-v2/assets/Page-BctaosFH.min.js",
-        "application/javascript; charset=utf-8",
-        include_bytes!("../assets/web-next/assets/Page-BctaosFH.min.js"),
-    ),
-    (
-        "/ui-v2/assets/Page-Biv5wlkL.min.js",
-        "application/javascript; charset=utf-8",
-        include_bytes!("../assets/web-next/assets/Page-Biv5wlkL.min.js"),
+        include_bytes!("../assets/web-next/assets/Page-BG1oKjQu.min.js"),
     ),
     (
         "/ui-v2/assets/Page-BkeTjJs1.css",
@@ -32,9 +22,19 @@ pub const ASSETS: &[(&str, &str, &[u8])] = &[
         include_bytes!("../assets/web-next/assets/Page-BkeTjJs1.css"),
     ),
     (
-        "/ui-v2/assets/Page-CXpc0LVy.min.js",
+        "/ui-v2/assets/Page-Bs7BSyT-.min.js",
         "application/javascript; charset=utf-8",
-        include_bytes!("../assets/web-next/assets/Page-CXpc0LVy.min.js"),
+        include_bytes!("../assets/web-next/assets/Page-Bs7BSyT-.min.js"),
+    ),
+    (
+        "/ui-v2/assets/Page-CV51K3G1.min.js",
+        "application/javascript; charset=utf-8",
+        include_bytes!("../assets/web-next/assets/Page-CV51K3G1.min.js"),
+    ),
+    (
+        "/ui-v2/assets/Page-D_NYN4Dm.min.js",
+        "application/javascript; charset=utf-8",
+        include_bytes!("../assets/web-next/assets/Page-D_NYN4Dm.min.js"),
     ),
     (
         "/ui-v2/assets/Page-DkGGQK_l.css",
@@ -42,28 +42,28 @@ pub const ASSETS: &[(&str, &str, &[u8])] = &[
         include_bytes!("../assets/web-next/assets/Page-DkGGQK_l.css"),
     ),
     (
-        "/ui-v2/assets/Page-OdJRZLQ7.min.js",
+        "/ui-v2/assets/Page-ol9eHKg5.min.js",
         "application/javascript; charset=utf-8",
-        include_bytes!("../assets/web-next/assets/Page-OdJRZLQ7.min.js"),
+        include_bytes!("../assets/web-next/assets/Page-ol9eHKg5.min.js"),
     ),
     (
-        "/ui-v2/assets/Page-aVViDWK0.min.js",
+        "/ui-v2/assets/Page-ro6VFoHJ.min.js",
         "application/javascript; charset=utf-8",
-        include_bytes!("../assets/web-next/assets/Page-aVViDWK0.min.js"),
+        include_bytes!("../assets/web-next/assets/Page-ro6VFoHJ.min.js"),
     ),
     (
-        "/ui-v2/assets/index-B650EOPQ.css",
+        "/ui-v2/assets/index-Ciu56Z7Z.min.js",
+        "application/javascript; charset=utf-8",
+        include_bytes!("../assets/web-next/assets/index-Ciu56Z7Z.min.js"),
+    ),
+    (
+        "/ui-v2/assets/index-vX0TAwFB.css",
         "text/css; charset=utf-8",
-        include_bytes!("../assets/web-next/assets/index-B650EOPQ.css"),
+        include_bytes!("../assets/web-next/assets/index-vX0TAwFB.css"),
     ),
     (
-        "/ui-v2/assets/index-Dt5CUOud.min.js",
+        "/ui-v2/assets/usePolledQuery-BAx7zRew.min.js",
         "application/javascript; charset=utf-8",
-        include_bytes!("../assets/web-next/assets/index-Dt5CUOud.min.js"),
-    ),
-    (
-        "/ui-v2/assets/usePolledQuery-nJlqNLxa.min.js",
-        "application/javascript; charset=utf-8",
-        include_bytes!("../assets/web-next/assets/usePolledQuery-nJlqNLxa.min.js"),
+        include_bytes!("../assets/web-next/assets/usePolledQuery-BAx7zRew.min.js"),
     ),
 ];

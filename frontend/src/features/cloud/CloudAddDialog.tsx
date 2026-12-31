@@ -420,7 +420,9 @@ export function CloudAddDialog({
                 disabled={resolving}
                 onClick={onResolve}
               >
-                {resolving ? "正在解析资源信息，请稍候..." : "下一步：解析任务"}
+                {resolving
+                  ? "正在解析资源信息，请稍候..."
+                  : "下一步：解析任务 ➔"}
               </button>
             </div>
           </>

@@ -27,7 +27,9 @@ export function LocalFolderDialog({
   onClose,
 }: LocalFolderDialogProps) {
   const notify = useNotify();
-  const [browsePath, setBrowsePath] = useState(initialBrowsePath);
+  // Legacy `openFolderPicker` always loads the root ("") so every NAS share and
+  // volume is visible first, while remembering the current path as selected.
+  const [browsePath, setBrowsePath] = useState("");
   const [selected, setSelected] = useState(defaultDir || initialBrowsePath);
   const [data, setData] = useState<FsBrowse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -232,7 +234,9 @@ export function LocalFolderDialog({
                 return (
                   <li
                     key={folder.path}
-                    className="isSelected ? fs-folder-item selected : fs-folder-item"
+                    className={
+                      isSelected ? "fs-folder-item selected" : "fs-folder-item"
+                    }
                   >
                     <button
                       type="button"

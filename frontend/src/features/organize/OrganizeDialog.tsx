@@ -294,7 +294,15 @@ export function OrganizeDialog({
 
   if (invalidCount) {
     return (
-      <Dialog title="整理与详情" onClose={onClose}>
+      <Dialog
+        title="整理与详情"
+        onClose={onClose}
+        footer={
+          <button type="button" className="btn-secondary" onClick={onClose}>
+            关闭
+          </button>
+        }
+      >
         <p role="alert">请每次选择 1–50 项</p>
       </Dialog>
     );
@@ -384,7 +392,15 @@ export function OrganizeDialog({
   const hasPendingCopy = rows.some(pendingCopy);
 
   return (
-    <Dialog title={`整理与详情 · ${files.length} 项`} onClose={handleClose}>
+    <Dialog
+      title={`整理与详情 · ${files.length} 项`}
+      onClose={handleClose}
+      footer={
+        <button type="button" className="btn-secondary" onClick={handleClose}>
+          关闭
+        </button>
+      }
+    >
       <div className="legacy-stack">
         <p role="status" aria-live="polite">
           {status}

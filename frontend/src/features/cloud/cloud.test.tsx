@@ -541,7 +541,7 @@ describe("cloud page", () => {
     fireEvent.change(screen.getByLabelText("磁力链接或下载网址"), {
       target: { value: "magnet:?xt=urn:btih:fixture" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "下一步：解析任务" }));
+    fireEvent.click(screen.getByRole("button", { name: /下一步：解析任务/ }));
     await screen.findByText("共 2 个文件");
     expect(screen.getAllByText("24.44 GB").length).toBeGreaterThanOrEqual(2);
     await waitFor(() =>
@@ -621,7 +621,7 @@ describe("cloud page", () => {
     fireEvent.change(screen.getByLabelText("磁力链接或下载网址"), {
       target: { value: "magnet:?xt=urn:btih:pack" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "下一步：解析任务" }));
+    fireEvent.click(screen.getByRole("button", { name: /下一步：解析任务/ }));
     await screen.findByText("共 2 个文件");
     fireEvent.click(screen.getByLabelText("选择 a.mp4"));
     fireEvent.click(screen.getByLabelText("选择 b.mp4"));
@@ -650,7 +650,7 @@ describe("cloud page", () => {
     fireEvent.change(screen.getByLabelText("磁力链接或下载网址"), {
       target: { value: "magnet:?xt=urn:btih:broken" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "下一步：解析任务" }));
+    fireEvent.click(screen.getByRole("button", { name: /下一步：解析任务/ }));
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toBe("解析失败：上游超时");
     expect(screen.getByLabelText("磁力链接或下载网址")).toBeTruthy();
@@ -673,7 +673,7 @@ describe("cloud page", () => {
         ),
       ).toBe(true),
     );
-    fireEvent.click(screen.getByRole("button", { name: "下一步：解析任务" }));
+    fireEvent.click(screen.getByRole("button", { name: /下一步：解析任务/ }));
     expect((await screen.findByRole("alert")).textContent).toBe(
       "请输入磁力链接或下载网址",
     );
@@ -757,7 +757,7 @@ describe("cloud page", () => {
     const big = new File(["x"], "big.torrent");
     Object.defineProperty(big, "size", { value: 51 * 1024 * 1024 });
     fireEvent.change(input, { target: { files: [big] } });
-    fireEvent.click(screen.getByRole("button", { name: "下一步：解析任务" }));
+    fireEvent.click(screen.getByRole("button", { name: /下一步：解析任务/ }));
     expect((await screen.findByRole("alert")).textContent).toBe(
       "种子文件大小超出上限 (50MB)",
     );
@@ -765,7 +765,7 @@ describe("cloud page", () => {
 
     const small = new File(["d4:infod4:name4:Pack"], "pack.torrent");
     fireEvent.change(input, { target: { files: [small] } });
-    fireEvent.click(screen.getByRole("button", { name: "下一步：解析任务" }));
+    fireEvent.click(screen.getByRole("button", { name: /下一步：解析任务/ }));
     await screen.findByText("共 1 个文件");
     expect(FakeXHR.instances).toHaveLength(1);
     const sent = FakeXHR.instances[0]!;

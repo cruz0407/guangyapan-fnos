@@ -71,7 +71,7 @@ function strmPayload(enabled: boolean) {
       base_url: "",
       output_dir: "/vol1/1000/STRM",
       cloud_parent_id: "",
-      cloud_folder_path: "网盘文件",
+      cloud_folder_path: "全部文件",
       schedule_interval_min: 0,
       download_subtitles: true,
       download_metadata: false,
@@ -180,7 +180,7 @@ it("wires the files upload action to the upload dialog and cloud folder tree", a
   const dialog = await screen.findByRole("dialog", {
     name: "上传文件到光鸭网盘",
   });
-  expect(dialog.textContent).toContain("网盘文件");
+  expect(dialog.textContent).toContain("全部文件");
   fireEvent.click(screen.getByRole("button", { name: /更改目录/ }));
   const tree = await screen.findByRole("dialog", {
     name: "选择上传目标目录",
@@ -238,14 +238,14 @@ it("posts the legacy quick STRM overrides from the files row action", async () =
   expect(
     (screen.getByLabelText("STRM 输出目录") as HTMLInputElement).value,
   ).toBe("/vol1/1000/STRM");
-  fireEvent.click(screen.getByRole("button", { name: "确认生成" }));
+  fireEvent.click(screen.getByRole("button", { name: /立即生成 STRM/ }));
   await waitFor(() =>
     expect(records.some((r) => r.path === "/api/strm/sync")).toBe(true),
   );
   const post = records.find((r) => r.path === "/api/strm/sync");
   expect(post?.body).toMatchObject({
     cloudParentId: "d-movies",
-    cloudFolderPath: "网盘文件/Movies",
+    cloudFolderPath: "全部文件/Movies",
     outputDir: "/vol1/1000/STRM",
     keepRootFolder: true,
     downloadSubtitles: true,

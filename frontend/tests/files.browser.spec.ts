@@ -194,9 +194,7 @@ test.describe("web v2 files/trash browser fixture", () => {
     await page.goto(origin + "/next/#/files");
     await expect(page.getByRole("heading", { name: "文件" })).toBeVisible();
     await expect(page.getByTitle("a.mp4")).toBeVisible();
-    await expect(
-      page.getByText(/网盘容量：100\.00 B \/ 400\.00 B/),
-    ).toBeVisible();
+    await expect(page.locator("#quotaText")).toHaveText("100.00 B / 400.00 B");
 
     const search = page.getByLabel("搜索我的网盘全部文件");
     await search.fill("movie");

@@ -293,10 +293,13 @@ export function FolderUploadDialog({
           ) : null}
 
           <footer className="modal-footer">
+            <button type="button" className="btn-secondary" onClick={onClose}>
+              关闭
+            </button>
             {activeJob && onOpenTransfers ? (
               <button
                 type="button"
-                className="btn-secondary btn-sm"
+                className="btn-outline"
                 onClick={() => {
                   onClose();
                   onOpenTransfers();
@@ -307,7 +310,7 @@ export function FolderUploadDialog({
             ) : null}
             <button
               type="button"
-              className="btn-primary btn-sm"
+              className="btn-primary"
               disabled={Boolean(activeJob)}
               onClick={submit}
             >
