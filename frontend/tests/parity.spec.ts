@@ -506,8 +506,8 @@ test.describe("legacy vs React parity", () => {
       (route) =>
         route.fulfill({
           json: {
-            current_version: "1.4.1",
-            latest_version: hasUpdate ? "1.5.0" : "1.4.1",
+            current_version: "1.4.2",
+            latest_version: hasUpdate ? "1.5.0" : "1.4.2",
             has_update: hasUpdate,
             release_url: "https://github.com/cruz0407/guangyapan-fnos/releases",
             release_title: "",

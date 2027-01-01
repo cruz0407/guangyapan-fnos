@@ -39,8 +39,8 @@ const releaseUrl = "https://github.com/cruz0407/guangyapan-fnos/releases";
 const fingerprint = "sha256:0123456789abcdef0123456789abcdef";
 
 const versionNoUpdate = {
-  current_version: "1.4.1",
-  latest_version: "1.4.1",
+  current_version: "1.4.2",
+  latest_version: "1.4.2",
   has_update: false,
   release_url: releaseUrl,
   release_title: "",
@@ -50,7 +50,7 @@ const versionNoUpdate = {
 };
 
 const versionHasUpdate = {
-  current_version: "1.4.1",
+  current_version: "1.4.2",
   latest_version: "1.10.0",
   has_update: true,
   release_url: `${releaseUrl}/tag/v1.10.0`,
@@ -72,7 +72,7 @@ const idleStatus = {
   needs_confirmation: false,
   fingerprint: "",
   target_version: "",
-  current_version: "1.4.1",
+  current_version: "1.4.2",
   package_sha256: "",
   error: "",
   active: false,
@@ -134,7 +134,7 @@ function installServer(initial: Partial<UpdateServer> = {}) {
           ok: true,
           stage: "checking",
           target_version: "1.10.0",
-          current_version: "1.4.1",
+          current_version: "1.4.2",
         });
       }
       if (url.pathname === "/api/update/confirm" && method === "POST") {
@@ -329,7 +329,7 @@ describe("UpdateCard install and confirmation", () => {
         ok: true,
         stage: "checking",
         target_version: "1.10.0",
-        current_version: "1.4.1",
+        current_version: "1.4.2",
       }),
     );
     await waitFor(() =>
