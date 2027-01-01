@@ -313,13 +313,23 @@ class ProductionReleaseTests(unittest.TestCase):
             "concurrency:",
             "group: rust-fpk-release-main",
             "cancel-in-progress: false",
+            "needs: check",
             "needs: [check, web-contract]",
+            "needs: [check, web-contract, build]",
             "if: needs.check.outputs.should_release == 'true'",
             "web-contract:",
+            "build:",
+            "publish:",
+            "strategy:",
+            "matrix:",
+            "arch: x86_64",
+            "arch: arm",
+            "fpk_arch: x86_64",
+            "fpk_arch: arm",
+            "target: x86_64-unknown-linux-gnu",
+            "target: aarch64-unknown-linux-gnu",
+            "npm ci --no-audit --no-fund",
             "npm run verify",
-            "static_assets::tests",
-            "next_assets",
-            "legacy_entry",
             "should_release",
             "target_tag",
             "--auto",
@@ -328,8 +338,19 @@ class ProductionReleaseTests(unittest.TestCase):
             ".github/scripts/check_release_version.py",
             "递增版本号",
             "./packaging/build_fpk.sh build-rust",
-            "x86_64-unknown-linux-gnu",
-            "aarch64-unknown-linux-gnu",
+            "--target \"${{ matrix.target }}\"",
+            "./packaging/build_fpk.sh build",
+            "--profile rust",
+            "--scripts packaging/rust/cmd",
+            "tests/packaging_ci/check_glibc.py",
+            "--max 2.36",
+            "tests/packaging_ci/verify_fpk.py",
+            "--smoke-start",
+            "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+            "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093",
+            "name: fpk-${{ matrix.arch }}",
+            "pattern: fpk-*",
+            "merge-multiple: true",
             "guangyapan-${VERSION}-x86_64.fpk",
             "guangyapan-${VERSION}-arm.fpk",
             "SHA256SUMS.txt",
@@ -356,11 +377,27 @@ class ProductionReleaseTests(unittest.TestCase):
             "gh release upload",
             "--clobber",
             "refreshing Rust FPK assets",
+            # PR CI 已完整执行的重复检查不得回到 release workflow。
+            "npm run format:check",
+            "npm run typecheck",
+            "npm test",
+            "cargo fetch",
+            "cargo build",
+            "cargo test",
+            "rm -rf frontend/dist",
+            "rm -r frontend/dist",
+            "static_assets::tests",
+            "next_assets",
+            "legacy_entry",
         ):
             with self.subTest(forbidden=forbidden):
                 self.assertNotIn(forbidden, workflow)
-        # D70: both checkout steps must avoid persisting the write token.
-        self.assertGreaterEqual(workflow.count("persist-credentials: false"), 2)
+        # D70: every checkout step must avoid persisting the write token.
+        self.assertEqual(
+            workflow.count("persist-credentials: false"),
+            workflow.count("actions/checkout@"),
+        )
+        self.assertGreaterEqual(workflow.count("persist-credentials: false"), 4)
 
     def test_release_workflow_auto_publishes_on_main_push(self) -> None:
         workflow = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(
@@ -371,43 +408,135 @@ class ProductionReleaseTests(unittest.TestCase):
             "RELEASE_MODE: ${{ github.event_name == 'push' && 'auto' || 'manual' }}",
             workflow,
         )
-        # The push gate runs in its own check job before the same-SHA web
-        # contract job, and packaging only starts after both succeed.
-        self.assertLess(workflow.index("  check:"), workflow.index("  web-contract:"))
-        self.assertLess(workflow.index("  web-contract:"), workflow.index("  build-and-release:"))
+        # 发布门禁顺序：check 先行，web-contract 仅快速快照校验，build 双架构
+        # 矩阵并行，publish 只在全部前置成功后才创建新 Release。
+        check_index = workflow.index("  check:")
+        web_index = workflow.index("  web-contract:")
+        build_index = workflow.index("  build:")
+        publish_index = workflow.index("  publish:")
+        self.assertLess(check_index, web_index)
+        self.assertLess(web_index, build_index)
+        self.assertLess(build_index, publish_index)
         self.assertIn("outputs:", workflow)
         self.assertIn("should_release: ${{ steps.guard.outputs.should_release }}", workflow)
         self.assertIn("target_tag: ${{ steps.guard.outputs.target_tag }}", workflow)
+        self.assertIn("needs: check", workflow)
         self.assertIn("needs: [check, web-contract]", workflow)
+        self.assertIn("needs: [check, web-contract, build]", workflow)
         self.assertIn("if: needs.check.outputs.should_release == 'true'", workflow)
-        check_block = workflow[
-            workflow.index("  check:") : workflow.index("  web-contract:")
-        ]
-        for forbidden in ("apt-get", "cargo", "build_fpk.sh", "gh release"):
+
+        check_block = workflow[check_index:web_index]
+        for forbidden in ("apt-get", "cargo", "build_fpk.sh", "gh release", "npm"):
             with self.subTest(auto_check_forbidden=forbidden):
                 self.assertNotIn(forbidden, check_block)
         self.assertIn("timeout-minutes: 10", check_block)
-        web_block = workflow[
-            workflow.index("  web-contract:") : workflow.index("  build-and-release:")
-        ]
+        self.assertIn("persist-credentials: false", check_block)
+
+        web_block = workflow[web_index:build_index]
         for required in (
+            "needs: check",
+            "if: needs.check.outputs.should_release == 'true'",
             "npm ci --no-audit --no-fund",
-            "npm run format:check",
-            "npm run typecheck",
-            "npm test",
             "npm run verify",
-            "rm -rf frontend/dist",
-            "static_assets::tests",
-            "next_assets",
-            "legacy_entry",
+            "node-version: '24.16.0'",
+            "cache: npm",
+            "cache-dependency-path: frontend/package-lock.json",
+            "persist-credentials: false",
         ):
             with self.subTest(web_contract_required=required):
                 self.assertIn(required, web_block)
+        for forbidden in (
+            "npm run format:check",
+            "npm run typecheck",
+            "npm test",
+            "cargo",
+            "frontend/dist",
+            "static_assets",
+            "next_assets",
+            "legacy_entry",
+            "dtolnay/rust-toolchain",
+            "build_fpk.sh",
+            "gh release",
+        ):
+            with self.subTest(web_contract_forbidden=forbidden):
+                self.assertNotIn(forbidden, web_block)
         self.assertIn("permissions:\n      contents: read", web_block)
-        build_block = workflow[workflow.index("  build-and-release:") :]
-        self.assertIn("gh release create", build_block)
-        self.assertNotIn("gh release edit", build_block)
-        self.assertNotIn("gh release upload", build_block)
+
+        build_block = workflow[build_index:publish_index]
+        for required in (
+            "needs: [check, web-contract]",
+            "if: needs.check.outputs.should_release == 'true'",
+            "runs-on: ubuntu-22.04",
+            "strategy:",
+            "fail-fast: false",
+            "matrix:",
+            "arch: x86_64",
+            "arch: arm",
+            "fpk_arch: x86_64",
+            "fpk_arch: arm",
+            "target: x86_64-unknown-linux-gnu",
+            "target: aarch64-unknown-linux-gnu",
+            "./packaging/build_fpk.sh build-rust --target \"${{ matrix.target }}\"",
+            "--profile rust",
+            "--arch \"${{ matrix.fpk_arch }}\"",
+            "tests/packaging_ci/check_glibc.py",
+            "--max 2.36",
+            "tests/packaging_ci/verify_fpk.py",
+            "--smoke-start",
+            "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+            "name: fpk-${{ matrix.arch }}",
+            "if-no-files-found: error",
+            "permissions:\n      contents: read",
+        ):
+            with self.subTest(build_required=required):
+                self.assertIn(required, build_block)
+        for forbidden in (
+            "gh release",
+            "gh api",
+            "SHA256SUMS.txt",
+            "extract_release_notes.py",
+            "build_fpk.py",
+            "npm",
+            "setup-node",
+        ):
+            with self.subTest(build_forbidden=forbidden):
+                self.assertNotIn(forbidden, build_block)
+
+        publish_block = workflow[publish_index:]
+        for required in (
+            "needs: [check, web-contract, build]",
+            "if: needs.check.outputs.should_release == 'true'",
+            "permissions:\n      contents: write",
+            "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093",
+            "pattern: fpk-*",
+            "merge-multiple: true",
+            "dist/guangyapan-${VERSION}-x86_64.fpk",
+            "dist/guangyapan-${VERSION}-arm.fpk",
+            "SHA256SUMS.txt",
+            ".github/scripts/extract_release_notes.py",
+            "gh release view",
+            "gh release create",
+            "禁止覆盖",
+            "exit 1",
+            "--target main",
+            "--latest",
+            "--notes-file release-notes.md",
+            "persist-credentials: false",
+        ):
+            with self.subTest(publish_required=required):
+                self.assertIn(required, publish_block)
+        for forbidden in (
+            "gh release edit",
+            "gh release upload",
+            "gh release delete",
+            "--clobber",
+            "build_fpk.py",
+            "setup-node",
+            "dtolnay/rust-toolchain",
+            "cargo",
+        ):
+            with self.subTest(publish_forbidden=forbidden):
+                self.assertNotIn(forbidden, publish_block)
 
     def test_release_guard_script_is_read_only(self) -> None:
         script = (
@@ -457,23 +586,105 @@ class ProductionReleaseTests(unittest.TestCase):
         with open(REPO_ROOT / ".github" / "workflows" / "release.yml", encoding="utf-8") as handle:
             parsed = yaml.safe_load(handle)
         self.assertIn("jobs", parsed)
-        self.assertIn("build-and-release", parsed["jobs"])
-        self.assertIn("check", parsed["jobs"])
-        self.assertEqual(parsed["permissions"], {"contents": "write"})
+        jobs = parsed["jobs"]
+        self.assertEqual(
+            set(jobs), {"check", "web-contract", "build", "publish"}
+        )
+        self.assertNotIn("build-and-release", jobs)
+        self.assertEqual(parsed["permissions"], {"contents": "read"})
+        self.assertEqual(jobs["check"]["permissions"], {"contents": "read"})
+        self.assertEqual(jobs["web-contract"]["permissions"], {"contents": "read"})
+        self.assertEqual(jobs["build"]["permissions"], {"contents": "read"})
+        self.assertEqual(jobs["publish"]["permissions"], {"contents": "write"})
         self.assertEqual(parsed["concurrency"]["group"], "rust-fpk-release-main")
         self.assertFalse(parsed["concurrency"]["cancel-in-progress"])
         triggers = parsed.get("on", parsed.get(True))
         self.assertIn("workflow_dispatch", triggers)
         self.assertEqual(triggers["push"]["branches"], ["main"])
+        self.assertEqual(jobs["web-contract"]["needs"], "check")
+        self.assertEqual(jobs["build"]["needs"], ["check", "web-contract"])
         self.assertEqual(
-            parsed["jobs"]["build-and-release"]["needs"], ["check", "web-contract"]
+            jobs["publish"]["needs"], ["check", "web-contract", "build"]
         )
-        self.assertIn("web-contract", parsed["jobs"])
-        self.assertIn("npm run verify", str(parsed["jobs"]["web-contract"]))
-        self.assertIn(
-            "needs.check.outputs.should_release",
-            str(parsed["jobs"]["build-and-release"]["if"]),
+        for name in ("web-contract", "build", "publish"):
+            self.assertIn(
+                "needs.check.outputs.should_release", str(jobs[name]["if"])
+            )
+
+        # web-contract only runs the fast committed-snapshot check.
+        web_steps = jobs["web-contract"]["steps"]
+        web_text = str(web_steps)
+        self.assertIn("npm ci --no-audit --no-fund", web_text)
+        self.assertIn("npm run verify", web_text)
+        for forbidden in (
+            "npm test",
+            "format:check",
+            "typecheck",
+            "cargo",
+            "static_assets",
+            "next_assets",
+            "legacy_entry",
+            "frontend/dist",
+        ):
+            self.assertNotIn(forbidden, web_text)
+
+        # build is a two-arch matrix in parallel, each leg uploads its FPK.
+        build_strategy = jobs["build"]["strategy"]
+        self.assertFalse(build_strategy["fail-fast"])
+        self.assertEqual(
+            build_strategy["matrix"]["include"],
+            [
+                {
+                    "arch": "x86_64",
+                    "fpk_arch": "x86_64",
+                    "target": "x86_64-unknown-linux-gnu",
+                },
+                {
+                    "arch": "arm",
+                    "fpk_arch": "arm",
+                    "target": "aarch64-unknown-linux-gnu",
+                },
+            ],
         )
+        build_steps = jobs["build"]["steps"]
+        build_text = str(build_steps)
+        self.assertIn("./packaging/build_fpk.sh build-rust", build_text)
+        self.assertIn("--profile rust", build_text)
+        self.assertIn("tests/packaging_ci/check_glibc.py", build_text)
+        self.assertIn("tests/packaging_ci/verify_fpk.py", build_text)
+        self.assertIn("--smoke-start", build_text)
+        upload_steps = [
+            step
+            for step in build_steps
+            if str(step.get("uses", "")).startswith("actions/upload-artifact@")
+        ]
+        self.assertEqual(len(upload_steps), 1)
+        self.assertEqual(upload_steps[0]["with"]["name"], "fpk-${{ matrix.arch }}")
+        self.assertEqual(upload_steps[0]["with"]["path"], "dist/*.fpk")
+        self.assertEqual(upload_steps[0]["with"]["if-no-files-found"], "error")
+
+        # publish downloads both matrix artifacts and only creates new releases.
+        publish_steps = jobs["publish"]["steps"]
+        download_steps = [
+            step
+            for step in publish_steps
+            if str(step.get("uses", "")).startswith("actions/download-artifact@")
+        ]
+        self.assertEqual(len(download_steps), 1)
+        self.assertEqual(download_steps[0]["with"]["pattern"], "fpk-*")
+        self.assertTrue(download_steps[0]["with"]["merge-multiple"])
+        self.assertEqual(download_steps[0]["with"]["path"], "dist")
+        publish_text = str(publish_steps)
+        self.assertIn("gh release create", publish_text)
+        self.assertIn("gh release view", publish_text)
+        self.assertIn("禁止覆盖", publish_text)
+        for forbidden in ("gh release edit", "gh release upload", "--clobber"):
+            self.assertNotIn(forbidden, publish_text)
+        for name in ("check", "web-contract", "build", "publish"):
+            for step in jobs[name]["steps"]:
+                if not str(step.get("uses", "")).startswith("actions/checkout@"):
+                    continue
+                self.assertIs(step["with"]["persist-credentials"], False)
 
 
 class ReleaseVersionGuardTests(unittest.TestCase):

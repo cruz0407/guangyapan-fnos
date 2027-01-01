@@ -18,6 +18,30 @@ with `command -v` and only installs missing packages through bounded,
 timeout-wrapped apt commands (D65, see below), and uploads the FPK files as
 short-lived Actions artifacts (no GitHub Release, no push).
 
+## Release workflow (`release.yml`)
+
+`release.yml` publishes the formal Rust FPK release and runs four jobs. It
+triggers on `push` to `main` (auto mode: publish only when `packaging/rust/manifest`
+was bumped and the target tag/Release is new; skip successfully when already
+published or not bumped; fail when the tag exists without a Release) and on
+`workflow_dispatch` (strict manual mode). Concurrency stays
+`rust-fpk-release-main` with `cancel-in-progress: false`; the workflow-level
+permission is `contents: read` and only the `publish` job raises it to
+`contents: write`.
+
+| Job | Needs / condition | What it does |
+| --- | --- | --- |
+| `check` | none | Read-only `.github/scripts/check_release_version.py` guard; outputs `should_release`, `target_tag`, `version`. |
+| `web-contract` | `needs: check`, `if: needs.check.outputs.should_release == 'true'` | Same-SHA committed web snapshot integrity check only: `actions/setup-node` 24.16.0 with npm cache, `npm ci --no-audit --no-fund`, `npm run verify` (vite build + committed snapshot compare). Full `format:check`/`typecheck`/`npm test`/`cargo fetch`/`cargo build`/`static_assets`/`next_assets`/`legacy_entry` checks belong to PR CI and the main `web-next-ci.yml` / `rust-ci.yml` runs and are not repeated in the release workflow; `npm run verify` still fails on a stale committed snapshot so an outdated snapshot cannot be released. |
+| `build` (matrix `x86_64`, `arm`, `fail-fast: false`) | `needs: [check, web-contract]`, `if: needs.check.outputs.should_release == 'true'` | Both architectures compile in parallel on `ubuntu-22.04` with Rust 1.97.1 (`targets: ${{ matrix.target }}`). Each leg installs only the tools it needs (x86_64: `readelf` + `cmake`; arm: also `aarch64-linux-gnu-gcc`/`aarch64-linux-gnu-ar` cross toolchain and libc headers) via the bounded apt pattern, runs `./packaging/build_fpk.sh build-rust --target <target>` (injects `GYP_RUNTIME_VERSION` from the manifest), builds the FPK with `./packaging/build_fpk.sh build --repo . --profile rust --arch <fpk_arch> --binary ... --scripts packaging/rust/cmd --out-dir dist`, checks GLIBC <= 2.36 with `check_glibc.py`, verifies the FPK with `verify_fpk.py` (x86_64 with `--smoke-start`, arm static layout/ELF verification), and uploads `dist/*.fpk` as artifact `fpk-<arch>`. |
+| `publish` | `needs: [check, web-contract, build]`, `if: needs.check.outputs.should_release == 'true'`, `permissions: contents: write` | Downloads both matrix artifacts (`pattern: fpk-*`, `merge-multiple: true`) into `dist`, resolves and cross-checks version/tag, generates `SHA256SUMS.txt`, extracts release notes with `.github/scripts/extract_release_notes.py`, re-checks that the Release does not exist (`gh release view`), then runs `gh release create ... --target main --latest`. It installs neither Node nor Rust and never edits, uploads to or deletes an existing Release. |
+
+Because `build` needs `web-contract` and `publish` needs the whole `build`
+matrix, a stale snapshot or any failed architecture blocks publishing while the
+two architecture legs still build and verify in parallel. Compared with the
+previous sequential single-job release, the duplicate PR-CI test suite is gone
+and the two Rust/FPK builds no longer queue behind each other.
+
 ## Bounded apt tool installation (D65, extended by D67)
 
 `packaging-ci.yml` and `release.yml` no longer run a bare
@@ -31,8 +55,10 @@ has a 10 minute `timeout-minutes` cap and works as follows:
    the arm64 path also compiles a `#include <sys/types.h>` probe with
    `aarch64-linux-gnu-gcc -E` because `--no-install-recommends` does not pull
    the cross libc headers, so `libc6-dev-arm64-cross` is installed explicitly.
-   `release.yml` checks both x86_64 and arm64 tools because it builds both
-   packages. If everything is present, apt is skipped entirely.
+   `release.yml` runs the same detection per `build` matrix leg: the
+   `x86_64` leg checks only `readelf` and `cmake`, while the `arm` leg also
+   checks and installs the arm64 cross compiler/ar and libc headers. If
+   everything is present, apt is skipped entirely.
 2. For missing tools only, first try
    `sudo timeout 180s apt-get install -y -qq --no-install-recommends ...`
    using the runner's existing apt lists (no initial `update`).
@@ -214,17 +240,20 @@ Not runnable locally (left for GitHub Actions):
   in CI; additional arm64 hardware validation happens on target devices.
 - `packaging-ci.yml` keeps `contents: read` and only uploads short-lived Actions
   artifacts; formal publishing is performed separately by `release.yml`
-  (`push` to `main` plus `workflow_dispatch`, `contents: write`). On pushes to
-  `main`, a read-only `check` job runs `.github/scripts/check_release_version.py`
-  first: when `packaging/rust/manifest` is strictly newer than every existing
-  release and the target tag/Release do not exist, the build job creates the
-  new tag/Release (Latest, x86_64 + arm FPK + `SHA256SUMS.txt`); when that
-  Release already exists or the version is not bumped, the release is skipped
-  successfully (ordinary non-bumping pushes stay green); when the tag exists
-  without a matching Release the workflow fails and asks for manual handling
-  (a published tag is never reused or moved). Manual `workflow_dispatch` stays
-  strict and fails on any existing tag/Release or unbumped version. No step
-  ever overwrites assets or notes of an existing Release.
+  (`push` to `main` plus `workflow_dispatch`; workflow-level `contents: read`,
+  only the `publish` job gets `contents: write`). On pushes to `main`, a
+  read-only `check` job runs `.github/scripts/check_release_version.py` first:
+  when `packaging/rust/manifest` is strictly newer than every existing release
+  and the target tag/Release do not exist, the `web-contract` snapshot check
+  runs, the two-architecture `build` matrix builds and verifies x86_64 + arm
+  FPKs in parallel, and `publish` creates the new tag/Release (Latest,
+  x86_64 + arm FPK + `SHA256SUMS.txt`); when that Release already exists or the
+  version is not bumped, the release is skipped successfully (ordinary
+  non-bumping pushes stay green); when the tag exists without a matching
+  Release the workflow fails and asks for manual handling (a published tag is
+  never reused or moved). Manual `workflow_dispatch` stays strict and fails on
+  any existing tag/Release or unbumped version. No step ever overwrites assets
+  or notes of an existing Release.
 - gzip compression optimisation (stored-block gzip is larger than the legacy
   zlib output) and the legacy node frontend syntax gate, both unchanged from
   the P1 packager scope.
