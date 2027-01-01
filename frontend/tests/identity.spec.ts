@@ -246,6 +246,19 @@ test("update card: version check, fingerprint dialog cancel/reopen and confirm b
   await expect(
     confirmDialog.getByText(SYNTHETIC_IDENTITY.fingerprint),
   ).toBeVisible();
+  const footer = confirmDialog.locator(".modal-footer");
+  await expect(
+    footer.getByRole("link", { name: /手动下载安装包/ }),
+  ).toHaveAttribute("href", SYNTHETIC_IDENTITY.releaseUrl);
+  await expect(footer.locator("button")).toHaveText([
+    "取消",
+    /我已核对指纹，确认安装/,
+  ]);
+  await expect(footer.locator(".btn-primary")).toBeEnabled();
+  await page.screenshot({
+    path: `${process.env.WEB_V2_EVIDENCE_DIR || "test-results"}/gap/fingerprint.png`,
+    animations: "disabled",
+  });
   await page.keyboard.press("Escape");
   await expect(confirmDialog).toHaveCount(0);
 

@@ -49,7 +49,7 @@ export async function snapshot(root: Locator) {
     }
     const controls = [];
     for (const el of scope.querySelectorAll<HTMLElement>(
-      "button,[role=button],a,[role=tab],input,select,textarea,[role=treeitem],.cloud-tree-node,#uploadNasEmptyCard,#folderUploadNasEmptyCard,#nasFilePickerList .fs-folder-left[onclick]",
+      "button,[role=button],a,[role=tab],input,select,textarea,[role=treeitem],.cloud-tree-node,#uploadNasEmptyCard,#folderUploadNasEmptyCard,#nasFilePickerList .fs-folder-left[onclick],#folderPickerList .fs-folder-left[onclick]",
     )) {
       if (!visible(el)) continue;
       const rect = el.getBoundingClientRect();
@@ -67,14 +67,16 @@ export async function snapshot(root: Locator) {
         .closest("tr")
         ?.querySelector<HTMLElement>(".file-name-text")?.title;
       if (file && name === "移动到网盘其它目录") name += `：${file}`;
-      if (el.matches("#nasFilePickerList .fs-folder-left"))
+      if (
+        el.matches(
+          "#nasFilePickerList .fs-folder-left,#folderPickerList .fs-folder-left",
+        )
+      )
         name = el.querySelector<HTMLElement>("[title]")!.title;
       // Legacy folder selection uses two identical 选择 buttons; require both
       // names, not just the repeated verb, in the corresponding React rows.
       if (name === "选择" && el.closest(".fs-folder-item"))
-        name = el
-          .closest(".fs-folder-item")!
-          .querySelector<HTMLElement>(".fs-folder-left [title]")!.title;
+        name = `选择 ${el.closest(".fs-folder-item")!.querySelector<HTMLElement>(".fs-folder-left [title]")!.title}`;
       if (el.classList.contains("rail-btn")) name = el.title;
       if (el.classList.contains("brand-full-logo"))
         name = el.getAttribute("aria-label")!;
@@ -148,8 +150,6 @@ type Snapshot = Awaited<ReturnType<typeof snapshot>>;
 const additions: Record<string, string[]> = {
   files: ["/link:全选本页 (4项)"],
   settings: ["/button:切换/重新登录", "/link:GitHub 官方发布源:"],
-  upload: ["/button:取消"],
-  "folder-upload": ["/button:取消"],
   organize: ["/button:×"],
   "transfer-limit": ["/checkbox=false:开启下载详情诊断日志"],
 };

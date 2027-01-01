@@ -517,6 +517,33 @@ describe("FilesPage previews and action boundaries", () => {
     expect(records.filter((r) => r.path === "/api/files/text")).toHaveLength(1);
   });
 
+  it("closes and clears the preview on pagehide so bfcache never keeps file text", async () => {
+    baseHandler((record) => {
+      if (record.path === "/api/files/text") {
+        return json({
+          artifact_id: "f3",
+          name: "old.txt",
+          content: "private-preview-body",
+          content_trust: "untrusted",
+          bytes: 20,
+          sha256: "hash",
+        });
+      }
+      return undefined;
+    });
+    renderWithClient(<FilesPage />);
+    await waitFor(() => expect(screen.getByTitle("old.txt")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "预览文本：old.txt" }));
+    await waitFor(() =>
+      expect(screen.getByText("private-preview-body")).toBeTruthy(),
+    );
+    window.dispatchEvent(new Event("pagehide"));
+    await waitFor(() =>
+      expect(screen.queryByRole("heading", { name: "文本预览" })).toBeNull(),
+    );
+    expect(screen.queryByText("private-preview-body")).toBeNull();
+  });
+
   it("rejects batch previews over ten selected files without a request", async () => {
     const records = baseHandler((record) => {
       if (record.path === "/api/files?parentId=") {
@@ -677,11 +704,8 @@ describe("FilesPage previews and action boundaries", () => {
     const records = baseHandler();
     renderWithClient(<FilesPage />, createTestClient({ is_logged_in: false }));
     expect(await screen.findByText("当前未登录光鸭网盘账号")).toBeTruthy();
-    expect(
-      screen
-        .getByRole("link", { name: "登录云账号（旧版入口）" })
-        .getAttribute("href"),
-    ).toBe("/legacy/");
+    expect(screen.getByText("请从账号菜单登录")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: /旧版入口/ })).toBeNull();
     expect(records.filter((r) => r.path.startsWith("/api/files"))).toHaveLength(
       0,
     );

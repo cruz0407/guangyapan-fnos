@@ -221,6 +221,13 @@
 - **保守回退**：只能解析到文件系统根 `/`（无法证明新目录落在哪个挂载）、祖先组件为悬空或成环符号链接、以及非 Linux 仍返回 `unknown`，保持原有自动多路区间调度；手动 1–16 连接、SSD 与未知介质策略、有序多读自动判定、GCRA 严格总限速、断点续传、5 秒显示平滑与删除任务文件清理均不变。
 - **诊断**：`storageKind`/`effectiveConnections`/`segMode` 字段语义不变，新目录首任务开启诊断后可直接核对 `storageKind=rotational`、`effectiveConnections=1`、`segMode=single`。
 
+## 1.4.2 身份验证门与二次确认弹窗修复、旧版前端全量审计补齐（Rust 契约）
+
+- **入口与字节**：`GET /`、`/index.html`、`/next/`、`/next/index.html`、`/legacy/`、`/legacy/index.html` 的路由、缓存头、CSP 与旧版 `assets/web/index.html` / `src/static_assets.rs` 字节均与 1.4.1 保持一致；本版只更新新版前端构建快照（`assets/web-next/` 与 `src/static_assets_next.rs`）。
+- **身份验证门**：新版首屏对 `GET /api/web-auth/status`、`GET /api/user`、`GET /api/account/identity-generation` 与 `POST /api/web-auth/login` 统一施加 15 秒总预算，超时返回可重试的明确错误；请求挂起、宿主中断、401 与畸形响应不再停在加载态。加载、超时、错误与访问密码锁屏改为品牌化卡片界面并提供重试入口，旧版 WebView 缺失 `AbortSignal.any`/`AbortSignal.timeout` 时自动降级；接口路径、鉴权语义与响应形状不变。
+- **前端错误上报**：新增全局错误横幅，`POST /api/logs/report` 只接收固定分类、级别与数值行列号，按相同内容去重且不包含异常消息、堆栈、URL、账号或文件名；接口契约不变。
+- **界面与交互**：统一全部二次确认弹窗的 `.modal-footer`/`.btn-danger`/宽度/写入中锁定结构；补齐 `Ctrl/Cmd+A` 当前页选择、NAS 目录行双击进入与立即选择、文本预览 `pagehide` 清理、宿主 WebView 重复媒体断点与懒加载样式缩放补偿；既有 API/权限/登录、STRM、静态资源哈希与 404/HEAD/OPTIONS 契约不变。
+
 ## 1.4.1 Web 管理端旧版界面完整对齐（Rust 契约）
 
 - **入口与字节**：`GET /`、`/index.html`、`/next/`、`/next/index.html`、`/legacy/`、`/legacy/index.html` 的路由、缓存头、CSP 与旧版 `assets/web/index.html` / `src/static_assets.rs` 字节均与 1.4.0 保持一致；本版只更新新版前端构建快照（`assets/web-next/` 与 `src/static_assets_next.rs`）。

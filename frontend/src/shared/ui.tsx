@@ -10,6 +10,8 @@ import {
   type ReactNode,
 } from "react";
 
+import { createPortal } from "react-dom";
+
 export class ErrorBoundary extends Component<
   { children: ReactNode },
   { failed: boolean; chunkError: boolean }
@@ -62,6 +64,8 @@ export interface DialogProps {
   className?: string;
   /** Footer buttons (legacy `.modal-footer`). Defaults to a 取消 button. */
   footer?: ReactNode;
+  /** Action shown next to the standard cancel button. */
+  action?: ReactNode;
   /** Hide the default 取消 footer when the body already owns its actions. */
   hideCancel?: boolean;
   /** Prevent closing through Esc/backdrop while a write is in flight. */
@@ -83,6 +87,7 @@ export function Dialog({
   width,
   className = "",
   footer,
+  action,
   hideCancel = false,
   busy = false,
   bodyClassName = "",
@@ -111,6 +116,10 @@ export function Dialog({
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
+      const stack = document.querySelectorAll(
+        '.modal-backdrop [role="dialog"]',
+      );
+      if (stack[stack.length - 1] !== dialogRef.current) return;
       if (event.key === "Escape") {
         if (busy) return;
         event.preventDefault();
@@ -134,10 +143,11 @@ export function Dialog({
       const last = focusable[focusable.length - 1];
       if (!first || !last) return;
       const active = document.activeElement;
-      if (event.shiftKey && (active === first || active === dialog)) {
+      const outside = !dialog.contains(active) || active === dialog;
+      if (event.shiftKey && (active === first || outside)) {
         event.preventDefault();
         last.focus();
-      } else if (!event.shiftKey && active === last) {
+      } else if (!event.shiftKey && (active === last || outside)) {
         event.preventDefault();
         first.focus();
       }
@@ -150,9 +160,12 @@ export function Dialog({
     if (!busy) onClose();
   }, [busy, onClose]);
 
-  return (
+  // Legacy modals are siblings of the shell. Never inherit page-specific
+  // button rules or a transformed/scrolled ancestor's stacking context.
+  return createPortal(
     <div
       className="modal-backdrop"
+      role="presentation"
       style={{ display: "flex" }}
       aria-hidden="false"
       onMouseDown={(event) => {
@@ -182,17 +195,23 @@ export function Dialog({
           </button>
         </div>
         <div className={`modal-body ${bodyClassName}`.trim()}>{children}</div>
-        {footer ? (
-          <div className="modal-footer">{footer}</div>
-        ) : hideCancel ? null : (
+        {footer && <div className="modal-footer">{footer}</div>}
+        {!footer && !hideCancel && (
           <div className="modal-footer">
-            <button type="button" className="btn-secondary" onClick={close}>
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={busy}
+              onClick={close}
+            >
               取消
             </button>
+            {action}
           </div>
         )}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

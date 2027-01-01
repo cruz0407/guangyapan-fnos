@@ -111,6 +111,18 @@ export function AccountControls({
           onClose={() => {
             if (!loggingOut) setConfirmOpen(false);
           }}
+          busy={loggingOut}
+          width="440px"
+          action={
+            <button
+              type="button"
+              className="btn-danger"
+              disabled={loggingOut}
+              onClick={() => void handleConfirmLogout()}
+            >
+              {loggingOut ? "正在退出…" : "确认退出"}
+            </button>
+          }
         >
           <p>确定要退出当前光鸭网盘账号吗？退出后将无法浏览和下载网盘文件。</p>
           {logoutError && (
@@ -118,14 +130,6 @@ export function AccountControls({
               {logoutError}
             </p>
           )}
-          <button
-            type="button"
-            className="btn-primary btn-sm"
-            disabled={loggingOut}
-            onClick={() => void handleConfirmLogout()}
-          >
-            {loggingOut ? "正在退出…" : "确认退出"}
-          </button>
         </Dialog>
       )}
     </div>

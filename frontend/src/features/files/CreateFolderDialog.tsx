@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useState, useId, type FormEvent } from "react";
 import { Dialog } from "../../shared/ui";
 import { validateFolderName } from "./model";
 import { FolderIcon } from "./icons";
@@ -14,6 +14,7 @@ export function CreateFolderDialog({
   onSubmit,
   onClose,
 }: CreateFolderDialogProps) {
+  const formId = useId();
   const [name, setName] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -43,31 +44,40 @@ export function CreateFolderDialog({
   return (
     <Dialog
       title="新建网盘文件夹"
+      width="440px"
+      busy={busy}
+      action={
+        <button
+          form={formId}
+          className="btn-primary"
+          type="submit"
+          disabled={busy}
+        >
+          {busy ? "创建中…" : "确定"}
+        </button>
+      }
       onClose={() => {
         if (!busy) onClose();
       }}
     >
-      <form onSubmit={submit}>
+      <form id={formId} className="legacy-stack" onSubmit={submit}>
         <p>
           <FolderIcon /> 创建位置：{parentPath}
         </p>
-        <label>
+        <label className="legacy-field">
           文件夹名称
           <input
             name="folderName"
             aria-label="文件夹名称"
             type="text"
             maxLength={255}
-            autoFocus
+            className="form-input"
             value={name}
             onChange={(event) => setName(event.target.value)}
             disabled={busy}
           />
         </label>
         {error && <p role="alert">{error}</p>}
-        <button className="primary" type="submit" disabled={busy}>
-          {busy ? "创建中…" : "确定"}
-        </button>
       </form>
     </Dialog>
   );

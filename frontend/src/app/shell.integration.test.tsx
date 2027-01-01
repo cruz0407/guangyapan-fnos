@@ -51,7 +51,7 @@ const baseSettings: Settings = {
   use_aria2: false,
   web_password_enabled: false,
   config_path: "/vol1/@appdata/guangyapan/config.json",
-  version: "1.4.1",
+  version: "1.4.2",
   github_url: "https://github.com/cruz0407/guangyapan-fnos",
 };
 
@@ -194,7 +194,9 @@ it("wires the files upload action to the upload dialog and cloud folder tree", a
       screen.getByRole("dialog", { name: "上传文件到光鸭网盘" }).textContent,
     ).toContain("全部文件/Movies"),
   );
-  fireEvent.click(screen.getByRole("button", { name: "取消" }));
+  fireEvent.click(
+    screen.getByText("关闭", { selector: ".modal-footer button" }),
+  );
   expect(records.some((r) => r.path.startsWith("/api/upload"))).toBe(false);
 });
 

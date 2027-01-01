@@ -23,6 +23,11 @@ export interface FolderTreePickerProps {
   initialId?: string;
   initialPath?: string;
   allowCreate?: boolean;
+  confirmLabel?: string;
+  defaultDestination?: (folders: readonly FileItem[]) => {
+    id: string;
+    path: string;
+  };
   onSelect: (selection: FolderSelection) => void;
   onClose: () => void;
 }
@@ -36,12 +41,15 @@ const ROOT_NAME = "全部文件";
 
 export function FolderTreePicker({
   title = "保存到网盘目录",
-  initialId = "",
+  initialId: suppliedId,
   initialPath,
+  confirmLabel = "确定选择该目录",
+  defaultDestination,
   allowCreate = true,
   onSelect,
   onClose,
 }: FolderTreePickerProps) {
+  const initialId = suppliedId ?? "";
   const [children, setChildren] = useState<Record<string, FileItem[]>>({});
   const childrenRef = useRef<Record<string, FileItem[]>>({});
   const parentsRef = useRef<Map<string, ParentInfo>>(new Map());
@@ -197,6 +205,22 @@ export function FolderTreePicker({
   }
 
   const rootChildren = children[""] ?? [];
+  const preferred = defaultDestination?.(rootChildren) ?? {
+    id: "",
+    path: ROOT_NAME,
+  };
+  useEffect(() => {
+    if (suppliedId === undefined && defaultDestination && !loadingRoot) {
+      setSelectedId(preferred.id);
+      setSelectedPath(preferred.path);
+    }
+  }, [
+    suppliedId,
+    defaultDestination,
+    loadingRoot,
+    preferred.id,
+    preferred.path,
+  ]);
 
   const folderCount = useMemo(
     () =>
@@ -306,6 +330,24 @@ export function FolderTreePicker({
   return (
     <Dialog
       title={title}
+      busy={createBusy}
+      width="520px"
+      action={
+        <button
+          type="button"
+          className="btn-primary"
+          disabled={createBusy || (loadingRoot && !selectedId)}
+          onClick={() =>
+            onSelect({
+              id: selectedId,
+              path: selectedPath,
+              ancestors: ancestorsOf(selectedId),
+            })
+          }
+        >
+          {confirmLabel}
+        </button>
+      }
       onClose={() => {
         if (!createBusy) onClose();
       }}
@@ -314,6 +356,9 @@ export function FolderTreePicker({
         <p className="legacy-row" aria-live="polite">
           当前选择：
           <strong>{selectedPath}</strong>
+          {defaultDestination && preferred.id === selectedId && (
+            <span className="legacy-badge">默认</span>
+          )}
         </p>
         {error && (
           <div role="alert" className="legacy-error">
@@ -384,8 +429,8 @@ export function FolderTreePicker({
             type="button"
             className="btn-secondary btn-sm"
             onClick={() => {
-              setSelectedId("");
-              setSelectedPath(ROOT_NAME);
+              setSelectedId(preferred.id);
+              setSelectedPath(preferred.path);
             }}
           >
             恢复默认
@@ -441,23 +486,6 @@ export function FolderTreePicker({
             </button>
           </div>
         )}
-
-        <div className="legacy-row">
-          <button
-            type="button"
-            className="primary"
-            disabled={loadingRoot && !selectedId}
-            onClick={() =>
-              onSelect({
-                id: selectedId,
-                path: selectedPath,
-                ancestors: ancestorsOf(selectedId),
-              })
-            }
-          >
-            确定选择该目录
-          </button>
-        </div>
       </div>
     </Dialog>
   );

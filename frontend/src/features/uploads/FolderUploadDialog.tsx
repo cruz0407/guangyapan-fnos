@@ -103,6 +103,7 @@ export function FolderUploadDialog({
     <>
       <Dialog
         title="上传文件夹到光鸭网盘"
+        hideCancel
         onClose={() => {
           onClose();
         }}
@@ -212,7 +213,7 @@ export function FolderUploadDialog({
                     folderInputRef.current = element;
                     if (element) element.setAttribute("webkitdirectory", "");
                   }}
-                  className="styles.srOnly"
+                  className="sr-only"
                   type="file"
                   multiple
                   aria-label="选择本机文件夹"

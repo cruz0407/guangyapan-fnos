@@ -42,7 +42,7 @@ test("shell: files default route, all seven live routes and root fallback link",
   const state = await installShellRoutes(page, createShellState());
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
-  await page.goto(loopback.origin + "/next/");
+  await page.goto(`${loopback.origin}/next/`);
   await expect(page).toHaveURL(/#\/files$/);
   await expect(
     page.getByRole("heading", { name: "文件", exact: true }),
@@ -107,7 +107,7 @@ test("files action boundaries: upload picker, download confirmation, cloud add a
     page,
     createShellState({ strmEnabled: true }),
   );
-  await page.goto(loopback.origin + "/next/#/files");
+  await page.goto(`${loopback.origin}/next/#/files`);
   await expect(
     page.getByRole("heading", { name: "文件", exact: true }),
   ).toBeVisible();
@@ -128,7 +128,10 @@ test("files action boundaries: upload picker, download confirmation, cloud add a
   await tree.getByRole("treeitem", { name: "Movies" }).click();
   await tree.getByRole("button", { name: "确定选择该目录" }).click();
   await expect(uploadDialog.getByText("全部文件/Movies")).toBeVisible();
-  await uploadDialog.getByRole("button", { name: "取消" }).click();
+  await uploadDialog
+    .locator(".modal-footer")
+    .getByRole("button", { name: "关闭" })
+    .click();
   await expect(uploadDialog).toHaveCount(0);
   expect(state.calls.some((c) => c.startsWith("POST /api/upload"))).toBe(false);
 
@@ -166,10 +169,16 @@ test("files action boundaries: upload picker, download confirmation, cloud add a
     cloudDialog.getByRole("button", { name: /添加到: 全部文件/ }),
   ).toBeVisible();
   await cloudDialog.getByRole("button", { name: /添加到: 全部文件/ }).click();
-  await page
-    .getByRole("dialog", { name: "选择网盘目录" })
-    .getByRole("button", { name: "取消" })
-    .click();
+  const destination = page.getByRole("dialog", { name: "选择网盘目录" });
+  const movieFolder = destination.getByRole("treeitem", { name: "Movies" });
+  await movieFolder.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(movieFolder).toHaveAttribute("aria-expanded", "true");
+  await destination.getByRole("button", { name: "新建文件夹" }).click();
+  await expect(destination.getByLabel("新建文件夹名称")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(destination).toHaveCount(0);
+  await expect(cloudDialog).toBeVisible();
   await cloudDialog.getByRole("button", { name: "取消" }).click();
   await expect(cloudDialog).toHaveCount(0);
 
@@ -204,7 +213,7 @@ test("STRM quick entry and row buttons stay hidden when STRM is disabled", async
   page,
 }) => {
   await installShellRoutes(page, createShellState({ strmEnabled: false }));
-  await page.goto(loopback.origin + "/next/#/files");
+  await page.goto(`${loopback.origin}/next/#/files`);
   await expect(
     page.getByRole("heading", { name: "文件", exact: true }),
   ).toBeVisible();
@@ -220,7 +229,7 @@ test("settings and transfers share one settings snapshot both ways", async ({
   page,
 }) => {
   const state = await installShellRoutes(page, createShellState());
-  await page.goto(loopback.origin + "/next/#/settings");
+  await page.goto(`${loopback.origin}/next/#/settings`);
   await expect(
     page.getByRole("heading", { name: "设置", exact: true }),
   ).toBeVisible();
@@ -266,7 +275,7 @@ test("grouped poll backpressure: one request in flight, hidden pause and resume,
     page,
     createShellState({ pollDelayMs: 350 }),
   );
-  await page.goto(loopback.origin + "/next/#/logs");
+  await page.goto(`${loopback.origin}/next/#/logs`);
   await expect(page.getByText("synthetic log row")).toBeVisible();
   await expect
     .poll(() => state.logsRequests, { timeout: 8000 })
@@ -320,7 +329,7 @@ test("leaving a polling route aborts late writes and stops the poll", async ({
     page,
     createShellState({ pollDelayMs: 1500 }),
   );
-  await page.goto(loopback.origin + "/next/#/logs");
+  await page.goto(`${loopback.origin}/next/#/logs`);
   await expect.poll(() => state.logsRequests).toBeGreaterThanOrEqual(1);
   await page.getByRole("link", { name: "全部文件", exact: true }).click();
   await expect(
@@ -341,7 +350,7 @@ test("mobile bottom navigation, theme persistence, Escape focus return and viewp
     createShellState({ loggedIn: true, pollDelayMs: 0 }),
   );
   await page.setViewportSize({ width: 375, height: 700 });
-  await page.goto(loopback.origin + "/next/#/files");
+  await page.goto(`${loopback.origin}/next/#/files`);
   await expect(
     page.getByRole("heading", { name: "文件", exact: true }),
   ).toBeVisible();

@@ -122,6 +122,7 @@ export function UploadDialog({
     <>
       <Dialog
         title="上传文件到光鸭网盘"
+        hideCancel
         onClose={() => {
           onClose();
         }}
@@ -278,7 +279,7 @@ export function UploadDialog({
                 </span>
                 <input
                   ref={fileInputRef}
-                  className="styles.srOnly"
+                  className="sr-only"
                   type="file"
                   multiple
                   aria-label="选择本机文件"

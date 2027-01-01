@@ -25,20 +25,26 @@ export function ConfirmDialog({
   return (
     <Dialog
       title={title}
-      onClose={() => {
-        if (!busy) onCancel();
-      }}
+      width="460px"
+      busy={busy}
+      onClose={onCancel}
+      action={
+        <button
+          type="button"
+          className={danger ? "btn-danger" : "btn-primary"}
+          disabled={busy}
+          onClick={onConfirm}
+        >
+          {busy ? "处理中…" : confirmLabel}
+        </button>
+      }
     >
       <div>{children}</div>
-      {error && <p role="alert">{error}</p>}
-      <button
-        type="button"
-        className={danger ? "danger" : "primary"}
-        disabled={busy}
-        onClick={onConfirm}
-      >
-        {busy ? "处理中…" : confirmLabel}
-      </button>
+      {error && (
+        <p role="alert" className="legacy-error">
+          {error}
+        </p>
+      )}
     </Dialog>
   );
 }

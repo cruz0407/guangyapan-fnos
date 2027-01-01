@@ -204,7 +204,10 @@ test.describe("transfers route fixture", () => {
     await expect(dialog.getByRole("alert")).toContainText(
       "请先选择 NAS 上的文件",
     );
-    await dialog.getByRole("button", { name: "取消" }).click();
+    await dialog
+      .locator(".modal-footer")
+      .getByRole("button", { name: "关闭" })
+      .click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
   });
 });

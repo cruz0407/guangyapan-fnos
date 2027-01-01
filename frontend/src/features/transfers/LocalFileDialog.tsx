@@ -120,7 +120,20 @@ export function LocalFileDialog({
   const crumbs = fsBreadcrumbs(browsePath);
 
   return (
-    <Dialog title={title} onClose={onClose}>
+    <Dialog
+      title={title}
+      onClose={onClose}
+      action={
+        <button
+          type="button"
+          className="btn-primary"
+          disabled={count === 0}
+          onClick={() => onConfirm(selectedList)}
+        >
+          {confirmLabel}
+        </button>
+      }
+    >
       <div className="legacy-stack">
         <nav aria-label="目录路径" className="legacy-row">
           {browsePath === "" ? (
@@ -235,20 +248,10 @@ export function LocalFileDialog({
             </ul>
           )}
         </div>
-        <footer className="modal-footer">
-          <span className="legacy-hint" title={footerText}>
-            选定文件: <code>{footerText}</code>
-          </span>
-          <button
-            type="button"
-            className="btn-primary btn-sm"
-            disabled={count === 0}
-            onClick={() => onConfirm(selectedList)}
-          >
-            {confirmLabel}
-          </button>
-        </footer>
-        <p className="styles.srOnly" aria-live="polite">
+        <span className="legacy-hint" title={footerText}>
+          选定文件: <code>{footerText}</code>
+        </span>
+        <p className="sr-only" aria-live="polite">
           {browsePath ? `当前目录 ${browsePath}` : "全部共享文件夹与存储卷"}
           {`，上级：${fsParent(browsePath) || "根"}`}
         </p>

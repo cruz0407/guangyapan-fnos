@@ -605,7 +605,41 @@ export function UpdateCard({ version, githubUrl }: UpdateCardProps) {
       </div>
 
       {confirmOpen && status && (
-        <Dialog title="确认安装未签名更新包" onClose={dismissConfirm}>
+        <Dialog
+          title="确认安装未签名更新包"
+          onClose={dismissConfirm}
+          width="560px"
+          className="update-confirm"
+          busy={confirming}
+          footer={
+            <>
+              <a
+                className="btn-secondary btn-sm"
+                href={sanitizeReleaseUrl(status.release_url, releaseFallback)}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                ⬇️ 手动下载安装包
+              </a>
+              <button
+                type="button"
+                className="btn-secondary btn-sm"
+                disabled={confirming}
+                onClick={dismissConfirm}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={confirming}
+                onClick={() => void confirmInAppUpdate()}
+              >
+                {confirming ? "⏳ 提交中..." : "✅ 我已核对指纹，确认安装"}
+              </button>
+            </>
+          }
+        >
           <div className="legacy-stack">
             <p>
               应用中心未自动验证该安装包（未签名或需要手动确认）。请核对下方指纹，确认来源可信后再继续；如不确认可取消并前往
@@ -635,14 +669,6 @@ export function UpdateCard({ version, githubUrl }: UpdateCardProps) {
                 {confirmError}
               </p>
             )}
-            <button
-              type="button"
-              className="btn-primary btn-sm"
-              disabled={confirming}
-              onClick={() => void confirmInAppUpdate()}
-            >
-              {confirming ? "⏳ 提交中..." : "✅ 我已核对指纹，确认安装"}
-            </button>
           </div>
         </Dialog>
       )}

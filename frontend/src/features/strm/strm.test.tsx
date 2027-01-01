@@ -935,7 +935,7 @@ describe("strm page", () => {
       })
     ).closest('[role="dialog"]') as HTMLElement;
     if (!dialog) throw new Error("dialog missing");
-    const movies = await within(dialog).findByRole("button", {
+    const movies = await within(dialog).findByRole("treeitem", {
       name: "影视",
     });
     fireEvent.click(movies);

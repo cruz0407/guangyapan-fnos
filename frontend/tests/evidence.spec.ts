@@ -80,7 +80,10 @@ test("captures dialog and theme evidence with computed UI baseline metrics", asy
     .getByRole("button", { name: "取消" })
     .click();
   await shot("upload-dialog-375-dark");
-  await uploadDialog.getByRole("button", { name: "取消" }).click();
+  await uploadDialog
+    .locator(".modal-footer")
+    .getByRole("button", { name: "关闭" })
+    .click();
 
   await openRow("a.mp4");
   await page.getByRole("button", { name: "下载到NAS：a.mp4" }).click();
@@ -271,7 +274,10 @@ test("captures full theme/viewport/state matrix for the 25 UI baseline", async (
   });
   await expect(uploadDialog).toBeVisible();
   await shot("state-upload-dialog-375-dark");
-  await uploadDialog.getByRole("button", { name: "取消" }).click();
+  await uploadDialog
+    .locator(".modal-footer")
+    .getByRole("button", { name: "关闭" })
+    .click();
   await openRow("a.mp4");
   await page.getByRole("button", { name: "下载到NAS：a.mp4" }).click();
   const downloadDialog = page.getByRole("dialog", { name: "下载文件到 NAS" });

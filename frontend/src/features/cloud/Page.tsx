@@ -646,6 +646,7 @@ export default function CloudPage({ onDownloadToNas }: Props = {}) {
       {deleteTarget && (
         <Dialog
           title="删除离线任务"
+          className="delete-confirm"
           width="440px"
           busy={actionBusy !== ""}
           onClose={() => {
@@ -765,7 +766,7 @@ export default function CloudPage({ onDownloadToNas }: Props = {}) {
               </button>
               <button
                 type="button"
-                className="btn-primary"
+                className="btn-danger"
                 disabled={actionBusy === "clear"}
                 onClick={() => void confirmClearFinished()}
               >

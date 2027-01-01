@@ -107,7 +107,20 @@ export function LocalFolderDialog({
   }
 
   return (
-    <Dialog title={title} onClose={onClose}>
+    <Dialog
+      title={title}
+      onClose={onClose}
+      action={
+        <button
+          type="button"
+          className="btn-primary"
+          disabled={!(selected || browsePath || defaultDir)}
+          onClick={confirm}
+        >
+          确定选择该目录
+        </button>
+      }
+    >
       <div className="legacy-stack">
         <nav aria-label="目录路径" className="legacy-row">
           {browsePath === "" ? (
@@ -243,10 +256,19 @@ export function LocalFolderDialog({
                       className="fs-folder-left"
                       aria-pressed={isSelected}
                       onClick={() => setSelected(folder.path)}
+                      onDoubleClick={() => goTo(folder.path)}
                       title={cleanName}
                     >
                       <Icon name="folder" />
-                      <span>{cleanName}</span>
+                      <span title={cleanName}>{cleanName}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-primary btn-sm"
+                      aria-label={`选择 ${cleanName}`}
+                      onClick={() => onSelect(folder.path)}
+                    >
+                      选择
                     </button>
                     <button
                       type="button"
@@ -262,19 +284,9 @@ export function LocalFolderDialog({
             </ul>
           )}
         </div>
-        <footer className="modal-footer">
-          <span className="legacy-hint">
-            选定: <code>{selected || browsePath || "--"}</code>
-          </span>
-          <button
-            type="button"
-            className="btn-primary btn-sm"
-            disabled={!(selected || browsePath || defaultDir)}
-            onClick={confirm}
-          >
-            确定选择该目录
-          </button>
-        </footer>
+        <span className="legacy-hint">
+          选定: <code>{selected || browsePath || "--"}</code>
+        </span>
       </div>
     </Dialog>
   );
