@@ -2,44 +2,44 @@
 pub const INDEX: &[u8] = include_bytes!("../assets/web-next/index.html");
 pub const ASSETS: &[(&str, &str, &[u8])] = &[
     (
-        "/ui-v2/assets/ConfirmDialog-CiNtGYeu.min.js",
+        "/ui-v2/assets/ConfirmDialog-D6kBLaX5.min.js",
         "application/javascript; charset=utf-8",
-        include_bytes!("../assets/web-next/assets/ConfirmDialog-CiNtGYeu.min.js"),
+        include_bytes!("../assets/web-next/assets/ConfirmDialog-D6kBLaX5.min.js"),
     ),
     (
-        "/ui-v2/assets/Page-2uDmGXJl.min.js",
+        "/ui-v2/assets/Page-4PsICrAb.min.js",
         "application/javascript; charset=utf-8",
-        include_bytes!("../assets/web-next/assets/Page-2uDmGXJl.min.js"),
+        include_bytes!("../assets/web-next/assets/Page-4PsICrAb.min.js"),
     ),
     (
-        "/ui-v2/assets/Page-A0m__9u0.min.js",
+        "/ui-v2/assets/Page-4kgKAqed.min.js",
         "application/javascript; charset=utf-8",
-        include_bytes!("../assets/web-next/assets/Page-A0m__9u0.min.js"),
+        include_bytes!("../assets/web-next/assets/Page-4kgKAqed.min.js"),
     ),
     (
-        "/ui-v2/assets/Page-BDRsYAEG.min.js",
+        "/ui-v2/assets/Page-CUjAE9Si.min.js",
         "application/javascript; charset=utf-8",
-        include_bytes!("../assets/web-next/assets/Page-BDRsYAEG.min.js"),
+        include_bytes!("../assets/web-next/assets/Page-CUjAE9Si.min.js"),
     ),
     (
-        "/ui-v2/assets/Page-CopNAnHW.min.js",
+        "/ui-v2/assets/Page-CckoygRx.min.js",
         "application/javascript; charset=utf-8",
-        include_bytes!("../assets/web-next/assets/Page-CopNAnHW.min.js"),
+        include_bytes!("../assets/web-next/assets/Page-CckoygRx.min.js"),
     ),
     (
-        "/ui-v2/assets/Page-Cou7iQnh.min.js",
+        "/ui-v2/assets/Page-CdMshjzX.min.js",
         "application/javascript; charset=utf-8",
-        include_bytes!("../assets/web-next/assets/Page-Cou7iQnh.min.js"),
+        include_bytes!("../assets/web-next/assets/Page-CdMshjzX.min.js"),
     ),
     (
-        "/ui-v2/assets/Page-D-EH0Rmx.min.js",
+        "/ui-v2/assets/Page-ClVzwiQy.min.js",
         "application/javascript; charset=utf-8",
-        include_bytes!("../assets/web-next/assets/Page-D-EH0Rmx.min.js"),
+        include_bytes!("../assets/web-next/assets/Page-ClVzwiQy.min.js"),
     ),
     (
-        "/ui-v2/assets/Page-D1o4ilMH.min.js",
+        "/ui-v2/assets/Page-p_hdIU92.min.js",
         "application/javascript; charset=utf-8",
-        include_bytes!("../assets/web-next/assets/Page-D1o4ilMH.min.js"),
+        include_bytes!("../assets/web-next/assets/Page-p_hdIU92.min.js"),
     ),
     (
         "/ui-v2/assets/Page-uIckLsJy.css",
@@ -47,9 +47,9 @@ pub const ASSETS: &[(&str, &str, &[u8])] = &[
         include_bytes!("../assets/web-next/assets/Page-uIckLsJy.css"),
     ),
     (
-        "/ui-v2/assets/index-DnDsA565.min.js",
+        "/ui-v2/assets/index-BJ7W2JDc.min.js",
         "application/javascript; charset=utf-8",
-        include_bytes!("../assets/web-next/assets/index-DnDsA565.min.js"),
+        include_bytes!("../assets/web-next/assets/index-BJ7W2JDc.min.js"),
     ),
     (
         "/ui-v2/assets/index-dTRWR-6M.css",
@@ -57,8 +57,8 @@ pub const ASSETS: &[(&str, &str, &[u8])] = &[
         include_bytes!("../assets/web-next/assets/index-dTRWR-6M.css"),
     ),
     (
-        "/ui-v2/assets/usePolledQuery-BYGiIm1R.min.js",
+        "/ui-v2/assets/usePolledQuery-CYYfkXKQ.min.js",
         "application/javascript; charset=utf-8",
-        include_bytes!("../assets/web-next/assets/usePolledQuery-BYGiIm1R.min.js"),
+        include_bytes!("../assets/web-next/assets/usePolledQuery-CYYfkXKQ.min.js"),
     ),
 ];

@@ -109,6 +109,76 @@ describe("TrashPage listing and selection", () => {
   });
 });
 
+describe("TrashPage tolerant payloads", () => {
+  it("shows the normal empty state for missing, null or nested empty lists", async () => {
+    for (const payload of [{}, { list: null }, { data: { list: [] } }]) {
+      mockFetch((record) => {
+        if (record.path === "/api/trash?page=0&pageSize=200")
+          return json(payload);
+        return undefined;
+      });
+      const view = renderWithClient(<TrashPage />);
+      await waitFor(() =>
+        expect(screen.getByText("回收站空空如也")).toBeTruthy(),
+      );
+      expect(screen.queryByText("回收站数据格式异常")).toBeNull();
+      expect(screen.queryByText("加载回收站失败")).toBeNull();
+      expect(screen.getByText("共 0 项 (总共 0 项)")).toBeTruthy();
+      view.unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps valid items from nested data.list and skips one malformed item", async () => {
+    mockFetch((record) => {
+      if (record.path === "/api/trash?page=0&pageSize=200")
+        return json({
+          data: {
+            list: [
+              { fileName: "no-id" },
+              null,
+              {
+                id: "big-1985040382926712915",
+                name: "keep.mp4",
+                type: 1,
+                size: "2048",
+                utime: 100,
+                leftTime: 172800,
+              },
+            ],
+            total: "3",
+          },
+        });
+      if (record.path === "/api/trash/restore")
+        return json({ status: "success", result: {} });
+      return undefined;
+    });
+    renderWithClient(<TrashPage />);
+    await waitFor(() => expect(screen.getByTitle("keep.mp4")).toBeTruthy());
+    expect(screen.getByText("2 天")).toBeTruthy();
+    expect(screen.queryByText("回收站数据格式异常")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "还原 keep.mp4" }));
+    await waitFor(() => expect(screen.queryByTitle("keep.mp4")).toBeNull());
+    expect(screen.getByText("回收站空空如也")).toBeTruthy();
+  });
+
+  it("keeps HTTP 500 as a retryable load failure", async () => {
+    mockFetch((record) => {
+      if (record.path === "/api/trash?page=0&pageSize=200")
+        return json({ error: "云端故障", list: [], total: 0 }, 500);
+      return undefined;
+    });
+    renderWithClient(<TrashPage />);
+    await waitFor(() =>
+      expect(screen.getByText("加载回收站失败")).toBeTruthy(),
+    );
+    expect(screen.getByText("云端故障")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "重试" })).toBeTruthy();
+    expect(screen.queryByText("回收站空空如也")).toBeNull();
+    expect(screen.getByText("回收站加载失败")).toBeTruthy();
+  });
+});
+
 describe("TrashPage optimistic mutations", () => {
   it("rolls back a failed restore/delete with exact selection and keeps untouched rows", async () => {
     let restoreCalls = 0;
