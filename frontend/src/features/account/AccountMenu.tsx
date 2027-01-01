@@ -77,7 +77,7 @@ export function UserCapsule() {
       : "👤";
   const assets = readAssets(profile?.assets);
   const vip = profileQuery.isPending
-    ? "SVIP"
+    ? ""
     : loggedIn
       ? vipLabel(assets)
       : "请登录后使用";
@@ -120,6 +120,21 @@ export function UserCapsule() {
     }
   }
 
+  if (profileQuery.error)
+    return (
+      <span role="alert" className="account-read-error">
+        <span>读取账号失败</span>
+        <button
+          className="btn-secondary"
+          type="button"
+          aria-label="重试账号查询"
+          title="读取账号失败，点击重试"
+          onClick={() => void profileQuery.refetch({ cancelRefetch: false })}
+        >
+          重试账号
+        </button>
+      </span>
+    );
   return (
     <>
       <div
@@ -161,9 +176,11 @@ export function UserCapsule() {
         <span className="user-name-label" id="userNameText">
           {name}
         </span>
-        <span className="vip-tag" id="userVipText">
-          {vip}
-        </span>
+        {vip && (
+          <span className="vip-tag" id="userVipText">
+            {vip}
+          </span>
+        )}
         <div
           className="user-dropdown-menu"
           id="accountDropdown"
@@ -203,14 +220,6 @@ export function UserCapsule() {
           </button>
         </div>
       </div>
-      {profileQuery.error && (
-        <span className="legacy-error" role="alert">
-          读取账号失败
-          <button type="button" onClick={() => void profileQuery.refetch()}>
-            重试账号查询
-          </button>
-        </span>
-      )}
       {loginOpen && (
         <LoginDialog
           onClose={() => setLoginOpen(false)}

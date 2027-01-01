@@ -156,11 +156,11 @@ fn text_value(item: &Value, keys: &[&str]) -> String {
 }
 
 fn map_search_item(item: &Value) -> Option<Value> {
-    let id = text_value(item, &["id", "fileId", "resId"]);
+    let id = text_value(item, &["id", "fileId", "file_id", "resId"]);
     if id.is_empty() {
         return None;
     }
-    let name = text_value(item, &["name", "fileName"]);
+    let name = text_value(item, &["name", "fileName", "file_name"]);
     let explicit = item
         .get("type")
         .and_then(Value::as_str)
@@ -169,12 +169,15 @@ fn map_search_item(item: &Value) -> Option<Value> {
         Some("directory" | "dir" | "folder") => true,
         Some("file") => false,
         _ => {
-            numeric_eq(&item["resType"], 2.0) || truthy(&item["isDir"]) || truthy(&item["isFolder"])
+            text_value(item, &["resType", "res_type"]) == "2"
+                || truthy(&item["isDir"])
+                || truthy(&item["isFolder"])
         }
     };
     let size = item
         .get("size")
         .or_else(|| item.get("fileSize"))
+        .or_else(|| item.get("file_size"))
         .and_then(|value| match value {
             Value::Number(number) => number.as_u64(),
             Value::String(text) => text.trim().parse::<u64>().ok(),
@@ -198,11 +201,9 @@ pub(super) fn map_search_data(
     requested_page: u32,
     requested_page_size: u32,
 ) -> Value {
-    let items: Vec<Value> = data
-        .get("items")
-        .or_else(|| data.get("list"))
-        .or_else(|| data.get("records"))
-        .and_then(Value::as_array)
+    let items: Vec<Value> = ["items", "list", "records"]
+        .iter()
+        .find_map(|key| data.get(*key).and_then(Value::as_array))
         .map(|array| array.iter().filter_map(map_search_item).collect())
         .unwrap_or_default();
     let page = data
@@ -744,10 +745,22 @@ impl CloudClient {
     }
 
     pub async fn list_all_files(&self, parent: &str) -> Result<Vec<Value>> {
+        self.collect_files(parent, std::convert::identity).await
+    }
+
+    pub async fn web_files(&self, parent: &str) -> Result<Vec<Value>> {
+        self.collect_files(parent, normalize_web_file_page).await
+    }
+
+    async fn collect_files(
+        &self,
+        parent: &str,
+        normalize: fn(Value) -> Value,
+    ) -> Result<Vec<Value>> {
         let mut all = Vec::new();
         let mut seen = HashSet::new();
         for page in 0..500u32 {
-            let data = self.list_files(parent, page, 100, 3, 1).await?;
+            let data = normalize(self.list_files(parent, page, 100, 3, 1).await?);
             let items = data["list"].as_array().cloned().unwrap_or_default();
             if items.is_empty() {
                 break;
@@ -1082,6 +1095,44 @@ impl CloudClient {
     }
 }
 
+// The browser listing deduplicates by string fileId before serializing.
+// Normalize only that read path, not transfer traversal or folder creation.
+fn normalize_web_file_page(mut data: Value) -> Value {
+    if !data["list"].is_array() && !data["items"].is_array() && data["data"].is_object() {
+        data = data["data"].take();
+    }
+    if !data["list"].is_array() && data["items"].is_array() {
+        data["list"] = data["items"].take();
+    }
+    let mut page = normalize_trash_data(data);
+    if let Some(items) = page["list"].as_array_mut() {
+        for item in items {
+            let Some(fields) = item.as_object_mut() else {
+                continue;
+            };
+            for (canonical, aliases) in [
+                ("fileId", ["file_id", "id"]),
+                ("fileName", ["file_name", "name"]),
+                ("fileSize", ["file_size", "size"]),
+                ("resType", ["res_type", "type"]),
+            ] {
+                if !fields.contains_key(canonical)
+                    && let Some(value) = aliases.iter().find_map(|key| fields.get(*key))
+                {
+                    fields.insert(canonical.into(), value.clone());
+                }
+            }
+            if matches!(
+                fields.get("resType").and_then(Value::as_str),
+                Some("2" | "directory" | "dir" | "folder")
+            ) {
+                fields.insert("resType".into(), json!(2));
+            }
+        }
+    }
+    page
+}
+
 /// Normalize the trash `get_file_list` `data` payload so the Web client always
 /// receives a canonical `list` array and lossless string ids. Missing, null or
 /// non-array lists (for example when the cloud answered `data: null`) become
@@ -1202,6 +1253,30 @@ impl crate::upload::UploadCloud for CloudClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn web_file_page_preserves_nested_numeric_identifiers() {
+        let page = normalize_web_file_page(
+            json!({"data":{"items":[null, {"file_id":1985040382926712915_i64,"parent_id":42,"file_name":"demo"}],"total":2}}),
+        );
+        assert_eq!(page["list"][1]["fileId"], "1985040382926712915");
+        assert_eq!(page["list"][1]["parent_id"], "42");
+        assert_eq!(page["list"][1]["fileName"], "demo");
+        assert_eq!(page["total"], 2);
+    }
+
+    #[test]
+    fn web_search_falls_back_to_valid_list_with_snake_case_fields() {
+        let page = map_search_data(
+            &json!({"items":null,"list":[{}, {"file_id":1985040382926712915_i64,"file_name":"demo","res_type":"2","file_size":"17"}]}),
+            0,
+            50,
+        );
+        assert_eq!(page["items"][0]["id"], "1985040382926712915");
+        assert_eq!(page["items"][0]["name"], "demo");
+        assert_eq!(page["items"][0]["type"], "directory");
+        assert_eq!(page["items"][0]["size"], 17);
+    }
 
     #[test]
     fn normalize_trash_data_makes_missing_or_null_lists_empty() {

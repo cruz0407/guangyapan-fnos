@@ -149,8 +149,11 @@ test.describe("legacy vs React parity", () => {
     test.setTimeout(600000);
     await installShellRoutes(page, createShellState({ strmEnabled: true }));
     const failures: string[] = [];
-    for (const width of [320, 375, 390, 430, 768, 1024, 1440]) {
-      await page.setViewportSize({ width, height: 900 });
+    for (const width of [320, 375, 390, 430, 768, 1024, 1440, 1512]) {
+      await page.setViewportSize({
+        width,
+        height: width === 1512 ? 1058 : 900,
+      });
       for (const theme of ["dark", "light"] as const)
         for (const view of VIEWS) {
           const id = `${view}-${width}-${theme}`;
@@ -401,7 +404,7 @@ test.describe("legacy vs React parity", () => {
                 ? dialog.locator(`#tabLogin${tab}`)
                 : dialog.getByRole("tab").nth(i)
             ).click();
-          const path = `${SHOTS}/${legacy ? "old" : "new"}-dialog-${entry.name}${i ? "-" + tab : ""}.png`;
+          const path = `${SHOTS}/${legacy ? "old" : "new"}-dialog-${entry.name}${i ? `-${tab}` : ""}.png`;
           states.push(await dialogSnapshot(dialog, path));
         }
         for (
@@ -506,8 +509,8 @@ test.describe("legacy vs React parity", () => {
       (route) =>
         route.fulfill({
           json: {
-            current_version: "1.4.3",
-            latest_version: hasUpdate ? "1.5.0" : "1.4.3",
+            current_version: "1.4.4",
+            latest_version: hasUpdate ? "1.5.0" : "1.4.4",
             has_update: hasUpdate,
             release_url: "https://github.com/cruz0407/guangyapan-fnos/releases",
             release_title: "",

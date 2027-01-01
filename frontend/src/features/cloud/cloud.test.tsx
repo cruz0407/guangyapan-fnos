@@ -102,15 +102,6 @@ function baseFetch(
     const url = requestUrl(input);
     const custom = handler(url, options);
     if (custom) return custom;
-    if (url.pathname === "/api/user") {
-      return jsonResponse({
-        is_logged_in: true,
-        assets: {
-          totalSpaceSize: 100 * 1024 ** 3,
-          usedSpaceSize: 10 * 1024 ** 3,
-        },
-      });
-    }
     if (url.pathname === "/api/files") return jsonResponse({ list: [] });
     if (url.pathname === "/api/cloud-add/tasks")
       return jsonResponse({ list: [], statusCounts: [] });
@@ -120,6 +111,10 @@ function baseFetch(
 
 function renderPage() {
   const client = createClient();
+  client.setQueryData(["account"], {
+    is_logged_in: true,
+    assets: { totalSpaceSize: 100 * 1024 ** 3, usedSpaceSize: 10 * 1024 ** 3 },
+  });
   const view = render(
     <QueryClientProvider client={client}>
       <Notifications>

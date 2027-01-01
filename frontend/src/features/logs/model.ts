@@ -1,3 +1,4 @@
+import { validRows } from "../../api/collection";
 import { api, throwIfAborted } from "../../api/transport";
 
 export interface LogRow {
@@ -71,26 +72,30 @@ export function decodeLogPage(payload: unknown): LogPage {
     throw new Error("日志格式异常");
   }
   if (!Array.isArray(payload.logs)) throw new Error("日志格式异常");
-  const logs: LogRow[] = payload.logs.map((raw) => {
-    if (
-      !isRecord(raw) ||
-      typeof raw.id !== "number" ||
-      !Number.isSafeInteger(raw.id) ||
-      typeof raw.message !== "string"
-    ) {
-      throw new Error("日志格式异常");
-    }
-    const row: LogRow = { id: raw.id, message: raw.message };
-    const time = optionalText(raw.time);
-    if (time !== undefined) row.time = time;
-    const category = optionalText(raw.category);
-    if (category !== undefined) row.category = category;
-    const level = optionalText(raw.level);
-    if (level !== undefined) row.level = level;
-    const details = optionalText(raw.details);
-    if (details) row.details = details;
-    return row;
-  });
+  const logs: LogRow[] = validRows(
+    payload.logs,
+    (raw) => {
+      if (
+        !isRecord(raw) ||
+        typeof raw.id !== "number" ||
+        !Number.isSafeInteger(raw.id) ||
+        typeof raw.message !== "string"
+      ) {
+        return null;
+      }
+      const row: LogRow = { id: raw.id, message: raw.message };
+      const time = optionalText(raw.time);
+      if (time !== undefined) row.time = time;
+      const category = optionalText(raw.category);
+      if (category !== undefined) row.category = category;
+      const level = optionalText(raw.level);
+      if (level !== undefined) row.level = level;
+      const details = optionalText(raw.details);
+      if (details) row.details = details;
+      return row;
+    },
+    "日志格式异常",
+  );
   let categories: Partial<LogCategories> | undefined;
   if (isRecord(payload.categories)) {
     const decoded: Partial<LogCategories> = {};

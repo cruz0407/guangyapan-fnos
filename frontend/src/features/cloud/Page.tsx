@@ -565,20 +565,7 @@ export default function CloudPage({ onDownloadToNas }: Props = {}) {
         <div
           id="offlineLoadError"
           role="alert"
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 10,
-            padding: "10px 14px",
-            margin: "12px 14px 0",
-            border: "1px solid rgba(248,113,113,.45)",
-            borderRadius: 10,
-            background: "rgba(248,113,113,.12)",
-            color: "#b91c1c",
-            fontSize: 12.5,
-            flexWrap: "wrap",
-          }}
+          className="legacy-alert load-failure"
         >
           <span id="offlineLoadErrorText">
             加载云端任务失败: {errorMessage(error)}

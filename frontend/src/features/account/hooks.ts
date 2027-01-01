@@ -1,17 +1,11 @@
 import { useCallback } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useSession } from "../../app/SessionGate";
-import { readAccountProfile } from "./api";
-import type { AccountProfile } from "./model";
+import { useSession, useAccount } from "../../app/SessionGate";
 
 export const ACCOUNT_QUERY_KEY = ["account"] as const;
 
 /** Shared with the existing SessionGate `useAccount` query key and raw shape. */
 export function useAccountProfile() {
-  return useQuery<AccountProfile>({
-    queryKey: ACCOUNT_QUERY_KEY,
-    queryFn: ({ signal }) => readAccountProfile(signal),
-  });
+  return useAccount();
 }
 
 /**
@@ -21,9 +15,5 @@ export function useAccountProfile() {
  */
 export function useCloudAccountChanged() {
   const session = useSession();
-  const client = useQueryClient();
-  return useCallback(() => {
-    void client.invalidateQueries({ queryKey: ACCOUNT_QUERY_KEY });
-    session.resetAccount();
-  }, [client, session]);
+  return useCallback(() => session.resetAccount(), [session]);
 }

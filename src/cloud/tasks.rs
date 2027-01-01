@@ -251,11 +251,36 @@ pub fn normalize_list(data: Value) -> Value {
     let Value::Object(mut object) = data else {
         return json!({"list": []});
     };
+    let keys = ["list", "tasks", "items"];
+    if !keys
+        .iter()
+        .any(|key| object.get(*key).is_some_and(Value::is_array))
+    {
+        match object.remove("data") {
+            Some(Value::Object(nested)) => {
+                for (key, value) in nested {
+                    if keys.contains(&key.as_str()) || !object.contains_key(&key) {
+                        object.insert(key, value);
+                    }
+                }
+            }
+            Some(Value::Array(rows)) => {
+                object.insert("list".into(), Value::Array(rows));
+            }
+            Some(other) => {
+                object.insert("data".into(), other);
+            }
+            None => {}
+        }
+    }
     let mut items = Vec::new();
-    for key in ["list", "tasks", "items"] {
+    for key in keys {
         if let Some(Value::Array(raw)) = object.remove(key) {
             for mut item in raw {
                 normalize_task_item(&mut item);
+                if let Value::Number(id) = &item["id"] {
+                    item["id"] = Value::String(id.to_string());
+                }
                 items.push(item);
             }
             if key != "list" {
@@ -347,6 +372,15 @@ pub fn continuation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nested_task_lists_keep_numeric_aliases_and_counts() {
+        let data = normalize_list(
+            json!({"data":{"tasks":[{"id":1985040382926712915_i64}],"statusCounts":[2]}}),
+        );
+        assert_eq!(data["list"][0]["id"], "1985040382926712915");
+        assert_eq!(data["statusCounts"], json!([2]));
+    }
 
     #[test]
     fn live_empty_payload_gets_a_canonical_empty_list_and_keeps_counts() {

@@ -4539,10 +4539,18 @@ a.btn-secondary {
 }
 html.wide-phone .session-screen {
   height: calc(100vh / var(--host-scale));
+  height: calc(100dvh / var(--host-scale));
 }
 .session-screen {
   display: flex;
+  flex: 1 1 100%;
+  width: 100%;
+  min-width: 0;
+  justify-content: center;
+  align-items: center;
+  align-items: safe center;
   height: 100vh;
+  height: 100dvh;
   overflow: auto;
   padding: 16px;
   background: var(--bg-body);
@@ -4550,9 +4558,11 @@ html.wide-phone .session-screen {
 }
 .session-panel {
   margin: auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
   width: 390px;
   max-width: 100%;
-  padding: 26px 24px;
+  padding: 24px;
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   background: var(--bg-card);
@@ -4564,7 +4574,7 @@ html.wide-phone .session-screen {
 .session-panel label {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
 }
 .session-panel h1 {
   font-size: 17px;
@@ -4579,8 +4589,49 @@ html.wide-phone .session-screen {
   justify-content: center;
   width: 100%;
 }
-.session-panel [role="alert"] {
-  color: var(--bad);
+.session-panel [role="alert"],
+.account-read-error {
+  color: #b91c1c;
+}
+body[data-theme="dark"]
+  :is(.session-panel [role="alert"], .account-read-error) {
+  color: #fca5a5;
+}
+.account-read-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.account-read-error button {
+  min-height: 44px;
+  padding: 0 8px;
+  white-space: nowrap;
+}
+@media (max-width: 768px) {
+  .account-read-error > span {
+    display: none;
+  }
+}
+#view-container [role="alert"] {
+  overflow-wrap: anywhere;
+}
+#view-container .load-failure {
+  justify-content: center;
+  text-align: center;
+  gap: 12px;
+  padding: 12px;
+}
+#offlineLoadError {
+  margin: 12px 16px 0;
+}
+#view-strm .empty-container[role="alert"] {
+  flex: 1;
+}
+#quotaText,
+.transfer-row__progress,
+.rail-badge {
+  font-variant-numeric: tabular-nums;
 }
 .session-panel [role="alert"]:empty {
   display: none;

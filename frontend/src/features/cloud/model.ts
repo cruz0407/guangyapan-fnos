@@ -1,3 +1,4 @@
+import { collection } from "../../api/collection";
 /**
  * Cloud add (云添加) domain model: runtime decoders, task normalization and
  * pure state-reconciliation helpers shared by the page, dialog and tests.
@@ -232,7 +233,7 @@ export interface OfflineTaskView {
 function taskIdOf(raw: Record<string, unknown>) {
   for (const key of ["taskId", "task_id", "id"] as const) {
     const value = raw[key];
-    if (typeof value === "string" || typeof value === "number") {
+    if (typeof value === "string" || Number.isSafeInteger(value)) {
       const text = String(value).trim();
       if (text) return text;
     }
@@ -300,20 +301,21 @@ export interface TaskListPage {
   statusCounts?: unknown;
 }
 
-export function decodeTaskList(payload: unknown): TaskListPage {
-  let list: unknown[];
-  if (Array.isArray(payload)) {
-    list = payload;
-  } else if (isRecord(payload)) {
-    if (Array.isArray(payload.list)) list = payload.list;
-    else if (Array.isArray(payload.tasks)) list = payload.tasks;
-    else if (Array.isArray(payload.items)) list = payload.items;
-    else if (payload.statusCounts !== undefined || payload.total !== undefined)
-      list = [];
-    else throw new Error("云端任务列表响应格式无效");
-  } else {
+export function decodeTaskList(value: unknown): TaskListPage {
+  const names = ["list", "tasks", "items"];
+  const { rows: list, fields: payload } = collection(
+    value,
+    names,
+    "云端任务列表响应格式无效",
+  );
+  if (
+    !list.length &&
+    Object.keys(payload).length &&
+    ![...names, "data", "statusCounts", "total", "cursor", "hasMore"].some(
+      (key) => key in payload,
+    )
+  )
     throw new Error("云端任务列表响应格式无效");
-  }
   const tasks: OfflineTask[] = [];
   let skipped = 0;
   for (const item of list) {

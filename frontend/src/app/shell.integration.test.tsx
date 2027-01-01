@@ -51,7 +51,7 @@ const baseSettings: Settings = {
   use_aria2: false,
   web_password_enabled: false,
   config_path: "/vol1/@appdata/guangyapan/config.json",
-  version: "1.4.3",
+  version: "1.4.4",
   github_url: "https://github.com/cruz0407/guangyapan-fnos",
 };
 

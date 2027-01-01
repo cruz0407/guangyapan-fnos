@@ -11,6 +11,7 @@ export class SessionTimeout extends Error {
 export async function withinSessionDeadline<T>(
   run: (signal: AbortSignal) => Promise<T>,
   parent?: AbortSignal,
+  budgetMs = 15000,
 ): Promise<T> {
   const controller = new AbortController();
   const scope = combineSignalsWithCleanup(
@@ -21,7 +22,7 @@ export async function withinSessionDeadline<T>(
     timer = window.setTimeout(() => {
       reject(new SessionTimeout());
       controller.abort();
-    }, 15000);
+    }, budgetMs);
   });
   try {
     return await Promise.race([run(scope.signal), timeout]);

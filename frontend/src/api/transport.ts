@@ -191,17 +191,56 @@ export async function api<T = unknown>(
   path: string,
   options: Options = {},
 ): Promise<T> {
-  const scope = scoped(options.signal);
+  const read = !options.method || options.method === "GET";
+  const deadline = read ? new AbortController() : null;
+  const scope = deadline
+    ? combineSignalsWithCleanup([
+        lifetime.signal,
+        deadline.signal,
+        ...(options.signal ? [options.signal] : []),
+      ])
+    : scoped(options.signal);
+  let timer: number | undefined;
   try {
-    const response = await request(path, {
+    const responseBody = request(path, {
       ...options,
       signal: scope.signal,
-    });
-    const text = await response.text();
+    }).then(async (response) => ({
+      status: response.status,
+      text: await response.text(),
+    }));
+    // Bound both fetch and body consumption even in hosts that ignore abort.
+    // Never retry a write, or time out a long-running write as if it failed.
+    const response = deadline
+      ? await Promise.race([
+          responseBody,
+          new Promise<never>((_, reject) => {
+            timer = window.setTimeout(() => {
+              reject(new Error("读取超时，请检查网络后重试"));
+              deadline.abort();
+            }, 30000);
+          }),
+        ])
+      : await responseBody;
+    const { text } = response;
     // Ignore a late response (including stale 401) after logout even if the body was buffered.
     throwIfAborted(scope.signal);
-    return decode<T>(endpoint(path).pathname, response.status, text);
+    const name = endpoint(path).pathname;
+    // A JSON null is an empty collection only on known read endpoints.
+    const empty =
+      read &&
+      response.status === 200 &&
+      text.trim() === "null" &&
+      [
+        "/api/files",
+        "/api/files/search",
+        "/api/cloud-add/tasks",
+        "/api/trash",
+        "/api/transfers/uploads",
+      ].includes(name);
+    return decode<T>(name, response.status, empty ? "{}" : text);
   } finally {
+    window.clearTimeout(timer);
     scope.dispose();
   }
 }

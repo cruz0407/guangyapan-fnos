@@ -138,8 +138,10 @@ export function parseUploadTasks(payload: unknown): UploadTask[] {
   if (!record) throw new Error("上传任务格式异常");
   const tasks: UploadTask[] = [];
   for (const [key, value] of Object.entries(record)) {
-    tasks.push(parseUploadTask(key, value));
+    if (recordOf(value)) tasks.push(parseUploadTask(key, value));
   }
+  if (!tasks.length && Object.keys(record).length)
+    throw new Error("上传任务格式异常");
   return tasks;
 }
 

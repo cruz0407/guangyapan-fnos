@@ -1,3 +1,4 @@
+import { collection, validRows } from "../../api/collection";
 // Pure file-domain helpers: strict response decoding, filtering, paging and
 // name validation. No DOM or network access here so every rule is unit-testable.
 
@@ -201,32 +202,30 @@ export function parseFileItem(
   fallbackParent = "",
 ): FileItem | null {
   if (!isRecord(raw)) return null;
-  const fileId = toId(raw.fileId ?? raw.id);
+  const fileId = toId(raw.fileId ?? raw.file_id ?? raw.id);
   if (!fileId) return null;
-  const rawName = raw.fileName ?? raw.name;
+  const rawName = raw.fileName ?? raw.file_name ?? raw.name;
   if (typeof rawName !== "string" || rawName.length === 0) return null;
   const parent = toId(raw.parentId ?? raw.parent_id);
   return {
     fileId,
     fileName: rawName,
-    resType: toResType(raw.resType ?? raw.type),
-    fileSize: toSize(raw.fileSize ?? raw.size),
+    resType: toResType(raw.resType ?? raw.res_type ?? raw.type),
+    fileSize: toSize(raw.fileSize ?? raw.file_size ?? raw.size),
     parentId: parent || fallbackParent,
-    utime: toTime(raw.utime),
-    ctime: toTime(raw.ctime),
+    utime: toTime(raw.utime ?? raw.updateTime ?? raw.update_time),
+    ctime: toTime(raw.ctime ?? raw.createTime ?? raw.create_time),
   };
 }
 
 export function parseFileList(payload: unknown): FileListPage {
-  if (!isRecord(payload) || !Array.isArray(payload.list))
-    throw new Error("目录数据格式异常");
-  const list: FileItem[] = [];
-  for (const raw of payload.list) {
-    const item = parseFileItem(raw);
-    if (!item) throw new Error("目录数据格式异常");
-    list.push(item);
-  }
-  const total = toNumber(payload.total);
+  const { rows, fields } = collection(
+    payload,
+    ["list", "items", "records"],
+    "目录数据格式异常",
+  );
+  const list = validRows(rows, parseFileItem, "目录数据格式异常");
+  const total = toNumber(fields.total ?? fields.totalCount);
   return {
     list,
     total: total !== undefined && total >= 0 ? Math.floor(total) : list.length,
@@ -240,17 +239,15 @@ export interface SearchRequest {
 }
 
 export function parseSearchPage(
-  payload: unknown,
+  value: unknown,
   request: SearchRequest,
 ): SearchPage {
-  if (!isRecord(payload) || !Array.isArray(payload.items))
-    throw new Error("搜索数据格式异常");
-  const items: FileItem[] = [];
-  for (const raw of payload.items) {
-    const item = parseFileItem(raw);
-    if (!item) throw new Error("搜索数据格式异常");
-    items.push(item);
-  }
+  const { rows, fields: payload } = collection(
+    value,
+    ["items", "list", "records"],
+    "搜索数据格式异常",
+  );
+  const items = validRows(rows, parseFileItem, "搜索数据格式异常");
   const page = toNumber(payload.page);
   const pageSize = toNumber(payload.page_size ?? payload.pageSize);
   const rawTotal = payload.total;

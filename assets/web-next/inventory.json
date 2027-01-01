@@ -1,51 +1,51 @@
 [
   {
-    "path": "/ui-v2/assets/ConfirmDialog-D6kBLaX5.min.js",
+    "path": "/ui-v2/assets/ConfirmDialog-tG79xKw5.min.js",
     "mime": "application/javascript; charset=utf-8",
     "length": 458,
-    "sha256": "db536fddcfda201d4263dbc02c3b776054cce4070b93b45e6a9061f7aa477144"
+    "sha256": "d497d6211ccc58694c248521fbc9d892af470bddd688659d9534867bd84f74f4"
   },
   {
-    "path": "/ui-v2/assets/Page-4PsICrAb.min.js",
+    "path": "/ui-v2/assets/Page-B07BdhbL.min.js",
     "mime": "application/javascript; charset=utf-8",
-    "length": 11602,
-    "sha256": "2547af9327dce20ab3cd8e98988f81fd4bcc3e89402f6e4eb446b8f3f8b6703d"
+    "length": 26024,
+    "sha256": "5a2ecb4d642d6b0e9f391e0da6de72355c59ca6b32475ad45ed92e20ea9aeb74"
   },
   {
-    "path": "/ui-v2/assets/Page-4kgKAqed.min.js",
+    "path": "/ui-v2/assets/Page-DWNd-Sds.min.js",
     "mime": "application/javascript; charset=utf-8",
-    "length": 26022,
-    "sha256": "b2da7a3ba2e5063a912e344456b3b6f3bb402ab845244d0f702ef6f2c7548bac"
+    "length": 52138,
+    "sha256": "a3f87d87d535bcf862568dccf5ca7f3fbd0efd708468f3d504107250243523b9"
   },
   {
-    "path": "/ui-v2/assets/Page-CUjAE9Si.min.js",
+    "path": "/ui-v2/assets/Page-D_RLHurP.min.js",
+    "mime": "application/javascript; charset=utf-8",
+    "length": 11201,
+    "sha256": "7e8ee321dfd8b4abda7dba69d72c482aa12329a2f84646eb813a0f12659072a1"
+  },
+  {
+    "path": "/ui-v2/assets/Page-DaYMz8Rk.min.js",
     "mime": "application/javascript; charset=utf-8",
     "length": 13489,
-    "sha256": "4855275a3c4f92c94f2acbf10847e3df9406d286f1ae2d472468677c7ca7e5ff"
+    "sha256": "62f2ad3caa2f1331a0cc752811cd8e7191deec5758d3037f99d30e31eaa0cf6b"
   },
   {
-    "path": "/ui-v2/assets/Page-CckoygRx.min.js",
+    "path": "/ui-v2/assets/Page-DbX4sYNE.min.js",
     "mime": "application/javascript; charset=utf-8",
-    "length": 11368,
-    "sha256": "ed5ab2d490cce1853008d756434c7ddbc842bbbc68bbbf51f06fc3b5786ca6b5"
+    "length": 11380,
+    "sha256": "5be54b3c5571eefd6ef066d50090998c354b5d83b66bff825584c512d2032102"
   },
   {
-    "path": "/ui-v2/assets/Page-CdMshjzX.min.js",
-    "mime": "application/javascript; charset=utf-8",
-    "length": 51908,
-    "sha256": "091dd5a975a024756acf5428062aa8a338ab071fa033715a90811e67a04b24a1"
-  },
-  {
-    "path": "/ui-v2/assets/Page-ClVzwiQy.min.js",
+    "path": "/ui-v2/assets/Page-OIHoL3dj.min.js",
     "mime": "application/javascript; charset=utf-8",
     "length": 23144,
-    "sha256": "20fd2be8eab22b0eef142e1685b60e9b0a3c8165daea509143a2262fb4bd6cbd"
+    "sha256": "28129f9b4c5e08085c3db9d4fc72c33891a06bf18fcf374b6b616f97e910c6c0"
   },
   {
-    "path": "/ui-v2/assets/Page-p_hdIU92.min.js",
+    "path": "/ui-v2/assets/Page-Worn9gRA.min.js",
     "mime": "application/javascript; charset=utf-8",
-    "length": 69330,
-    "sha256": "32273d3581bcf4e87428e72debfb53696b95c34c2923faab620b3220660d7dc5"
+    "length": 69212,
+    "sha256": "4e8c07f371204f17954f7cdb58af753c3eb885a8b3b0aeff86f63e4585e421ae"
   },
   {
     "path": "/ui-v2/assets/Page-uIckLsJy.css",
@@ -54,27 +54,27 @@
     "sha256": "710d98873fc756483b6f19de199900821420f6f5339a394bdbf449b22c5cc462"
   },
   {
-    "path": "/ui-v2/assets/index-BJ7W2JDc.min.js",
-    "mime": "application/javascript; charset=utf-8",
-    "length": 498203,
-    "sha256": "40ad1b94ac56de41ea173a907538b8c439862a24b66a3ddc2edd80fd001fab58"
-  },
-  {
-    "path": "/ui-v2/assets/index-dTRWR-6M.css",
+    "path": "/ui-v2/assets/index-BauMuzqa.css",
     "mime": "text/css; charset=utf-8",
-    "length": 82077,
-    "sha256": "2efa217ecf4bacdc8d20ad33c452234583c9669b0cfa48470ca19ad92b5caaa8"
+    "length": 82894,
+    "sha256": "61667850cadbf98be7c6039a71a0c242b90d4fcebd4eac5975150d105a27687c"
   },
   {
-    "path": "/ui-v2/assets/usePolledQuery-CYYfkXKQ.min.js",
+    "path": "/ui-v2/assets/index-pz-Z_Nz6.min.js",
+    "mime": "application/javascript; charset=utf-8",
+    "length": 499247,
+    "sha256": "69e7fa44b1174819da94cdcf752b5733c3713241c17f19a6efb7cde2f14d4025"
+  },
+  {
+    "path": "/ui-v2/assets/usePolledQuery-DmJwigmg.min.js",
     "mime": "application/javascript; charset=utf-8",
     "length": 993,
-    "sha256": "023f61862d50d603d6a56d816f18a6fd366feced72150d7af81e0451d066c780"
+    "sha256": "4533bf261bea5166b6cd2d4178f3982673ac1aad3672ea92528a39871755c2b1"
   },
   {
     "path": "/next/",
     "mime": "text/html; charset=utf-8",
     "length": 913,
-    "sha256": "ee021deca76f07a655348986a480f978f8883f2dfe092e79b616429710e108fa"
+    "sha256": "c5bcebb007572da6e5e47eaf20d3e35cf5f28a9d058868d2c7635a9a90e3890a"
   }
 ]

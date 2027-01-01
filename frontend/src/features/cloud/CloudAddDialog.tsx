@@ -21,9 +21,9 @@ import {
   type ResolvedResource,
   type SubmitReply,
 } from "./model";
+import { useAccount } from "../../app/SessionGate";
 import {
   loadCloudFolders,
-  readCloudQuota,
   resolveCloudTorrent,
   resolveCloudUrl,
   submitCloudAdd,
@@ -67,7 +67,7 @@ export function CloudAddDialog({
   const [parentPath, setParentPath] = useState(
     initialDestination?.path || "全部文件",
   );
-  const [quota, setQuota] = useState("--");
+  const quota = quotaTextFromUser(useAccount().data);
   const [pickerOpen, setPickerOpen] = useState(false);
 
   const mountedRef = useRef(true);
@@ -93,13 +93,6 @@ export function CloudAddDialog({
   useEffect(() => {
     const controller = new AbortController();
     void (async () => {
-      try {
-        const user = await readCloudQuota(controller.signal);
-        if (!controller.signal.aborted && mountedRef.current)
-          setQuota(quotaTextFromUser(user));
-      } catch {
-        /* quota unavailable keeps "--" */
-      }
       if (!initialDestination) {
         try {
           const folders = await loadCloudFolders("", controller.signal);

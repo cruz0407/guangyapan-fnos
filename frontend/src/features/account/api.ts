@@ -1,6 +1,5 @@
 import { ApiError, api } from "../../api/transport";
 import {
-  decodeAccountProfile,
   decodeAccountRights,
   decodeAccountRightsFailure,
   decodeDeviceCode,
@@ -12,7 +11,6 @@ import {
   decodeWebPasswordResult,
   failureMessageFromPayload,
   isRecord,
-  type AccountProfile,
   type AccountRights,
   type DeviceCodePayload,
   type DevicePollResult,
@@ -47,12 +45,6 @@ async function cloudRequest<T>(
     throw error;
   }
   return decode(payload);
-}
-
-export function readAccountProfile(
-  signal?: AbortSignal,
-): Promise<AccountProfile> {
-  return api<unknown>("/api/user", { signal }).then(decodeAccountProfile);
 }
 
 export function sendSmsCode(
