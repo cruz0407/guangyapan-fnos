@@ -221,6 +221,13 @@
 - **保守回退**：只能解析到文件系统根 `/`（无法证明新目录落在哪个挂载）、祖先组件为悬空或成环符号链接、以及非 Linux 仍返回 `unknown`，保持原有自动多路区间调度；手动 1–16 连接、SSD 与未知介质策略、有序多读自动判定、GCRA 严格总限速、断点续传、5 秒显示平滑与删除任务文件清理均不变。
 - **诊断**：`storageKind`/`effectiveConnections`/`segMode` 字段语义不变，新目录首任务开启诊断后可直接核对 `storageKind=rotational`、`effectiveConnections=1`、`segMode=single`。
 
+## 1.4.3 回收站响应解析容错（Rust 契约）
+
+- **根因**：`GET /api/trash` 透传云端 `get_file_list(dirType=4)` 的 `data`；云端返回 `data:null` 时 `checked` 输出 `{}`（顶层无 `list`），旧版前端将非数组 `list` 当作空列表，而新版严格 `parseTrashList` 直接抛「回收站数据格式异常」，导致空回收站或特殊响应误报加载失败。
+- **前端容错**：`parseTrashList` 兼容缺失/`null`/空对象/非数组 `list`、嵌套 `data.list` 与数组直出响应并按空列表展示正常空态；缺失、字符串、负值 `total` 按列表长度回退；单个畸形条目仅跳过，不丢有效项；沿用旧版 `fileId/fileName/resType/fileSize/utime/leftTime` 与 `id/name/type/size` 及大小写/下划线别名，数字 ID 转字符串。真实 HTTP 500、网络与权限错误仍由传输层抛出并显示「加载回收站失败」与重试。
+- **后端规范化**：`CloudClient::get_trash_list` 对空/`null`/非数组列表输出 `list:[]`，提升嵌套 `data.list`/`data` 数组，保留 `total` 等其余字段并对数字 ID 字段无损字符串化；有效列表原样透传，`FILE-03/08` 合约（`dirType=4`/`orderBy=12`/`sortType=1`、分页、`total` 透传、云端错误 500 与还原/彻底删除/清空）保持不变。
+- **前端与资产**：仅修改新版回收站解析/页面与前端构建快照（`assets/web-next/` 与 `src/static_assets_next.rs`）；旧版 `assets/web/index.html`、`src/static_assets.rs` 字节不变，既有 API/权限/登录/STRM/404/HEAD/OPTIONS 契约不变。
+
 ## 1.4.2 身份验证门与二次确认弹窗修复、旧版前端全量审计补齐（Rust 契约）
 
 - **入口与字节**：`GET /`、`/index.html`、`/next/`、`/next/index.html`、`/legacy/`、`/legacy/index.html` 的路由、缓存头、CSP 与旧版 `assets/web/index.html` / `src/static_assets.rs` 字节均与 1.4.1 保持一致；本版只更新新版前端构建快照（`assets/web-next/` 与 `src/static_assets_next.rs`）。

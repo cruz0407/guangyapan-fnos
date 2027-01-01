@@ -775,7 +775,7 @@ impl CloudClient {
     }
 
     pub async fn get_trash_list(&self, page: u32, page_size: u32) -> Result<Value> {
-        checked(
+        let data = checked(
             self.post(
                 "/userres/v1/file/get_file_list",
                 json!({
@@ -787,7 +787,8 @@ impl CloudClient {
                 }),
             )
             .await?,
-        )
+        )?;
+        Ok(normalize_trash_data(data))
     }
 
     /// Public resolver for torrent files: returns the cleaned `data` object.
@@ -1081,6 +1082,62 @@ impl CloudClient {
     }
 }
 
+/// Normalize the trash `get_file_list` `data` payload so the Web client always
+/// receives a canonical `list` array and lossless string ids. Missing, null or
+/// non-array lists (for example when the cloud answered `data: null`) become
+/// `[]`; nested `data.list` and `data` array shapes are lifted; numeric id
+/// fields are stringified before JSON serialization. Every other upstream
+/// field (`total`, ...) is preserved untouched.
+fn normalize_trash_data(data: Value) -> Value {
+    let Value::Object(mut object) = data else {
+        return json!({"list": []});
+    };
+    let items = take_trash_items(&mut object)
+        .into_iter()
+        .map(|mut item| {
+            stringify_trash_ids(&mut item);
+            item
+        })
+        .collect();
+    object.insert("list".to_owned(), Value::Array(items));
+    Value::Object(object)
+}
+
+fn take_trash_items(object: &mut Map<String, Value>) -> Vec<Value> {
+    if let Some(Value::Array(items)) = object.remove("list") {
+        return items;
+    }
+    let nested = match object.get("data") {
+        Some(Value::Array(items)) => Some((items.clone(), None)),
+        Some(Value::Object(nested)) => nested
+            .get("list")
+            .and_then(Value::as_array)
+            .map(|items| (items.clone(), nested.get("total").cloned())),
+        _ => None,
+    };
+    if let Some((items, total)) = nested {
+        if let Some(total) = total
+            && !object.contains_key("total")
+        {
+            object.insert("total".to_owned(), total);
+        }
+        return items;
+    }
+    Vec::new()
+}
+
+fn stringify_trash_ids(item: &mut Value) {
+    let Value::Object(object) = item else {
+        return;
+    };
+    for key in ["fileId", "file_id", "id", "parentId", "parent_id"] {
+        if let Some(Value::Number(number)) = object.get(key) {
+            let text = number.to_string();
+            object.insert(key.to_owned(), Value::String(text));
+        }
+    }
+}
+
 fn find_folder(items: &[Value], name: &str) -> Option<String> {
     for item in items {
         let item_name = item_text(item, &["name", "fileName"]);
@@ -1139,5 +1196,59 @@ impl crate::upload::UploadCloud for CloudClient {
 
     async fn uploaded_file(&self, task: &str) -> Result<Value> {
         CloudClient::uploaded_file(self, task).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_trash_data_makes_missing_or_null_lists_empty() {
+        assert_eq!(normalize_trash_data(json!({})), json!({"list": []}));
+        assert_eq!(
+            normalize_trash_data(json!({"list": null, "total": 0})),
+            json!({"list": [], "total": 0})
+        );
+        assert_eq!(
+            normalize_trash_data(json!({"list": "bad"})),
+            json!({"list": []})
+        );
+        assert_eq!(
+            normalize_trash_data(json!({"data": null})),
+            json!({"data": null, "list": []})
+        );
+        assert_eq!(normalize_trash_data(json!([])), json!({"list": []}));
+    }
+
+    #[test]
+    fn normalize_trash_data_preserves_passthrough_lists() {
+        let original = json!({"list": [{"fileId": "t1", "fileName": "trash.mp4"}], "total": 1});
+        assert_eq!(normalize_trash_data(original.clone()), original);
+    }
+
+    #[test]
+    fn normalize_trash_data_lifts_nested_lists_and_stringifies_ids() {
+        let nested = normalize_trash_data(json!({
+            "data": {
+                "list": [{"id": 1985040382926712915_i64, "name": "a.mp4"}],
+                "total": 1
+            }
+        }));
+        assert_eq!(nested["list"][0]["id"], json!("1985040382926712915"));
+        assert_eq!(nested["list"][0]["name"], json!("a.mp4"));
+        assert_eq!(nested["total"], json!(1));
+
+        let data_array = normalize_trash_data(json!({"data": [{"fileId": 10}]}));
+        assert_eq!(data_array["list"], json!([{"fileId": "10"}]));
+
+        let top = normalize_trash_data(json!({
+            "list": [{"fileId": 1985040382926712915_i64, "parentId": 42, "total": 7}],
+            "total": "2"
+        }));
+        assert_eq!(top["list"][0]["fileId"], json!("1985040382926712915"));
+        assert_eq!(top["list"][0]["parentId"], json!("42"));
+        assert_eq!(top["list"][0]["total"], json!(7));
+        assert_eq!(top["total"], json!("2"));
     }
 }

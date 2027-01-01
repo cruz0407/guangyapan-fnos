@@ -44,13 +44,13 @@ describe("settings decoding", () => {
       max_concurrent_uploads: 2,
       download_diagnostics_enabled: true,
       web_password_enabled: true,
-      version: "1.4.2",
+      version: "1.4.3",
       github_url: "https://github.com/cruz0407/guangyapan-fnos",
     });
     expect(decoded.max_concurrent_downloads).toBe(4);
     expect(decoded.download_diagnostics_enabled).toBe(true);
     expect(decoded.web_password_enabled).toBe(true);
-    expect(decoded.version).toBe("1.4.2");
+    expect(decoded.version).toBe("1.4.3");
 
     const defaults = decodeSettings({
       download_dir: "/downloads",

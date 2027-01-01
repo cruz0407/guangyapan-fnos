@@ -1,51 +1,51 @@
 [
   {
-    "path": "/ui-v2/assets/ConfirmDialog-CiNtGYeu.min.js",
+    "path": "/ui-v2/assets/ConfirmDialog-D6kBLaX5.min.js",
     "mime": "application/javascript; charset=utf-8",
     "length": 458,
-    "sha256": "2da6254ef25cd60db045109db975abc613137b70646803e5110efc3c116d31e9"
+    "sha256": "db536fddcfda201d4263dbc02c3b776054cce4070b93b45e6a9061f7aa477144"
   },
   {
-    "path": "/ui-v2/assets/Page-2uDmGXJl.min.js",
-    "mime": "application/javascript; charset=utf-8",
-    "length": 23144,
-    "sha256": "82f69d1643320ca10275f16654bdad27ef45cfbb7ae0efc74e04a8ca0dbde2e9"
-  },
-  {
-    "path": "/ui-v2/assets/Page-A0m__9u0.min.js",
-    "mime": "application/javascript; charset=utf-8",
-    "length": 51908,
-    "sha256": "371e97ac3de7a235d3bb2bf9501895deaf831d4c78c88e41cd8cf8cc78c6cecf"
-  },
-  {
-    "path": "/ui-v2/assets/Page-BDRsYAEG.min.js",
-    "mime": "application/javascript; charset=utf-8",
-    "length": 26022,
-    "sha256": "eb0c5ab011acfdf019799a65bbeaa36f39f57f4e7e37459465e252828f4e0ba3"
-  },
-  {
-    "path": "/ui-v2/assets/Page-CopNAnHW.min.js",
-    "mime": "application/javascript; charset=utf-8",
-    "length": 11368,
-    "sha256": "ad3ecc618286cb305ce34e9b80d3d1d6dbf8eee0b9427abc25105c4bbeff2195"
-  },
-  {
-    "path": "/ui-v2/assets/Page-Cou7iQnh.min.js",
+    "path": "/ui-v2/assets/Page-4PsICrAb.min.js",
     "mime": "application/javascript; charset=utf-8",
     "length": 11602,
-    "sha256": "9d2b4cae33bd37050fb7323ad04d56dc63d8b805bce2f94ec9e8f79e7fadc697"
+    "sha256": "2547af9327dce20ab3cd8e98988f81fd4bcc3e89402f6e4eb446b8f3f8b6703d"
   },
   {
-    "path": "/ui-v2/assets/Page-D-EH0Rmx.min.js",
+    "path": "/ui-v2/assets/Page-4kgKAqed.min.js",
     "mime": "application/javascript; charset=utf-8",
-    "length": 12386,
-    "sha256": "025d04133355020ff215af8cc0c46cd226712d5690cd56f87491cbd93f6fefbc"
+    "length": 26022,
+    "sha256": "b2da7a3ba2e5063a912e344456b3b6f3bb402ab845244d0f702ef6f2c7548bac"
   },
   {
-    "path": "/ui-v2/assets/Page-D1o4ilMH.min.js",
+    "path": "/ui-v2/assets/Page-CUjAE9Si.min.js",
+    "mime": "application/javascript; charset=utf-8",
+    "length": 13489,
+    "sha256": "4855275a3c4f92c94f2acbf10847e3df9406d286f1ae2d472468677c7ca7e5ff"
+  },
+  {
+    "path": "/ui-v2/assets/Page-CckoygRx.min.js",
+    "mime": "application/javascript; charset=utf-8",
+    "length": 11368,
+    "sha256": "ed5ab2d490cce1853008d756434c7ddbc842bbbc68bbbf51f06fc3b5786ca6b5"
+  },
+  {
+    "path": "/ui-v2/assets/Page-CdMshjzX.min.js",
+    "mime": "application/javascript; charset=utf-8",
+    "length": 51908,
+    "sha256": "091dd5a975a024756acf5428062aa8a338ab071fa033715a90811e67a04b24a1"
+  },
+  {
+    "path": "/ui-v2/assets/Page-ClVzwiQy.min.js",
+    "mime": "application/javascript; charset=utf-8",
+    "length": 23144,
+    "sha256": "20fd2be8eab22b0eef142e1685b60e9b0a3c8165daea509143a2262fb4bd6cbd"
+  },
+  {
+    "path": "/ui-v2/assets/Page-p_hdIU92.min.js",
     "mime": "application/javascript; charset=utf-8",
     "length": 69330,
-    "sha256": "5549e8c904feeab8c5eced100c1cadb083c45a3b2508205315a0cc2c5d433877"
+    "sha256": "32273d3581bcf4e87428e72debfb53696b95c34c2923faab620b3220660d7dc5"
   },
   {
     "path": "/ui-v2/assets/Page-uIckLsJy.css",
@@ -54,10 +54,10 @@
     "sha256": "710d98873fc756483b6f19de199900821420f6f5339a394bdbf449b22c5cc462"
   },
   {
-    "path": "/ui-v2/assets/index-DnDsA565.min.js",
+    "path": "/ui-v2/assets/index-BJ7W2JDc.min.js",
     "mime": "application/javascript; charset=utf-8",
     "length": 498203,
-    "sha256": "a6a7c9fc32a0bec01f2c7c3408415131d70bf0f0e2e4dc6511eec29fde21c394"
+    "sha256": "40ad1b94ac56de41ea173a907538b8c439862a24b66a3ddc2edd80fd001fab58"
   },
   {
     "path": "/ui-v2/assets/index-dTRWR-6M.css",
@@ -66,15 +66,15 @@
     "sha256": "2efa217ecf4bacdc8d20ad33c452234583c9669b0cfa48470ca19ad92b5caaa8"
   },
   {
-    "path": "/ui-v2/assets/usePolledQuery-BYGiIm1R.min.js",
+    "path": "/ui-v2/assets/usePolledQuery-CYYfkXKQ.min.js",
     "mime": "application/javascript; charset=utf-8",
     "length": 993,
-    "sha256": "e59bb56e1f1c22f9f0129eba9b8d2501d6343ae75927a12ecb04c51796e1ec48"
+    "sha256": "023f61862d50d603d6a56d816f18a6fd366feced72150d7af81e0451d066c780"
   },
   {
     "path": "/next/",
     "mime": "text/html; charset=utf-8",
     "length": 913,
-    "sha256": "9f673304949f381f33e2b95776c87e2b4103056c1d9bcc78bd4feb56436d881e"
+    "sha256": "ee021deca76f07a655348986a480f978f8883f2dfe092e79b616429710e108fa"
   }
 ]
