@@ -1,3 +1,4 @@
+import { collection, validRows } from "../../api/collection";
 import { hasControlChars, isRecord } from "../files/model";
 
 export interface ShareItem {
@@ -170,21 +171,32 @@ export function parseCreateResult(payload: unknown): ShareCreateResult {
   return result;
 }
 
-export function parseShareItems(payload: unknown): ShareListPage {
-  if (!isRecord(payload) || !Array.isArray(payload.items))
-    throw new Error("分享内容响应格式异常");
-  const items: ShareItem[] = [];
-  for (const raw of payload.items) {
-    if (!isRecord(raw)) throw new Error("分享内容响应格式异常");
-    if (typeof raw.id !== "string" || !raw.id || raw.id.length > 40)
-      throw new Error("分享内容响应格式异常");
-    if (typeof raw.name !== "string") throw new Error("分享内容响应格式异常");
-    const isDir = raw.type === "directory" || raw.resType === 2;
-    const rawSize = raw.size ?? raw.fileSize ?? 0;
-    const size =
-      typeof rawSize === "number" && Number.isFinite(rawSize) ? rawSize : 0;
-    items.push({ id: raw.id, name: raw.name, isDir, size });
-  }
+export function parseShareItems(value: unknown): ShareListPage {
+  const { rows, fields: payload } = collection(
+    value,
+    ["items", "list"],
+    "分享内容响应格式异常",
+  );
+  const items = validRows(
+    rows,
+    (raw) => {
+      if (
+        !isRecord(raw) ||
+        typeof raw.id !== "string" ||
+        !raw.id ||
+        raw.id.length > 40 ||
+        hasControlChars(raw.id) ||
+        typeof raw.name !== "string"
+      )
+        return null;
+      const isDir = raw.type === "directory" || raw.resType === 2;
+      const rawSize = raw.size ?? raw.fileSize ?? 0;
+      const size =
+        typeof rawSize === "number" && Number.isFinite(rawSize) ? rawSize : 0;
+      return { id: raw.id, name: raw.name, isDir, size };
+    },
+    "分享内容响应格式异常",
+  );
   const pageRaw = payload.page;
   const page =
     typeof pageRaw === "number" && Number.isFinite(pageRaw) && pageRaw >= 0

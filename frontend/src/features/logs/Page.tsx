@@ -468,21 +468,7 @@ export default function Logs() {
         aria-label="运行日志列表"
       >
         {error && (
-          <div
-            role="alert"
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 10,
-              padding: "10px 12px",
-              borderRadius: 8,
-              border: "1px solid rgba(248,113,113,.45)",
-              background: "rgba(248,113,113,.12)",
-              color: "#b91c1c",
-              fontSize: 12.5,
-              flexWrap: "wrap",
-            }}
-          >
+          <div role="alert" className="legacy-alert load-failure">
             <strong>加载日志失败</strong>
             <span>{errorMessage(error, "加载日志失败")}</span>
             <button

@@ -94,7 +94,10 @@ for (const mode of ["hang", "abort", "malformed", "401"])
       const orig = window.fetch;
       let first = true;
       window.fetch = async (input, init) => {
-        if (first && String(input).endsWith("/api/user")) {
+        if (
+          first &&
+          String(input).endsWith("/api/account/identity-generation")
+        ) {
           first = false;
           if (mode === "hang") return new Promise(() => {});
           if (mode === "abort")
@@ -112,7 +115,7 @@ for (const mode of ["hang", "abort", "malformed", "401"])
       await expect(page.getByRole("status")).toContainText("正在验证账号身份");
       await page.screenshot({ path: `${shots}checking.png` });
       await expect(page.locator(".session-panel svg").first()).toBeVisible();
-      await page.clock.fastForward(16000);
+      await page.clock.fastForward(5100);
       await expect(page.getByRole("alert")).toContainText("超时");
     }
     await expect(page.locator("#nav-rail")).toHaveCount(0);

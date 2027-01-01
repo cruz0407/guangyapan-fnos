@@ -119,7 +119,3 @@ export async function loadCloudFolders(
     }),
   );
 }
-
-export function readCloudQuota(signal?: AbortSignal) {
-  return api<unknown>("/api/user", { signal });
-}

@@ -16,6 +16,10 @@ import {
   setSession,
   sessionExpired,
 } from "../api/transport";
+import {
+  decodeAccountProfile,
+  type AccountProfile,
+} from "../features/account/model";
 import { BrandWordmark } from "./legacyIcons";
 import { SessionTimeout, withinSessionDeadline } from "./sessionDeadline";
 import { ClientErrorBanner } from "./ClientErrorBanner";
@@ -30,12 +34,10 @@ interface WebStatus {
   enabled: boolean;
   authenticated: boolean;
 }
-interface User {
-  is_logged_in: boolean;
-  name?: string;
-  nickname?: string;
-}
+type ReadProfile = (signal: AbortSignal) => Promise<AccountProfile>;
+const LOCAL_TIMEOUT = 4500;
 interface Session {
+  readProfile: ReadProfile;
   passwordEnabled: boolean;
   logoutWeb: () => Promise<void>;
   resetAccount: () => void;
@@ -49,9 +51,11 @@ export function useSession() {
   return value;
 }
 export function useAccount() {
-  return useQuery({
+  const session = useContext(Context);
+  return useQuery<AccountProfile>({
     queryKey: ["account"],
-    queryFn: ({ signal }) => api<User>("/api/user", { signal }),
+    enabled: !!session,
+    queryFn: ({ signal }) => session!.readProfile(signal),
   });
 }
 
@@ -88,12 +92,11 @@ function identityKeyOf(payload: unknown): string | null {
   });
 }
 
-type AccountSeed = Record<string, unknown>;
+type AccountSeed = AccountProfile;
 
 /** Seed the per-session account cache from a verified `/api/user` payload. */
 function accountSeedOf(payload: unknown): AccountSeed {
-  if (!isRecord(payload)) return {};
-  const copy: AccountSeed = { ...payload };
+  const copy = decodeAccountProfile(payload);
   delete copy.sub;
   return copy;
 }
@@ -102,9 +105,14 @@ const IDENTITY_GENERATION_PATTERN = /^[0-9a-f]{64}$/i;
 const MAX_IDENTITY_VERIFY_ATTEMPTS = 2;
 
 async function fetchIdentityGeneration(signal?: AbortSignal): Promise<string> {
-  const payload = await api<unknown>("/api/account/identity-generation", {
+  const payload = await withinSessionDeadline(
+    (local) =>
+      api<unknown>("/api/account/identity-generation", {
+        signal: local,
+      }),
     signal,
-  });
+    LOCAL_TIMEOUT,
+  );
   if (
     !isRecord(payload) ||
     typeof payload.generation !== "string" ||
@@ -114,31 +122,11 @@ async function fetchIdentityGeneration(signal?: AbortSignal): Promise<string> {
   return payload.generation;
 }
 
-type VerifiedIdentity =
-  | { unstable: true }
-  | { unstable: false; payload: unknown; key: string; generation: string };
-
-/**
- * Pairs `/api/user` with the local identity generation read immediately before
- * and after it. If the generation moved while the profile request was in
- * flight the result is stale and must not become a baseline or be mounted.
- */
-async function verifyIdentityPair(
-  signal?: AbortSignal,
-): Promise<VerifiedIdentity> {
-  const before = await fetchIdentityGeneration(signal);
-  const payload = await api<unknown>("/api/user", { signal });
-  const after = await fetchIdentityGeneration(signal);
-  if (before !== after) return { unstable: true };
-  const key = identityKeyOf(payload);
-  if (key === null) throw new Error("账号信息格式异常");
-  return { unstable: false, payload, key, generation: after };
-}
-
 function webStatus(parent?: AbortSignal) {
   return withinSessionDeadline(
     (signal) => api<WebStatus>("/api/web-auth/status", { signal }),
     parent,
+    LOCAL_TIMEOUT,
   );
 }
 
@@ -161,6 +149,35 @@ function SessionPanel({
       </section>
     </main>
   );
+}
+
+// Keep one observer alive across navigation. All account consumers, including
+// explicit retries and global refreshes, share this generation-paired query.
+function ProfileMonitor() {
+  const { refetch } = useAccount();
+  useEffect(() => {
+    let lastResume = 0;
+    const resume = () => {
+      if (
+        document.visibilityState === "hidden" ||
+        Date.now() - lastResume < 400
+      )
+        return;
+      lastResume = Date.now();
+      void refetch({ cancelRefetch: false });
+    };
+    window.addEventListener("focus", resume);
+    window.addEventListener("pageshow", resume);
+    window.addEventListener("online", resume);
+    document.addEventListener("visibilitychange", resume);
+    return () => {
+      window.removeEventListener("focus", resume);
+      window.removeEventListener("pageshow", resume);
+      window.removeEventListener("online", resume);
+      document.removeEventListener("visibilitychange", resume);
+    };
+  }, [refetch]);
+  return null;
 }
 
 function PrivateArea({
@@ -188,6 +205,7 @@ function PrivateArea({
   return (
     <Context.Provider value={session}>
       <QueryClientProvider client={client}>
+        <ProfileMonitor />
         <ClientErrorBanner />
         {children}
       </QueryClientProvider>
@@ -271,6 +289,7 @@ export function SessionGate({ children }: { children: ReactNode }) {
   const identityEpochRef = useRef(0);
   const identityInFlightRef = useRef<Promise<void> | null>(null);
   const generationRef = useRef<string | null>(null);
+  const unstableReads = useRef(0);
 
   const lock = useCallback(() => {
     authEpochRef.current += 1;
@@ -283,6 +302,7 @@ export function SessionGate({ children }: { children: ReactNode }) {
     setIdentityError("");
     setWebRevalidateError("");
     resetFeatureSessionState();
+    setAccountSeed(undefined);
     // Session expiry / explicit lock always shows the Web lock screen (with a
     // "重新验证访问权限" recovery action when the server password is disabled).
     setFailed("");
@@ -295,6 +315,8 @@ export function SessionGate({ children }: { children: ReactNode }) {
     identityEpochRef.current += 1;
     identityInFlightRef.current = null;
     generationRef.current = null;
+    baselineRef.current = null;
+    setAccountSeed(undefined);
     setFailed("");
     setWebRevalidateError("");
     setStatus(null);
@@ -328,7 +350,7 @@ export function SessionGate({ children }: { children: ReactNode }) {
   }, []);
 
   const applyVerifiedIdentity = useCallback(
-    (payload: unknown, key: string, generation: string) => {
+    (payload: AccountProfile, key: string, generation: string) => {
       // Verified identity change (including same display name with a different
       // `sub`): clear old cache/DOM/in-flight actions and mount a fresh tree
       // seeded with the newly verified `/api/user` payload (no second fetch).
@@ -340,66 +362,73 @@ export function SessionGate({ children }: { children: ReactNode }) {
       resetFeatureSessionState();
       baselineRef.current = key;
       generationRef.current = generation;
-      setAccountSeed(accountSeedOf(payload));
+      setAccountSeed(payload);
       advance((n) => n + 1);
     },
     [],
   );
 
-  // Event-driven visible/focus revalidation: one `/api/user` identity check
-  // (includes sub) when the page resumes focus/visibility/online.
-  const revalidateIdentity = useCallback(async () => {
-    if (!mountedRef.current) return;
-    if (
-      !statusRef.current?.authenticated ||
-      identityPhaseRef.current !== "ready"
-    )
-      return;
-    if (identityInFlightRef.current) return;
-    const epoch = identityEpochRef.current;
-    let tracked: Promise<void>;
-    tracked = (async () => {
-      const verified = await withinSessionDeadline(verifyIdentityPair);
-      if (!mountedRef.current || epoch !== identityEpochRef.current) return;
-      if (verified.unstable) {
-        // Generation moved while `/api/user` was in flight: the profile result
-        // cannot be paired with a generation. Hide the old tree and re-verify
-        // through the bounded boot path (never adopt an unverified baseline).
-        refreshIdentityAfterChange();
-        return;
-      }
-      if (baselineRef.current === null) {
-        baselineRef.current = verified.key;
-        generationRef.current = verified.generation;
-        return;
-      }
-      if (verified.key !== baselineRef.current) {
-        applyVerifiedIdentity(
-          verified.payload,
-          verified.key,
-          verified.generation,
+  const invalidateGeneration = useCallback(() => {
+    if (++unstableReads.current >= MAX_IDENTITY_VERIFY_ATTEMPTS)
+      failIdentityGuard("账号身份复核期间状态变化，请重试");
+    else refreshIdentityAfterChange();
+  }, [failIdentityGuard, refreshIdentityAfterChange]);
+
+  const readProfile = useCallback<ReadProfile>(
+    async (signal) => {
+      const epoch = identityEpochRef.current;
+      const current = () =>
+        mountedRef.current &&
+        epoch === identityEpochRef.current &&
+        !signal.aborted;
+      let local = true;
+      try {
+        // The first read is paired with the admission generation. Later reads
+        // take a fresh sample before fetching, including focus and manual retry.
+        const before =
+          baselineRef.current === null
+            ? generationRef.current
+            : await fetchIdentityGeneration(signal);
+        if (!current() || !before) throw new Error("会话已失效");
+        local = false;
+        const payload = await withinSessionDeadline(
+          (s) => api<unknown>("/api/user", { signal: s }),
+          signal,
         );
-        return;
+        if (!current()) throw new Error("会话已失效");
+        local = true;
+        const after = await fetchIdentityGeneration(signal);
+        if (!current()) throw new Error("会话已失效");
+        if (before !== after) {
+          invalidateGeneration();
+          throw new Error("账号已变化");
+        }
+        local = false;
+        const profile = accountSeedOf(payload);
+        const key = identityKeyOf(payload);
+        if (!key) throw new Error("账号信息格式异常");
+        unstableReads.current = 0;
+        if (baselineRef.current !== null && baselineRef.current !== key) {
+          applyVerifiedIdentity(profile, key, after);
+          throw new Error("账号已变化");
+        }
+        baselineRef.current = key;
+        generationRef.current = after;
+        return profile;
+      } catch (error) {
+        // A fresh tree has no prior account to expose. Only its cloud query
+        // may fail in place; a broken local guard or failed recheck locks it.
+        if (current() && (local || baselineRef.current !== null))
+          failIdentityGuard(
+            error instanceof SessionTimeout
+              ? `账号身份复核失败：${error.message}`
+              : "账号身份复核失败，请重试",
+          );
+        throw error;
       }
-      // Same identity: keep tree/drafts; pair the generation observed around
-      // the verification (e.g., same-sub re-login epoch change is not a reset).
-      generationRef.current = verified.generation;
-    })()
-      .catch((error: unknown) => {
-        if (!mountedRef.current || epoch !== identityEpochRef.current) return;
-        failIdentityGuard(
-          error instanceof SessionTimeout
-            ? `账号身份复核失败：${error.message}`
-            : "账号身份复核失败，请重试",
-        );
-      })
-      .finally(() => {
-        if (identityInFlightRef.current === tracked)
-          identityInFlightRef.current = null;
-      });
-    identityInFlightRef.current = tracked;
-    await tracked;
-  }, [applyVerifiedIdentity, failIdentityGuard, refreshIdentityAfterChange]);
+    },
+    [applyVerifiedIdentity, failIdentityGuard, invalidateGeneration],
+  );
 
   // Steady-state visible tick: only the lightweight local generation endpoint
   // (never cloud profile/rights). A changed generation unmounts the old tree
@@ -414,16 +443,10 @@ export function SessionGate({ children }: { children: ReactNode }) {
     if (identityInFlightRef.current) return;
     const epoch = identityEpochRef.current;
     let tracked: Promise<void>;
-    tracked = withinSessionDeadline(fetchIdentityGeneration)
+    tracked = fetchIdentityGeneration()
       .then((generation) => {
         if (!mountedRef.current || epoch !== identityEpochRef.current) return;
-        if (generationRef.current === null) {
-          // Never adopt a generation without a paired `/api/user` result.
-          refreshIdentityAfterChange();
-          return;
-        }
-        if (generation === generationRef.current) return;
-        refreshIdentityAfterChange();
+        if (generation !== generationRef.current) invalidateGeneration();
       })
       .catch((error: unknown) => {
         if (!mountedRef.current || epoch !== identityEpochRef.current) return;
@@ -439,7 +462,7 @@ export function SessionGate({ children }: { children: ReactNode }) {
       });
     identityInFlightRef.current = tracked;
     await tracked;
-  }, [failIdentityGuard, refreshIdentityAfterChange]);
+  }, [failIdentityGuard, invalidateGeneration]);
 
   const revokeWebSession = useCallback(() => {
     // Explicit removal/clear is a revocation: hide the private tree and abort
@@ -455,6 +478,7 @@ export function SessionGate({ children }: { children: ReactNode }) {
     cancelSessionRequests();
     resetFeatureSessionState();
     setFailed("");
+    setAccountSeed(undefined);
     adoptSessionToken("");
     advance((n) => n + 1);
     setStatus((previous) => ({
@@ -598,33 +622,22 @@ export function SessionGate({ children }: { children: ReactNode }) {
     identityPhaseRef.current = "boot";
     setIdentityPhase("boot");
     let tracked: Promise<void>;
-    tracked = withinSessionDeadline(async (signal) => {
-      let verified: Extract<VerifiedIdentity, { unstable: false }> | null =
-        null;
-      for (let attempt = 0; attempt < MAX_IDENTITY_VERIFY_ATTEMPTS; attempt++) {
-        if (controller.signal.aborted || epoch !== identityEpochRef.current)
+    tracked = fetchIdentityGeneration(controller.signal)
+      .then((localGeneration) => {
+        if (
+          controller.signal.aborted ||
+          !mountedRef.current ||
+          epoch !== identityEpochRef.current
+        )
           return;
-        const result = await verifyIdentityPair(signal);
-        if (!result.unstable) {
-          verified = result;
-          break;
-        }
-      }
-      if (
-        controller.signal.aborted ||
-        !mountedRef.current ||
-        epoch !== identityEpochRef.current
-      )
-        return;
-      if (!verified) throw new Error("账号身份复核期间状态变化，请重试");
-      baselineRef.current = verified.key;
-      generationRef.current = verified.generation;
-      setAccountSeed(accountSeedOf(verified.payload));
-      identityPhaseRef.current = "ready";
-      setIdentityPhase("ready");
-      setIdentityError("");
-      advance((n) => n + 1);
-    }, controller.signal)
+        baselineRef.current = null;
+        generationRef.current = localGeneration;
+        setAccountSeed(undefined);
+        identityPhaseRef.current = "ready";
+        setIdentityPhase("ready");
+        setIdentityError("");
+        advance((n) => n + 1);
+      })
       .catch((error: unknown) => {
         if (
           controller.signal.aborted ||
@@ -659,39 +672,24 @@ export function SessionGate({ children }: { children: ReactNode }) {
   // Unchanged identity keeps tree/drafts/uploads; changes/rebuilds on verify.
   useEffect(() => {
     if (!status?.authenticated || identityPhase !== "ready") return;
-    let lastResume = 0;
+    // Do not suspend local checks while the cloud profile is pending.
     const onResume = () => {
-      if (document.visibilityState === "hidden") return;
-      if (identityInFlightRef.current) return;
-      const now = Date.now();
-      if (now - lastResume < 400) return;
-      lastResume = now;
-      void revalidateIdentity();
+      if (document.visibilityState !== "hidden") void checkIdentityGeneration();
     };
     const timer = window.setInterval(() => {
       if (document.visibilityState === "hidden") return;
       if (identityInFlightRef.current) return;
       void checkIdentityGeneration();
     }, 1500);
-    window.addEventListener("focus", onResume);
-    window.addEventListener("pageshow", onResume);
-    window.addEventListener("online", onResume);
     document.addEventListener("visibilitychange", onResume);
     return () => {
       window.clearInterval(timer);
-      window.removeEventListener("focus", onResume);
-      window.removeEventListener("pageshow", onResume);
-      window.removeEventListener("online", onResume);
       document.removeEventListener("visibilitychange", onResume);
     };
-  }, [
-    status?.authenticated,
-    identityPhase,
-    revalidateIdentity,
-    checkIdentityGeneration,
-  ]);
+  }, [status?.authenticated, identityPhase, checkIdentityGeneration]);
 
   function retryIdentity() {
+    unstableReads.current = 0;
     identityEpochRef.current += 1;
     baselineRef.current = null;
     generationRef.current = null;
@@ -750,6 +748,7 @@ export function SessionGate({ children }: { children: ReactNode }) {
       </SessionPanel>
     );
   const session: Session = {
+    readProfile,
     passwordEnabled: status.enabled,
     logoutWeb: async () => {
       await api("/api/web-auth/logout", { method: "POST" });

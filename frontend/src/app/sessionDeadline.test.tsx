@@ -56,7 +56,6 @@ afterEach(() => {
 for (const endpoint of [
   "/api/web-auth/status",
   "/api/account/identity-generation",
-  "/api/user",
 ])
   it(`fails closed on hung ${endpoint} even if abort is ignored`, async () => {
     vi.useFakeTimers();
@@ -77,15 +76,32 @@ for (const endpoint of [
       await vi.advanceTimersByTimeAsync(0);
     });
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(16000);
+      await vi.advanceTimersByTimeAsync(5000);
     });
     expect(screen.getByRole("alert").textContent).toContain("超时");
     expect(signal?.aborted).toBe(true);
     expect(screen.queryByText("private")).toBeNull();
   });
+it("admits a fresh tree after local verification without waiting for the profile", async () => {
+  let users = 0;
+  vi.stubGlobal("fetch", async (url: URL) => {
+    if (url.pathname === "/api/user") {
+      users++;
+      return new Promise(() => {});
+    }
+    return Response.json({
+      enabled: false,
+      authenticated: true,
+      generation: "1".repeat(64),
+    });
+  });
+  render(<SessionGate>private</SessionGate>);
+  expect(await screen.findByText("private")).toBeTruthy();
+  expect(users).toBe(1);
+});
 it("does not swallow a spontaneous WebView AbortError during identity boot", async () => {
   vi.stubGlobal("fetch", async (url: URL) => {
-    if (url.pathname === "/api/user")
+    if (url.pathname === "/api/account/identity-generation")
       throw new DOMException("interrupted", "AbortError");
     return Response.json({
       enabled: false,

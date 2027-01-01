@@ -624,7 +624,7 @@ async fn get_files(
         Ok(client) => client,
         Err(err) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
     };
-    match client.list_all_files(parent).await {
+    match client.web_files(parent).await {
         Ok(items) => json_response(
             StatusCode::OK,
             json!({"list": items, "total": items.len()}),

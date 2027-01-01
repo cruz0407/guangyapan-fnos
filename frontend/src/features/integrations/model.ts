@@ -55,10 +55,28 @@ export function decodeIntegrationToggle(payload: unknown): boolean {
   return payload.enabled;
 }
 
+// Never fill in missing authorization details. Drop only the malformed
+// request/client, retaining independently validated records.
+function authorizationRows<T>(
+  rows: unknown[],
+  decode: (item: unknown) => T,
+): T[] {
+  const result: T[] = [];
+  for (const item of rows) {
+    try {
+      result.push(decode(item));
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== "联动授权响应格式异常")
+        throw error;
+    }
+  }
+  if (rows.length && !result.length) throw new Error("联动授权响应格式异常");
+  return result;
+}
 export function decodeRequestsList(payload: unknown): IntegrationRequest[] {
   if (!isRecord(payload) || !Array.isArray(payload.requests))
     throw new Error("联动授权响应格式异常");
-  return payload.requests.map((item) => {
+  return authorizationRows(payload.requests, (item) => {
     if (!isRecord(item)) throw new Error("联动授权响应格式异常");
     const requestId = requireString(item, "request_id");
     if (!requestId) throw new Error("联动授权响应格式异常");
@@ -77,7 +95,7 @@ export function decodeRequestsList(payload: unknown): IntegrationRequest[] {
 export function decodeClientsList(payload: unknown): IntegrationClient[] {
   if (!isRecord(payload) || !Array.isArray(payload.clients))
     throw new Error("联动授权响应格式异常");
-  return payload.clients.map((item) => {
+  return authorizationRows(payload.clients, (item) => {
     if (!isRecord(item)) throw new Error("联动授权响应格式异常");
     const clientId = requireString(item, "client_id");
     if (!clientId) throw new Error("联动授权响应格式异常");

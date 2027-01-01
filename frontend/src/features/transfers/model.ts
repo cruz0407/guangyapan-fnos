@@ -190,7 +190,8 @@ export function parseDownloadsSnapshot(payload: unknown): DownloadsSnapshot {
   const record = recordOf(payload);
   if (!record) throw new Error("下载快照格式异常");
   const summary = parseTransferSummary(record);
-  const rawDownloads = recordOf(record.downloads);
+  const rawDownloads =
+    record.downloads === null ? {} : recordOf(record.downloads);
   if (!rawDownloads) throw new Error("下载快照缺少任务列表");
   const downloads: DownloadTask[] = [];
   for (const [key, value] of Object.entries(rawDownloads)) {
@@ -293,12 +294,11 @@ export function isDownloadRunning(status: string): boolean {
 
 export function activeDownloads(tasks: DownloadTask[]): DownloadTask[] {
   const active = tasks.filter((task) => isDownloadActive(task.status));
-  const rank = (task: DownloadTask) =>
-    task.status === "downloading" || task.status === "getting_url"
-      ? 0
-      : task.status === "pending"
-        ? 1
-        : 2;
+  const rank = (task: DownloadTask) => {
+    if (task.status === "downloading" || task.status === "getting_url")
+      return 0;
+    return task.status === "pending" ? 1 : 2;
+  };
   return [...active].sort((a, b) => {
     const delta = rank(a) - rank(b);
     if (delta !== 0) return delta;
@@ -559,7 +559,7 @@ export function evaluateTransferAction(
       if (d?.success === true && d.deleted === true) {
         return {
           ok: true,
-          message: "已删除下载任务" + fileDeleteOutcomeNote(d, deleteFile),
+          message: `已删除下载任务${fileDeleteOutcomeNote(d, deleteFile)}`,
         };
       }
       if (d?.success === true) {
@@ -638,7 +638,7 @@ export function batchSummary(items: DownloadItem[]): {
   const fileCount = items.filter((item) => item.resType !== 2).length;
   const dirCount = items.filter((item) => item.resType === 2).length;
   const totalBytes = items.reduce(
-    (sum, item) => sum + (item.resType !== 2 ? item.fileSize : 0),
+    (sum, item) => sum + (item.resType === 2 ? 0 : item.fileSize),
     0,
   );
   const parts: string[] = [];

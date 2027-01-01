@@ -41,7 +41,7 @@ export interface IdentityFixtureState {
 export const SYNTHETIC_IDENTITY = {
   fingerprint: "sha256:0123456789abcdef0123456789abcdef",
   releaseUrl: "https://github.com/cruz0407/guangyapan-fnos/releases",
-  currentVersion: "1.4.3",
+  currentVersion: "1.4.4",
   nextVersion: "1.10.0",
 };
 

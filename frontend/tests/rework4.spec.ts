@@ -214,7 +214,10 @@ test("P1: generation changing during initial mount never adopts the stale identi
   });
   await page.goto(loopback.origin + "/next/#/files");
   await expect.poll(() => bootUserCalls).toBe(1);
-  // Identity changes while the initial admission /api/user is in flight.
+  // Files now mount independently. Prove the old tree existed before the
+  // switch, then wait for both the new row and its paired account query.
+  await expect(page.getByTitle("row0.mkv")).toBeVisible();
+  await expect(page.locator("#userNameText")).toHaveText("连接中...");
   state.identitySub = "synthetic-person-B";
   state.files = {
     list: [{ fileId: "f-b", fileName: "row1.mkv", resType: 1, fileSize: 2048 }],
@@ -223,6 +226,7 @@ test("P1: generation changing during initial mount never adopts the stale identi
   releaseBoot?.();
   await expect(page.getByTitle("row1.mkv")).toBeVisible({ timeout: 5000 });
   await expect(page.getByTitle("row0.mkv")).toHaveCount(0);
+  await expect(page.locator("#userNameText")).toHaveText("合成用户");
   expect(bootUserCalls).toBe(2);
 });
 
