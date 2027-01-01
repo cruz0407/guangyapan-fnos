@@ -7,6 +7,16 @@ name: Rust FPK Release
 # 或未递增直接失败；push main 自动模式遇到已发布 tag/Release 或未递增版本会跳过发布，
 # 但 tag 已存在却没有对应 Release 时明确失败并提示人工处理。绝不覆盖/刷新已有版本 Release
 # 的资产或正文，也不复用/移动已发布 tag。默认标签为 v<manifest version>（当前 v1.4.2）。
+#
+# 发布流水线结构（避免与 PR CI 重复）：
+#   1. check：只读版本/tag/Release 守卫（check_release_version.py），决定是否发布；
+#   2. web-contract：仅在需要发布时运行，只做同 SHA 的前端提交快照完整性校验
+#      （npm ci + npm run verify），完整前端测试/构建/静态资源契约由 PR CI 与 main 的
+#      Web next CI、Rust CI 负责，release 不再重复；
+#   3. build：x86_64 与 arm 双架构矩阵并行编译、打包、GLIBC <= 2.36 与 FPK 布局/运行
+#      版本验证，各自上传 FPK artifact（x86_64 带 --smoke-start，arm 按静态校验语义）；
+#   4. publish：仅在 web-contract 与全部 build 成功后下载 artifact、生成
+#      SHA256SUMS.txt、提取 RELEASE_NOTES.md 并仅创建新 tag/Release（Latest）。
 on:
   workflow_dispatch:
     inputs:
@@ -18,7 +28,7 @@ on:
     branches: [main]
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: rust-fpk-release-main
@@ -29,6 +39,8 @@ jobs:
     name: Check target tag/release (auto on main push, strict manual)
     runs-on: ubuntu-22.04
     timeout-minutes: 10
+    permissions:
+      contents: read
     outputs:
       should_release: ${{ steps.guard.outputs.should_release }}
       target_tag: ${{ steps.guard.outputs.target_tag }}
@@ -58,9 +70,11 @@ jobs:
           python3 .github/scripts/check_release_version.py "${ARGS[@]}"
 
   web-contract:
-    name: Verify embedded web snapshot and static/legacy contracts (same SHA)
+    name: Verify committed web snapshot (same SHA)
+    needs: check
+    if: needs.check.outputs.should_release == 'true'
     runs-on: ubuntu-22.04
-    timeout-minutes: 30
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -70,39 +84,37 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node 24.16.0
+        # actions/setup-node v4.4.0
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24.16.0'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
-      - name: Setup Rust 1.97.1
-        uses: dtolnay/rust-toolchain@da2b554c362a8fbda0a607a8a294b84449b1f5a4
-
       - name: Validate committed web snapshot without rewriting it
         working-directory: frontend
         run: |
           npm ci --no-audit --no-fund
-          npm run format:check
-          npm run typecheck
-          npm test
           npm run verify
 
-      - name: Verify embedded Rust contracts without frontend/dist
-        run: |
-          rm -rf frontend/dist
-          cargo fetch --locked
-          cargo build --offline --locked --bin guangyapan-rs
-          cargo test --offline --locked --bin guangyapan-rs static_assets::tests
-          cargo test --offline --locked --bin guangyapan-rs next_assets
-          cargo test --offline --locked --bin guangyapan-rs legacy_entry
-
-  build-and-release:
-    name: Build Rust FPK and publish release
+  build:
+    name: Build and verify Rust FPK (${{ matrix.arch }})
     needs: [check, web-contract]
     if: needs.check.outputs.should_release == 'true'
     runs-on: ubuntu-22.04
-    timeout-minutes: 60
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            fpk_arch: x86_64
+            target: x86_64-unknown-linux-gnu
+          - arch: arm
+            fpk_arch: arm
+            target: aarch64-unknown-linux-gnu
     steps:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -111,6 +123,8 @@ jobs:
 
       - name: Install build and verification tools (binutils, arm64 cross)
         timeout-minutes: 10
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
 
@@ -121,7 +135,7 @@ jobs:
             -o Acquire::ForceIPv4=true
           )
           PACKAGES=()
-          TOOLS=(readelf cmake aarch64-linux-gnu-gcc aarch64-linux-gnu-ar)
+          TOOLS=(readelf cmake)
 
           add_package() {
             local pkg="$1"
@@ -175,7 +189,10 @@ jobs:
 
           require_tool readelf binutils
           require_tool cmake cmake
-          require_arm64_cross
+          if [ "$TARGET" = "aarch64-unknown-linux-gnu" ]; then
+            TOOLS+=(aarch64-linux-gnu-gcc aarch64-linux-gnu-ar)
+            require_arm64_cross
+          fi
 
           if [ "${#PACKAGES[@]}" -eq 0 ]; then
             echo "All required tools are already installed; skipping apt-get."
@@ -199,9 +216,8 @@ jobs:
       - name: Setup Rust 1.97.1
         # 1.97.1
         uses: dtolnay/rust-toolchain@da2b554c362a8fbda0a607a8a294b84449b1f5a4
-
-      - name: Add arm64 Linux target
-        run: rustup target add aarch64-unknown-linux-gnu
+        with:
+          targets: ${{ matrix.target }}
 
       - name: Resolve version and tag
         id: version
@@ -220,23 +236,18 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "Resolved Rust FPK version=${VERSION} tag=${TAG}"
 
-      - name: Build x86_64 Rust server binary (inject manifest runtime version)
-        run: |
-          # packaging/build_fpk.sh reads packaging/rust/manifest and exports
-          # GYP_RUNTIME_VERSION so packaged binaries report 1.4.2 everywhere.
-          ./packaging/build_fpk.sh build-rust --target x86_64-unknown-linux-gnu
-          ls -l target/x86_64-unknown-linux-gnu/release/guangyapan-rs
-
-      - name: Build arm64 Rust server binary (inject manifest runtime version)
+      - name: Build Rust server binary (inject manifest runtime version)
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
           CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
           AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-ar
         run: |
-          ./packaging/build_fpk.sh build-rust --target aarch64-unknown-linux-gnu
-          ls -l target/aarch64-unknown-linux-gnu/release/guangyapan-rs
+          # packaging/build_fpk.sh reads packaging/rust/manifest and exports
+          # GYP_RUNTIME_VERSION so packaged binaries report 1.4.2 everywhere.
+          ./packaging/build_fpk.sh build-rust --target "${{ matrix.target }}"
+          ls -l "target/${{ matrix.target }}/release/guangyapan-rs"
 
-      - name: Build FPK packages (x86_64 + arm)
+      - name: Build FPK package
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
@@ -245,51 +256,93 @@ jobs:
           ./packaging/build_fpk.sh build \
             --repo . \
             --profile rust \
-            --arch x86_64 \
-            --binary target/x86_64-unknown-linux-gnu/release/guangyapan-rs \
+            --arch "${{ matrix.fpk_arch }}" \
+            --binary "target/${{ matrix.target }}/release/guangyapan-rs" \
             --scripts packaging/rust/cmd \
             --out-dir dist
-          ./packaging/build_fpk.sh build \
-            --repo . \
-            --profile rust \
-            --arch arm \
-            --binary target/aarch64-unknown-linux-gnu/release/guangyapan-rs \
-            --scripts packaging/rust/cmd \
-            --out-dir dist
-          test -f "dist/guangyapan-${VERSION}-x86_64.fpk"
-          test -f "dist/guangyapan-${VERSION}-arm.fpk"
+          if [ "${{ matrix.fpk_arch }}" = "x86_64" ]; then
+            test -f "dist/guangyapan-${VERSION}-x86_64.fpk"
+          else
+            test -f "dist/guangyapan-${VERSION}-arm.fpk"
+          fi
           ls -l dist
 
       - name: Verify GLIBC <= 2.36, FPK layout and runtime version
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          TARGET: ${{ matrix.target }}
+          FPK_ARCH: ${{ matrix.fpk_arch }}
         run: |
           python3 tests/packaging_ci/check_glibc.py \
             --max 2.36 \
-            --binary target/x86_64-unknown-linux-gnu/release/guangyapan-rs \
-            --fpk "dist/guangyapan-${VERSION}-x86_64.fpk"
-          python3 tests/packaging_ci/check_glibc.py \
-            --max 2.36 \
-            --binary target/aarch64-unknown-linux-gnu/release/guangyapan-rs \
-            --fpk "dist/guangyapan-${VERSION}-arm.fpk"
-          python3 tests/packaging_ci/verify_fpk.py \
-            --repo . \
-            --arch x86_64 \
-            --target x86_64-unknown-linux-gnu \
-            --fpk "dist/guangyapan-${VERSION}-x86_64.fpk" \
-            --binary target/x86_64-unknown-linux-gnu/release/guangyapan-rs \
-            --smoke-start
-          python3 tests/packaging_ci/verify_fpk.py \
-            --repo . \
-            --arch arm \
-            --target aarch64-unknown-linux-gnu \
-            --fpk "dist/guangyapan-${VERSION}-arm.fpk" \
-            --binary target/aarch64-unknown-linux-gnu/release/guangyapan-rs
+            --binary "target/${TARGET}/release/guangyapan-rs" \
+            --fpk "dist/guangyapan-${VERSION}-${FPK_ARCH}.fpk"
+          VERIFY_ARGS=(
+            --repo .
+            --arch "$FPK_ARCH"
+            --target "$TARGET"
+            --fpk "dist/guangyapan-${VERSION}-${FPK_ARCH}.fpk"
+            --binary "target/${TARGET}/release/guangyapan-rs"
+          )
+          if [ "$FPK_ARCH" = "x86_64" ]; then
+            VERIFY_ARGS+=(--smoke-start)
+          fi
+          python3 tests/packaging_ci/verify_fpk.py "${VERIFY_ARGS[@]}"
+
+      - name: Upload FPK artifact (not a release)
+        # actions/upload-artifact v4.6.2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: fpk-${{ matrix.arch }}
+          path: dist/*.fpk
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish GitHub Release
+    needs: [check, web-contract, build]
+    if: needs.check.outputs.should_release == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Download built FPK artifacts
+        # actions/download-artifact v4.3.0
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: fpk-*
+          merge-multiple: true
+          path: dist
+
+      - name: Resolve version and tag
+        id: version
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag_name }}
+          EXPECTED_TAG: ${{ needs.check.outputs.target_tag }}
+          EXPECTED_VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          VERSION=$(grep -m1 '^version=' packaging/rust/manifest | \
+            sed -E 's/^version="([^"]+)".*/\1/')
+          test -n "$VERSION"
+          TAG="${INPUT_TAG:-v${VERSION}}"
+          test "$TAG" = "$EXPECTED_TAG"
+          test "$VERSION" = "$EXPECTED_VERSION"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Resolved Rust FPK version=${VERSION} tag=${TAG}"
 
       - name: Generate SHA256SUMS.txt
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
+          test -f "dist/guangyapan-${VERSION}-x86_64.fpk"
+          test -f "dist/guangyapan-${VERSION}-arm.fpk"
           (
             cd dist
             sha256sum \
@@ -320,7 +373,9 @@ jobs:
           fi
           echo "Creating new release $TAG ..."
           gh release create "$TAG" \
-            dist/guangyapan-*.fpk dist/SHA256SUMS.txt \
+            "dist/guangyapan-${VERSION}-x86_64.fpk" \
+            "dist/guangyapan-${VERSION}-arm.fpk" \
+            dist/SHA256SUMS.txt \
             --target main \
             --title "光鸭网盘 fnOS v${VERSION}" \
             --notes-file release-notes.md \
