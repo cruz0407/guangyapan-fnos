@@ -430,6 +430,8 @@ export default function Logs() {
       {confirmClear && (
         <Dialog
           title="清空系统运行日志？"
+          width="440px"
+          busy={busy === "clear"}
           onClose={() => {
             if (busy !== "clear") setConfirmClear(false);
           }}
@@ -445,7 +447,7 @@ export default function Logs() {
               </button>
               <button
                 type="button"
-                className="btn-primary"
+                className="btn-danger"
                 disabled={busy === "clear"}
                 onClick={() => void confirmClearLogs()}
               >

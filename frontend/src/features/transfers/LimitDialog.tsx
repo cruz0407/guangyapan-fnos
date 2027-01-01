@@ -94,6 +94,17 @@ export function LimitDialog({ onClose }: { onClose: () => void }) {
   return (
     <Dialog
       title="传输限速"
+      busy={busy}
+      action={
+        <button
+          type="button"
+          className="btn-primary"
+          disabled={busy}
+          onClick={() => void save()}
+        >
+          {busy ? "正在保存..." : "保存限速"}
+        </button>
+      }
       onClose={() => {
         if (!busyRef.current) onClose();
       }}
@@ -157,16 +168,6 @@ export function LimitDialog({ onClose }: { onClose: () => void }) {
             {error}
           </p>
         ) : null}
-        <footer className="modal-footer">
-          <button
-            type="button"
-            className="btn-primary btn-sm"
-            disabled={busy}
-            onClick={() => void save()}
-          >
-            {busy ? "正在保存..." : "保存限速"}
-          </button>
-        </footer>
       </div>
     </Dialog>
   );

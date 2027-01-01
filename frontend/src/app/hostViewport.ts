@@ -36,9 +36,10 @@ interface MediaSnapshot {
   original: string;
 }
 
-function collectMediaRules(): MediaSnapshot[] {
+function collectMediaRules(seen: WeakSet<CSSMediaRule>): MediaSnapshot[] {
   const snapshots: MediaSnapshot[] = [];
-  const seen = new Set<string>();
+  // Distinct @media blocks often share a breakpoint. Every block must be
+  // rebased, not just the first occurrence of each media string.
   for (const sheet of Array.from(document.styleSheets)) {
     let rules: CSSRuleList;
     try {
@@ -48,10 +49,10 @@ function collectMediaRules(): MediaSnapshot[] {
     }
     for (const rule of Array.from(rules)) {
       if (typeof CSSMediaRule === "undefined") break;
-      if (!(rule instanceof CSSMediaRule)) continue;
+      if (!(rule instanceof CSSMediaRule) || seen.has(rule)) continue;
+      seen.add(rule);
       const original = rule.media.mediaText;
-      if (!/(?:width|height):/.test(original) || seen.has(original)) continue;
-      seen.add(original);
+      if (!/(?:width|height):/.test(original)) continue;
       snapshots.push({ media: rule.media, original });
     }
   }
@@ -65,9 +66,10 @@ export function installHostViewportWatcher(): () => void {
   const root = document.documentElement;
   const coarse = window.matchMedia("(pointer: coarse)");
   const noHover = window.matchMedia("(hover: none)");
-  const rules = collectMediaRules();
+  const seen = new WeakSet<CSSMediaRule>();
+  const rules = collectMediaRules(seen);
   let previous = 1;
-  const update = () => {
+  const update = (force = false) => {
     const touch =
       coarse.matches ||
       ((navigator.maxTouchPoints ?? 0) > 0 && noHover.matches);
@@ -84,7 +86,7 @@ export function installHostViewportWatcher(): () => void {
       devicePixelRatio: window.devicePixelRatio || 1,
       mobileUserAgent,
     });
-    if (scale === previous) return;
+    if (!force && scale === previous) return;
     previous = scale;
     for (const item of rules) {
       item.media.mediaText =
@@ -98,15 +100,34 @@ export function installHostViewportWatcher(): () => void {
     root.style.setProperty("--host-scale", String(scale));
     root.classList.toggle("wide-phone", scale > 1);
   };
+  // Vite loads route CSS after the first viewport pass. Capture load (it
+  // doesn't bubble) and retain each rule's unscaled value exactly once.
+  const loaded = (event: Event) => {
+    if (
+      !(event.target instanceof HTMLLinkElement) ||
+      event.target.rel !== "stylesheet"
+    )
+      return;
+    const added = collectMediaRules(seen);
+    if (!added.length) return;
+    rules.push(...added);
+    update(true);
+  };
+  const resize = () => update();
   update();
-  window.addEventListener("resize", update);
-  window.screen?.orientation?.addEventListener?.("change", update);
-  coarse.addEventListener?.("change", update);
-  noHover.addEventListener?.("change", update);
+  document.addEventListener("load", loaded, true);
+  window.addEventListener("resize", resize);
+  window.screen?.orientation?.addEventListener?.("change", resize);
+  coarse.addEventListener?.("change", resize);
+  noHover.addEventListener?.("change", resize);
   return () => {
-    window.removeEventListener("resize", update);
-    window.screen?.orientation?.removeEventListener?.("change", update);
-    coarse.removeEventListener?.("change", update);
-    noHover.removeEventListener?.("change", update);
+    document.removeEventListener("load", loaded, true);
+    window.removeEventListener("resize", resize);
+    window.screen?.orientation?.removeEventListener?.("change", resize);
+    coarse.removeEventListener?.("change", resize);
+    noHover.removeEventListener?.("change", resize);
+    for (const rule of rules) rule.media.mediaText = rule.original;
+    root.style.removeProperty("--host-scale");
+    root.classList.remove("wide-phone");
   };
 }

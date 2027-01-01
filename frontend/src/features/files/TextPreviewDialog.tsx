@@ -55,6 +55,18 @@ export function TextPreviewDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Legacy closed and cleared the preview on pagehide so a back/forward
+  // cache entry never restores the viewed file contents.
+  useEffect(() => {
+    function onPageHide() {
+      setItems([]);
+      setStatus("");
+      onClose();
+    }
+    window.addEventListener("pagehide", onPageHide);
+    return () => window.removeEventListener("pagehide", onPageHide);
+  }, [onClose]);
+
   return (
     <Dialog title="文本预览" onClose={onClose}>
       <p role="status" aria-live="polite" className="legacy-notice">

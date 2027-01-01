@@ -866,7 +866,10 @@ describe("UploadsPanel", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "上传文件" }));
     expect(screen.getByText("上传文件到光鸭网盘")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    expect(screen.queryByRole("button", { name: "取消" })).toBeNull();
+    fireEvent.click(
+      screen.getByText("关闭", { selector: ".modal-footer button" }),
+    );
     expect(screen.queryByText("上传文件到光鸭网盘")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "上传文件夹" }));
     expect(screen.getByText("上传文件夹到光鸭网盘")).toBeTruthy();

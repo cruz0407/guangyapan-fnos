@@ -373,7 +373,14 @@ export function DownloadConfirmDialog({
 
   if (duplicate) {
     return (
-      <Dialog title="目标文件已存在" onClose={guardClose}>
+      <Dialog
+        title="目标文件已存在"
+        onClose={guardClose}
+        width="480px"
+        className="duplicate-confirm"
+        busy={busy}
+        hideCancel
+      >
         <div className="legacy-stack">
           <p>目标 NAS 目录中已存在同名文件：</p>
           <p className="legacy-item-title">{duplicate.item.fileName}</p>
@@ -383,7 +390,7 @@ export function DownloadConfirmDialog({
               {error}
             </p>
           ) : null}
-          <div className="legacy-list">
+          <div className="duplicate-actions">
             <button
               type="button"
               className="btn-primary btn-sm"
@@ -397,7 +404,7 @@ export function DownloadConfirmDialog({
             </button>
             <button
               type="button"
-              className="legacy-warning"
+              className="btn-secondary duplicate-overwrite"
               disabled={busy}
               onClick={() => void resolveDuplicate("overwrite")}
             >
@@ -432,7 +439,21 @@ export function DownloadConfirmDialog({
 
   return (
     <>
-      <Dialog title={title} onClose={guardClose}>
+      <Dialog
+        title={title}
+        onClose={guardClose}
+        busy={busy}
+        action={
+          <button
+            type="button"
+            className="btn-primary"
+            disabled={busy || space?.insufficient === true}
+            onClick={() => void submitPrimary()}
+          >
+            {busy ? "正在提交..." : submitLabel}
+          </button>
+        }
+      >
         <div className="legacy-stack">
           <div className="legacy-item">
             <Icon
@@ -548,17 +569,6 @@ export function DownloadConfirmDialog({
               {error}
             </p>
           ) : null}
-
-          <footer className="modal-footer">
-            <button
-              type="button"
-              className="btn-primary btn-sm"
-              disabled={busy || space?.insufficient === true}
-              onClick={() => void submitPrimary()}
-            >
-              {busy ? "正在提交..." : submitLabel}
-            </button>
-          </footer>
         </div>
       </Dialog>
       {folderOpen ? (

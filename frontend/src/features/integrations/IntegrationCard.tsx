@@ -394,19 +394,23 @@ export function IntegrationCard() {
           onClose={() => {
             if (!toggleBusy) setConfirmDisable(false);
           }}
+          width="460px"
+          busy={toggleBusy}
+          action={
+            <button
+              type="button"
+              className="btn-danger btn-sm"
+              disabled={toggleBusy}
+              onClick={() => {
+                setConfirmDisable(false);
+                void handleToggle(false);
+              }}
+            >
+              {toggleBusy ? "处理中…" : "确认关闭联动接口"}
+            </button>
+          }
         >
           <p>{DISABLE_CONFIRM_TEXT}</p>
-          <button
-            type="button"
-            className="btn-danger btn-sm"
-            disabled={toggleBusy}
-            onClick={() => {
-              setConfirmDisable(false);
-              void handleToggle(false);
-            }}
-          >
-            {toggleBusy ? "处理中…" : "确认关闭联动接口"}
-          </button>
         </Dialog>
       )}
       {confirmReject && (
@@ -415,20 +419,24 @@ export function IntegrationCard() {
           onClose={() => {
             if (pendingAction === "") setConfirmReject(null);
           }}
+          width="460px"
+          busy={pendingAction !== ""}
+          action={
+            <button
+              type="button"
+              className="btn-danger btn-sm"
+              disabled={pendingAction !== ""}
+              onClick={() => {
+                const target = confirmReject;
+                setConfirmReject(null);
+                if (target) void runAction("reject", target.request_id);
+              }}
+            >
+              {pendingAction.startsWith("reject:") ? "处理中…" : "确认拒绝"}
+            </button>
+          }
         >
           <p>{REJECT_CONFIRM_TEXT}</p>
-          <button
-            type="button"
-            className="btn-danger btn-sm"
-            disabled={pendingAction !== ""}
-            onClick={() => {
-              const target = confirmReject;
-              setConfirmReject(null);
-              if (target) void runAction("reject", target.request_id);
-            }}
-          >
-            {pendingAction.startsWith("reject:") ? "处理中…" : "确认拒绝"}
-          </button>
         </Dialog>
       )}
       {confirmRevoke && (
@@ -437,20 +445,26 @@ export function IntegrationCard() {
           onClose={() => {
             if (pendingAction === "") setConfirmRevoke(null);
           }}
+          width="460px"
+          busy={pendingAction !== ""}
+          action={
+            <button
+              type="button"
+              className="btn-danger btn-sm"
+              disabled={pendingAction !== ""}
+              onClick={() => {
+                const target = confirmRevoke;
+                setConfirmRevoke(null);
+                if (target) void runAction("revoke", target.client_id);
+              }}
+            >
+              {pendingAction.startsWith("revoke:")
+                ? "处理中…"
+                : "确认断开并吊销"}
+            </button>
+          }
         >
           <p>{REVOKE_CONFIRM_TEXT}</p>
-          <button
-            type="button"
-            className="btn-danger btn-sm"
-            disabled={pendingAction !== ""}
-            onClick={() => {
-              const target = confirmRevoke;
-              setConfirmRevoke(null);
-              if (target) void runAction("revoke", target.client_id);
-            }}
-          >
-            {pendingAction.startsWith("revoke:") ? "处理中…" : "确认断开并吊销"}
-          </button>
         </Dialog>
       )}
     </section>

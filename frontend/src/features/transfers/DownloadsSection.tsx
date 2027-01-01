@@ -198,12 +198,9 @@ export function DownloadsSection({
       return false;
     } catch (cause) {
       const base = errorMessage(cause, "网络错误");
-      const message =
-        action === "pause"
-          ? `暂停失败：${base}`
-          : action === "resume"
-            ? `继续失败：${base}`
-            : `操作失败或没有可处理的任务，请刷新后重试（${base}）`;
+      let message = `操作失败或没有可处理的任务，请刷新后重试（${base}）`;
+      if (action === "pause") message = `暂停失败：${base}`;
+      if (action === "resume") message = `继续失败：${base}`;
       notify(message);
       setActionError(message);
       return false;
@@ -325,9 +322,12 @@ export function DownloadsSection({
   return (
     <div role="tabpanel" aria-label="下载任务">
       <div className="transfer-filters">
-        <div role="group" aria-label="下载任务筛选">
+        <fieldset className="transfer-tabs" aria-label="下载任务筛选">
           <button
             type="button"
+            className={
+              tab === "active" ? "transfer-filter active" : "transfer-filter"
+            }
             aria-pressed={tab === "active"}
             onClick={() => setTab("active")}
           >
@@ -335,12 +335,15 @@ export function DownloadsSection({
           </button>
           <button
             type="button"
+            className={
+              tab === "done" ? "transfer-filter active" : "transfer-filter"
+            }
             aria-pressed={tab === "done"}
             onClick={() => setTab("done")}
           >
             历史记录 <span>{doneList.length}</span>
           </button>
-        </div>
+        </fieldset>
         <div className="transfer-controls">
           <label className="transfer-concurrency">
             同时下载
@@ -388,17 +391,24 @@ export function DownloadsSection({
         </p>
       ) : null}
 
-      <div className="transfer-list-head" aria-hidden="true">
+      <div
+        className="transfer-list-head"
+        aria-hidden="true"
+        hidden={!!error || !data || displayList.length === 0}
+      >
         <span>文件与路径</span>
         <span>状态与进度</span>
         <span>速度与剩余</span>
         <span>操作</span>
       </div>
 
-      {error ? (
-        <div role="alert" className="legacy-alert">
-          <p>加载下载任务失败</p>
-          <p>{error.message}</p>
+      {error && (
+        <div role="alert" className="transfer-state transfer-state--error">
+          <div className="transfer-state__icon">
+            <Icon name="error" />
+          </div>
+          <p className="transfer-state__title">加载下载任务失败</p>
+          <p className="transfer-state__desc">{error.message}</p>
           <button
             type="button"
             className="btn-secondary btn-sm"
@@ -407,21 +417,32 @@ export function DownloadsSection({
             重试
           </button>
         </div>
-      ) : !data ? (
-        <div role="status" className="transfer-state">
-          <p>正在加载下载任务…</p>
+      )}
+      {!error && !data && (
+        <div role="status" className="transfer-state transfer-state--loading">
+          <div className="transfer-state__icon">
+            <Icon name="loading" />
+          </div>
+          <p className="transfer-state__title">正在加载下载任务…</p>
         </div>
-      ) : displayList.length === 0 ? (
-        <div role="status" className="transfer-state">
-          <p>{tab === "active" ? "暂无正在进行的下载任务" : "暂无下载历史"}</p>
-          <p>
+      )}
+      {!error && data && displayList.length === 0 && (
+        <div role="status" className="transfer-state transfer-state--empty">
+          <div className="transfer-state__icon">
+            <Icon name={tab === "active" ? "download" : "history"} />
+          </div>
+          <p className="transfer-state__title">
+            {tab === "active" ? "暂无正在进行的下载任务" : "暂无下载历史"}
+          </p>
+          <p className="transfer-state__desc">
             {tab === "active"
               ? "新的下载任务会显示在这里"
               : "已完成、失败或取消的下载任务会保留在这里"}
           </p>
         </div>
-      ) : (
-        <ul>
+      )}
+      {!error && data && displayList.length > 0 && (
+        <ul id="transfersListContainer" className="task-list-container">
           {displayList.map((task) => {
             let queuePos = "";
             if (task.status === "pending") {
@@ -450,7 +471,7 @@ export function DownloadsSection({
                         <code title={view.pathText}>{view.pathText}</code>
                         <button
                           type="button"
-                          className="btn-sm btn-icon transfer-action-btn"
+                          className="btn-sm btn-icon transfer-action-btn transfer-path-copy"
                           title="复制保存路径"
                           aria-label="复制保存路径"
                           onClick={() => void copyPath(view.pathText)}
@@ -599,6 +620,19 @@ export function DownloadsSection({
               ? "删除下载任务"
               : "清空已完成与历史记录"
           }
+          width="460px"
+          className="delete-confirm"
+          busy={deleteBusy}
+          action={
+            <button
+              type="button"
+              className="btn-danger"
+              disabled={deleteBusy}
+              onClick={() => void confirmDelete()}
+            >
+              {deleteBusy ? "正在删除..." : "确定删除"}
+            </button>
+          }
           onClose={() => {
             if (!deleteRef.current) setDeleteTarget(null);
           }}
@@ -615,12 +649,13 @@ export function DownloadsSection({
                 : `共 ${deleteTarget.count} 条下载任务记录`}
             </strong>
             {deleteTarget.kind === "single" && deleteTarget.task.path ? (
-              <p className="transfer-row__path">
+              <p className="legacy-info-block">
                 NAS 路径: <code>{deleteTarget.task.path}</code>
               </p>
             ) : null}
-            <label className="legacy-row">
+            <label className="delete-option">
               <input
+                disabled={deleteBusy}
                 type="checkbox"
                 checked={deleteChecked}
                 onChange={(event) => setDeleteChecked(event.target.checked)}
@@ -632,16 +667,6 @@ export function DownloadsSection({
                 {deleteError}
               </p>
             ) : null}
-            <footer className="modal-footer">
-              <button
-                type="button"
-                className="btn-danger btn-sm"
-                disabled={deleteBusy}
-                onClick={() => void confirmDelete()}
-              >
-                {deleteBusy ? "正在删除..." : "确定删除"}
-              </button>
-            </footer>
           </div>
         </Dialog>
       ) : null}

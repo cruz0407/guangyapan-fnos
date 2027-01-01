@@ -16,6 +16,9 @@ import {
   setSession,
   sessionExpired,
 } from "../api/transport";
+import { BrandWordmark } from "./legacyIcons";
+import { SessionTimeout, withinSessionDeadline } from "./sessionDeadline";
+import { ClientErrorBanner } from "./ClientErrorBanner";
 import { createClient } from "./query";
 import {
   announceCloudAccountChanged,
@@ -132,10 +135,31 @@ async function verifyIdentityPair(
   return { unstable: false, payload, key, generation: after };
 }
 
-function isAbortLike(error: unknown): boolean {
+function webStatus(parent?: AbortSignal) {
+  return withinSessionDeadline(
+    (signal) => api<WebStatus>("/api/web-auth/status", { signal }),
+    parent,
+  );
+}
+
+function SessionPanel({
+  children,
+  loading,
+}: {
+  children: ReactNode;
+  loading?: boolean;
+}) {
   return (
-    (error instanceof DOMException && error.name === "AbortError") ||
-    (error instanceof Error && error.name === "AbortError")
+    <main className="session-screen">
+      <section className="session-panel">
+        <div className="session-brand" role="img" aria-label="光鸭云端 · fnOS">
+          <BrandWordmark />
+          <span>fnOS</span>
+        </div>
+        {loading && <div className="session-progress" aria-hidden="true" />}
+        {children}
+      </section>
+    </main>
   );
 }
 
@@ -163,7 +187,10 @@ function PrivateArea({
   );
   return (
     <Context.Provider value={session}>
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      <QueryClientProvider client={client}>
+        <ClientErrorBanner />
+        {children}
+      </QueryClientProvider>
     </Context.Provider>
   );
 }
@@ -177,9 +204,11 @@ function Lock({ check, notice = "" }: { check: () => void; notice?: string }) {
     setBusy(true);
     setError("");
     try {
-      const result = await api<{ success: boolean; session_token?: string }>(
-        "/api/web-auth/login",
-        { method: "POST", json: { password } },
+      const result = await withinSessionDeadline((signal) =>
+        api<{ success: boolean; session_token?: string }>(
+          "/api/web-auth/login",
+          { signal, method: "POST", json: { password } },
+        ),
       );
       if (result.success !== true) throw new Error("访问密码错误");
       setSession(result.session_token ?? "");
@@ -190,12 +219,14 @@ function Lock({ check, notice = "" }: { check: () => void; notice?: string }) {
     }
   }
   return (
-    <main className="center">
+    <SessionPanel>
       <form onSubmit={submit}>
         <h1>解锁光鸭网盘</h1>
         <label>
           访问密码
           <input
+            className="form-input"
+            placeholder="请输入访问密码..."
             name="password"
             type="password"
             autoComplete="current-password"
@@ -203,20 +234,24 @@ function Lock({ check, notice = "" }: { check: () => void; notice?: string }) {
           />
         </label>
         <p role="alert">{error || notice}</p>
-        <button className="primary" disabled={busy} type="submit">
+        <button className="btn-primary" disabled={busy} type="submit">
           解锁
         </button>{" "}
-        <button type="button" disabled={busy} onClick={check}>
+        <button
+          className="btn-secondary"
+          type="button"
+          disabled={busy}
+          onClick={check}
+        >
           重新验证访问权限
         </button>{" "}
-        <a href="/legacy/">返回旧版入口</a>
       </form>
-    </main>
+    </SessionPanel>
   );
 }
 export function SessionGate({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<WebStatus | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState("");
   const [attempt, retry] = useState(0);
   const [generation, advance] = useState(0);
   const [identityPhase, setIdentityPhase] = useState<IdentityPhase>("boot");
@@ -250,6 +285,7 @@ export function SessionGate({ children }: { children: ReactNode }) {
     resetFeatureSessionState();
     // Session expiry / explicit lock always shows the Web lock screen (with a
     // "重新验证访问权限" recovery action when the server password is disabled).
+    setFailed("");
     setStatus({ enabled: true, authenticated: false });
     setSession("");
   }, []);
@@ -259,7 +295,7 @@ export function SessionGate({ children }: { children: ReactNode }) {
     identityEpochRef.current += 1;
     identityInFlightRef.current = null;
     generationRef.current = null;
-    setFailed(false);
+    setFailed("");
     setWebRevalidateError("");
     setStatus(null);
     retry((n) => n + 1);
@@ -270,6 +306,7 @@ export function SessionGate({ children }: { children: ReactNode }) {
     identityInFlightRef.current = null;
     cancelSessionRequests();
     resetFeatureSessionState();
+    setAccountSeed(undefined);
     baselineRef.current = null;
     generationRef.current = null;
     identityPhaseRef.current = "boot";
@@ -322,7 +359,7 @@ export function SessionGate({ children }: { children: ReactNode }) {
     const epoch = identityEpochRef.current;
     let tracked: Promise<void>;
     tracked = (async () => {
-      const verified = await verifyIdentityPair();
+      const verified = await withinSessionDeadline(verifyIdentityPair);
       if (!mountedRef.current || epoch !== identityEpochRef.current) return;
       if (verified.unstable) {
         // Generation moved while `/api/user` was in flight: the profile result
@@ -350,8 +387,11 @@ export function SessionGate({ children }: { children: ReactNode }) {
     })()
       .catch((error: unknown) => {
         if (!mountedRef.current || epoch !== identityEpochRef.current) return;
-        if (isAbortLike(error)) return;
-        failIdentityGuard("账号身份复核失败，请重试");
+        failIdentityGuard(
+          error instanceof SessionTimeout
+            ? `账号身份复核失败：${error.message}`
+            : "账号身份复核失败，请重试",
+        );
       })
       .finally(() => {
         if (identityInFlightRef.current === tracked)
@@ -374,7 +414,7 @@ export function SessionGate({ children }: { children: ReactNode }) {
     if (identityInFlightRef.current) return;
     const epoch = identityEpochRef.current;
     let tracked: Promise<void>;
-    tracked = fetchIdentityGeneration()
+    tracked = withinSessionDeadline(fetchIdentityGeneration)
       .then((generation) => {
         if (!mountedRef.current || epoch !== identityEpochRef.current) return;
         if (generationRef.current === null) {
@@ -387,8 +427,11 @@ export function SessionGate({ children }: { children: ReactNode }) {
       })
       .catch((error: unknown) => {
         if (!mountedRef.current || epoch !== identityEpochRef.current) return;
-        if (isAbortLike(error)) return;
-        failIdentityGuard("账号身份复核失败，请重试");
+        failIdentityGuard(
+          error instanceof SessionTimeout
+            ? `账号身份复核失败：${error.message}`
+            : "账号身份复核失败，请重试",
+        );
       })
       .finally(() => {
         if (identityInFlightRef.current === tracked)
@@ -411,6 +454,7 @@ export function SessionGate({ children }: { children: ReactNode }) {
     setIdentityError("");
     cancelSessionRequests();
     resetFeatureSessionState();
+    setFailed("");
     adoptSessionToken("");
     advance((n) => n + 1);
     setStatus((previous) => ({
@@ -419,7 +463,7 @@ export function SessionGate({ children }: { children: ReactNode }) {
     }));
     setWebRevalidateError("");
     const epoch = authEpochRef.current;
-    void api<WebStatus>("/api/web-auth/status")
+    void webStatus()
       .then((data) => {
         if (!mountedRef.current || epoch !== authEpochRef.current) return;
         const valid = readWebStatus(data);
@@ -448,11 +492,12 @@ export function SessionGate({ children }: { children: ReactNode }) {
       adoptSessionToken(nextToken);
       const epoch = ++authEpochRef.current;
       setWebRevalidateError("");
-      void api<WebStatus>("/api/web-auth/status")
+      void webStatus()
         .then((data) => {
           if (!mountedRef.current || epoch !== authEpochRef.current) return;
           const valid = readWebStatus(data);
-          if (!valid) return;
+          if (!valid) throw new Error("验证状态异常");
+          setFailed("");
           if (!valid.authenticated) {
             lock();
             return;
@@ -467,8 +512,19 @@ export function SessionGate({ children }: { children: ReactNode }) {
               : valid,
           );
         })
-        .catch(() => {
-          /* transient failure: keep tree/drafts; next 401 locks */
+        .catch((error: unknown) => {
+          // A rotation supersedes the initial status read. If no tree is
+          // mounted yet, this is the only remaining path out of boot.
+          if (
+            mountedRef.current &&
+            epoch === authEpochRef.current &&
+            !statusRef.current
+          )
+            setFailed(
+              error instanceof SessionTimeout
+                ? error.message
+                : "无法验证访问权限",
+            );
         });
     },
     [lock],
@@ -485,35 +541,42 @@ export function SessionGate({ children }: { children: ReactNode }) {
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    window.addEventListener(sessionExpired, lock, { signal });
-    window.addEventListener(
-      "storage",
-      (e) => {
-        if (e.key !== "gyp_web_session" && e.key !== null) return;
-        let next = "";
-        try {
-          next =
-            e.key === "gyp_web_session"
-              ? (e.newValue ?? "")
-              : (localStorage.getItem("gyp_web_session") ?? "");
-        } catch {
-          next = "";
-        }
-        if (!next) revokeWebSession();
-        else rotateWebToken(next);
-      },
-      { signal },
-    );
-    void api<WebStatus>("/api/web-auth/status", { signal })
+    window.addEventListener(sessionExpired, lock);
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== "gyp_web_session" && e.key !== null) return;
+      let next = "";
+      try {
+        next =
+          e.key === "gyp_web_session"
+            ? (e.newValue ?? "")
+            : (localStorage.getItem("gyp_web_session") ?? "");
+      } catch {
+        next = "";
+      }
+      if (next) rotateWebToken(next);
+      else revokeWebSession();
+    };
+    window.addEventListener("storage", onStorage);
+    const epoch = authEpochRef.current;
+    void webStatus(signal)
       .then((data) => {
         const valid = readWebStatus(data);
         if (!valid) throw new Error("验证状态异常");
-        if (!signal.aborted) setStatus(valid);
+        if (!signal.aborted && epoch === authEpochRef.current) setStatus(valid);
       })
-      .catch(() => {
-        if (!signal.aborted) setFailed(true);
+      .catch((error: unknown) => {
+        if (!signal.aborted && epoch === authEpochRef.current)
+          setFailed(
+            error instanceof SessionTimeout
+              ? error.message
+              : "无法验证访问权限",
+          );
       });
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      window.removeEventListener(sessionExpired, lock);
+      window.removeEventListener("storage", onStorage);
+    };
   }, [attempt, lock, revokeWebSession, rotateWebToken]);
 
   // Cloud account broadcasts (new shell tabs): clear private DOM/cache/in-flight
@@ -535,13 +598,13 @@ export function SessionGate({ children }: { children: ReactNode }) {
     identityPhaseRef.current = "boot";
     setIdentityPhase("boot");
     let tracked: Promise<void>;
-    tracked = (async () => {
+    tracked = withinSessionDeadline(async (signal) => {
       let verified: Extract<VerifiedIdentity, { unstable: false }> | null =
         null;
       for (let attempt = 0; attempt < MAX_IDENTITY_VERIFY_ATTEMPTS; attempt++) {
         if (controller.signal.aborted || epoch !== identityEpochRef.current)
           return;
-        const result = await verifyIdentityPair(controller.signal);
+        const result = await verifyIdentityPair(signal);
         if (!result.unstable) {
           verified = result;
           break;
@@ -561,7 +624,7 @@ export function SessionGate({ children }: { children: ReactNode }) {
       setIdentityPhase("ready");
       setIdentityError("");
       advance((n) => n + 1);
-    })()
+    }, controller.signal)
       .catch((error: unknown) => {
         if (
           controller.signal.aborted ||
@@ -569,10 +632,15 @@ export function SessionGate({ children }: { children: ReactNode }) {
           epoch !== identityEpochRef.current
         )
           return;
-        if (isAbortLike(error)) return;
+        // Only our own cancellation/obsolete epoch is ignorable. A host may
+        // interrupt fetch with AbortError while this attempt is still current.
         identityPhaseRef.current = "error";
         setIdentityPhase("error");
-        setIdentityError("账号身份验证失败，请重试");
+        setIdentityError(
+          error instanceof SessionTimeout
+            ? error.message
+            : "账号身份验证失败，请重试",
+        );
       })
       .finally(() => {
         if (identityInFlightRef.current === tracked)
@@ -636,41 +704,51 @@ export function SessionGate({ children }: { children: ReactNode }) {
 
   if (failed)
     return (
-      <main className="center">
-        <p role="alert">无法验证访问权限</p>
-        <button type="button" onClick={check}>
+      <SessionPanel>
+        <p role="alert">{failed}</p>
+        <button className="btn-primary" type="button" onClick={check}>
           重试
         </button>
-        <a href="/legacy/">返回旧版入口</a>
-      </main>
+      </SessionPanel>
     );
-  if (!status) return <p role="status">正在验证访问权限…</p>;
+  if (!status)
+    return (
+      <SessionPanel loading>
+        <p role="status">正在验证访问权限…</p>
+      </SessionPanel>
+    );
   if (!status.authenticated) {
     if (!status.enabled)
       return (
-        <main className="center">
+        <SessionPanel>
           <p role="alert">
             {webRevalidateError || "访问权限已失效，请重新验证"}
           </p>
-          <button type="button" onClick={check}>
+          <button className="btn-primary" type="button" onClick={check}>
             重新验证访问权限
           </button>
-          <a href="/legacy/">返回旧版入口</a>
-        </main>
+        </SessionPanel>
       );
     return <Lock check={check} notice={webRevalidateError} />;
   }
   if (identityPhase === "error")
     return (
-      <main className="center">
+      <SessionPanel>
         <p role="alert">{identityError || "账号身份验证失败，请重试"}</p>
-        <button type="button" onClick={retryIdentity}>
+        <button className="btn-primary" type="button" onClick={retryIdentity}>
           重试身份验证
         </button>
-        <a href="/legacy/">返回旧版入口</a>
-      </main>
+        <button className="btn-secondary" type="button" onClick={check}>
+          重新验证访问权限
+        </button>
+      </SessionPanel>
     );
-  if (identityPhase !== "ready") return <p role="status">正在验证账号身份…</p>;
+  if (identityPhase !== "ready")
+    return (
+      <SessionPanel loading>
+        <p role="status">正在验证账号身份…</p>
+      </SessionPanel>
+    );
   const session: Session = {
     passwordEnabled: status.enabled,
     logoutWeb: async () => {
@@ -682,6 +760,10 @@ export function SessionGate({ children }: { children: ReactNode }) {
       refreshIdentityAfterChange();
     },
     updatePasswordEnabled: (enabled: boolean) => {
+      // A successful same-account password change intentionally cancels the
+      // old token's requests. Its background checks are now obsolete too.
+      identityEpochRef.current += 1;
+      identityInFlightRef.current = null;
       setStatus((previous) => (previous ? { ...previous, enabled } : previous));
     },
   };

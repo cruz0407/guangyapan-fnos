@@ -295,6 +295,18 @@ export function WebPasswordView({
               setError("");
             }
           }}
+          busy={busy}
+          width="440px"
+          action={
+            <button
+              type="button"
+              className="btn-danger btn-sm"
+              disabled={busy}
+              onClick={() => void disablePassword()}
+            >
+              {busy ? "正在关闭…" : "确认关闭密码保护"}
+            </button>
+          }
         >
           <p>
             确定要关闭 Web 访问密码保护吗？关闭后局域网内可直接打开管理页面。
@@ -304,14 +316,6 @@ export function WebPasswordView({
               {error}
             </p>
           )}
-          <button
-            type="button"
-            className="btn-danger btn-sm"
-            disabled={busy}
-            onClick={() => void disablePassword()}
-          >
-            {busy ? "正在关闭…" : "确认关闭密码保护"}
-          </button>
         </Dialog>
       )}
     </section>

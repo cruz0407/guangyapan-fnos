@@ -697,7 +697,7 @@ export function SettingsPanel({
             <span>连接</span>
           </div>
         </div>
-        <div className="styles.switchRow">
+        <div className="legacy-item-header">
           <div className="legacy-number-copy">
             <label htmlFor={`${baseId}-diag`} className="legacy-item-title">
               📝 下载详情诊断日志（调试）

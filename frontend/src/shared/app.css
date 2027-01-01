@@ -4498,11 +4498,259 @@ a.btn-secondary {
 }
 
 /* ---- Utility classes for React cards using legacy setting-card geometry ---- */
-/* Account dialogs mount in the header. Raise its stacking context above the
-   fixed mobile dock while the backdrop is present. */
-#top-header:has(.modal-backdrop) {
-  z-index: 101;
+.transfer-tabs {
+  border: 0;
+  padding: 0;
+  min-width: 0;
+  display: flex;
+  gap: 8px;
 }
+.cloud-resolved-files {
+  max-height: 16rem;
+  overflow: auto;
+}
+#globalErrorBanner {
+  position: fixed;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 99999;
+  width: 92%;
+  max-width: 820px;
+  background: #b91c1c;
+  color: #fff;
+  padding: 10px 16px;
+  box-shadow: var(--shadow-lg);
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+#globalErrorBanner strong {
+  flex: auto;
+}
+#globalErrorBanner .close-btn {
+  color: white;
+}
+.file-grid-card:hover {
+  border-color: var(--brand) !important;
+}
+html.wide-phone .session-screen {
+  height: calc(100vh / var(--host-scale));
+}
+.session-screen {
+  display: flex;
+  height: 100vh;
+  overflow: auto;
+  padding: 16px;
+  background: var(--bg-body);
+  color: var(--text-main);
+}
+.session-panel {
+  margin: auto;
+  width: 390px;
+  max-width: 100%;
+  padding: 26px 24px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-card);
+  box-shadow: var(--shadow-lg);
+  text-align: center;
+}
+.session-panel,
+.session-panel form,
+.session-panel label {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.session-panel h1 {
+  font-size: 17px;
+}
+.session-panel label {
+  text-align: left;
+  gap: 6px;
+}
+.session-panel button,
+.session-panel input {
+  min-height: 44px;
+  justify-content: center;
+  width: 100%;
+}
+.session-panel [role="alert"] {
+  color: var(--bad);
+}
+.session-panel [role="alert"]:empty {
+  display: none;
+}
+.session-brand {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+  align-items: center;
+  color: var(--brand);
+  font-weight: 600;
+}
+.session-progress {
+  height: 4px;
+  background: var(--bg-subtle);
+  border-radius: 4px;
+  overflow: hidden;
+}
+.session-progress::before {
+  content: "";
+  display: block;
+  width: 40%;
+  height: 100%;
+  background: var(--brand);
+  animation: session-slide 1.2s ease-in-out infinite alternate;
+}
+@keyframes session-slide {
+  to {
+    transform: translateX(150%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .session-progress::before {
+    animation: none;
+  }
+}
+.modal {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.modal-footer .btn-danger,
+body[data-theme="dark"] .modal-footer .btn-danger {
+  background: #ef4444;
+  color: white !important;
+  border: 0;
+  padding: 7px 18px;
+  font-weight: 600;
+}
+.modal-footer .btn-danger:hover {
+  filter: brightness(0.9);
+}
+.modal-footer button:disabled {
+  opacity: 0.6;
+}
+.delete-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.delete-confirm input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  accent-color: #ef4444;
+}
+fieldset.legacy-tabs {
+  border: 0;
+  min-width: 0;
+}
+.delete-confirm {
+  padding: clamp(15px, 4vw, 22px);
+}
+.delete-confirm .modal-header {
+  padding-bottom: 12px;
+  margin-bottom: 14px;
+}
+.delete-confirm .modal-title {
+  color: #ef4444;
+  font-size: 15px;
+  font-weight: 700;
+}
+.delete-confirm .modal-title::before {
+  content: "🗑️";
+}
+.delete-confirm .modal-body {
+  padding: 0 !important;
+  gap: 0;
+  flex: 0 1 auto;
+}
+.delete-confirm .modal-footer {
+  margin-top: 16px;
+  padding-top: 12px;
+}
+.delete-confirm .legacy-stack {
+  gap: 6px;
+}
+.delete-confirm .legacy-stack p {
+  font-size: 14px;
+  line-height: 1.4;
+}
+.delete-option {
+  margin: 8px 0 14px;
+}
+.delete-option input[type="checkbox"] {
+  min-width: 16px;
+  min-height: 16px;
+}
+.session-brand .brand-txt-svg {
+  width: 132px;
+  height: 32px;
+}
+.delete-confirm strong {
+  color: var(--text-main);
+  font-size: 14px;
+}
+.duplicate-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.duplicate-actions button {
+  padding: 9px 16px;
+  white-space: normal;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px;
+}
+.duplicate-actions button:last-child {
+  justify-content: center;
+}
+.duplicate-actions .legacy-hint {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  color: inherit;
+  font-size: 11.5px;
+}
+.duplicate-confirm .modal-title,
+.duplicate-actions .duplicate-overwrite {
+  border-color: #f59e0b;
+  color: #f59e0b;
+}
+.duplicate-confirm .legacy-item-title {
+  padding: 10px 12px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  word-break: break-all;
+}
+.update-confirm .modal-title::before,
+.duplicate-confirm .modal-title::before {
+  content: "⚠️";
+}
+.update-confirm .modal-footer {
+  flex-wrap: wrap;
+}
+.update-confirm code {
+  display: block;
+  word-break: break-all;
+}
+.delete-confirm .legacy-info-block {
+  word-break: break-all;
+}
+
 .legacy-stack[hidden] {
   display: none;
 }

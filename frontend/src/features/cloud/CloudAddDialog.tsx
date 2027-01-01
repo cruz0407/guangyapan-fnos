@@ -52,6 +52,7 @@ export function CloudAddDialog({
   initialDestination,
 }: Props) {
   const [tab, setTab] = useState<SourceTab>("magnet");
+  const titleInput = useRef<HTMLInputElement>(null);
   const [magnet, setMagnet] = useState("");
   const [torrent, setTorrent] = useState<File | null>(null);
   const [resolving, setResolving] = useState(false);
@@ -337,12 +338,38 @@ export function CloudAddDialog({
     setWrapFolder(false);
   }, []);
 
+  const submitLabel = needsSelection ? "请至少勾选 1 项" : "立即添加";
   return (
-    <Dialog title="云添加任务解析" onClose={close}>
+    <Dialog
+      title="云添加任务解析"
+      onClose={close}
+      width="620px"
+      action={
+        resolved ? (
+          <button
+            type="button"
+            className="btn-primary"
+            disabled={submitting || needsSelection}
+            onClick={() => void onSubmit()}
+          >
+            {submitting ? "正在提交离线任务..." : submitLabel}
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="btn-primary"
+            disabled={resolving}
+            onClick={onResolve}
+          >
+            {resolving ? "正在解析资源信息，请稍候..." : "下一步：解析任务 ➔"}
+          </button>
+        )
+      }
+    >
       <div>
         {!resolved && (
           <>
-            <div className="legacy-tabs" role="group" aria-label="添加方式">
+            <fieldset className="legacy-tabs" aria-label="添加方式">
               <button
                 type="button"
                 aria-pressed={tab === "magnet"}
@@ -363,7 +390,7 @@ export function CloudAddDialog({
               >
                 BT 种子文件 (.torrent)
               </button>
-            </div>
+            </fieldset>
 
             {tab === "magnet" ? (
               <label className="legacy-field">
@@ -412,19 +439,6 @@ export function CloudAddDialog({
                 {resolveError}
               </p>
             )}
-
-            <div className="modal-footer">
-              <button
-                type="button"
-                className="primary"
-                disabled={resolving}
-                onClick={onResolve}
-              >
-                {resolving
-                  ? "正在解析资源信息，请稍候..."
-                  : "下一步：解析任务 ➔"}
-              </button>
-            </div>
           </>
         )}
 
@@ -432,8 +446,8 @@ export function CloudAddDialog({
           <>
             <div className="legacy-item-header">
               <span
-                className="styles.typeBadge"
-                aria-label={resolved.type === "bt" ? "BT 资源" : "URL 资源"}
+                className="legacy-badge"
+                title={resolved.type === "bt" ? "BT 资源" : "URL 资源"}
               >
                 {resolved.type === "bt" ? "BT" : "URL"}
               </span>
@@ -441,11 +455,24 @@ export function CloudAddDialog({
                 <label className="legacy-field">
                   <span className="sr-only">任务名称</span>
                   <input
+                    ref={titleInput}
+                    className="form-input"
+                    title="点击可直接修改任务名称"
                     aria-label="任务名称"
                     value={title}
                     onChange={(event) => setTitle(event.target.value)}
                   />
                 </label>
+                <button
+                  className="btn-secondary btn-sm"
+                  type="button"
+                  onClick={() => {
+                    titleInput.current?.focus();
+                    titleInput.current?.select();
+                  }}
+                >
+                  编辑任务名称
+                </button>
                 <div className="legacy-meta">
                   <span>共 {files.length} 个文件</span>
                   <span>
@@ -508,7 +535,7 @@ export function CloudAddDialog({
                 <span>格式</span>
                 <span>大小</span>
               </div>
-              <div className="styles.fileList">
+              <div className="cloud-resolved-files">
                 {files.length === 0 ? (
                   <p className="legacy-empty">
                     该资源为单文件或未返回具体子文件列表，将直接整体下载。
@@ -556,7 +583,7 @@ export function CloudAddDialog({
               </p>
             )}
 
-            <div className="modal-footer">
+            <div className="legacy-row">
               <button
                 type="button"
                 className="btn-secondary btn-sm"
@@ -582,18 +609,6 @@ export function CloudAddDialog({
                   onClick={backToStep1}
                 >
                   返回修改
-                </button>
-                <button
-                  type="button"
-                  className="primary"
-                  disabled={submitting || needsSelection}
-                  onClick={() => void onSubmit()}
-                >
-                  {submitting
-                    ? "正在提交离线任务..."
-                    : needsSelection
-                      ? "请至少勾选 1 项"
-                      : "立即添加"}
                 </button>
               </div>
             </div>

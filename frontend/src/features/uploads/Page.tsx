@@ -10,7 +10,7 @@ import {
   ensureTransferSettings,
   useTransferSettings,
 } from "../transfers/settingsStore";
-import listStyles from "../transfers/transfers.module.css";
+
 import { cancelUploadTask, clearCompletedUploads, fetchUploads } from "./api";
 import {
   cancelUploadJob,
@@ -53,16 +53,16 @@ async function loadUploads(
 function badgeClass(badge: string): string {
   switch (badge) {
     case "success":
-      return listStyles.badgeSuccess ?? "";
+      return "status-success";
     case "warning":
-      return listStyles.badgeWarning ?? "";
+      return "status-warning";
     case "danger":
     case "failed":
-      return listStyles.badgeFailed ?? "";
+      return "status-failed";
     case "dim":
-      return listStyles.badgeDim ?? "";
+      return "status-dim";
     default:
-      return listStyles.badgeActive ?? "";
+      return "status-active";
   }
 }
 
@@ -225,17 +225,13 @@ export function UploadsPanel({
         </button>
       </div>
 
-      <div className="listStyles.filters">
-        <div
-          role="group"
-          aria-label="上传任务筛选"
-          className="listStyles.segment"
-        >
+      <div className="transfer-filters">
+        <fieldset aria-label="上传任务筛选" className="transfer-tabs">
           <button
             type="button"
             aria-pressed={tab === "active"}
             className={
-              tab === "active" ? listStyles.segmentOn : listStyles.segmentOff
+              tab === "active" ? "transfer-filter active" : "transfer-filter"
             }
             onClick={() => setTab("active")}
           >
@@ -245,18 +241,18 @@ export function UploadsPanel({
             type="button"
             aria-pressed={tab === "done"}
             className={
-              tab === "done" ? listStyles.segmentOn : listStyles.segmentOff
+              tab === "done" ? "transfer-filter active" : "transfer-filter"
             }
             onClick={() => setTab("done")}
           >
             历史记录 <span>{done.length}</span>
           </button>
-        </div>
-        <div className="listStyles.controls">
+        </fieldset>
+        <div className="transfer-controls">
           {tab === "active" && active.length > 0 && !error ? (
             <button
               type="button"
-              className="listStyles.secondary"
+              className="btn-secondary btn-sm"
               title="取消全部上传任务"
               onClick={openCancelAll}
             >
@@ -266,7 +262,7 @@ export function UploadsPanel({
           {tab === "done" && done.length > 0 && !error ? (
             <button
               type="button"
-              className="listStyles.secondary"
+              className="btn-secondary btn-sm"
               title="清空已完成、取消及失败的上传记录"
               disabled={clearBusy}
               onClick={() => void clearHistory()}
@@ -278,70 +274,86 @@ export function UploadsPanel({
       </div>
 
       {actionError ? (
-        <p role="alert" className="listStyles.actionError">
+        <p role="alert" className="legacy-alert">
           {actionError}
         </p>
       ) : null}
 
-      <div className="listStyles.listHead" aria-hidden="true">
+      <div
+        className="transfer-list-head"
+        aria-hidden="true"
+        hidden={!!error || !data || displayList.length === 0}
+      >
         <span>文件与路径</span>
         <span>状态与进度</span>
         <span>速度与剩余</span>
         <span>操作</span>
       </div>
 
-      {error ? (
-        <div role="alert" className="listStyles.errorBlock">
-          <p>加载上传任务失败</p>
-          <p>{error.message}</p>
+      {error && (
+        <div role="alert" className="transfer-state transfer-state--error">
+          <div className="transfer-state__icon">
+            <Icon name="error" />
+          </div>
+          <p className="transfer-state__title">加载上传任务失败</p>
+          <p className="transfer-state__desc">{error.message}</p>
           <button
             type="button"
-            className="listStyles.secondary"
+            className="btn-secondary btn-sm"
             onClick={() => refresh()}
           >
             重试
           </button>
         </div>
-      ) : !data ? (
-        <div role="status" className="listStyles.emptyBlock">
-          <p>正在加载上传任务…</p>
+      )}
+      {!error && !data && (
+        <div role="status" className="transfer-state transfer-state--loading">
+          <div className="transfer-state__icon">
+            <Icon name="loading" />
+          </div>
+          <p className="transfer-state__title">正在加载上传任务…</p>
         </div>
-      ) : displayList.length === 0 ? (
-        <div role="status" className="listStyles.emptyBlock">
-          <p>{tab === "active" ? "暂无正在进行的上传任务" : "暂无上传历史"}</p>
-          <p>
+      )}
+      {!error && data && displayList.length === 0 && (
+        <div role="status" className="transfer-state transfer-state--empty">
+          <div className="transfer-state__icon">
+            <Icon name={tab === "active" ? "upload" : "history"} />
+          </div>
+          <p className="transfer-state__title">
+            {tab === "active" ? "暂无正在进行的上传任务" : "暂无上传历史"}
+          </p>
+          <p className="transfer-state__desc">
             {tab === "active"
               ? "新的上传任务会显示在这里"
               : "已完成、失败或取消的上传任务会保留在这里"}
           </p>
         </div>
-      ) : (
-        <ul className="listStyles.list">
+      )}
+      {!error && data && displayList.length > 0 && (
+        <ul id="uploadTransfersListContainer" className="task-list-container">
           {displayList.map((task) => {
             const view = uploadRowView(task);
             const busy = rowBusy(task.id);
             return (
               <li
                 key={task.id}
-                className={`${listStyles.row} ${
-                  listStyles[`row_${view.statusKey}`] ?? ""
-                }`}
+                className={`transfer-row transfer-row--${view.statusKey}`}
                 data-status={view.statusKey}
               >
-                <div className="listStyles.rowMain">
-                  <span className="listStyles.rowIcon" aria-hidden="true">
+                <div className="transfer-row__main">
+                  <span className="transfer-row__icon" aria-hidden="true">
                     <Icon name={view.isFolder ? "folder" : "file"} size={20} />
                   </span>
-                  <div className="listStyles.rowBody">
-                    <span className="listStyles.rowName" title={view.title}>
+                  <div className="transfer-row__body">
+                    <span className="transfer-row__name" title={view.title}>
                       {view.title}
                     </span>
-                    <span className="listStyles.rowSource">
+                    <span className="transfer-row__source">
                       {view.sourceBadge}
                     </span>
                     {view.currentFile ? (
                       <span
-                        className="listStyles.rowPath"
+                        className="transfer-row__meta-item transfer-row__meta-item--wide"
                         title={`当前文件: ${view.currentFile}`}
                       >
                         当前文件: {view.currentFile}
@@ -349,19 +361,19 @@ export function UploadsPanel({
                     ) : null}
                   </div>
                 </div>
-                <div className="listStyles.rowProgress">
-                  <div className="listStyles.rowTop">
+                <div className="transfer-row__progress">
+                  <div className="transfer-row__top">
                     <span
-                      className={`${listStyles.badge} ${badgeClass(view.badge)}`}
+                      className={`status-badge transfer-row__badge ${badgeClass(view.badge)}`}
                     >
                       {view.statusText}
                     </span>
-                    <span className="listStyles.percent" aria-hidden="true">
+                    <span className="transfer-row__pct" aria-hidden="true">
                       {view.pctLabel}
                     </span>
                   </div>
                   <div
-                    className="listStyles.bar"
+                    className="progress-bar-bg transfer-row__bar"
                     role="progressbar"
                     aria-label="上传进度"
                     aria-valuemin={0}
@@ -369,15 +381,11 @@ export function UploadsPanel({
                     aria-valuenow={view.pctWidth}
                   >
                     <div
-                      className={
-                        view.statusKey === "completed"
-                          ? listStyles.barDone
-                          : listStyles.barFill
-                      }
+                      className="progress-bar-fill"
                       style={{ width: `${view.pctWidth}%` }}
                     />
                   </div>
-                  <span className="listStyles.sizeText">
+                  <span className="transfer-row__meta-item">
                     {view.isFolder ? (
                       <>
                         已同步:{" "}
@@ -390,7 +398,7 @@ export function UploadsPanel({
                           ? ` · 秒传跳过: ${task.skippedFiles}`
                           : ""}
                         {task.failedFiles > 0 ? (
-                          <span className="listStyles.rowError">
+                          <span className="transfer-row__error">
                             {" "}
                             · 失败: {task.failedFiles}
                           </span>
@@ -405,7 +413,7 @@ export function UploadsPanel({
                     )}
                   </span>
                 </div>
-                <div className="listStyles.rowMeta">
+                <div className="transfer-row__meta">
                   {view.showSpeed ? (
                     <span>
                       <span>速度: </span>
@@ -415,11 +423,11 @@ export function UploadsPanel({
                   {view.showEta ? <span>{view.etaText}</span> : null}
                   {view.showMetaPlaceholder ? <span>—</span> : null}
                 </div>
-                <div className="listStyles.rowActions">
+                <div className="transfer-row__actions">
                   {view.canCancel ? (
                     <button
                       type="button"
-                      className={`${listStyles.iconButton} ${listStyles.iconDanger}`}
+                      className="btn-sm btn-icon transfer-action-btn transfer-action-btn--cancel"
                       title="取消上传"
                       aria-label={`取消上传 ${view.title}`}
                       disabled={busy}
@@ -440,6 +448,18 @@ export function UploadsPanel({
           title={
             confirm.kind === "single" ? "取消上传任务？" : "取消全部上传任务？"
           }
+          busy={confirmBusy}
+          width="460px"
+          action={
+            <button
+              type="button"
+              className="btn-danger"
+              disabled={confirmBusy}
+              onClick={() => void confirmCancel()}
+            >
+              {confirmBusy ? "正在取消..." : "确定取消"}
+            </button>
+          }
           onClose={() => {
             if (!confirmRef.current) setConfirm(null);
           }}
@@ -459,16 +479,6 @@ export function UploadsPanel({
                 {confirmError}
               </p>
             ) : null}
-            <footer className="modal-footer">
-              <button
-                type="button"
-                className="btn-danger btn-sm"
-                disabled={confirmBusy}
-                onClick={() => void confirmCancel()}
-              >
-                {confirmBusy ? "正在取消..." : "确定取消"}
-              </button>
-            </footer>
           </div>
         </Dialog>
       ) : null}

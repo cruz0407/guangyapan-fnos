@@ -10,6 +10,7 @@ const PATHS: Record<string, string> = {
   copy: "M9 9h11v12H9zM5 15H3V3h11v2",
   error: "M12 4 2 20h20zM12 10v4m0 3v.1",
   history: "M4 9a9 9 0 1 1 0 6M4 4v5h5m3-2v5l4 2",
+  loading: "M4 12h1m6 0h1m6 0h1",
   file: "M6 3h8l4 4v14H6zM14 3v4h4",
   folder:
     "M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",

@@ -107,6 +107,18 @@ export function QuickStrmDialog({
   return (
     <Dialog
       title="一键生成 STRM 流媒体映射"
+      width="520px"
+      busy={busy}
+      action={
+        <button
+          type="button"
+          className="btn-primary"
+          disabled={busy}
+          onClick={() => void submit()}
+        >
+          {busy ? "正在启动…" : "⚡ 立即生成 STRM"}
+        </button>
+      }
       onClose={() => {
         if (!busy) onClose();
       }}
@@ -120,6 +132,7 @@ export function QuickStrmDialog({
           <label htmlFor={`${baseId}-out`}>STRM 输出目录（NAS 本地路径）</label>
           <div className="legacy-row">
             <input
+              className="form-input"
               id={`${baseId}-out`}
               type="text"
               value={outputDir}
@@ -158,16 +171,6 @@ export function QuickStrmDialog({
             {error}
           </p>
         )}
-        <div className="legacy-row">
-          <button
-            type="button"
-            className="primary"
-            disabled={busy}
-            onClick={() => void submit()}
-          >
-            {busy ? "正在启动…" : "⚡ 立即生成 STRM"}
-          </button>
-        </div>
       </div>
     </Dialog>
   );

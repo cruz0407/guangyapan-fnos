@@ -327,6 +327,31 @@ export default function FilesPage(props: FilesPageProps = {}) {
     updateSelected(next);
   }
 
+  useEffect(() => {
+    function selectPage(event: KeyboardEvent) {
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.altKey ||
+        !(event.ctrlKey || event.metaKey) ||
+        event.key.toLowerCase() !== "a" ||
+        !pageFiles.length
+      )
+        return;
+      if (
+        document.querySelector('[aria-modal="true"]') ||
+        document.activeElement?.closest(
+          "input,textarea,select,[contenteditable]",
+        )
+      )
+        return;
+      event.preventDefault();
+      togglePageAll(true);
+    }
+    window.addEventListener("keydown", selectPage);
+    return () => window.removeEventListener("keydown", selectPage);
+  }, [pageFiles]);
+
   function selectAllFiltered() {
     const next = new Set(selectedRef.current);
     for (const item of filtered) next.add(item.fileId);
@@ -1180,6 +1205,7 @@ export default function FilesPage(props: FilesPageProps = {}) {
           return (
             <div
               key={item.fileId}
+              className="file-grid-card"
               style={{
                 background: checked ? "var(--bg-active)" : "var(--bg-card)",
                 border: `1px solid ${checked ? "var(--brand)" : "var(--border)"}`,
@@ -1730,7 +1756,7 @@ export default function FilesPage(props: FilesPageProps = {}) {
           key="confirm"
           title={title}
           confirmLabel={confirmLabel}
-          danger
+          danger={confirm.kind === "delete"}
           busy={isMove && moveBusy}
           onCancel={() => {
             if (!moveBusy) setConfirm(null);
@@ -1769,9 +1795,7 @@ export default function FilesPage(props: FilesPageProps = {}) {
                 📱 立即扫码登录
               </button>
             ) : (
-              <a className="btn-primary" href="/legacy/">
-                登录云账号（旧版入口）
-              </a>
+              <span>请从账号菜单登录</span>
             )}
           </div>
         </div>
