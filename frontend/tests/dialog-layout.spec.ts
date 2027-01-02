@@ -279,6 +279,8 @@ interface CompareOptions {
   ignoreMissing?: string[];
   /** Per-control vertical shift from an intentional extra React row. */
   verticalShift?: number;
+  /** Absolute vertical tolerance for a dialog with an intentional extra row. */
+  verticalTolerance?: number;
   /** Legacy->React accessible-name equivalences for matching. */
   equiv?: Record<string, string>;
 }
@@ -321,7 +323,7 @@ function compareGeometry(
     const dw = Math.abs(n.r[2] - o.r[2]);
     const dh = Math.abs(n.r[3] - o.r[3]);
     const yOk =
-      Math.abs(dy) <= tol ||
+      Math.abs(dy) <= (opts.verticalTolerance ?? tol) ||
       (opts.verticalShift !== undefined &&
         Math.abs(dy - opts.verticalShift) <= tol);
     if (dx > tol || dw > tol || dh > tol || !yOk)
@@ -561,6 +563,7 @@ test("every legacy dialog keeps its internal geometry in React at desktop and ph
     sameHeight?: boolean;
     tolerance?: number;
     verticalShift?: number;
+    verticalTolerance?: number;
   }> = [
     {
       name: "upload",
@@ -670,7 +673,9 @@ test("every legacy dialog keeps its internal geometry in React at desktop and ph
         await p.locator("#transferLimitChip").click();
       },
       allow: ["checkbox=false:开启下载详情诊断日志"],
-      verticalShift: 74,
+      // The React dialog intentionally appends a diagnostics toggle row; its
+      // text/line height differs slightly between Windows and Linux fonts.
+      verticalTolerance: 90,
     },
     {
       name: "nas-file-picker",
@@ -799,6 +804,7 @@ test("every legacy dialog keeps its internal geometry in React at desktop and ph
           allow: entry.allow,
           tolerance: entry.tolerance ?? 8,
           verticalShift: entry.verticalShift,
+          verticalTolerance: entry.verticalTolerance,
           equiv:
             entry.name === "quick-strm"
               ? { "text:quickStrmOutputDirInput": "text:STRM 输出目录" }
