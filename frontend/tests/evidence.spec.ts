@@ -104,7 +104,7 @@ test("captures dialog and theme evidence with computed UI baseline metrics", asy
     cloudDialog.getByRole("button", { name: /添加到: 全部文件/ }),
   ).toBeVisible();
   await shot("cloud-add-parsed-375-dark");
-  await cloudDialog.getByRole("button", { name: "取消" }).click();
+  await cloudDialog.getByRole("button", { name: "关闭" }).click();
 
   await openRow("Movies");
   await page.getByRole("button", { name: "生成 STRM：Movies" }).click();

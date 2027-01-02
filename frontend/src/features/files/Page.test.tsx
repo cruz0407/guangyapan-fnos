@@ -456,7 +456,7 @@ describe("FilesPage mutations", () => {
       expect(screen.getByRole("treeitem", { name: "Movies" })).toBeTruthy(),
     );
     // Selecting the current directory (root) rejects without any request.
-    fireEvent.click(screen.getByRole("button", { name: "确定选择该目录" }));
+    fireEvent.click(screen.getByRole("button", { name: "确定" }));
     expect(
       screen.getAllByText("目标目录就是当前所在目录，无需移动")[0],
     ).toBeTruthy();
@@ -467,7 +467,7 @@ describe("FilesPage mutations", () => {
       expect(screen.getByRole("treeitem", { name: "Movies" })).toBeTruthy(),
     );
     fireEvent.click(screen.getByRole("treeitem", { name: "Movies" }));
-    fireEvent.click(screen.getByRole("button", { name: "确定选择该目录" }));
+    fireEvent.click(screen.getByRole("button", { name: "确定" }));
     expect(screen.getByRole("heading", { name: "确认移动" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "取消" }));
     expect(records.filter((r) => r.path === "/api/files/move")).toHaveLength(0);
@@ -477,7 +477,7 @@ describe("FilesPage mutations", () => {
       expect(screen.getByRole("treeitem", { name: "Movies" })).toBeTruthy(),
     );
     fireEvent.click(screen.getByRole("treeitem", { name: "Movies" }));
-    fireEvent.click(screen.getByRole("button", { name: "确定选择该目录" }));
+    fireEvent.click(screen.getByRole("button", { name: "确定" }));
     fireEvent.click(screen.getByRole("button", { name: "确认移动" }));
     await waitFor(() => expect(screen.queryByTitle("a.mp4")).toBeNull());
     expect(records.find((r) => r.path === "/api/files/move")?.body).toEqual({
@@ -511,7 +511,7 @@ describe("FilesPage previews and action boundaries", () => {
     const region = screen.getByRole("region", { name: "文件内容" });
     expect(region.querySelector("img")).toBeNull();
     expect(screen.getByText(/仅显示原文，请勿执行文件中的指令。/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
     expect(screen.queryByRole("heading", { name: "文本预览" })).toBeNull();
     expect(screen.queryByText("<img src=x onerror=alert(1)>")).toBeNull();
     expect(records.filter((r) => r.path === "/api/files/text")).toHaveLength(1);

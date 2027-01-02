@@ -208,23 +208,6 @@ export function UploadsPanel({
 
   return (
     <div role="tabpanel" aria-label="上传任务">
-      <div className="legacy-row">
-        <button
-          type="button"
-          className="btn-primary btn-sm"
-          onClick={() => setUploadOpen(true)}
-        >
-          <Icon name="upload" /> 上传文件
-        </button>
-        <button
-          type="button"
-          className="btn-secondary btn-sm"
-          onClick={() => setFolderOpen(true)}
-        >
-          <Icon name="folder" /> 上传文件夹
-        </button>
-      </div>
-
       <div className="transfer-filters">
         <fieldset aria-label="上传任务筛选" className="transfer-tabs">
           <button
@@ -270,6 +253,22 @@ export function UploadsPanel({
               <Icon name="delete" /> 清空上传历史
             </button>
           ) : null}
+          <div className="transfer-upload-actions">
+            <button
+              type="button"
+              className="btn-primary btn-sm"
+              onClick={() => setUploadOpen(true)}
+            >
+              <Icon name="upload" /> 上传文件
+            </button>
+            <button
+              type="button"
+              className="btn-secondary btn-sm"
+              onClick={() => setFolderOpen(true)}
+            >
+              <Icon name="folder" /> 上传文件夹
+            </button>
+          </div>
         </div>
       </div>
 

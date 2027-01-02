@@ -213,7 +213,7 @@ describe("ShareDialog receive listing", () => {
       expect(screen.getByRole("treeitem", { name: "Folder" })).toBeTruthy(),
     );
     fireEvent.click(screen.getByRole("treeitem", { name: "Folder" }));
-    fireEvent.click(screen.getByRole("button", { name: "确定选择该目录" }));
+    fireEvent.click(screen.getByRole("button", { name: "确定" }));
     expect(
       screen.getByRole("button", { name: "转存到：全部文件/Folder（更改）" }),
     ).toBeTruthy();
@@ -332,7 +332,7 @@ describe("ShareDialog restore save and status", () => {
       expect(screen.getByRole("treeitem", { name: "Dest" })).toBeTruthy(),
     );
     fireEvent.click(screen.getByRole("treeitem", { name: "Dest" }));
-    fireEvent.click(screen.getByRole("button", { name: "确定选择该目录" }));
+    fireEvent.click(screen.getByRole("button", { name: "确定" }));
 
     const saveButton = screen.getByRole("button", {
       name: "转存所选（1/100）",

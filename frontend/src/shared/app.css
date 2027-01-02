@@ -1376,6 +1376,39 @@ body[data-theme="dark"] #view-transfers {
   color: var(--danger-ink);
   background: color-mix(in srgb, var(--danger-ink) 9%, transparent);
 }
+
+/* Upload triggers share the filter row with the 进行中/历史记录 tabs and
+   keep their primary/secondary weight against `#view-transfers button`. */
+.transfer-upload-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+#view-transfers .transfer-upload-actions .btn-primary {
+  background: var(--action);
+  border-color: transparent;
+  color: #ffffff !important;
+  font-weight: 600;
+}
+#view-transfers .transfer-upload-actions .btn-primary:hover {
+  background: var(--brand-hover);
+  border-color: transparent;
+  color: #ffffff !important;
+}
+#view-transfers .transfer-upload-actions .btn-secondary {
+  background: var(--btn-secondary-bg);
+  border-color: var(--border);
+  color: var(--text-main) !important;
+  font-weight: 500;
+}
+#view-transfers .transfer-upload-actions .btn-secondary:hover {
+  background: var(--btn-secondary-hover);
+  border-color: var(--brand-alpha-25);
+  color: var(--accent-ink) !important;
+}
+
 #transfersListContainer,
 #uploadTransfersListContainer {
   padding: 0;
@@ -1726,6 +1759,10 @@ body[data-theme="dark"] .transfer-row--partially_failed {
   }
   .transfer-controls > * {
     margin-bottom: 6px;
+  }
+  .transfer-filters > .transfer-controls {
+    width: 100%;
+    justify-content: flex-end;
   }
 }
 

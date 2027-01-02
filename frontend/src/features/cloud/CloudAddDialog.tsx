@@ -3,14 +3,15 @@ import {
   useEffect,
   useRef,
   useState,
+  type CSSProperties,
   type ChangeEvent,
   type DragEvent,
 } from "react";
 import { Dialog } from "../../shared/ui";
+import { FolderIcon } from "../files/icons";
 import {
   cleanCloudAddError,
   errorMessage,
-  fileExtension,
   formatBytes,
   isVideoFile,
   pickDefaultDestination,
@@ -18,6 +19,7 @@ import {
   quotaTextFromUser,
   submissionKey,
   validateTorrentFile,
+  type ResolvedFile,
   type ResolvedResource,
   type SubmitReply,
 } from "./model";
@@ -46,6 +48,31 @@ interface Props {
 
 type SourceTab = "magnet" | "torrent";
 
+/** Legacy `assets/web/index.html` extension derivation for the file table. */
+function legacyExt(name: string) {
+  return (name || "").split(".").pop()?.toLowerCase() ?? "";
+}
+
+const LEGACY_TEXT_EXTS = ["txt", "nfo", "md", "srt", "ass", "log", "sub"];
+
+const MODAL_STYLE: CSSProperties = {
+  width: "660px",
+  maxWidth: "95vw",
+  borderRadius: "16px",
+  padding: "22px",
+};
+
+const HEADER_STYLE: CSSProperties = {
+  paddingBottom: "12px",
+  marginBottom: "12px",
+  borderBottom: "1px solid var(--border-subtle)",
+};
+
+const FIELD_ROW: CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+};
+
 export function CloudAddDialog({
   onClose,
   onSubmitted,
@@ -60,6 +87,7 @@ export function CloudAddDialog({
   const [resolved, setResolved] = useState<ResolvedResource | null>(null);
   const [selected, setSelected] = useState<Set<number>>(() => new Set());
   const [title, setTitle] = useState("");
+  const [titleFocused, setTitleFocused] = useState(false);
   const [wrapFolder, setWrapFolder] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState("");
@@ -93,7 +121,9 @@ export function CloudAddDialog({
   useEffect(() => {
     const controller = new AbortController();
     void (async () => {
-      if (!initialDestination) {
+      // At the cloud root (no folder id) both the legacy entry and the files
+      // toolbar prefer the discovered "来自：云添加" destination folder.
+      if (!initialDestination?.id) {
         try {
           const folders = await loadCloudFolders("", controller.signal);
           if (controller.signal.aborted || !mountedRef.current) return;
@@ -193,7 +223,7 @@ export function CloudAddDialog({
     [],
   );
 
-  const onTorrentDrop = useCallback((event: DragEvent<HTMLLabelElement>) => {
+  const onTorrentDrop = useCallback((event: DragEvent<HTMLDivElement>) => {
     event.preventDefault();
     const file = event.dataTransfer?.files?.[0] ?? null;
     if (file) {
@@ -332,296 +362,780 @@ export function CloudAddDialog({
   }, []);
 
   const submitLabel = needsSelection ? "请至少勾选 1 项" : "立即添加";
+  const titleInputStyle: CSSProperties = {
+    fontWeight: 600,
+    fontSize: "13.5px",
+    border: `1px solid ${titleFocused ? "#ff6600" : "transparent"}`,
+    background: titleFocused ? "var(--bg-subtle)" : "transparent",
+    padding: "2px 6px",
+    borderRadius: "5px",
+    color: "var(--text)",
+    width: "100%",
+    whiteSpace: "nowrap",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    outline: "none",
+    transition: "all 0.15s",
+  };
+
+  const header = (
+    <div className="modal-header" style={HEADER_STYLE}>
+      <div
+        style={{
+          ...FIELD_ROW,
+          gap: "8px",
+          fontWeight: 700,
+          fontSize: "16px",
+        }}
+      >
+        <svg
+          width="22"
+          height="22"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          style={{ color: "#ff6600" }}
+          aria-hidden="true"
+        >
+          <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" />
+          <polyline points="12 13 12 9 10 11" />
+        </svg>
+        <span id="cloudAddModalTitle" role="heading" aria-level={2}>
+          云添加任务解析
+        </span>
+      </div>
+      <button
+        type="button"
+        className="close-btn"
+        aria-label="关闭"
+        onClick={close}
+      >
+        &times;
+      </button>
+    </div>
+  );
+
+  const renderFileIcon = (file: ResolvedFile, ext: string) => {
+    if (isVideoFile(file.fileName)) {
+      return (
+        <span
+          aria-hidden="true"
+          style={{
+            width: "22px",
+            height: "22px",
+            borderRadius: "5px",
+            background: "#6366f1",
+            color: "#fff",
+            display: "inline-flex",
+            alignItems: "center",
+            justifyContent: "center",
+            fontSize: "10px",
+            flexShrink: 0,
+          }}
+        >
+          ▶
+        </span>
+      );
+    }
+    if (LEGACY_TEXT_EXTS.includes(ext)) {
+      return (
+        <span
+          aria-hidden="true"
+          style={{
+            width: "22px",
+            height: "22px",
+            borderRadius: "5px",
+            background: "#93c5fd",
+            color: "#1e3a8a",
+            display: "inline-flex",
+            alignItems: "center",
+            justifyContent: "center",
+            fontSize: "11px",
+            flexShrink: 0,
+          }}
+        >
+          ≡
+        </span>
+      );
+    }
+    return (
+      <span
+        aria-hidden="true"
+        style={{
+          width: "22px",
+          height: "22px",
+          borderRadius: "5px",
+          background: "#e2e8f0",
+          color: "#64748b",
+          display: "inline-flex",
+          alignItems: "center",
+          justifyContent: "center",
+          fontSize: "11px",
+          flexShrink: 0,
+        }}
+      >
+        ?
+      </span>
+    );
+  };
+
   return (
-    <Dialog
-      title="云添加任务解析"
-      onClose={close}
-      width="620px"
-      action={
-        resolved ? (
-          <button
-            type="button"
-            className="btn-primary"
-            disabled={submitting || needsSelection}
-            onClick={() => void onSubmit()}
-          >
-            {submitting ? "正在提交离线任务..." : submitLabel}
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="btn-primary"
-            disabled={resolving}
-            onClick={onResolve}
-          >
-            {resolving ? "正在解析资源信息，请稍候..." : "下一步：解析任务 ➔"}
-          </button>
-        )
-      }
-    >
-      <div>
-        {!resolved && (
-          <>
-            <fieldset className="legacy-tabs" aria-label="添加方式">
+    <>
+      <Dialog
+        header={header}
+        labelledBy="cloudAddModalTitle"
+        backdropId="cloudAddModal"
+        onClose={close}
+        modalStyle={MODAL_STYLE}
+        raw
+        hideCancel
+      >
+        <div
+          id="cloudAddStep1"
+          style={{ display: resolved ? "none" : "block" }}
+        >
+          <div className="subtabs" style={{ marginBottom: "16px", padding: 0 }}>
+            <div className="subtabs-left" style={{ width: "100%" }}>
               <button
                 type="button"
+                className={
+                  tab === "magnet" ? "subtab-btn active" : "subtab-btn"
+                }
+                id="tabMagnetBtn"
                 aria-pressed={tab === "magnet"}
                 onClick={() => {
                   setTab("magnet");
                   setResolveError("");
                 }}
+                style={{ flex: 1, textAlign: "center" }}
               >
                 磁力 / HTTP 链接
               </button>
               <button
                 type="button"
+                className={
+                  tab === "torrent" ? "subtab-btn active" : "subtab-btn"
+                }
+                id="tabTorrentBtn"
                 aria-pressed={tab === "torrent"}
                 onClick={() => {
                   setTab("torrent");
                   setResolveError("");
                 }}
+                style={{ flex: 1, textAlign: "center" }}
               >
                 BT 种子文件 (.torrent)
               </button>
-            </fieldset>
+            </div>
+          </div>
 
-            {tab === "magnet" ? (
-              <label className="legacy-field">
-                <span>
-                  输入 magnet:?xt=urn:btih: 磁力链接或 HTTP 下载直链：
-                </span>
-                <textarea
-                  aria-label="磁力链接或下载网址"
-                  rows={4}
-                  placeholder="magnet:?xt=urn:btih:... 或 http://... / https://..."
-                  value={magnet}
-                  onChange={(event) => {
-                    setMagnet(event.target.value);
-                    setResolveError("");
-                  }}
-                />
-              </label>
-            ) : (
-              <label
-                className="dropzone"
-                onDragOver={(event) => event.preventDefault()}
-                onDrop={onTorrentDrop}
-              >
-                <span aria-hidden="true">📑</span>
-                <span>
-                  {torrent
-                    ? `已选择: ${torrent.name} (${formatBytes(torrent.size)})`
-                    : "点击选择或拖拽 .torrent 种子文件至此处"}
-                </span>
-                <span className="legacy-hint">
-                  支持单个 BT 种子解析，快速提交至光鸭云端
-                </span>
-                <input
-                  ref={torrentInputRef}
-                  className="sr-only"
-                  type="file"
-                  accept=".torrent"
-                  aria-label="选择 .torrent 种子文件"
-                  onChange={onTorrentChange}
-                />
-              </label>
-            )}
+          <div
+            id="magnetSection"
+            style={{
+              height: "180px",
+              display: tab === "magnet" ? "flex" : "none",
+              flexDirection: "column",
+            }}
+          >
+            <p
+              style={{
+                fontSize: "13px",
+                color: "var(--text-secondary)",
+                marginBottom: "8px",
+              }}
+            >
+              输入 magnet:?xt=urn:btih: 磁力链接或 HTTP 下载直链：
+            </p>
+            <textarea
+              id="magnetInput"
+              aria-label="磁力链接或下载网址"
+              value={magnet}
+              onChange={(event) => {
+                setMagnet(event.target.value);
+                setResolveError("");
+              }}
+              placeholder="magnet:?xt=urn:btih:... 或 http://... / https://..."
+              style={{
+                flex: 1,
+                width: "100%",
+                boxSizing: "border-box",
+                resize: "none",
+                padding: "12px",
+                borderRadius: "10px",
+                border: "1px solid var(--border)",
+                background: "var(--bg-input)",
+                color: "var(--text-main)",
+                fontSize: "13px",
+                lineHeight: 1.5,
+                outline: "none",
+              }}
+            />
+          </div>
 
-            {resolveError && (
-              <p role="alert" className="legacy-error">
-                {resolveError}
-              </p>
-            )}
-          </>
-        )}
-
-        {resolved && (
-          <>
-            <div className="legacy-item-header">
-              <span
-                className="legacy-badge"
-                title={resolved.type === "bt" ? "BT 资源" : "URL 资源"}
-              >
-                {resolved.type === "bt" ? "BT" : "URL"}
+          <div
+            id="torrentSection"
+            style={{
+              height: "180px",
+              display: tab === "torrent" ? "flex" : "none",
+              flexDirection: "column",
+            }}
+          >
+            <div
+              className="dropzone"
+              onClick={() => torrentInputRef.current?.click()}
+              onDragOver={(event) => event.preventDefault()}
+              onDrop={onTorrentDrop}
+              style={{
+                flex: 1,
+                width: "100%",
+                boxSizing: "border-box",
+                border: "2px dashed var(--border)",
+                borderRadius: "12px",
+                background: "var(--bg-input)",
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: "8px",
+                cursor: "pointer",
+                transition: "all 0.2s",
+              }}
+            >
+              <span style={{ fontSize: "32px" }} aria-hidden="true">
+                📑
               </span>
-              <div className="legacy-info-block">
-                <label className="legacy-field">
-                  <span className="sr-only">任务名称</span>
-                  <input
-                    ref={titleInput}
-                    className="form-input"
-                    title="点击可直接修改任务名称"
-                    aria-label="任务名称"
-                    value={title}
-                    onChange={(event) => setTitle(event.target.value)}
-                  />
-                </label>
+              <p
+                id="torrentFileName"
+                style={{
+                  fontSize: "13px",
+                  color: "var(--text-main)",
+                  fontWeight: 500,
+                  margin: 0,
+                }}
+              >
+                {torrent
+                  ? `已选择: ${torrent.name} (${formatBytes(torrent.size)})`
+                  : "点击选择或拖拽 .torrent 种子文件至此处"}
+              </p>
+              <span style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
+                支持单个 BT 种子解析，快速提交至光鸭云端
+              </span>
+              <input
+                ref={torrentInputRef}
+                id="torrentFileInput"
+                type="file"
+                accept=".torrent"
+                aria-label="选择 .torrent 种子文件"
+                onChange={onTorrentChange}
+                style={{ display: "none" }}
+              />
+            </div>
+          </div>
+
+          {resolveError && (
+            <p
+              role="alert"
+              className="legacy-error"
+              style={{ marginTop: "12px" }}
+            >
+              {resolveError}
+            </p>
+          )}
+
+          <div
+            className="modal-footer"
+            style={{
+              marginTop: "18px",
+              display: "flex",
+              justifyContent: "flex-end",
+              gap: "10px",
+            }}
+          >
+            <button type="button" className="btn-secondary" onClick={close}>
+              取消
+            </button>
+            <button
+              type="button"
+              className="btn-primary"
+              id="cloudAddNextBtn"
+              disabled={resolving}
+              onClick={onResolve}
+            >
+              {resolving ? "正在解析资源信息，请稍候..." : "下一步：解析任务 ➔"}
+            </button>
+          </div>
+        </div>
+
+        <div
+          id="cloudAddStep2"
+          style={{ display: resolved ? "block" : "none" }}
+        >
+          <div
+            style={{
+              border: "1px solid var(--border)",
+              borderRadius: "12px",
+              padding: "12px 14px",
+              display: "flex",
+              alignItems: "center",
+              gap: "12px",
+              marginBottom: "12px",
+              background: "var(--bg-card)",
+            }}
+          >
+            <div
+              id="cloudAddTypeBadge"
+              style={{
+                width: "44px",
+                height: "44px",
+                borderRadius: "9px",
+                background: resolved?.type === "url" ? "#3b82f6" : "#22c55e",
+                color: "#fff",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                fontWeight: 700,
+                fontSize: "16px",
+                flexShrink: 0,
+                boxShadow: "0 2px 6px rgba(34, 197, 94, 0.25)",
+              }}
+            >
+              {resolved?.type === "url" ? "URL" : "BT"}
+            </div>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "6px",
+                  marginBottom: "4px",
+                }}
+              >
+                <input
+                  ref={titleInput}
+                  type="text"
+                  id="cloudAddTitleInput"
+                  aria-label="任务名称"
+                  title="点击可直接修改任务名称"
+                  value={title}
+                  onChange={(event) => setTitle(event.target.value)}
+                  onFocus={() => setTitleFocused(true)}
+                  onBlur={() => setTitleFocused(false)}
+                  style={titleInputStyle}
+                />
                 <button
-                  className="btn-secondary btn-sm"
                   type="button"
                   onClick={() => {
                     titleInput.current?.focus();
                     titleInput.current?.select();
                   }}
+                  aria-label="编辑任务名称"
+                  title="编辑任务名称"
+                  style={{
+                    background: "none",
+                    border: "none",
+                    cursor: "pointer",
+                    color: "var(--text-dim)",
+                    padding: "2px",
+                    fontSize: "14px",
+                    fontWeight: 400,
+                    lineHeight: "normal",
+                    display: "block",
+                    height: "auto",
+                    borderRadius: 0,
+                    flexShrink: 0,
+                  }}
                 >
-                  编辑任务名称
+                  ✏️
                 </button>
-                <div className="legacy-meta">
-                  <span>共 {files.length} 个文件</span>
-                  <span>
-                    {resolved.formattedTotalSize ||
-                      formatBytes(resolved.totalSize)}
-                  </span>
-                </div>
               </div>
-            </div>
-
-            <div className="legacy-row">
-              <label className="legacy-row">
-                <input
-                  ref={selectAllRef}
-                  type="checkbox"
-                  checked={files.length > 0 && selectedCount === files.length}
-                  disabled={files.length === 0}
-                  onChange={(event) => toggleSelectAll(event.target.checked)}
-                />
-                <span>全选</span>
-              </label>
-              <span className="legacy-meta">已选{selectedCount}项</span>
-              <div className="legacy-row">
-                <label className="legacy-row">
-                  <input
-                    ref={videoFilterRef}
-                    type="checkbox"
-                    checked={
-                      videoFiles.length > 0 &&
-                      videoChecked === videoFiles.length
-                    }
-                    disabled={videoFiles.length === 0}
-                    onChange={(event) =>
-                      toggleGroup(videoFiles, event.target.checked)
-                    }
-                  />
-                  <span>视频</span>
-                </label>
-                <label className="legacy-row">
-                  <input
-                    ref={otherFilterRef}
-                    type="checkbox"
-                    checked={
-                      otherFiles.length > 0 &&
-                      otherChecked === otherFiles.length
-                    }
-                    disabled={otherFiles.length === 0}
-                    onChange={(event) =>
-                      toggleGroup(otherFiles, event.target.checked)
-                    }
-                  />
-                  <span>其他</span>
-                </label>
-              </div>
-            </div>
-
-            <div>
-              <div className="legacy-meta" aria-hidden="true">
-                <span>文件名</span>
-                <span>格式</span>
-                <span>大小</span>
-              </div>
-              <div className="cloud-resolved-files">
-                {files.length === 0 ? (
-                  <p className="legacy-empty">
-                    该资源为单文件或未返回具体子文件列表，将直接整体下载。
-                  </p>
-                ) : (
-                  <ul className="legacy-list">
-                    {files.map((file) => (
-                      <li
-                        key={`${file.fileIndex}-${file.fileName}`}
-                        className="legacy-row"
-                      >
-                        <label>
-                          <input
-                            type="checkbox"
-                            aria-label={`选择 ${file.fileName}`}
-                            checked={selected.has(file.fileIndex)}
-                            onChange={() => toggleFile(file.fileIndex)}
-                          />
-                          <span className="legacy-badge" aria-hidden="true">
-                            {isVideoFile(file.fileName) ? "▶" : "≡"}
-                          </span>
-                          <span
-                            className="legacy-item-title"
-                            title={file.fileName}
-                          >
-                            {file.fileName}
-                          </span>
-                        </label>
-                        <span className="legacy-meta">
-                          {fileExtension(file.fileName) || "-"}
-                        </span>
-                        <span className="legacy-meta">
-                          {file.formattedSize}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            </div>
-
-            {submitError && (
-              <p role="alert" className="legacy-error">
-                {submitError}
-              </p>
-            )}
-
-            <div className="legacy-row">
-              <button
-                type="button"
-                className="btn-secondary btn-sm"
-                title="点击更改保存到网盘的具体文件夹位置"
-                onClick={() => setPickerOpen(true)}
+              <div
+                style={{
+                  fontSize: "12px",
+                  color: "var(--text-muted)",
+                  display: "flex",
+                  gap: "16px",
+                }}
               >
-                添加到: {parentPath} · 剩余: {quota}
-              </button>
-              <div className="legacy-row">
-                {showWrap && (
-                  <label className="legacy-row">
-                    <input
-                      type="checkbox"
-                      checked={effectiveWrap}
-                      onChange={(event) => setWrapFolder(event.target.checked)}
-                    />
-                    <span>同名文件夹</span>
-                  </label>
-                )}
-                <button
-                  type="button"
-                  disabled={submitting}
-                  onClick={backToStep1}
-                >
-                  返回修改
-                </button>
+                <span id="cloudAddFileCountDisplay">
+                  {resolved ? `共 ${files.length} 个文件` : null}
+                </span>
+                <span id="cloudAddTotalSizeDisplay">
+                  {resolved
+                    ? resolved.formattedTotalSize ||
+                      formatBytes(resolved.totalSize)
+                    : "0 B"}
+                </span>
               </div>
             </div>
+          </div>
 
-            {pickerOpen && (
-              <FolderPicker
-                initialId={parentId}
-                initialPath={parentPath}
-                onClose={() => setPickerOpen(false)}
-                onConfirm={(id, path) => {
-                  setParentId(id);
-                  setParentPath(path);
-                  setPickerOpen(false);
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              padding: "4px 2px 10px 2px",
+              fontSize: "13px",
+              color: "var(--text)",
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+              <input
+                ref={selectAllRef}
+                type="checkbox"
+                id="cloudAddSelectAllCb"
+                checked={files.length > 0 && selectedCount === files.length}
+                onChange={(event) => toggleSelectAll(event.target.checked)}
+                style={{
+                  width: "16px",
+                  height: "16px",
+                  accentColor: "#ff6600",
+                  cursor: "pointer",
                 }}
               />
-            )}
-          </>
-        )}
-      </div>
-    </Dialog>
+              <label
+                htmlFor="cloudAddSelectAllCb"
+                style={{ cursor: "pointer", fontWeight: 500 }}
+              >
+                全选
+              </label>
+              <span
+                id="cloudAddSelectedCountText"
+                style={{
+                  color: "var(--text-muted)",
+                  fontSize: "12.5px",
+                  marginLeft: "2px",
+                }}
+              >
+                已选{selectedCount}项
+              </span>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: "14px" }}>
+              <label
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "5px",
+                  cursor: "pointer",
+                  fontSize: "13px",
+                }}
+              >
+                <input
+                  ref={videoFilterRef}
+                  type="checkbox"
+                  id="filterVideoCb"
+                  checked={
+                    videoFiles.length > 0 && videoChecked === videoFiles.length
+                  }
+                  disabled={videoFiles.length === 0}
+                  onChange={(event) =>
+                    toggleGroup(videoFiles, event.target.checked)
+                  }
+                  style={{
+                    width: "15px",
+                    height: "15px",
+                    accentColor: "#ff6600",
+                    cursor: "pointer",
+                  }}
+                />
+                <span>视频</span>
+              </label>
+              <label
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "5px",
+                  cursor: "pointer",
+                  fontSize: "13px",
+                }}
+              >
+                <input
+                  ref={otherFilterRef}
+                  type="checkbox"
+                  id="filterOtherCb"
+                  checked={
+                    otherFiles.length > 0 && otherChecked === otherFiles.length
+                  }
+                  disabled={otherFiles.length === 0}
+                  onChange={(event) =>
+                    toggleGroup(otherFiles, event.target.checked)
+                  }
+                  style={{
+                    width: "15px",
+                    height: "15px",
+                    accentColor: "#ff6600",
+                    cursor: "pointer",
+                  }}
+                />
+                <span>其他</span>
+              </label>
+            </div>
+          </div>
+
+          <div
+            style={{
+              border: "1px solid var(--border)",
+              borderRadius: "10px",
+              overflow: "hidden",
+              background: "var(--bg-card)",
+              marginBottom: "14px",
+            }}
+          >
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "1fr 65px 85px",
+                padding: "8px 12px",
+                fontSize: "12px",
+                color: "var(--text-dim)",
+                background: "var(--bg-subtle)",
+                borderBottom: "1px solid var(--border-subtle)",
+              }}
+            >
+              <div>文件名</div>
+              <div style={{ textAlign: "center" }}>格式</div>
+              <div style={{ textAlign: "right" }}>大小</div>
+            </div>
+            <div
+              id="cloudAddFileListContainer"
+              style={{ maxHeight: "250px", overflowY: "auto" }}
+            >
+              {files.length === 0 ? (
+                <div
+                  style={{
+                    padding: "28px 16px",
+                    textAlign: "center",
+                    color: "var(--text-muted)",
+                    fontSize: "13px",
+                  }}
+                >
+                  ⚠️ 该资源为单文件或未返回具体子文件列表，将直接整体下载。
+                </div>
+              ) : (
+                files.map((file, idx) => {
+                  const ext = legacyExt(file.fileName);
+                  return (
+                    <div
+                      key={`${file.fileIndex}-${file.fileName}`}
+                      className="cloud-file-row"
+                      onClick={(event) => {
+                        if ((event.target as HTMLElement).tagName !== "INPUT")
+                          toggleFile(file.fileIndex);
+                      }}
+                      style={
+                        idx === files.length - 1
+                          ? { borderBottom: "none" }
+                          : undefined
+                      }
+                    >
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: "8px",
+                          minWidth: 0,
+                          overflow: "hidden",
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          className="cloud-file-cb"
+                          aria-label={`选择 ${file.fileName}`}
+                          checked={selected.has(file.fileIndex)}
+                          onChange={() => toggleFile(file.fileIndex)}
+                          style={{
+                            cursor: "pointer",
+                            width: "16px",
+                            height: "16px",
+                            accentColor: "#ff6600",
+                            flexShrink: 0,
+                          }}
+                        />
+                        {renderFileIcon(file, ext)}
+                        <span
+                          style={{
+                            whiteSpace: "nowrap",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            color: "var(--text-main)",
+                            fontSize: "13px",
+                            minWidth: 0,
+                          }}
+                          title={file.fileName}
+                        >
+                          {file.fileName}
+                        </span>
+                      </div>
+                      <div
+                        style={{
+                          textAlign: "center",
+                          color: "var(--text-muted)",
+                          fontSize: "12px",
+                          fontFamily: "monospace",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {ext || "-"}
+                      </div>
+                      <div
+                        style={{
+                          textAlign: "right",
+                          color: "var(--text-muted)",
+                          fontSize: "12.5px",
+                          fontFamily: "monospace",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {file.formattedSize || formatBytes(file.fileSize || 0)}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+
+          {submitError && (
+            <p
+              role="alert"
+              className="legacy-error"
+              style={{ marginBottom: "10px" }}
+            >
+              {submitError}
+            </p>
+          )}
+
+          <div
+            className="cloud-add-footer"
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              gap: "10px",
+              flexWrap: "wrap",
+            }}
+          >
+            <div
+              className="cloud-dest-pill"
+              id="cloudAddTargetFolderBtn"
+              role="button"
+              tabIndex={0}
+              title="点击更改保存到网盘的具体文件夹位置"
+              onClick={() => setPickerOpen(true)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  setPickerOpen(true);
+                }
+              }}
+            >
+              <span style={{ color: "var(--text-dim)", flexShrink: 0 }}>
+                添加到:
+              </span>{" "}
+              <span
+                id="cloudAddTargetFolderDisplay"
+                style={{
+                  fontWeight: 500,
+                  color: "var(--text)",
+                  flex: 1,
+                  whiteSpace: "nowrap",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                }}
+              >
+                {parentPath}
+              </span>{" "}
+              <span style={{ color: "var(--text-dim)", flexShrink: 0 }}>
+                剩余: <span id="cloudAddQuotaDisplay">{quota}</span>
+              </span>{" "}
+              <span style={{ fontSize: "15px", flexShrink: 0 }}>
+                <FolderIcon />
+              </span>
+            </div>
+
+            <div
+              className="cloud-add-actions"
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "10px",
+                marginLeft: "auto",
+              }}
+            >
+              {showWrap && (
+                <label
+                  id="cloudAddWrapFolderOption"
+                  title="勾选后将在目标目录下创建与任务同名的文件夹，并把选中的单个文件放进去"
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "6px",
+                    padding: "6px 10px",
+                    border: "1px solid var(--border-subtle)",
+                    borderRadius: "8px",
+                    background: "var(--bg-input)",
+                    cursor: "pointer",
+                    fontSize: "12.5px",
+                    color: "var(--text-main)",
+                    userSelect: "none",
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    id="cloudAddWrapFolderCb"
+                    aria-label="同名文件夹"
+                    checked={effectiveWrap}
+                    onChange={(event) => setWrapFolder(event.target.checked)}
+                    style={{
+                      width: "16px",
+                      height: "16px",
+                      accentColor: "var(--brand)",
+                      cursor: "pointer",
+                    }}
+                  />
+                  <span>
+                    <FolderIcon /> 同名文件夹
+                  </span>
+                </label>
+              )}
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={submitting}
+                onClick={backToStep1}
+                style={{ padding: "9px 14px", fontSize: "13px" }}
+              >
+                ⬅️ 返回修改
+              </button>
+              <button
+                type="button"
+                className="btn-primary"
+                id="confirmCloudAddBtn"
+                disabled={submitting || needsSelection}
+                onClick={() => void onSubmit()}
+              >
+                {submitting ? "正在提交离线任务..." : submitLabel}
+              </button>
+            </div>
+          </div>
+        </div>
+      </Dialog>
+      {pickerOpen && (
+        <FolderPicker
+          initialId={parentId}
+          initialPath={parentPath}
+          onClose={() => setPickerOpen(false)}
+          onConfirm={(id, path) => {
+            setParentId(id);
+            setParentPath(path);
+            setPickerOpen(false);
+          }}
+        />
+      )}
+    </>
   );
 }
 

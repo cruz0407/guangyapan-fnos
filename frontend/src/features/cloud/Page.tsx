@@ -630,104 +630,177 @@ export default function CloudPage({ onDownloadToNas }: Props = {}) {
         />
       )}
 
-      {deleteTarget && (
-        <Dialog
-          title="删除离线任务"
-          className="delete-confirm"
-          width="440px"
-          busy={actionBusy !== ""}
-          onClose={() => {
-            if (busyRef.current) return;
-            setDeleteTarget(null);
-            setDeleteError("");
-          }}
-          footer={
-            <>
+      {deleteTarget &&
+        (() => {
+          const busy = actionBusy !== "";
+          const header = (
+            <div
+              className="modal-header"
+              style={{
+                borderBottom: "1px solid var(--border-subtle)",
+                paddingBottom: "12px",
+                marginBottom: "14px",
+              }}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "8px",
+                  fontWeight: 700,
+                  fontSize: "15px",
+                  color: "#ef4444",
+                }}
+              >
+                <span>🗑️</span>
+                <span
+                  id="deleteCloudTaskModalTitle"
+                  role="heading"
+                  aria-level={2}
+                >
+                  删除离线任务
+                </span>
+              </div>
               <button
                 type="button"
-                className="btn-secondary"
-                disabled={actionBusy !== ""}
+                className="close-btn"
+                aria-label="关闭"
                 onClick={() => {
+                  if (actionBusy !== "") return;
                   setDeleteTarget(null);
                   setDeleteError("");
                 }}
               >
-                取消
+                &times;
               </button>
-              <button
-                type="button"
-                className="btn-danger"
-                id="confirmDeleteCloudTaskBtn"
-                disabled={actionBusy !== ""}
-                onClick={() => void confirmDelete()}
-              >
-                {actionBusy === `delete:${deleteTarget.taskId}`
-                  ? "正在删除..."
-                  : "确定删除"}
-              </button>
-            </>
-          }
-        >
-          <div
-            style={{
-              fontSize: 14,
-              color: "var(--text)",
-              marginBottom: 12,
-              wordBreak: "break-all",
-            }}
-          >
-            确定要从光鸭网盘中删除离线任务：
-            <br />
-            <strong
-              id="deleteCloudTaskName"
-              style={{
-                color: "var(--text)",
-                display: "inline-block",
-                marginTop: 6,
+            </div>
+          );
+          return (
+            <Dialog
+              header={header}
+              labelledBy="deleteCloudTaskModalTitle"
+              backdropId="deleteCloudTaskModal"
+              raw
+              hideCancel
+              modalStyle={{
+                width: "440px",
+                maxWidth: "95vw",
+                borderRadius: "14px",
+                padding: "22px",
               }}
-            >
-              {deleteTarget.fileName || deleteTarget.taskId}
-            </strong>
-          </div>
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 8,
-              margin: "16px 0",
-              padding: "10px 12px",
-              background: "var(--bg-subtle)",
-              borderRadius: 8,
-              border: "1px solid var(--border)",
-            }}
-          >
-            <input
-              type="checkbox"
-              id="deleteCloudFileCheckbox"
-              style={{ cursor: "pointer", width: 16, height: 16 }}
-              checked={deleteFile}
-              disabled={actionBusy !== ""}
-              onChange={(event) => setDeleteFile(event.target.checked)}
-            />
-            <label
-              htmlFor="deleteCloudFileCheckbox"
-              style={{
-                fontSize: 13,
-                color: "var(--text)",
-                cursor: "pointer",
-                userSelect: "none",
+              busy={busy}
+              onClose={() => {
+                if (busyRef.current) return;
+                setDeleteTarget(null);
+                setDeleteError("");
               }}
+              footerStyle={{
+                display: "flex",
+                justifyContent: "flex-end",
+                gap: "10px",
+                marginTop: "16px",
+                borderTop: "1px solid var(--border-subtle)",
+                paddingTop: "12px",
+              }}
+              footer={
+                <>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    disabled={busy}
+                    onClick={() => {
+                      setDeleteTarget(null);
+                      setDeleteError("");
+                    }}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-danger"
+                    id="confirmDeleteCloudTaskBtn"
+                    disabled={busy}
+                    onClick={() => void confirmDelete()}
+                    style={{
+                      padding: "7px 18px",
+                      borderRadius: "8px",
+                      background: "#ef4444",
+                      color: "white",
+                      border: "none",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                    }}
+                  >
+                    {actionBusy === `delete:${deleteTarget.taskId}`
+                      ? "正在删除..."
+                      : "确定删除"}
+                  </button>
+                </>
+              }
             >
-              同时删除网盘已下载的对应文件
-            </label>
-          </div>
-          {deleteError && (
-            <p role="alert" style={{ color: "#b91c1c", fontSize: 12.5 }}>
-              {deleteError}
-            </p>
-          )}
-        </Dialog>
-      )}
+              <div>
+                <div
+                  style={{
+                    fontSize: 14,
+                    color: "var(--text)",
+                    marginBottom: 12,
+                    wordBreak: "break-all",
+                  }}
+                >
+                  确定要从光鸭网盘中删除离线任务：
+                  <br />
+                  <strong
+                    id="deleteCloudTaskName"
+                    style={{
+                      color: "var(--text)",
+                      display: "inline-block",
+                      marginTop: 6,
+                    }}
+                  >
+                    {deleteTarget.fileName || deleteTarget.taskId}
+                  </strong>
+                </div>
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 8,
+                    margin: "16px 0",
+                    padding: "10px 12px",
+                    background: "var(--bg-subtle)",
+                    borderRadius: 8,
+                    border: "1px solid var(--border)",
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    id="deleteCloudFileCheckbox"
+                    style={{ cursor: "pointer", width: 16, height: 16 }}
+                    checked={deleteFile}
+                    disabled={busy}
+                    onChange={(event) => setDeleteFile(event.target.checked)}
+                  />
+                  <label
+                    htmlFor="deleteCloudFileCheckbox"
+                    style={{
+                      fontSize: 13,
+                      color: "var(--text)",
+                      cursor: "pointer",
+                      userSelect: "none",
+                    }}
+                  >
+                    同时删除网盘已下载的对应文件
+                  </label>
+                </div>
+                {deleteError && (
+                  <p role="alert" style={{ color: "#b91c1c", fontSize: 12.5 }}>
+                    {deleteError}
+                  </p>
+                )}
+              </div>
+            </Dialog>
+          );
+        })()}
 
       {clearOpen && (
         <Dialog

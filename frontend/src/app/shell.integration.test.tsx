@@ -51,7 +51,7 @@ const baseSettings: Settings = {
   use_aria2: false,
   web_password_enabled: false,
   config_path: "/vol1/@appdata/guangyapan/config.json",
-  version: "1.4.4",
+  version: "1.4.5",
   github_url: "https://github.com/cruz0407/guangyapan-fnos",
 };
 
@@ -188,7 +188,7 @@ it("wires the files upload action to the upload dialog and cloud folder tree", a
   expect(tree.textContent).toContain("Movies");
   const movies = await screen.findByRole("treeitem", { name: "Movies" });
   fireEvent.click(movies);
-  fireEvent.click(screen.getByRole("button", { name: "确定选择该目录" }));
+  fireEvent.click(screen.getByRole("button", { name: "确定" }));
   await waitFor(() =>
     expect(
       screen.getByRole("dialog", { name: "上传文件到光鸭网盘" }).textContent,

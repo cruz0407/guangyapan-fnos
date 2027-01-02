@@ -422,7 +422,7 @@ test("text preview escapes long unbroken content without narrow-screen overflow"
       scrollWidth: el.scrollWidth,
       whiteSpace: style?.whiteSpace,
       modalRadius: getComputedStyle(el).borderRadius,
-      bodyPadding: getComputedStyle(el.querySelector(".modal-body")!)
+      bodyPadding: getComputedStyle(el.querySelector("#textPreviewBody")!)
         .paddingInline,
       previewRadius: style?.borderRadius,
       previewPadding: style?.paddingInline,
@@ -432,7 +432,7 @@ test("text preview escapes long unbroken content without narrow-screen overflow"
   expect(dims.scrollWidth).toBeLessThanOrEqual(dims.clientWidth + 1);
   expect(dims.whiteSpace).toBe("pre-wrap");
   expect(dims.modalRadius).toBe("22px");
-  expect(dims.bodyPadding).toBe("12px");
+  expect(dims.bodyPadding).toBe("16px");
   expect(dims.previewRadius).toBe("8px");
   expect(dims.previewPadding).toBe("12px");
   expect(dims.scriptCount).toBe(0);

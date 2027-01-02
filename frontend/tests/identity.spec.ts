@@ -246,7 +246,7 @@ test("update card: version check, fingerprint dialog cancel/reopen and confirm b
   await expect(
     confirmDialog.getByText(SYNTHETIC_IDENTITY.fingerprint),
   ).toBeVisible();
-  const footer = confirmDialog.locator(".modal-footer");
+  const footer = confirmDialog.locator(".modal-body");
   await expect(
     footer.getByRole("link", { name: /手动下载安装包/ }),
   ).toHaveAttribute("href", SYNTHETIC_IDENTITY.releaseUrl);

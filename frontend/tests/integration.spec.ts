@@ -126,7 +126,7 @@ test("files action boundaries: upload picker, download confirmation, cloud add a
   const tree = page.getByRole("dialog", { name: "选择上传目标目录" });
   await expect(tree).toBeVisible();
   await tree.getByRole("treeitem", { name: "Movies" }).click();
-  await tree.getByRole("button", { name: "确定选择该目录" }).click();
+  await tree.getByRole("button", { name: "确定" }).click();
   await expect(uploadDialog.getByText("全部文件/Movies")).toBeVisible();
   await uploadDialog
     .locator(".modal-footer")
@@ -175,11 +175,17 @@ test("files action boundaries: upload picker, download confirmation, cloud add a
   await page.keyboard.press("ArrowRight");
   await expect(movieFolder).toHaveAttribute("aria-expanded", "true");
   await destination.getByRole("button", { name: "新建文件夹" }).click();
-  await expect(destination.getByLabel("新建文件夹名称")).toBeVisible();
+  const createFolderDialog = page.getByRole("dialog", {
+    name: "新建网盘文件夹",
+  });
+  await expect(createFolderDialog.getByLabel("文件夹名称")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(createFolderDialog).toHaveCount(0);
+  await expect(destination).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(destination).toHaveCount(0);
   await expect(cloudDialog).toBeVisible();
-  await cloudDialog.getByRole("button", { name: "取消" }).click();
+  await cloudDialog.getByRole("button", { name: "关闭" }).click();
   await expect(cloudDialog).toHaveCount(0);
 
   // Quick STRM for a folder posts the legacy /api/strm/sync overrides.

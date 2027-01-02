@@ -5,6 +5,7 @@ import { submitBatchDownloadTasks, submitDownloadTask } from "./api";
 import { checkFile, browseFs } from "./fs";
 import { errorMessage, formatBytes } from "./format";
 import { Icon } from "./icons";
+import { FolderIcon, fileEmoji } from "../files/icons";
 import { LocalFolderDialog } from "./LocalFolderDialog";
 import {
   batchSummary,
@@ -372,54 +373,163 @@ export function DownloadConfirmDialog({
   }
 
   if (duplicate) {
+    const dupHeader = (
+      <div
+        className="modal-header"
+        style={{
+          borderBottom: "1px solid var(--border-subtle)",
+          paddingBottom: "12px",
+          marginBottom: "14px",
+        }}
+      >
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: "8px",
+            fontWeight: 700,
+            fontSize: "15px",
+            color: "#f59e0b",
+          }}
+        >
+          <span>⚠️</span>
+          <span id="duplicateFileModalTitle" role="heading" aria-level={2}>
+            目标文件已存在
+          </span>
+        </div>
+        <button
+          type="button"
+          className="close-btn"
+          aria-label="关闭"
+          onClick={guardClose}
+        >
+          &times;
+        </button>
+      </div>
+    );
     return (
       <Dialog
-        title="目标文件已存在"
+        header={dupHeader}
+        labelledBy="duplicateFileModalTitle"
         onClose={guardClose}
-        width="480px"
-        className="duplicate-confirm"
-        busy={busy}
+        modalStyle={{
+          width: "480px",
+          maxWidth: "95vw",
+          borderRadius: "14px",
+          padding: "22px",
+        }}
+        raw
         hideCancel
+        busy={busy}
       >
-        <div className="legacy-stack">
-          <p>目标 NAS 目录中已存在同名文件：</p>
-          <p className="legacy-item-title">{duplicate.item.fileName}</p>
-          <p>请选择处理方式：</p>
+        <div>
+          <div
+            style={{
+              fontSize: "13.5px",
+              color: "var(--text)",
+              marginBottom: "10px",
+            }}
+          >
+            目标 NAS 目录中已存在同名文件：
+          </div>
+          <div
+            id="duplicateFileNameDisplay"
+            style={{
+              fontWeight: 600,
+              fontSize: "14px",
+              wordBreak: "break-all",
+              padding: "10px 12px",
+              background: "var(--bg-subtle)",
+              borderRadius: "8px",
+              border: "1px solid var(--border)",
+              marginBottom: "12px",
+              color: "var(--text)",
+            }}
+          >
+            {duplicate.item.fileName}
+          </div>
+          <div
+            style={{
+              fontSize: "13px",
+              color: "var(--text-dim)",
+              marginBottom: "18px",
+            }}
+          >
+            请选择处理方式：
+          </div>
+        </div>
+        <div
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            gap: "10px",
+          }}
+        >
+          <button
+            type="button"
+            className="btn-primary"
+            disabled={busy}
+            onClick={() => void resolveDuplicate("rename")}
+            style={{
+              padding: "9px 16px",
+              borderRadius: "8px",
+              fontWeight: 500,
+              textAlign: "left",
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+            }}
+          >
+            <span>📄 保留两份（自动重命名）</span>
+            <span
+              id="duplicateSuggestedNameBadge"
+              style={{ fontSize: "11.5px", opacity: 0.85 }}
+            >
+              新文件名: {duplicate.suggestedName}
+            </span>
+          </button>
+          <button
+            type="button"
+            className="btn-secondary duplicate-overwrite"
+            disabled={busy}
+            onClick={() => void resolveDuplicate("overwrite")}
+            style={{
+              padding: "9px 16px",
+              borderRadius: "8px",
+              fontWeight: 500,
+              textAlign: "left",
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              borderColor: "#f59e0b",
+              color: "var(--text)",
+            }}
+          >
+            <span>⚠️ 覆盖原文件</span>
+            <span style={{ fontSize: "11.5px", color: "var(--text-dim)" }}>
+              原文件将被替换
+            </span>
+          </button>
+          <button
+            type="button"
+            className="btn-secondary"
+            disabled={busy}
+            onClick={guardClose}
+            style={{
+              padding: "8px 16px",
+              borderRadius: "8px",
+              fontWeight: 500,
+              textAlign: "center",
+              marginTop: "4px",
+            }}
+          >
+            取消下载
+          </button>
           {error ? (
             <p role="alert" className="legacy-error">
               {error}
             </p>
           ) : null}
-          <div className="duplicate-actions">
-            <button
-              type="button"
-              className="btn-primary btn-sm"
-              disabled={busy}
-              onClick={() => void resolveDuplicate("rename")}
-            >
-              📄 保留两份（自动重命名）
-              <span className="legacy-hint">
-                新文件名: {duplicate.suggestedName}
-              </span>
-            </button>
-            <button
-              type="button"
-              className="btn-secondary duplicate-overwrite"
-              disabled={busy}
-              onClick={() => void resolveDuplicate("overwrite")}
-            >
-              ⚠️ 覆盖原文件
-              <span className="legacy-hint">原文件将被替换</span>
-            </button>
-            <button
-              type="button"
-              className="btn-secondary btn-sm"
-              disabled={busy}
-              onClick={guardClose}
-            >
-              取消下载
-            </button>
-          </div>
         </div>
       </Dialog>
     );
@@ -436,13 +546,49 @@ export function DownloadConfirmDialog({
       : items[0]?.resType === 2
         ? "立即下载文件夹到 NAS"
         : "立即下载到 NAS";
+  const single = items.length === 1 ? items[0] : undefined;
+  const itemIcon = batch
+    ? "📦"
+    : single?.resType === 2
+      ? ""
+      : fileEmoji(single?.fileName ?? "");
+  const itemName = single
+    ? single.resType === 2
+      ? `${single.fileName} （文件夹 · 将自动递归下载内部所有文件）`
+      : single.fileSize
+        ? `${single.fileName} (${formatBytes(single.fileSize)})`
+        : single.fileName
+    : summary.text;
+
+  const header = (
+    <div className="modal-header">
+      <div className="modal-title">
+        <span style={{ fontSize: "18px" }}>⬇️</span>
+        <span id="dlConfirmModalTitle" role="heading" aria-level={2}>
+          {title}
+        </span>
+      </div>
+      <button
+        type="button"
+        className="close-btn"
+        aria-label="关闭"
+        onClick={guardClose}
+      >
+        &times;
+      </button>
+    </div>
+  );
 
   return (
     <>
       <Dialog
-        title={title}
+        header={header}
+        labelledBy="dlConfirmModalTitle"
         onClose={guardClose}
         busy={busy}
+        modalStyle={{ width: "620px", maxWidth: "95vw" }}
+        bodyStyle={{ padding: "20px 24px", gap: "14px" }}
+        footerStyle={{ padding: "14px 24px" }}
         action={
           <button
             type="button"
@@ -454,122 +600,388 @@ export function DownloadConfirmDialog({
           </button>
         }
       >
-        <div className="legacy-stack">
-          <div className="legacy-item">
-            <Icon
-              name={items[0]?.resType === 2 ? "folder" : "file"}
-              size={20}
-            />
-            <div>
-              <strong>
-                {items.length === 1
-                  ? items[0]?.resType === 2
-                    ? `${items[0]?.fileName}（文件夹 · 将自动递归下载内部所有文件）`
-                    : `${items[0]?.fileName}${items[0]?.fileSize ? ` (${formatBytes(items[0].fileSize)})` : ""}`
-                  : summary.text}
-              </strong>
-              {items.length > 1 ? (
-                <ul className="legacy-list">
-                  {items.map((item, index) => (
-                    <li key={`${item.fileId}-${index}`}>
-                      <span title={item.fileName}>
-                        {index + 1}. {item.fileName}
-                      </span>
-                      <span className="legacy-meta">
-                        {item.resType === 2
-                          ? "文件夹"
-                          : formatBytes(item.fileSize)}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              ) : null}
-            </div>
+        <div>
+          <div
+            style={{
+              fontSize: "12px",
+              color: "var(--text-muted)",
+              marginBottom: "6px",
+              fontWeight: 500,
+            }}
+            id="dlConfirmTargetLabel"
+          >
+            下载目标：
           </div>
-
-          <div className="legacy-field">
-            <label htmlFor="dl-confirm-target">选择 NAS 保存目录：</label>
-            <div className="legacy-row">
-              <input
-                id="dl-confirm-target"
-                type="text"
-                readOnly
-                value={targetDir}
-                onClick={() => setFolderOpen(true)}
-              />
-              <button
-                type="button"
-                className="btn-secondary btn-sm"
-                onClick={() => setFolderOpen(true)}
+          <div
+            style={{
+              background: "var(--bg-input)",
+              border: "1px solid var(--border-subtle)",
+              borderRadius: "10px",
+              padding: "12px 14px",
+              display: "flex",
+              flexDirection: "column",
+              gap: "8px",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "10px",
+              }}
+            >
+              <span
+                style={{ fontSize: "20px", flexShrink: 0 }}
+                id="dlConfirmItemIcon"
               >
-                <Icon name="folder" /> 浏览目录
-              </button>
+                {single?.resType === 2 ? <FolderIcon /> : itemIcon}
+              </span>
+              <div
+                style={{
+                  fontWeight: 600,
+                  fontSize: "13px",
+                  lineHeight: 1.5,
+                  color: "var(--text-main)",
+                  wordBreak: "break-all",
+                  flex: 1,
+                }}
+                id="dlConfirmFileName"
+              >
+                {itemName}
+              </div>
             </div>
-            {space && space.totalBytes > 0 ? (
-              space.insufficient ? (
-                <p role="alert" className="legacy-error">
-                  ⚠️ 空间不足：预估需 {formatBytes(space.pendingBytes)}
-                  ，目标盘剩余 {formatBytes(space.freeBytes)}
-                </p>
-              ) : (
-                <p className="legacy-hint">
-                  💾 NAS 目标磁盘容量：剩余可用 {formatBytes(space.freeBytes)}{" "}
-                  (总容量 {formatBytes(space.totalBytes)})
-                </p>
-              )
-            ) : null}
-            <p className="legacy-hint">
-              💡 提示：可自由下载至 NAS
-              任意存储卷或共享文件夹（选择文件夹下载时将自动保持内部子目录结构）。
-            </p>
-          </div>
-
-          <div className="legacy-grid">
-            {batch ? (
-              <div className="legacy-field">
-                <label htmlFor="dl-confirm-conflict">同名文件处理策略：</label>
-                <select
-                  id="dl-confirm-conflict"
-                  value={conflictPolicy}
-                  onChange={(event) => setConflictPolicy(event.target.value)}
-                >
-                  <option value="skip">跳过已存在同名文件 (推荐)</option>
-                  <option value="overwrite">覆盖原文件</option>
-                  <option value="rename">自动重命名保留两份</option>
-                </select>
+            {items.length > 1 ? (
+              <div
+                id="dlConfirmBatchList"
+                style={{
+                  display: "flex",
+                  maxHeight: "135px",
+                  overflowY: "auto",
+                  borderTop: "1px solid var(--border-subtle)",
+                  paddingTop: "8px",
+                  fontSize: "12px",
+                  color: "var(--text-secondary)",
+                  flexDirection: "column",
+                  gap: "4px",
+                }}
+              >
+                {items.map((item, index) => (
+                  <div
+                    key={`${item.fileId}-${index}`}
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      gap: "8px",
+                      padding: "2px 4px",
+                    }}
+                  >
+                    <span
+                      style={{
+                        whiteSpace: "nowrap",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        flex: 1,
+                      }}
+                      title={item.fileName}
+                    >
+                      {index + 1}.{" "}
+                      {item.resType === 2 ? (
+                        <FolderIcon />
+                      ) : (
+                        fileEmoji(item.fileName)
+                      )}{" "}
+                      {item.fileName}
+                    </span>
+                    <span
+                      style={{
+                        color: "var(--text-muted)",
+                        flexShrink: 0,
+                        fontFamily: "monospace",
+                      }}
+                    >
+                      {item.resType === 2
+                        ? "文件夹"
+                        : formatBytes(item.fileSize)}
+                    </span>
+                  </div>
+                ))}
               </div>
             ) : null}
-            <div className="legacy-field">
-              <label htmlFor="dl-confirm-concurrent">⚡ 同时下载任务上限</label>
-              <input
-                id="dl-confirm-concurrent"
-                type="number"
-                min={1}
-                max={16}
-                value={concurrencyDraft}
-                onChange={(event) => setConcurrencyDraft(event.target.value)}
-              />
-              <span className="legacy-hint">
-                超出限制的任务将自动排队依次下载
-              </span>
+          </div>
+        </div>
+
+        <div>
+          <div
+            style={{
+              fontSize: "12px",
+              color: "var(--text-muted)",
+              marginBottom: "6px",
+              fontWeight: 500,
+            }}
+          >
+            选择 NAS 保存目录：
+          </div>
+          <div style={{ display: "flex", gap: "8px" }}>
+            <input
+              type="text"
+              id="dl-confirm-target"
+              aria-label="NAS 保存目录"
+              readOnly
+              value={targetDir}
+              onClick={() => setFolderOpen(true)}
+              style={{
+                flex: 1,
+                height: "38px",
+                fontSize: "13px",
+                fontFamily: "monospace",
+                background: "var(--bg-input)",
+                border: "1px solid var(--border)",
+                borderRadius: "var(--radius-sm)",
+                padding: "0 12px",
+                color: "var(--text-main)",
+              }}
+            />
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => setFolderOpen(true)}
+              style={{
+                height: "38px",
+                padding: "0 16px",
+                fontSize: "13px",
+                flexShrink: 0,
+              }}
+            >
+              <Icon name="folder" /> 浏览目录
+            </button>
+          </div>
+          {space && space.totalBytes > 0 ? (
+            <div
+              id="dlTargetDiskSpace"
+              role={space.insufficient ? "alert" : undefined}
+              style={{
+                display: "flex",
+                fontSize: "12px",
+                marginTop: "6px",
+                padding: "6px 10px",
+                borderRadius: "6px",
+                justifyContent: "space-between",
+                alignItems: "center",
+                background: space.insufficient ? "#fee2e2" : "var(--bg-subtle)",
+                color: space.insufficient ? "#b91c1c" : "var(--text-secondary)",
+                border: space.insufficient
+                  ? "1px solid rgba(185, 28, 28, 0.25)"
+                  : "1px solid var(--border-subtle)",
+              }}
+            >
+              {space.insufficient ? (
+                <span>
+                  ⚠️ <strong style={{ color: "#b91c1c" }}>空间不足</strong>：
+                  预估需 {formatBytes(space.pendingBytes)}，目标盘剩余{" "}
+                  {formatBytes(space.freeBytes)}
+                </span>
+              ) : (
+                <>
+                  <span>💾 NAS 目标磁盘容量：</span>
+                  <span
+                    style={{
+                      fontWeight: 600,
+                      color: "var(--text-main)",
+                    }}
+                  >
+                    剩余可用 {formatBytes(space.freeBytes)}{" "}
+                    <span
+                      style={{
+                        fontWeight: 400,
+                        color: "var(--text-muted)",
+                      }}
+                    >
+                      (总容量 {formatBytes(space.totalBytes)})
+                    </span>
+                  </span>
+                </>
+              )}
+            </div>
+          ) : null}
+          <div
+            style={{
+              fontSize: "12px",
+              color: "var(--text-muted)",
+              marginTop: "6px",
+              lineHeight: 1.5,
+            }}
+          >
+            💡 提示：可自由下载至 NAS
+            任意存储卷或共享文件夹（选择文件夹下载时将自动保持内部子目录结构）。
+          </div>
+        </div>
+
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: "1fr 1fr",
+            gap: "10px",
+          }}
+        >
+          {batch ? (
+            <div
+              id="dlConfirmConflictBox"
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: "5px",
+                padding: "10px 12px",
+                background: "var(--bg-subtle)",
+                borderRadius: "8px",
+                border: "1px solid var(--border-subtle)",
+              }}
+            >
+              <label
+                style={{
+                  fontSize: "12px",
+                  color: "var(--text-secondary)",
+                  fontWeight: 600,
+                }}
+              >
+                同名文件处理策略：
+              </label>
+              <select
+                id="dl-confirm-conflict"
+                aria-label="同名文件处理策略"
+                className="form-input"
+                value={conflictPolicy}
+                onChange={(event) => setConflictPolicy(event.target.value)}
+                style={{
+                  height: "32px",
+                  fontSize: "12.5px",
+                  padding: "0 8px",
+                }}
+              >
+                <option value="skip">跳过已存在同名文件 (推荐)</option>
+                <option value="overwrite">覆盖原文件</option>
+                <option value="rename">自动重命名保留两份</option>
+              </select>
+            </div>
+          ) : null}
+          <div
+            id="dlConfirmConcurrencyBox"
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              gap: "5px",
+              padding: "10px 12px",
+              background: "var(--bg-subtle)",
+              borderRadius: "8px",
+              border: "1px solid var(--border-subtle)",
+              gridColumn: batch ? "span 1" : "span 2",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+              }}
+            >
+              <div>
+                <div
+                  style={{
+                    fontSize: "12.5px",
+                    color: "var(--text-main)",
+                    fontWeight: 600,
+                  }}
+                >
+                  ⚡ 同时下载任务上限
+                </div>
+                <div
+                  style={{
+                    fontSize: "11px",
+                    color: "var(--text-muted)",
+                  }}
+                >
+                  超出限制的任务将自动排队依次下载
+                </div>
+              </div>
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "6px",
+                }}
+              >
+                <input
+                  id="dl-confirm-concurrent"
+                  type="number"
+                  aria-label="同时下载任务上限"
+                  min={1}
+                  max={16}
+                  value={concurrencyDraft}
+                  onChange={(event) => setConcurrencyDraft(event.target.value)}
+                  className="form-input"
+                  style={{
+                    width: "64px",
+                    height: "32px",
+                    textAlign: "center",
+                    fontWeight: 700,
+                    color: "var(--brand)",
+                    padding: "0 6px",
+                  }}
+                />
+                <span
+                  style={{
+                    fontSize: "12px",
+                    color: "var(--text-secondary)",
+                  }}
+                >
+                  个
+                </span>
+              </div>
             </div>
           </div>
-
-          <label className="legacy-row">
-            <input
-              type="checkbox"
-              checked={setDefault}
-              onChange={(event) => setSetDefault(event.target.checked)}
-            />
-            <span>将该目录设为以后的默认下载路径</span>
-          </label>
-
-          {error ? (
-            <p role="alert" className="legacy-error">
-              {error}
-            </p>
-          ) : null}
         </div>
+
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: "8px",
+            padding: "10px 14px",
+            background: "var(--bg-subtle)",
+            borderRadius: "8px",
+            border: "1px solid var(--border-subtle)",
+          }}
+        >
+          <input
+            type="checkbox"
+            id="dlConfirmSetDefaultCb"
+            checked={setDefault}
+            onChange={(event) => setSetDefault(event.target.checked)}
+            style={{
+              cursor: "pointer",
+              width: "16px",
+              height: "16px",
+              accentColor: "var(--brand)",
+            }}
+          />
+          <label
+            htmlFor="dlConfirmSetDefaultCb"
+            style={{
+              fontSize: "12.5px",
+              color: "var(--text-main)",
+              cursor: "pointer",
+              userSelect: "none",
+            }}
+          >
+            将该目录设为以后的默认下载路径
+          </label>
+        </div>
+
+        {error ? (
+          <p role="alert" className="legacy-error">
+            {error}
+          </p>
+        ) : null}
       </Dialog>
       {folderOpen ? (
         <LocalFolderDialog

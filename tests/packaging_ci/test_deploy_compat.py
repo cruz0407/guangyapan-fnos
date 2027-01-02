@@ -33,7 +33,7 @@ BASH = shutil.which("bash")
 
 EXPECTED_RUST_APPID = "guangyapan-rust"
 EXPECTED_RUST_PORT = "8999"
-EXPECTED_RUST_VERSION = "1.4.4"
+EXPECTED_RUST_VERSION = "1.4.5"
 EXPECTED_LEGACY_APPID = "guangyapan"
 EXPECTED_LEGACY_PORT = "8998"
 
@@ -748,10 +748,10 @@ class ReleaseVersionGuardTests(unittest.TestCase):
         self.assertIn("递增版本号", output)
 
     def test_rejects_version_not_higher_than_latest_release(self) -> None:
-        result = self.run_guard(EXPECTED_RUST_VERSION, releases="v1.4.5", tags="v1.4.5")
+        result = self.run_guard(EXPECTED_RUST_VERSION, releases="v1.4.6", tags="v1.4.6")
         self.assertNotEqual(result.returncode, 0)
         output = result.stdout + result.stderr
-        self.assertIn("必须高于现有最新发布版本 v1.4.5", output)
+        self.assertIn("必须高于现有最新发布版本 v1.4.6", output)
         self.assertIn("递增版本号", output)
 
     def test_rejects_tag_override_that_is_not_the_bumped_manifest_tag(self) -> None:
@@ -843,12 +843,12 @@ class AutoReleaseGuardTests(unittest.TestCase):
     def test_auto_skips_when_manifest_not_higher_than_latest(self) -> None:
         result, outputs = self.run_guard(
             EXPECTED_RUST_VERSION,
-            releases="v1.4.5",
-            tags="v1.4.5",
+            releases="v1.4.6",
+            tags="v1.4.6",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("SKIP:", result.stdout)
-        self.assertIn("不高于现有最新发布版本 v1.4.5", result.stdout)
+        self.assertIn("不高于现有最新发布版本 v1.4.6", result.stdout)
         self.assertEqual(outputs.get("should_release"), "false")
 
     def test_auto_fails_when_tag_exists_without_release(self) -> None:

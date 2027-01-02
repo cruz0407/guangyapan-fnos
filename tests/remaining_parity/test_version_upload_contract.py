@@ -130,7 +130,7 @@ class VersionUploadParityTest(unittest.TestCase):
                          "HTTP-18: force=1 must query GitHub once")
 
         self.cloud.github_release = dict(self.cloud.github_release,
-                                         tag_name="v1.4.4", name="Release 1.4.4")
+                                         tag_name="v1.4.5", name="Release 1.4.5")
         cached = server.request("GET", "/api/version/check")
         self.assertEqual(cached.json.get("latest_version"), "1.3.2",
                          "HTTP-18: non-forced call must use the cached result")
@@ -139,7 +139,7 @@ class VersionUploadParityTest(unittest.TestCase):
             "HTTP-18: cache hit must not query GitHub again")
 
         refreshed = server.request("GET", "/api/version/check?force=1")
-        self.assertEqual(refreshed.json.get("latest_version"), "1.4.4",
+        self.assertEqual(refreshed.json.get("latest_version"), "1.4.5",
                          "HTTP-18: force=1 must refresh the cached result")
         self.assertEqual(len(self._reqs(
             f"/repos/{_github_repo_slug()}/releases/latest")), 2,

@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { FolderTreePicker } from "./FolderTreePicker";
 import { json, mockFetch, renderWithClient } from "./test-helpers";
 
@@ -74,7 +80,7 @@ describe("FolderTreePicker", () => {
     fireEvent.click(screen.getByRole("treeitem", { name: "Season1" }));
     expect(screen.getByText("当前选择：")).toBeTruthy();
     expect(screen.getByText("全部文件/Movies/Season1")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "确定选择该目录" }));
+    fireEvent.click(screen.getByRole("button", { name: "确定" }));
     expect(onSelect).toHaveBeenCalledWith({
       id: "d2",
       path: "全部文件/Movies/Season1",
@@ -102,19 +108,22 @@ describe("FolderTreePicker", () => {
     expect(movies.getAttribute("aria-selected")).toBe("true");
   });
 
-  it("validates inline folder creation and selects the created folder", async () => {
+  it("validates folder creation and selects the created folder", async () => {
     mockFetch(treeHandler);
     renderWithClient(<FolderTreePicker onSelect={vi.fn()} onClose={vi.fn()} />);
     await waitFor(() =>
       expect(screen.getByRole("treeitem", { name: "Movies" })).toBeTruthy(),
     );
     fireEvent.click(screen.getByRole("button", { name: "新建文件夹" }));
-    fireEvent.click(screen.getByRole("button", { name: "创建" }));
+    const createDialog = await screen.findByRole("dialog", {
+      name: "新建网盘文件夹",
+    });
+    fireEvent.click(within(createDialog).getByRole("button", { name: "确定" }));
     expect(screen.getByText("文件夹名称不能为空")).toBeTruthy();
-    fireEvent.change(screen.getByLabelText("新建文件夹名称"), {
+    fireEvent.change(screen.getByLabelText("文件夹名称"), {
       target: { value: "Anime" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "创建" }));
+    fireEvent.click(within(createDialog).getByRole("button", { name: "确定" }));
     await waitFor(() =>
       expect(screen.getByRole("treeitem", { name: "Anime" })).toBeTruthy(),
     );

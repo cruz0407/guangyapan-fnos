@@ -7,6 +7,7 @@ import {
   useEffect,
   useRef,
   useId,
+  type CSSProperties,
   type ReactNode,
 } from "react";
 
@@ -56,22 +57,38 @@ const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 export interface DialogProps {
-  title: string;
+  /** Plain heading text. Optional when a raw `header` supplies the label. */
+  title?: string;
   onClose: () => void;
   children: ReactNode;
   /** Legacy `.modal` inline width (e.g. "420px") and any extra class. */
   width?: string;
   className?: string;
+  /** Extra inline style for `.modal` (legacy inline width, padding, radius). */
+  modalStyle?: CSSProperties;
+  /** Explicit id for the legacy `.modal-backdrop` (e.g. `shareModal`). */
+  backdropId?: string;
+  /** Explicit id for the `.modal` element (e.g. legacy `fileOrganizer`). */
+  modalId?: string;
+  backdropStyle?: CSSProperties;
+  /** Full legacy `.modal-header` markup, replacing the default header. */
+  header?: ReactNode;
+  /** Target id for `aria-labelledby` when using a raw `header`. */
+  labelledBy?: string;
+  /** Skip the legacy `.modal-body` wrapper so children sit directly in `.modal`. */
+  raw?: boolean;
   /** Footer buttons (legacy `.modal-footer`). Defaults to a 取消 button. */
   footer?: ReactNode;
+  footerStyle?: CSSProperties;
+  footerClassName?: string;
   /** Action shown next to the standard cancel button. */
   action?: ReactNode;
   /** Hide the default 取消 footer when the body already owns its actions. */
   hideCancel?: boolean;
   /** Prevent closing through Esc/backdrop while a write is in flight. */
   busy?: boolean;
-  /** Accessible heading id suffix for tests targeting a named heading. */
   bodyClassName?: string;
+  bodyStyle?: CSSProperties;
 }
 
 /**
@@ -86,11 +103,21 @@ export function Dialog({
   children,
   width,
   className = "",
+  modalStyle,
+  backdropId,
+  modalId,
+  backdropStyle,
+  header,
+  labelledBy,
+  raw = false,
   footer,
+  footerStyle,
+  footerClassName = "",
   action,
   hideCancel = false,
   busy = false,
   bodyClassName = "",
+  bodyStyle,
 }: DialogProps) {
   const id = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -162,11 +189,42 @@ export function Dialog({
 
   // Legacy modals are siblings of the shell. Never inherit page-specific
   // button rules or a transformed/scrolled ancestor's stacking context.
+  const dialogStyle: CSSProperties | undefined =
+    width || modalStyle
+      ? { ...(width ? { width } : {}), ...modalStyle }
+      : undefined;
+  const footerNode = footer ? (
+    <div
+      className={`modal-footer ${footerClassName}`.trim()}
+      style={footerStyle}
+    >
+      {footer}
+    </div>
+  ) : !hideCancel ? (
+    <div
+      className={`modal-footer ${footerClassName}`.trim()}
+      style={footerStyle}
+    >
+      <button
+        type="button"
+        className="btn-secondary"
+        disabled={busy}
+        onClick={close}
+      >
+        取消
+      </button>
+      {action}
+    </div>
+  ) : null;
+
+  // Legacy modals are siblings of the shell. Never inherit page-specific
+  // button rules or a transformed/scrolled ancestor's stacking context.
   return createPortal(
     <div
       className="modal-backdrop"
+      id={backdropId}
       role="presentation"
-      style={{ display: "flex" }}
+      style={{ display: "flex", ...backdropStyle }}
       aria-hidden="false"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) close();
@@ -174,41 +232,40 @@ export function Dialog({
     >
       <div
         ref={dialogRef}
+        id={modalId}
         className={`modal ${className}`.trim()}
         role="dialog"
         aria-modal="true"
-        aria-labelledby={id}
+        aria-labelledby={labelledBy ?? id}
         tabIndex={-1}
-        style={width ? { width } : undefined}
+        style={dialogStyle}
       >
-        <div className="modal-header">
-          <h2 className="modal-title" id={id}>
-            {title}
-          </h2>
-          <button
-            type="button"
-            className="close-btn"
-            aria-label="关闭"
-            onClick={close}
-          >
-            ×
-          </button>
-        </div>
-        <div className={`modal-body ${bodyClassName}`.trim()}>{children}</div>
-        {footer && <div className="modal-footer">{footer}</div>}
-        {!footer && !hideCancel && (
-          <div className="modal-footer">
+        {header ?? (
+          <div className="modal-header">
+            <h2 className="modal-title" id={id}>
+              {title}
+            </h2>
             <button
               type="button"
-              className="btn-secondary"
-              disabled={busy}
+              className="close-btn"
+              aria-label="关闭"
               onClick={close}
             >
-              取消
+              ×
             </button>
-            {action}
           </div>
         )}
+        {raw ? (
+          children
+        ) : (
+          <div
+            className={`modal-body ${bodyClassName}`.trim()}
+            style={bodyStyle}
+          >
+            {children}
+          </div>
+        )}
+        {footerNode}
       </div>
     </div>,
     document.body,

@@ -1,6 +1,5 @@
 import {
   useEffect,
-  useId,
   useRef,
   useState,
   type FormEvent,
@@ -111,7 +110,6 @@ export interface LoginDialogProps {
 
 export function LoginDialog({ onClose, onLoggedIn }: LoginDialogProps) {
   const notify = useNotify();
-  const baseId = useId();
   const [tab, setTab] = useState<LoginTab>("qr");
   const [qrAttempt, setQrAttempt] = useState(0);
   const [qr, setQr] = useState<QrState>(EMPTY_QR);
@@ -557,17 +555,80 @@ export function LoginDialog({ onClose, onLoggedIn }: LoginDialogProps) {
       ? `${smsCountdown}s 后重发`
       : "获取验证码";
 
+  const header = (
+    <div className="modal-header">
+      <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+        <img
+          src="/icon.png?v=1.1.1"
+          alt=""
+          style={{
+            width: "26px",
+            height: "26px",
+            objectFit: "contain",
+            borderRadius: "6px",
+          }}
+        />
+        <span id="loginModalTitle" role="heading" aria-level={2}>
+          光鸭网盘 · 账号登录
+        </span>
+      </div>
+      <button
+        type="button"
+        className="close-btn"
+        aria-label="关闭"
+        onClick={handleClose}
+      >
+        &times;
+      </button>
+    </div>
+  );
+
+  const qrFailed = qr.phase === "failed" && !qr.authUrl;
+  const qrErrorText = qr.message || "授权服务暂时不可用，请稍后重试";
+  const qrBadgeClass =
+    qr.phase === "success"
+      ? "status-badge status-success"
+      : qr.phase === "expired" || qr.phase === "denied" || qr.phase === "failed"
+        ? "status-badge status-failed"
+        : "status-badge status-active";
+  const smsMsgStyle = {
+    display: smsMessage ? "block" : "none",
+    fontSize: "12px",
+    padding: "8px 10px",
+    borderRadius: "8px",
+    lineHeight: 1.4,
+    background: smsMessage?.error
+      ? "rgba(239, 68, 68, 0.12)"
+      : "rgba(16, 185, 129, 0.12)",
+    color: smsMessage?.error ? "#ef4444" : "#10b981",
+    border: smsMessage?.error
+      ? "1px solid rgba(239, 68, 68, 0.28)"
+      : "1px solid rgba(16, 185, 129, 0.28)",
+  } as const;
+
   return (
-    <Dialog title="光鸭网盘 · 账号登录" onClose={handleClose} hideCancel>
-      <div className="legacy-stack">
-        <div className="legacy-tabs" role="tablist" aria-label="登录方式">
+    <Dialog
+      header={header}
+      labelledBy="loginModalTitle"
+      backdropId="loginModal"
+      onClose={handleClose}
+      modalStyle={{
+        width: "460px",
+        maxWidth: "95vw",
+        overflowY: "auto",
+      }}
+      raw
+      hideCancel
+    >
+      <div className="subtabs" style={{ marginBottom: "16px" }}>
+        <div className="subtabs-left" style={{ width: "100%" }}>
           {(
             [
-              ["qr", "扫码登录"],
-              ["sms", "短信验证"],
-              ["token", "Token 导入"],
+              ["qr", "扫码登录", "📱"],
+              ["sms", "短信验证", "💬"],
+              ["token", "Token 导入", "🔑"],
             ] as const
-          ).map(([key, label]) => (
+          ).map(([key, label, icon]) => (
             <button
               key={key}
               ref={(element) => {
@@ -575,256 +636,434 @@ export function LoginDialog({ onClose, onLoggedIn }: LoginDialogProps) {
               }}
               type="button"
               role="tab"
-              id={`${baseId}-tab-${key}`}
+              id={`tabLogin${key === "qr" ? "Qr" : key === "sms" ? "Sms" : "Token"}`}
+              aria-label={label}
               aria-selected={tab === key}
-              aria-controls={`${baseId}-panel-${key}`}
+              aria-controls={`loginTabContent${key === "qr" ? "Qr" : key === "sms" ? "Sms" : "Token"}`}
               tabIndex={tab === key ? 0 : -1}
-              className={
-                tab === key
-                  ? "legacy-tab subtab-btn legacy-tab-active active"
-                  : "legacy-tab subtab-btn"
-              }
+              className={tab === key ? "subtab-btn active" : "subtab-btn"}
               onClick={() => switchTab(key)}
               onKeyDown={(event) => onTabKeyDown(event, key)}
+              style={{ flex: 1, textAlign: "center" }}
             >
-              {label}
+              {icon} {label}
             </button>
           ))}
         </div>
+      </div>
 
+      <div
+        role="tabpanel"
+        id="loginTabContentQr"
+        aria-labelledby="tabLoginQr"
+        hidden={tab !== "qr"}
+        style={{
+          display: tab === "qr" ? "flex" : "none",
+          flexDirection: "column",
+          alignItems: "center",
+          padding: "6px 0 10px 0",
+        }}
+      >
         <div
-          role="tabpanel"
-          id={`${baseId}-panel-qr`}
-          aria-labelledby={`${baseId}-tab-qr`}
-          hidden={tab !== "qr"}
-          className="legacy-stack"
+          id="qrCodeContainer"
+          style={{
+            width: "200px",
+            height: "200px",
+            background: "#ffffff",
+            padding: "10px",
+            borderRadius: "12px",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            boxShadow: "0 4px 15px rgba(0,0,0,0.18)",
+            marginBottom: "14px",
+            position: "relative",
+            border: "1px solid var(--border)",
+          }}
         >
-          <div className="legacy-stack">
-            <div className="legacy-center legacy-item">
-              {qr.phase === "loading" && (
-                <p role="status" className="legacy-notice">
-                  正在获取二维码…
-                </p>
-              )}
-              {qr.authUrl && qr.phase !== "loading" && (
-                <>
-                  <div
-                    ref={qrContainerRef}
-                    role="img"
-                    aria-label="登录二维码"
-                  />
-                  {qrLib === "loading" && (
-                    <p className="legacy-notice">二维码渲染组件加载中...</p>
-                  )}
-                  {qrLib === "failed" && (
-                    <p role="alert" className="legacy-error">
-                      二维码组件加载失败，请刷新重试
-                    </p>
-                  )}
-                  {(qr.phase === "expired" ||
-                    qr.phase === "denied" ||
-                    qr.phase === "failed") && (
-                    <div className="legacy-center">
-                      <p role="alert" className="legacy-error">
-                        {qr.phase === "expired"
-                          ? "二维码已过期"
-                          : qr.phase === "denied"
-                            ? "用户取消或拒绝登录"
-                            : qr.message || "扫码登录失败"}
-                      </p>
-                      <button
-                        type="button"
-                        className="btn-primary"
-                        onClick={refreshQr}
-                      >
-                        {qr.phase === "expired" ? "点击刷新" : "重试获取二维码"}
-                      </button>
-                    </div>
-                  )}
-                </>
-              )}
-              {!qr.authUrl && qr.phase === "failed" && (
-                <div className="legacy-alert">
-                  <p role="alert" className="legacy-error">
-                    {qr.message || "授权服务暂时不可用，请稍后重试"}
-                  </p>
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    onClick={refreshQr}
-                  >
-                    重试获取二维码
-                  </button>
-                </div>
-              )}
+          <div
+            ref={qrContainerRef}
+            id="qrCodeCanvas"
+            role="img"
+            aria-label="登录二维码"
+          />
+          {qrFailed ? (
+            <div
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: "8px",
+                width: "180px",
+                height: "180px",
+                padding: "8px",
+                textAlign: "center",
+                color: "#111",
+                boxSizing: "border-box",
+              }}
+            >
+              <div style={{ fontSize: "30px" }}>⚠️</div>
+              <div
+                style={{
+                  fontSize: "12px",
+                  fontWeight: 600,
+                  lineHeight: 1.4,
+                  wordBreak: "break-word",
+                }}
+              >
+                {qrErrorText}
+              </div>
+              <button
+                type="button"
+                className="btn-secondary btn-sm"
+                aria-label="重试获取二维码"
+                onClick={refreshQr}
+                style={{ cursor: "pointer" }}
+              >
+                🔄 重试获取二维码
+              </button>
             </div>
-            <p role="status" aria-live="polite" className="legacy-badge">
-              {qrBadge}
-            </p>
-            {qrTransient && (
-              <p role="status" className="legacy-hint">
-                {qrTransient}
-              </p>
-            )}
-            <p className="legacy-hint">
-              请使用手机 光鸭网盘 APP
-              扫码，在手机端点击【确认登录】即可自动完成授权。
-            </p>
+          ) : null}
+          <div
+            id="qrExpiredMask"
+            style={{
+              display: qr.phase === "expired" ? "flex" : "none",
+              position: "absolute",
+              inset: 0,
+              background: "rgba(0,0,0,0.85)",
+              borderRadius: "12px",
+              flexDirection: "column",
+              alignItems: "center",
+              justifyContent: "center",
+              color: "#fff",
+              cursor: "pointer",
+            }}
+          >
             <button
               type="button"
-              className="btn-primary"
-              disabled={qr.phase === "loading"}
+              aria-label="点击刷新"
               onClick={refreshQr}
+              style={{
+                position: "absolute",
+                inset: 0,
+                width: "100%",
+                height: "100%",
+                background: "transparent",
+                border: "none",
+                color: "#fff",
+                cursor: "pointer",
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: "0",
+                borderRadius: "12px",
+                minHeight: 0,
+                padding: 0,
+              }}
             >
-              {qr.phase === "loading" ? "正在获取..." : "刷新二维码"}
+              <div style={{ fontSize: "28px" }}>🔄</div>
+              <div
+                style={{
+                  fontSize: "13.5px",
+                  fontWeight: 600,
+                  marginTop: "6px",
+                }}
+              >
+                二维码已过期
+              </div>
+              <div
+                style={{
+                  fontSize: "11.5px",
+                  color: "#94a3b8",
+                  marginTop: "2px",
+                }}
+              >
+                点击刷新
+              </div>
             </button>
           </div>
         </div>
 
         <div
-          role="tabpanel"
-          id={`${baseId}-panel-sms`}
-          aria-labelledby={`${baseId}-tab-sms`}
-          hidden={tab !== "sms"}
-          className="legacy-stack"
+          id="loginStatusBadge"
+          className={qrBadgeClass}
+          role="status"
+          style={{ marginBottom: "10px", fontSize: "12px" }}
         >
-          <form
-            className="legacy-stack"
-            onSubmit={handleSmsSubmit}
-            aria-label="短信验证码登录"
-          >
-            <p className="legacy-hint">
-              使用手机号码获取短信验证码直接登录光鸭网盘账号：
-            </p>
-            <div className="legacy-field">
-              <label htmlFor={`${baseId}-phone`}>手机号码</label>
-              <div className="legacy-row">
-                <span className="legacy-meta" aria-hidden="true">
-                  +86
-                </span>
-                <input
-                  ref={phoneRef}
-                  id={`${baseId}-phone`}
-                  type="tel"
-                  aria-label="手机号码"
-                  maxLength={11}
-                  inputMode="numeric"
-                  autoComplete="tel"
-                  placeholder="请输入 11 位手机号"
-                  value={phone}
-                  onChange={(event) => {
-                    setPhone(normalizePhoneDigits(event.target.value));
-                    setSmsMessage(null);
-                  }}
-                />
-              </div>
-            </div>
-            <div className="legacy-field">
-              <label htmlFor={`${baseId}-sms-code`}>短信验证码</label>
-              <div className="legacy-row">
-                <input
-                  ref={codeRef}
-                  id={`${baseId}-sms-code`}
-                  type="text"
-                  aria-label="短信验证码"
-                  maxLength={6}
-                  inputMode="numeric"
-                  autoComplete="one-time-code"
-                  placeholder="请输入短信验证码"
-                  value={smsCode}
-                  onChange={(event) => {
-                    setSmsCode(normalizeSmsCode(event.target.value));
-                    setSmsMessage(null);
-                  }}
-                />
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  disabled={smsSending || smsCountdown > 0}
-                  onClick={() => void handleSendSms()}
-                >
-                  {sendButtonText}
-                </button>
-              </div>
-            </div>
-            {smsMessage && (
-              <p
-                role={smsMessage.error ? "alert" : "status"}
-                className="legacy-notice"
-              >
-                {smsMessage.text}
-              </p>
-            )}
-            <button
-              type="submit"
-              className="btn-primary"
-              disabled={smsSubmitting}
-            >
-              {smsSubmitting ? "正在登录..." : "立即登录"}
-            </button>
-          </form>
+          {qrBadge}
+        </div>
+        {qrTransient && (
+          <p role="status" style={{ fontSize: "12px", marginBottom: "8px" }}>
+            {qrTransient}
+          </p>
+        )}
+        {qrLib === "failed" && (
+          <p role="alert" className="legacy-error">
+            二维码组件加载失败，请刷新重试
+          </p>
+        )}
+
+        <div
+          style={{
+            fontSize: "12.5px",
+            color: "var(--text-muted)",
+            textAlign: "center",
+            lineHeight: 1.6,
+            maxWidth: "320px",
+          }}
+        >
+          请使用手机 <b>光鸭网盘 APP</b> 扫码
+          <br />
+          在手机端点击【确认登录】即可自动完成授权
         </div>
 
         <div
-          role="tabpanel"
-          id={`${baseId}-panel-token`}
-          aria-labelledby={`${baseId}-tab-token`}
-          hidden={tab !== "token"}
-          className="legacy-stack"
+          style={{
+            marginTop: "16px",
+            display: "flex",
+            justifyContent: "center",
+          }}
         >
-          <form
-            className="legacy-stack"
-            onSubmit={handleTokenSubmit}
-            aria-label="Token 登录"
+          <button
+            type="button"
+            className="btn-primary"
+            disabled={qr.phase === "loading"}
+            onClick={refreshQr}
+            style={{
+              width: "160px",
+              justifyContent: "center",
+              padding: "8px 20px",
+            }}
           >
-            <p className="legacy-hint">
-              支持填入已有光鸭网盘账号的 Access Token 及 Refresh Token：
-            </p>
-            <div className="legacy-field">
-              <label htmlFor={`${baseId}-access-token`}>
-                Access Token (必填)
-              </label>
-              <textarea
-                ref={accessTokenRef}
-                id={`${baseId}-access-token`}
-                aria-label="Access Token"
-                rows={3}
-                autoComplete="off"
-                spellCheck={false}
-                placeholder="请输入 Access Token"
-                onInput={() => setTokenError("")}
-              />
-            </div>
-            <div className="legacy-field">
-              <label htmlFor={`${baseId}-refresh-token`}>
-                Refresh Token (可选)
-              </label>
-              <input
-                ref={refreshTokenRef}
-                id={`${baseId}-refresh-token`}
-                type="text"
-                aria-label="Refresh Token"
-                autoComplete="off"
-                spellCheck={false}
-                placeholder="请输入 Refresh Token"
-                onInput={() => setTokenError("")}
-              />
-            </div>
-            {tokenError && (
-              <p role="alert" className="legacy-error">
-                {tokenError}
-              </p>
-            )}
-            <button
-              type="submit"
-              className="btn-primary"
-              disabled={tokenSubmitting}
-            >
-              {tokenSubmitting ? "正在登录..." : "确认登录"}
-            </button>
-          </form>
+            🔄 刷新二维码
+          </button>
         </div>
       </div>
+
+      <form
+        role="tabpanel"
+        id="loginTabContentSms"
+        aria-labelledby="tabLoginSms"
+        aria-label="短信验证码登录"
+        hidden={tab !== "sms"}
+        onSubmit={handleSmsSubmit}
+        style={{
+          display: tab === "sms" ? "flex" : "none",
+          flexDirection: "column",
+          gap: "14px",
+          padding: "6px 0 10px 0",
+        }}
+      >
+        <div
+          style={{
+            fontSize: "12.5px",
+            color: "var(--text-muted)",
+            lineHeight: 1.5,
+          }}
+        >
+          使用手机号码获取短信验证码直接登录光鸭网盘账号：
+        </div>
+        <div>
+          <label
+            htmlFor="inputSmsPhone"
+            style={{
+              fontSize: "12px",
+              fontWeight: 600,
+              marginBottom: "6px",
+              display: "block",
+            }}
+          >
+            手机号码
+          </label>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+            <span
+              style={{
+                padding: "8px 12px",
+                background: "var(--bg-tertiary)",
+                border: "1px solid var(--border)",
+                borderRadius: "8px",
+                fontSize: "13px",
+                fontWeight: 600,
+                color: "var(--text-secondary)",
+                userSelect: "none",
+              }}
+            >
+              +86
+            </span>
+            <input
+              ref={phoneRef}
+              type="tel"
+              id="inputSmsPhone"
+              aria-label="手机号码"
+              maxLength={11}
+              inputMode="numeric"
+              autoComplete="tel"
+              placeholder="请输入 11 位手机号"
+              value={phone}
+              onChange={(event) => {
+                setPhone(normalizePhoneDigits(event.target.value));
+                setSmsMessage(null);
+              }}
+              style={{ flex: 1 }}
+            />
+          </div>
+        </div>
+        <div>
+          <label
+            htmlFor="inputSmsCode"
+            style={{
+              fontSize: "12px",
+              fontWeight: 600,
+              marginBottom: "6px",
+              display: "block",
+            }}
+          >
+            短信验证码
+          </label>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+            <input
+              ref={codeRef}
+              type="text"
+              id="inputSmsCode"
+              aria-label="短信验证码"
+              maxLength={6}
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              placeholder="请输入短信验证码"
+              value={smsCode}
+              onChange={(event) => {
+                setSmsCode(normalizeSmsCode(event.target.value));
+                setSmsMessage(null);
+              }}
+              style={{ flex: 1 }}
+            />
+            <button
+              type="button"
+              className="btn-outline"
+              id="btnSendSmsCode"
+              disabled={smsSending || smsCountdown > 0}
+              onClick={() => void handleSendSms()}
+              style={{
+                whiteSpace: "nowrap",
+                minWidth: "118px",
+                justifyContent: "center",
+                padding: "8px 14px",
+              }}
+            >
+              {sendButtonText}
+            </button>
+          </div>
+        </div>
+        <div
+          id="smsLoginMsg"
+          role={
+            smsMessage ? (smsMessage.error ? "alert" : "status") : undefined
+          }
+          style={smsMsgStyle}
+        >
+          {smsMessage?.text}
+        </div>
+        <button
+          type="submit"
+          className="btn-primary"
+          id="btnSubmitSmsLogin"
+          disabled={smsSubmitting}
+          style={{
+            marginTop: "4px",
+            justifyContent: "center",
+            padding: "10px 20px",
+          }}
+        >
+          {smsSubmitting ? "正在登录..." : "立即登录"}
+        </button>
+      </form>
+
+      <form
+        role="tabpanel"
+        id="loginTabContentToken"
+        aria-labelledby="tabLoginToken"
+        aria-label="Token 登录"
+        hidden={tab !== "token"}
+        onSubmit={handleTokenSubmit}
+        style={{
+          display: tab === "token" ? "flex" : "none",
+          flexDirection: "column",
+          gap: "12px",
+          padding: "6px 0 10px 0",
+        }}
+      >
+        <div
+          style={{
+            fontSize: "12.5px",
+            color: "var(--text-muted)",
+            lineHeight: 1.5,
+          }}
+        >
+          支持填入已有光鸭网盘账号的 <code>Access Token</code> 及{" "}
+          <code>Refresh Token</code>：
+        </div>
+        <div>
+          <label
+            htmlFor="inputAccessToken"
+            style={{
+              fontSize: "12px",
+              fontWeight: 600,
+              marginBottom: "4px",
+              display: "block",
+            }}
+          >
+            Access Token (必填)
+          </label>
+          <textarea
+            ref={accessTokenRef}
+            id="inputAccessToken"
+            aria-label="Access Token"
+            rows={3}
+            autoComplete="off"
+            spellCheck={false}
+            placeholder="eyJhbGciOiJSUzI1NiIs..."
+            onInput={() => setTokenError("")}
+          />
+        </div>
+        <div>
+          <label
+            htmlFor="inputRefreshToken"
+            style={{
+              fontSize: "12px",
+              fontWeight: 600,
+              marginBottom: "4px",
+              display: "block",
+            }}
+          >
+            Refresh Token (可选)
+          </label>
+          <input
+            ref={refreshTokenRef}
+            type="text"
+            id="inputRefreshToken"
+            aria-label="Refresh Token"
+            autoComplete="off"
+            spellCheck={false}
+            placeholder="gy.4kf..."
+            onInput={() => setTokenError("")}
+          />
+        </div>
+        {tokenError && (
+          <p role="alert" className="legacy-error">
+            {tokenError}
+          </p>
+        )}
+        <button
+          type="submit"
+          className="btn-primary"
+          disabled={tokenSubmitting}
+          style={{ marginTop: "8px", justifyContent: "center" }}
+        >
+          {tokenSubmitting ? "正在登录..." : "确认登录"}
+        </button>
+      </form>
     </Dialog>
   );
 }

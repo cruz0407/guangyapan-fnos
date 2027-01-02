@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Dialog, useNotify } from "../shared/ui";
 import { startStrmSync } from "../features/strm/api";
 import { errorMessage } from "../features/strm/model";
+import { FolderIcon } from "../features/files/icons";
 
 export type QuickStrmTarget =
   | { kind: "folder"; id: string; name: string; path: string }
@@ -104,10 +105,33 @@ export function QuickStrmDialog({
     }
   }
 
+  const header = (
+    <div className="modal-header">
+      <div className="modal-title">
+        <span style={{ fontSize: "18px" }}>🎬</span>
+        <span id="quickStrmModalTitle" role="heading" aria-level={2}>
+          一键生成 STRM 流媒体映射
+        </span>
+      </div>
+      <button
+        type="button"
+        className="close-btn"
+        aria-label="关闭"
+        onClick={() => {
+          if (!busy) onClose();
+        }}
+      >
+        &times;
+      </button>
+    </div>
+  );
+
   return (
     <Dialog
-      title="一键生成 STRM 流媒体映射"
-      width="520px"
+      header={header}
+      labelledBy="quickStrmModalTitle"
+      modalStyle={{ width: "620px", maxWidth: "95vw" }}
+      bodyStyle={{ padding: "20px 24px", gap: "16px" }}
       busy={busy}
       action={
         <button
@@ -123,55 +147,183 @@ export function QuickStrmDialog({
         if (!busy) onClose();
       }}
     >
-      <div className="legacy-stack">
-        <p className="legacy-item-title" title={displayName}>
-          {isFolder ? "📁 " : "🎬 "}
-          {displayName}
-        </p>
-        <div className="legacy-field">
-          <label htmlFor={`${baseId}-out`}>STRM 输出目录（NAS 本地路径）</label>
-          <div className="legacy-row">
-            <input
-              className="form-input"
-              id={`${baseId}-out`}
-              type="text"
-              value={outputDir}
-              onChange={(event) => {
-                setOutputDir(event.target.value);
-                setError("");
-              }}
-              placeholder="/vol1/1000/光鸭网盘/STRM影视库"
-              aria-label="STRM 输出目录"
-            />
-            <button type="button" onClick={() => void browse()}>
-              浏览目录
-            </button>
+      <div>
+        <div
+          style={{
+            fontSize: "12px",
+            color: "var(--text-muted)",
+            marginBottom: "6px",
+            fontWeight: 500,
+          }}
+        >
+          网盘源目标：
+        </div>
+        <div
+          style={{
+            background: "var(--bg-input)",
+            border: "1px solid var(--border-subtle)",
+            borderRadius: "10px",
+            padding: "12px 14px",
+            display: "flex",
+            alignItems: "center",
+            gap: "10px",
+          }}
+        >
+          <span
+            id="quickStrmItemIcon"
+            style={{ fontSize: "20px", flexShrink: 0 }}
+          >
+            {isFolder ? <FolderIcon /> : "🎬"}
+          </span>
+          <div
+            id="quickStrmItemName"
+            style={{
+              fontWeight: 600,
+              fontSize: "13.5px",
+              lineHeight: 1.5,
+              color: "var(--text-main)",
+              wordBreak: "break-all",
+              flex: 1,
+            }}
+            title={displayName}
+          >
+            {displayName}
           </div>
         </div>
+      </div>
+      <div>
+        <div
+          style={{
+            fontSize: "12px",
+            color: "var(--text-muted)",
+            marginBottom: "6px",
+            fontWeight: 500,
+          }}
+        >
+          NAS 本地 STRM 输出目录：
+        </div>
+        <div style={{ display: "flex", gap: "8px" }}>
+          <input
+            className="form-input"
+            id={`${baseId}-out`}
+            type="text"
+            value={outputDir}
+            onChange={(event) => {
+              setOutputDir(event.target.value);
+              setError("");
+            }}
+            aria-label="STRM 输出目录"
+            style={{
+              flex: 1,
+              height: "38px",
+              fontSize: "13px",
+              fontFamily: "monospace",
+              background: "var(--bg-input)",
+              border: "1px solid var(--border)",
+              borderRadius: "var(--radius-sm)",
+              padding: "0 12px",
+              color: "var(--text-main)",
+            }}
+          />
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={() => void browse()}
+            style={{
+              height: "38px",
+              padding: "0 16px",
+              fontSize: "13px",
+              flexShrink: 0,
+            }}
+          >
+            <FolderIcon /> 浏览目录
+          </button>
+        </div>
+        <div
+          style={{
+            fontSize: "12px",
+            color: "var(--text-muted)",
+            marginTop: "6px",
+            lineHeight: 1.5,
+          }}
+        >
+          💡 生成的 <code>.strm</code> 文件可直接被{" "}
+          <b>飞牛影视 / Emby / Jellyfin / Infuse</b> 识别刮削并 302
+          极速直连播放。
+        </div>
+      </div>
+      <div
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          gap: "8px",
+          padding: "10px 14px",
+          background: "var(--bg-subtle)",
+          borderRadius: "8px",
+          border: "1px solid var(--border-subtle)",
+        }}
+      >
         {keepRowVisible && (
-          <label className="legacy-row">
+          <label
+            id="quickStrmKeepFolderRow"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: "8px",
+              fontSize: "12.5px",
+              color: "var(--text-main)",
+              cursor: "pointer",
+            }}
+          >
             <input
               type="checkbox"
+              id="quickStrmKeepFolderCb"
               checked={keepFolder}
               onChange={(event) => setKeepFolder(event.target.checked)}
+              style={{
+                width: "15px",
+                height: "15px",
+                accentColor: "var(--brand)",
+              }}
             />
-            保留根文件夹（在输出目录下保留该网盘文件夹名称）
+            <span>
+              <span className="sr-only">保留根文件夹 </span>
+              在输出目录下创建同名子文件夹（保持目录层级整洁）
+            </span>
           </label>
         )}
-        <label className="legacy-row">
+        <label
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: "8px",
+            fontSize: "12.5px",
+            color: "var(--text-main)",
+            cursor: "pointer",
+          }}
+        >
           <input
             type="checkbox"
+            id="quickStrmDlSubsCb"
             checked={downloadSubtitles}
             onChange={(event) => setDownloadSubtitles(event.target.checked)}
+            style={{
+              width: "15px",
+              height: "15px",
+              accentColor: "var(--brand)",
+            }}
           />
-          同时下载字幕文件（.srt / .ass / .vtt）
+          <span>
+            <span className="sr-only">同时下载字幕文件 </span>
+            同时下载同目录下的外挂字幕文件 (<code>.srt / .ass / .vtt</code>)
+          </span>
         </label>
-        {error && (
-          <p role="alert" className="legacy-error">
-            {error}
-          </p>
-        )}
       </div>
+      {error && (
+        <p role="alert" className="legacy-error">
+          {error}
+        </p>
+      )}
     </Dialog>
   );
 }

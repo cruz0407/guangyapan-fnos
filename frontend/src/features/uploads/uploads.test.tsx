@@ -923,9 +923,8 @@ describe("upload dialogs", () => {
     fireEvent.click(screen.getByRole("button", { name: "移除 b.mkv" }));
     expect(screen.getByText("已选择 1 个 NAS 文件")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /本机电脑文件/ }));
-    expect(
-      screen.getByText("NAS 中转暂存目录：/vol1/1000/光鸭网盘"),
-    ).toBeTruthy();
+    expect(screen.getByText("NAS 中转暂存目录：")).toBeTruthy();
+    expect(screen.getByText("/vol1/1000/光鸭网盘")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /NAS 磁盘文件/ }));
     fireEvent.click(screen.getByRole("button", { name: "开始上传" }));
     await waitFor(() => expect(getUploadJobs()[0]?.status).toBe("completed"));

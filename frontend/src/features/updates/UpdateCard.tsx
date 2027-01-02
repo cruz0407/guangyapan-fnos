@@ -604,74 +604,153 @@ export function UpdateCard({ version, githubUrl }: UpdateCardProps) {
         )}
       </div>
 
-      {confirmOpen && status && (
-        <Dialog
-          title="确认安装未签名更新包"
-          onClose={dismissConfirm}
-          width="560px"
-          className="update-confirm"
-          busy={confirming}
-          footer={
-            <>
-              <a
-                className="btn-secondary btn-sm"
-                href={sanitizeReleaseUrl(status.release_url, releaseFallback)}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                ⬇️ 手动下载安装包
-              </a>
+      {confirmOpen &&
+        status &&
+        (() => {
+          const releaseUrl = sanitizeReleaseUrl(
+            status.release_url,
+            releaseFallback,
+          );
+          const header = (
+            <div className="modal-header">
+              <div className="modal-title">
+                <span style={{ fontSize: "18px" }}>⚠️</span>
+                <span
+                  id="updateConfirmModalTitle"
+                  role="heading"
+                  aria-level={2}
+                >
+                  确认安装未签名更新包
+                </span>
+              </div>
               <button
                 type="button"
-                className="btn-secondary btn-sm"
-                disabled={confirming}
+                className="close-btn"
+                aria-label="关闭"
                 onClick={dismissConfirm}
               >
-                取消
+                &times;
               </button>
-              <button
-                type="button"
-                className="btn-primary"
-                disabled={confirming}
-                onClick={() => void confirmInAppUpdate()}
-              >
-                {confirming ? "⏳ 提交中..." : "✅ 我已核对指纹，确认安装"}
-              </button>
-            </>
-          }
-        >
-          <div className="legacy-stack">
-            <p>
-              应用中心未自动验证该安装包（未签名或需要手动确认）。请核对下方指纹，确认来源可信后再继续；如不确认可取消并前往
-              GitHub Releases 手动下载安装。
-            </p>
-            <div className="legacy-info-block">
-              <p>
-                目标版本: <strong>{targetLabel}</strong>
-              </p>
-              <p>包校验指纹 (SHA256):</p>
-              <code>{status.fingerprint}</code>
             </div>
-            <p className="legacy-hint">
-              不会自动接受风险：必须由您明确确认后才会提交
-              signatureConfirmation。也可选择
-              <a
-                href={sanitizeReleaseUrl(status.release_url, releaseFallback)}
-                target="_blank"
-                rel="noopener noreferrer"
+          );
+          return (
+            <Dialog
+              header={header}
+              labelledBy="updateConfirmModalTitle"
+              backdropId="updateConfirmModal"
+              onClose={dismissConfirm}
+              modalStyle={{ width: "560px", maxWidth: "95vw" }}
+              bodyStyle={{ padding: "20px 24px", gap: "14px" }}
+              busy={confirming}
+              hideCancel
+            >
+              <div
+                style={{
+                  fontSize: "13px",
+                  lineHeight: 1.7,
+                  color: "var(--text-main)",
+                }}
               >
-                前往 GitHub Releases 手动下载
-              </a>
-              。
-            </p>
-            {confirmError && (
-              <p role="alert" className="legacy-error">
-                {confirmError}
-              </p>
-            )}
-          </div>
-        </Dialog>
-      )}
+                应用中心未自动验证该安装包（未签名或需要手动确认）。请核对下方指纹，确认来源可信后再继续；如不确认可取消并前往
+                GitHub Releases 手动下载安装。
+              </div>
+              <div
+                style={{
+                  background: "var(--bg-input)",
+                  border: "1px solid var(--border-subtle)",
+                  borderRadius: "10px",
+                  padding: "12px 14px",
+                  fontSize: "12px",
+                }}
+              >
+                <div
+                  style={{ color: "var(--text-muted)", marginBottom: "4px" }}
+                >
+                  目标版本:{" "}
+                  <strong
+                    id="updateConfirmVersion"
+                    style={{ color: "var(--brand)" }}
+                  >
+                    {targetLabel}
+                  </strong>
+                </div>
+                <div
+                  style={{ color: "var(--text-muted)", marginBottom: "4px" }}
+                >
+                  包校验指纹 (SHA256):
+                </div>
+                <code
+                  id="updateConfirmFingerprint"
+                  style={{
+                    display: "block",
+                    wordBreak: "break-all",
+                    fontFamily: "monospace",
+                    fontSize: "12px",
+                    color: "var(--text-main)",
+                  }}
+                >
+                  {status.fingerprint}
+                </code>
+              </div>
+              <div style={{ fontSize: "12px", color: "var(--text-muted)" }}>
+                不会自动接受风险：必须由您明确确认后才会提交
+                signatureConfirmation。也可选择
+                <a
+                  id="updateConfirmManualLink"
+                  href={releaseUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{ color: "var(--brand)", textDecoration: "underline" }}
+                >
+                  前往 GitHub Releases 手动下载
+                </a>
+                。
+              </div>
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "flex-end",
+                  gap: "10px",
+                  marginTop: "4px",
+                  flexWrap: "wrap",
+                }}
+              >
+                <a
+                  id="updateConfirmManualBtn"
+                  href={releaseUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn-secondary btn-sm"
+                  style={{ textDecoration: "none" }}
+                >
+                  ⬇️ 手动下载安装包
+                </a>
+                <button
+                  type="button"
+                  className="btn-secondary btn-sm"
+                  disabled={confirming}
+                  onClick={dismissConfirm}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="btn-primary btn-sm"
+                  id="updateConfirmSubmitBtn"
+                  disabled={confirming}
+                  onClick={() => void confirmInAppUpdate()}
+                >
+                  {confirming ? "⏳ 提交中..." : "✅ 我已核对指纹，确认安装"}
+                </button>
+              </div>
+              {confirmError && (
+                <p role="alert" className="legacy-error">
+                  {confirmError}
+                </p>
+              )}
+            </Dialog>
+          );
+        })()}
     </section>
   );
 }

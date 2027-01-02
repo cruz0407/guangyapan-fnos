@@ -1,15 +1,16 @@
 import {
+  Fragment,
   useCallback,
   useEffect,
-  useMemo,
   useRef,
   useState,
   type KeyboardEvent,
 } from "react";
 import { Dialog } from "../../shared/ui";
 import { listFiles, createFolder } from "./api";
-import { validateFolderName, type FileItem } from "./model";
+import type { FileItem } from "./model";
 import { FolderIcon } from "./icons";
+import { CreateFolderDialog } from "./CreateFolderDialog";
 
 export interface FolderSelection {
   id: string;
@@ -43,7 +44,7 @@ export function FolderTreePicker({
   title = "保存到网盘目录",
   initialId: suppliedId,
   initialPath,
-  confirmLabel = "确定选择该目录",
+  confirmLabel = "确定",
   defaultDestination,
   allowCreate = true,
   onSelect,
@@ -61,9 +62,6 @@ export function FolderTreePicker({
   const [loadingIds, setLoadingIds] = useState<Set<string>>(new Set());
   const [error, setError] = useState("");
   const [creating, setCreating] = useState(false);
-  const [createName, setCreateName] = useState("");
-  const [createError, setCreateError] = useState("");
-  const [createBusy, setCreateBusy] = useState(false);
 
   const computePath = useCallback(
     (id: string, fallback?: string): string => {
@@ -222,30 +220,15 @@ export function FolderTreePicker({
     preferred.path,
   ]);
 
-  const folderCount = useMemo(
-    () =>
-      Object.values(children).reduce((total, list) => total + list.length, 0),
-    [children],
-  );
-
-  async function submitCreate() {
-    if (createBusy) return;
-    const validation = validateFolderName(createName);
-    if (validation) {
-      setCreateError(validation);
-      return;
-    }
-    const name = createName.trim();
-    setCreateBusy(true);
-    setCreateError("");
+  async function submitCreate(
+    name: string,
+  ): Promise<{ ok: boolean; error?: string }> {
     try {
       const result = await createFolder(name, selectedId);
       if (!result.ok) {
-        setCreateError(result.message || "创建失败");
-        return;
+        return { ok: false, error: result.message || "创建失败" };
       }
       setCreating(false);
-      setCreateName("");
       const loaded = await loadChildren(selectedId, true);
       setExpanded((prev) => new Set(prev).add(selectedId));
       const created =
@@ -260,10 +243,12 @@ export function FolderTreePicker({
         setSelectedId(created.fileId);
         setSelectedPath(computePath(created.fileId));
       }
+      return { ok: true };
     } catch (cause) {
-      setCreateError(cause instanceof Error ? cause.message : "创建失败");
-    } finally {
-      setCreateBusy(false);
+      return {
+        ok: false,
+        error: cause instanceof Error ? cause.message : "创建失败",
+      };
     }
   }
 
@@ -272,54 +257,49 @@ export function FolderTreePicker({
     return list.map((folder) => {
       const isExpanded = expanded.has(folder.fileId);
       const isSelected = selectedId === folder.fileId;
-      const sub = children[folder.fileId];
+      const hasLoadedChildren = children[folder.fileId] !== undefined;
+      const sub = children[folder.fileId] ?? [];
       const loading = loadingIds.has(folder.fileId);
+      const hasChildren =
+        sub.length > 0 || loading || !hasLoadedChildren || folder.fileId === "";
+      const showArrow = !hasLoadedChildren || sub.length > 0 || loading;
       return (
-        <li key={folder.fileId} role="none">
+        <Fragment key={folder.fileId}>
           <div
             role="treeitem"
             tabIndex={0}
             aria-selected={isSelected}
+            aria-pressed={isSelected}
             aria-expanded={isExpanded}
             aria-label={folder.fileName}
             data-folder-id={folder.fileId}
-            className={`legacy-tree-row${isSelected ? " legacy-selected" : ""}`}
+            className={`cloud-tree-node${isSelected ? " selected" : ""}`}
             style={{ paddingLeft: 10 + level * 22 }}
             onClick={() => select(folder.fileId)}
             onKeyDown={(event) => onNodeKeyDown(event, folder.fileId)}
           >
-            <span
-              aria-hidden="true"
+            <div
+              className="cloud-tree-arrow"
               onClick={(event) => {
                 event.stopPropagation();
                 toggle(folder.fileId);
               }}
             >
-              {isExpanded ? "▼" : "▶"}
-            </span>
-            <span>
+              {showArrow ? (isExpanded ? "▼" : "▶") : hasChildren ? "▶" : ""}
+            </div>
+            <span className="cloud-tree-icon">
               <FolderIcon />
             </span>
-            <span className="legacy-item-title" title={folder.fileName}>
+            <span className="cloud-tree-name" title={folder.fileName}>
               {folder.fileName}
             </span>
-            {isSelected && (
-              <span className="legacy-checkbox" aria-hidden="true">
-                ✓
-              </span>
-            )}
+            {isSelected && <span className="cloud-tree-check">✓</span>}
           </div>
-          {isExpanded && (
-            <ul role="group" className="legacy-tree">
-              {loading && sub === undefined && (
-                <li className="legacy-hint" role="status">
-                  正在读取子目录…
-                </li>
-              )}
-              {renderChildren(folder.fileId, level + 1)}
-            </ul>
-          )}
-        </li>
+          {isExpanded &&
+            (sub.length > 0 || loading
+              ? renderChildren(folder.fileId, level + 1)
+              : null)}
+        </Fragment>
       );
     });
   }
@@ -327,104 +307,115 @@ export function FolderTreePicker({
   const rootExpanded = expanded.has("");
   const rootSelected = selectedId === "";
 
-  return (
-    <Dialog
-      title={title}
-      busy={createBusy}
-      width="520px"
-      action={
-        <button
-          type="button"
-          className="btn-primary"
-          disabled={createBusy || (loadingRoot && !selectedId)}
-          onClick={() =>
-            onSelect({
-              id: selectedId,
-              path: selectedPath,
-              ancestors: ancestorsOf(selectedId),
-            })
-          }
-        >
-          {confirmLabel}
-        </button>
-      }
-      onClose={() => {
-        if (!createBusy) onClose();
+  const header = (
+    <div
+      className="modal-header"
+      style={{
+        borderBottom: "1px solid var(--border-subtle)",
+        padding: "0 0 10px 0",
+        marginBottom: "10px",
+        flexShrink: 0,
       }}
     >
-      <div className="legacy-stack" aria-busy={loadingRoot}>
-        <p className="legacy-row" aria-live="polite">
-          当前选择：
-          <strong>{selectedPath}</strong>
-          {defaultDestination && preferred.id === selectedId && (
-            <span className="legacy-badge">默认</span>
-          )}
-        </p>
-        {error && (
-          <div role="alert" className="legacy-error">
-            <span>{error}</span>
-            <button
-              type="button"
-              onClick={() => void loadChildren(selectedId, true)}
-            >
-              重试
-            </button>
-          </div>
-        )}
-        {loadingRoot && <p role="status">正在读取网盘目录…</p>}
-        <ul role="tree" aria-label={title} className="legacy-tree">
-          <li role="none">
-            <div
-              role="treeitem"
-              tabIndex={0}
-              aria-selected={rootSelected}
-              aria-expanded={rootExpanded}
-              aria-label={ROOT_NAME}
-              data-folder-id=""
-              className={`legacy-tree-row${rootSelected ? " legacy-selected" : ""}`}
-              style={{ paddingLeft: 10 }}
-              onClick={() => select("")}
-              onKeyDown={(event) => onNodeKeyDown(event, "")}
-            >
-              <span
-                aria-hidden="true"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  toggle("");
-                }}
-              >
-                {rootExpanded ? "▼" : "▶"}
-              </span>
-              <span>
-                <FolderIcon />
-              </span>
-              <span className="legacy-item-title">{ROOT_NAME}</span>
-              {rootSelected && (
-                <span className="legacy-checkbox" aria-hidden="true">
-                  ✓
-                </span>
-              )}
-            </div>
-            {rootExpanded && (
-              <ul role="group" className="legacy-tree">
-                {renderChildren("", 1)}
-                {loadingRoot && rootChildren.length === 0 && !error && (
-                  <li className="legacy-hint" role="status">
-                    正在读取网盘目录…
-                  </li>
-                )}
-                {!loadingRoot &&
-                  rootChildren.length === 0 &&
-                  !error &&
-                  folderCount === 0 && (
-                    <li className="legacy-hint">暂无子文件夹</li>
-                  )}
-              </ul>
-            )}
-          </li>
-        </ul>
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: "8px",
+          fontWeight: 700,
+          fontSize: "16px",
+        }}
+      >
+        <span style={{ fontSize: "18px" }}>☁️</span>
+        <span id="cloudFolderPickerModalTitle" role="heading" aria-level={2}>
+          {title}
+        </span>
+      </div>
+      <button
+        type="button"
+        className="close-btn"
+        aria-label="关闭"
+        onClick={onClose}
+      >
+        &times;
+      </button>
+    </div>
+  );
 
-        <div className="legacy-row">
+  const isDefault =
+    selectedPath.includes("云添加") ||
+    (preferred.id !== "" &&
+      (selectedId === preferred.id || selectedPath === preferred.path));
+
+  return (
+    <>
+      <Dialog
+        header={header}
+        labelledBy="cloudFolderPickerModalTitle"
+        backdropId="cloudFolderPickerModal"
+        onClose={onClose}
+        modalStyle={{
+          width: "560px",
+          maxWidth: "95vw",
+          height: "85vh",
+          maxHeight: "520px",
+          borderRadius: "14px",
+          padding: "16px 20px",
+          display: "flex",
+          flexDirection: "column",
+        }}
+        raw
+        hideCancel
+      >
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "10px",
+            marginBottom: "10px",
+            flexShrink: 0,
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: "8px",
+              flex: 1,
+              minWidth: 0,
+              background: "var(--bg-subtle)",
+              border: "1px solid var(--border)",
+              borderRadius: "8px",
+              padding: "6px 10px",
+              fontSize: "12.5px",
+            }}
+          >
+            <span style={{ color: "var(--text-dim)", flexShrink: 0 }}>
+              当前位置：
+            </span>
+            <span
+              id="cloudTreeCurrentPath"
+              style={{
+                color: "var(--text)",
+                fontWeight: 500,
+                whiteSpace: "nowrap",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                flex: 1,
+              }}
+            >
+              {selectedPath || ROOT_NAME}
+            </span>
+            <span
+              id="cloudTreeDefaultBadge"
+              className="cloud-tree-tag-default"
+              style={{ display: isDefault ? "inline-block" : "none" }}
+            >
+              默认
+            </span>
+            <span className="sr-only">当前选择：</span>
+          </div>
           <button
             type="button"
             className="btn-secondary btn-sm"
@@ -432,61 +423,155 @@ export function FolderTreePicker({
               setSelectedId(preferred.id);
               setSelectedPath(preferred.path);
             }}
+            style={{
+              padding: "6px 12px",
+              fontSize: "12px",
+              flexShrink: 0,
+              borderRadius: "6px",
+            }}
           >
             恢复默认
           </button>
-          {allowCreate && !creating && (
+        </div>
+
+        <div
+          id="cloudFolderTreeContainer"
+          className="cloud-tree-container"
+          style={{ flex: 1, minHeight: "120px", overflowY: "auto" }}
+          aria-busy={loadingRoot}
+        >
+          {error && (
+            <div role="alert" style={{ color: "#ef4444", padding: "12px" }}>
+              <span>{error}</span>
+              <button
+                type="button"
+                className="btn-secondary btn-sm"
+                onClick={() => void loadChildren(selectedId, true)}
+              >
+                重试
+              </button>
+            </div>
+          )}
+          {loadingRoot && rootChildren.length === 0 && !error ? (
+            <div
+              style={{
+                textAlign: "center",
+                padding: "35px",
+                color: "var(--text-muted)",
+                fontSize: "13px",
+              }}
+            >
+              正在读取网盘目录...
+            </div>
+          ) : (
+            <>
+              <div
+                role="treeitem"
+                tabIndex={0}
+                aria-selected={rootSelected}
+                aria-pressed={rootSelected}
+                aria-expanded={rootExpanded}
+                aria-label={ROOT_NAME}
+                data-folder-id=""
+                className={`cloud-tree-node${rootSelected ? " selected" : ""}`}
+                style={{ paddingLeft: "10px" }}
+                onClick={() => select("")}
+                onKeyDown={(event) => onNodeKeyDown(event, "")}
+              >
+                <div
+                  className="cloud-tree-arrow"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    toggle("");
+                  }}
+                >
+                  {rootExpanded ? "▼" : "▶"}
+                </div>
+                <span className="cloud-tree-icon">
+                  <FolderIcon />
+                </span>
+                <span className="cloud-tree-name">{ROOT_NAME}</span>
+                {rootSelected && <span className="cloud-tree-check">✓</span>}
+              </div>
+              {rootExpanded && renderChildren("", 1)}
+            </>
+          )}
+        </div>
+
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            marginTop: "12px",
+            borderTop: "1px solid var(--border-subtle)",
+            paddingTop: "12px",
+            flexShrink: 0,
+          }}
+        >
+          {allowCreate && (
             <button
               type="button"
               className="btn-secondary btn-sm"
               onClick={() => setCreating(true)}
-            >
-              新建文件夹
-            </button>
-          )}
-        </div>
-        {creating && (
-          <div className="legacy-row" role="group" aria-label="新建子文件夹">
-            <label>
-              新建文件夹名称
-              <input
-                aria-label="新建文件夹名称"
-                type="text"
-                maxLength={255}
-                value={createName}
-                disabled={createBusy}
-                onChange={(event) => setCreateName(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    void submitCreate();
-                  }
-                }}
-              />
-            </label>
-            {createError && <p role="alert">{createError}</p>}
-            <button
-              type="button"
-              className="primary"
-              disabled={createBusy}
-              onClick={() => void submitCreate()}
-            >
-              {createBusy ? "创建中…" : "创建"}
-            </button>
-            <button
-              type="button"
-              disabled={createBusy}
-              onClick={() => {
-                setCreating(false);
-                setCreateError("");
-                setCreateName("");
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "6px",
+                padding: "7px 12px",
+                fontSize: "12.5px",
+                borderRadius: "6px",
               }}
             >
-              取消新建
+              <span style={{ fontSize: "14px" }}>
+                <FolderIcon />
+              </span>
+              <span>新建文件夹</span>
+            </button>
+          )}
+          <div style={{ display: "flex", gap: "8px" }}>
+            <button
+              type="button"
+              className="btn-secondary btn-sm"
+              onClick={onClose}
+              style={{
+                padding: "7px 16px",
+                fontSize: "12.5px",
+                borderRadius: "6px",
+              }}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              className="btn-primary btn-sm"
+              disabled={loadingRoot && !selectedId}
+              onClick={() =>
+                onSelect({
+                  id: selectedId,
+                  path: selectedPath,
+                  ancestors: ancestorsOf(selectedId),
+                })
+              }
+              style={{
+                padding: "7px 20px",
+                fontSize: "12.5px",
+                borderRadius: "6px",
+                fontWeight: 600,
+              }}
+            >
+              {confirmLabel}
             </button>
           </div>
-        )}
-      </div>
-    </Dialog>
+        </div>
+      </Dialog>
+      {creating && (
+        <CreateFolderDialog
+          parentPath={selectedPath || ROOT_NAME}
+          onSubmit={submitCreate}
+          onClose={() => setCreating(false)}
+        />
+      )}
+    </>
   );
 }
