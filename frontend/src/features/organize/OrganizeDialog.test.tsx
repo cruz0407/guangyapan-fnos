@@ -190,7 +190,7 @@ describe("OrganizeDialog copy tracking", () => {
       expect(screen.getByRole("treeitem", { name: "Dest" })).toBeTruthy(),
     );
     fireEvent.click(screen.getByRole("treeitem", { name: "Dest" }));
-    fireEvent.click(screen.getByRole("button", { name: "确定选择该目录" }));
+    fireEvent.click(screen.getByRole("button", { name: "确定" }));
     expect(screen.getByRole("heading", { name: "确认复制" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "取消" }));
     expect(screen.getByText("已取消，未提交复制。")).toBeTruthy();
@@ -201,7 +201,7 @@ describe("OrganizeDialog copy tracking", () => {
       expect(screen.getByRole("treeitem", { name: "Dest" })).toBeTruthy(),
     );
     fireEvent.click(screen.getByRole("treeitem", { name: "Dest" }));
-    fireEvent.click(screen.getByRole("button", { name: "确定选择该目录" }));
+    fireEvent.click(screen.getByRole("button", { name: "确定" }));
     fireEvent.click(screen.getByRole("button", { name: "确认复制" }));
 
     await waitFor(() => expect(document.body.textContent).toContain("复制中"), {
@@ -286,7 +286,7 @@ describe("OrganizeDialog copy tracking", () => {
       expect(screen.getByRole("treeitem", { name: "Dest" })).toBeTruthy(),
     );
     fireEvent.click(screen.getByRole("treeitem", { name: "Dest" }));
-    fireEvent.click(screen.getByRole("button", { name: "确定选择该目录" }));
+    fireEvent.click(screen.getByRole("button", { name: "确定" }));
     fireEvent.click(screen.getByRole("button", { name: "确认复制" }));
     await waitFor(
       () =>

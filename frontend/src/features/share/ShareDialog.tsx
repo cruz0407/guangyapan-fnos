@@ -396,267 +396,313 @@ export function ShareDialog({
     }
   }
 
-  if (pickerOpen) {
-    return (
-      <FolderTreePicker
-        title="选择转存目录"
-        initialId={targetRef.current.id}
-        initialPath={targetRef.current.path}
-        onClose={() => setPickerOpen(false)}
-        onSelect={(selection: FolderSelection) => {
-          targetRef.current = { id: selection.id, path: selection.path };
-          setTarget(targetRef.current);
-          setPickerOpen(false);
-        }}
-      />
-    );
-  }
-
   const disabled = locked || busy;
   const keywordTrim = keyword.trim();
   const showResume = Boolean(taskId) && !polling && !busy;
+  const heading = createMode
+    ? `创建分享（${idsRef.current.length} 项）`
+    : "转存分享";
+
+  // Legacy `.modal-header` markup (`assets/web/index.html` shareTemplate).
+  const header = (
+    <div className="modal-header">
+      <div
+        className="modal-title"
+        id="shareHeading"
+        role="heading"
+        aria-level={2}
+      >
+        {heading}
+      </div>
+      <button
+        type="button"
+        className="close-btn"
+        aria-label="关闭分享窗口"
+        onClick={close}
+      >
+        &times;
+      </button>
+    </div>
+  );
 
   return (
-    <Dialog
-      title={
-        createMode ? `创建分享（${idsRef.current.length} 项）` : "转存分享"
-      }
-      onClose={close}
-      footer={
-        <button type="button" className="btn-secondary" onClick={close}>
-          关闭
-        </button>
-      }
-    >
-      <div className="legacy-stack">
-        {createMode && (
-          <fieldset disabled={disabled} className="legacy-stack">
-            {!result && (
-              <>
+    <>
+      <Dialog
+        header={header}
+        labelledBy="shareHeading"
+        backdropId="shareModal"
+        onClose={close}
+        footer={
+          <button type="button" className="btn-secondary" onClick={close}>
+            关闭
+          </button>
+        }
+      >
+        {!(createMode && result) && (
+          <fieldset id="shareInputs" disabled={disabled}>
+            <div className="share-fields" id="shareCreate" hidden={!createMode}>
+              <label>
+                分享标题
+                <input
+                  id="shareTitle"
+                  aria-label="分享标题"
+                  className="form-input"
+                  type="text"
+                  maxLength={255}
+                  autoComplete="off"
+                  placeholder="留空使用首个文件名自动生成"
+                  value={title}
+                  onChange={(event) => setTitle(event.target.value)}
+                />
+              </label>
+              <div className="share-row">
                 <label>
-                  分享标题
-                  <input
-                    aria-label="分享标题"
-                    type="text"
-                    maxLength={255}
-                    autoComplete="off"
-                    placeholder="留空使用首个文件名自动生成"
-                    value={title}
-                    onChange={(event) => setTitle(event.target.value)}
-                  />
+                  提取方式
+                  <select
+                    id="shareKind"
+                    aria-label="提取方式"
+                    className="form-input"
+                    value={kind}
+                    onChange={(event) => {
+                      const next = event.target.value as "0" | "1" | "2";
+                      setKind(next);
+                      if (next !== "2") setCustom("");
+                    }}
+                  >
+                    <option value="1">随机提取码</option>
+                    <option value="0">无需提取码</option>
+                    <option value="2">自定义提取码</option>
+                  </select>
                 </label>
-                <div className="legacy-row">
-                  <label>
-                    提取方式
-                    <select
-                      aria-label="提取方式"
-                      value={kind}
-                      onChange={(event) => {
-                        const next = event.target.value as "0" | "1" | "2";
-                        setKind(next);
-                        if (next !== "2") setCustom("");
-                      }}
-                    >
-                      <option value="1">随机提取码</option>
-                      <option value="0">无需提取码</option>
-                      <option value="2">自定义提取码</option>
-                    </select>
+                {kind === "2" && (
+                  <label id="shareCustomLabel">
+                    4 位字母或数字
+                    <input
+                      id="shareCustom"
+                      aria-label="自定义提取码"
+                      className="form-input"
+                      type="text"
+                      maxLength={4}
+                      autoComplete="off"
+                      value={custom}
+                      onChange={(event) => setCustom(event.target.value)}
+                    />
                   </label>
-                  {kind === "2" && (
-                    <label>
-                      4 位字母或数字
-                      <input
-                        aria-label="自定义提取码"
-                        type="text"
-                        maxLength={4}
-                        autoComplete="off"
-                        value={custom}
-                        onChange={(event) => setCustom(event.target.value)}
-                      />
-                    </label>
-                  )}
-                </div>
+                )}
+              </div>
+              <label>
+                有效期（秒，0 为永久）
+                <input
+                  id="shareDuration"
+                  aria-label="有效期（秒，0 为永久）"
+                  className="form-input"
+                  type="number"
+                  min={0}
+                  max={31536000}
+                  step={1}
+                  value={duration}
+                  onChange={(event) => setDuration(event.target.value)}
+                />
+              </label>
+              <label>
+                <input
+                  id="shareGuest"
+                  type="checkbox"
+                  checked={guest}
+                  onChange={(event) => setGuest(event.target.checked)}
+                />
+                允许免登录下载（默认使用普通流量）
+              </label>
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={disabled}
+                onClick={create}
+              >
+                生成分享链接
+              </button>
+            </div>
+
+            <div className="share-fields" id="shareReceive" hidden={createMode}>
+              <label>
+                光鸭分享链接
+                <input
+                  id="shareUrlInput"
+                  aria-label="光鸭分享链接"
+                  className="form-input"
+                  type="text"
+                  autoComplete="off"
+                  spellCheck={false}
+                  maxLength={2048}
+                  placeholder="粘贴 HTTPS 分享链接"
+                  value={url}
+                  onChange={(event) => {
+                    setUrl(event.target.value);
+                    resetList();
+                  }}
+                />
+              </label>
+              <label>
+                提取码（可选）
+                <input
+                  id="shareCodeInput"
+                  aria-label="提取码（可选）"
+                  className="form-input"
+                  type="text"
+                  maxLength={64}
+                  autoComplete="off"
+                  value={code}
+                  onChange={(event) => {
+                    setCode(event.target.value);
+                    resetList();
+                  }}
+                />
+              </label>
+              <div className="share-row">
                 <label>
-                  有效期（秒，0 为永久）
+                  分享内搜索
                   <input
-                    aria-label="有效期（秒，0 为永久）"
-                    type="number"
-                    min={0}
-                    max={31536000}
-                    step={1}
-                    value={duration}
-                    onChange={(event) => setDuration(event.target.value)}
+                    id="shareKeyword"
+                    aria-label="分享内搜索"
+                    className="form-input"
+                    type="text"
+                    maxLength={512}
+                    autoComplete="off"
+                    placeholder="留空查看根目录"
+                    value={keyword}
+                    onChange={(event) => {
+                      setKeyword(event.target.value);
+                      resetList();
+                    }}
+                    onKeyDown={(event) => {
+                      if (
+                        event.key === "Enter" &&
+                        !event.nativeEvent.isComposing
+                      ) {
+                        event.preventDefault();
+                        list(false);
+                      }
+                    }}
                   />
-                </label>
-                <label className="legacy-checkbox">
-                  <input
-                    type="checkbox"
-                    checked={guest}
-                    onChange={(event) => setGuest(event.target.checked)}
-                  />
-                  允许免登录下载（默认使用普通流量）
                 </label>
                 <button
                   type="button"
-                  className="primary"
+                  className="btn-secondary"
                   disabled={disabled}
-                  onClick={create}
+                  onClick={() => list(false)}
                 >
-                  生成分享链接
+                  查看 / 搜索
                 </button>
-              </>
-            )}
+              </div>
+              <div id="shareItems" role="group" aria-label="分享内容">
+                {rows.map((item) => (
+                  <label key={item.id}>
+                    <input
+                      type="checkbox"
+                      checked={selected.includes(item.id)}
+                      onChange={(event) =>
+                        toggleItem(item.id, event.target.checked)
+                      }
+                    />
+                    {(item.isDir ? "文件夹 · " : "") + (item.name || item.id)}
+                  </label>
+                ))}
+              </div>
+              <div className="share-row">
+                <button
+                  type="button"
+                  id="shareAll"
+                  className="btn-secondary btn-sm"
+                  hidden={rows.length === 0}
+                  disabled={disabled}
+                  onClick={selectAll}
+                >
+                  全选 / 取消全选
+                </button>
+                <button
+                  type="button"
+                  id="shareMore"
+                  className="btn-secondary btn-sm"
+                  hidden={!(keywordTrim && hasMore)}
+                  disabled={disabled}
+                  onClick={() => list(true)}
+                >
+                  加载更多
+                </button>
+              </div>
+              <button
+                type="button"
+                id="shareDestination"
+                className="btn-secondary"
+                disabled={disabled}
+                onClick={() => setPickerOpen(true)}
+              >
+                转存到：{target.path}（更改）
+              </button>
+              <button
+                type="button"
+                id="shareSave"
+                className="btn-primary"
+                disabled={disabled || selected.length === 0}
+                onClick={save}
+              >
+                转存所选（{selected.length}/100）
+              </button>
+            </div>
           </fieldset>
         )}
 
-        {createMode && result && (
-          <div className="legacy-list">
+        {result && (
+          <div id="shareResult" className="share-fields">
             <label>
               分享信息
               <textarea
                 ref={outputRef}
+                id="shareOutput"
                 aria-label="分享信息"
+                className="form-input"
                 readOnly
                 rows={4}
                 autoComplete="off"
                 value={shareInfoText(result)}
               />
             </label>
-            <button type="button" onClick={() => void copyResult()}>
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => void copyResult()}
+            >
               复制分享信息
             </button>
           </div>
         )}
 
-        {!createMode && (
-          <fieldset disabled={disabled} className="legacy-stack">
-            <label>
-              光鸭分享链接
-              <input
-                aria-label="光鸭分享链接"
-                type="text"
-                autoComplete="off"
-                spellCheck={false}
-                maxLength={2048}
-                placeholder="粘贴 HTTPS 分享链接"
-                value={url}
-                onChange={(event) => {
-                  setUrl(event.target.value);
-                  resetList();
-                }}
-              />
-            </label>
-            <label>
-              提取码（可选）
-              <input
-                aria-label="提取码（可选）"
-                type="text"
-                maxLength={64}
-                autoComplete="off"
-                value={code}
-                onChange={(event) => {
-                  setCode(event.target.value);
-                  resetList();
-                }}
-              />
-            </label>
-            <div className="legacy-row">
-              <label>
-                分享内搜索
-                <input
-                  aria-label="分享内搜索"
-                  type="text"
-                  maxLength={512}
-                  autoComplete="off"
-                  placeholder="留空查看根目录"
-                  value={keyword}
-                  onChange={(event) => {
-                    setKeyword(event.target.value);
-                    resetList();
-                  }}
-                  onKeyDown={(event) => {
-                    if (
-                      event.key === "Enter" &&
-                      !event.nativeEvent.isComposing
-                    ) {
-                      event.preventDefault();
-                      list(false);
-                    }
-                  }}
-                />
-              </label>
-              <button
-                type="button"
-                className="legacy-row"
-                disabled={disabled}
-                onClick={() => list(false)}
-              >
-                查看 / 搜索
-              </button>
-            </div>
-            <div className="legacy-list" role="group" aria-label="分享内容">
-              {rows.length === 0 && (
-                <p className="legacy-hint">暂无已加载的分享内容</p>
-              )}
-              {rows.map((item) => (
-                <label key={item.id} className="legacy-checkbox">
-                  <input
-                    type="checkbox"
-                    checked={selected.includes(item.id)}
-                    onChange={(event) =>
-                      toggleItem(item.id, event.target.checked)
-                    }
-                  />
-                  <span>
-                    {item.isDir ? "文件夹 · " : ""}
-                    {item.name || item.id}
-                  </span>
-                </label>
-              ))}
-            </div>
-            <div className="legacy-row">
-              {rows.length > 0 && (
-                <button type="button" disabled={disabled} onClick={selectAll}>
-                  全选 / 取消全选
-                </button>
-              )}
-              {keywordTrim && hasMore && (
-                <button
-                  type="button"
-                  disabled={disabled}
-                  onClick={() => list(true)}
-                >
-                  加载更多
-                </button>
-              )}
-            </div>
-            <button
-              type="button"
-              disabled={disabled}
-              onClick={() => setPickerOpen(true)}
-            >
-              转存到：{target.path}（更改）
-            </button>
-            <button
-              type="button"
-              className="primary"
-              disabled={disabled || selected.length === 0}
-              onClick={save}
-            >
-              转存所选（{selected.length}/100）
-            </button>
-          </fieldset>
-        )}
-
-        <p role="status" aria-live="polite" className="legacy-notice">
+        <div id="shareNotice" role="status" aria-live="polite">
           {notice}
-        </p>
-        {showResume && (
-          <button type="button" onClick={resumePoll}>
-            继续查询原任务
-          </button>
-        )}
-      </div>
-    </Dialog>
+        </div>
+        <button
+          type="button"
+          id="shareResume"
+          className="btn-secondary"
+          hidden={!showResume}
+          onClick={resumePoll}
+        >
+          继续查询原任务
+        </button>
+      </Dialog>
+      {pickerOpen && (
+        <FolderTreePicker
+          title="选择转存目录"
+          initialId={targetRef.current.id}
+          initialPath={targetRef.current.path}
+          onClose={() => setPickerOpen(false)}
+          onSelect={(selection: FolderSelection) => {
+            targetRef.current = { id: selection.id, path: selection.path };
+            setTarget(targetRef.current);
+            setPickerOpen(false);
+          }}
+        />
+      )}
+    </>
   );
 }

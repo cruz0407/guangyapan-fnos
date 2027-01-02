@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { Dialog } from "../../shared/ui";
 import { ApiError } from "../../api/transport";
 import { fetchTextPreview, type TextPreviewItem } from "./api";
@@ -67,26 +67,47 @@ export function TextPreviewDialog({
     return () => window.removeEventListener("pagehide", onPageHide);
   }, [onClose]);
 
+  const header = (
+    <header>
+      <strong id="textPreviewTitle" role="heading" aria-level={2}>
+        文本预览
+      </strong>
+      <button type="button" className="btn-secondary" onClick={onClose}>
+        关闭
+      </button>
+    </header>
+  );
+
   return (
-    <Dialog title="文本预览" onClose={onClose}>
-      <p role="status" aria-live="polite" className="legacy-notice">
+    <Dialog
+      header={header}
+      labelledBy="textPreviewTitle"
+      backdropId="textPreviewBackdrop"
+      modalId="textPreviewDialog"
+      onClose={onClose}
+      raw
+      hideCancel
+      modalStyle={{ gap: "0" }}
+    >
+      <div id="textPreviewStatus" role="status" aria-live="polite">
         {status}
-      </p>
+      </div>
       <div
+        id="textPreviewBody"
         tabIndex={0}
         role="region"
         aria-label="文件内容"
-        className="legacy-preview-body"
+        translate="no"
       >
         {items.map((item, index) => (
-          <section key={index} className="legacy-item">
-            <h3 className="legacy-item-title">
+          <Fragment key={index}>
+            <h3>
               {item.ok
                 ? `${item.name} · ${item.bytes} 字节`
                 : `第 ${index + 1} 项：${item.message}`}
             </h3>
             {item.ok && <pre>{item.content || "（空文本）"}</pre>}
-          </section>
+          </Fragment>
         ))}
       </div>
     </Dialog>

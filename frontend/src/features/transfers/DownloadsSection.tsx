@@ -613,63 +613,203 @@ export function DownloadsSection({
         </ul>
       )}
 
-      {deleteTarget ? (
-        <Dialog
-          title={
-            deleteTarget.kind === "single"
-              ? "删除下载任务"
-              : "清空已完成与历史记录"
-          }
-          width="460px"
-          className="delete-confirm"
-          busy={deleteBusy}
-          action={
-            <button
-              type="button"
-              className="btn-danger"
-              disabled={deleteBusy}
-              onClick={() => void confirmDelete()}
-            >
-              {deleteBusy ? "正在删除..." : "确定删除"}
-            </button>
-          }
-          onClose={() => {
-            if (!deleteRef.current) setDeleteTarget(null);
-          }}
-        >
-          <div className="legacy-stack">
-            <p>
-              {deleteTarget.kind === "single"
-                ? "确定要删除以下下载任务吗？"
-                : "确定要清空全部已完成、已取消及失败的下载任务吗？"}
-            </p>
-            <strong>
-              {deleteTarget.kind === "single"
-                ? deleteTarget.task.fileName
-                : `共 ${deleteTarget.count} 条下载任务记录`}
-            </strong>
-            {deleteTarget.kind === "single" && deleteTarget.task.path ? (
-              <p className="legacy-info-block">
-                NAS 路径: <code>{deleteTarget.task.path}</code>
-              </p>
-            ) : null}
-            <label className="delete-option">
-              <input
-                disabled={deleteBusy}
-                type="checkbox"
-                checked={deleteChecked}
-                onChange={(event) => setDeleteChecked(event.target.checked)}
-              />
-              <span>同时删除 NAS 硬盘上的对应文件（含未完成临时分片）</span>
-            </label>
-            {deleteError ? (
-              <p role="alert" className="legacy-error">
-                {deleteError}
-              </p>
-            ) : null}
-          </div>
-        </Dialog>
-      ) : null}
+      {deleteTarget
+        ? (() => {
+            const batch = deleteTarget.kind !== "single";
+            const header = (
+              <div
+                className="modal-header"
+                style={{
+                  borderBottom: "1px solid var(--border-subtle)",
+                  paddingBottom: "12px",
+                  marginBottom: "14px",
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "8px",
+                    fontWeight: 700,
+                    fontSize: "15px",
+                    color: "#ef4444",
+                  }}
+                >
+                  <span>🗑️</span>
+                  <span
+                    id="deleteTransferModalTitle"
+                    role="heading"
+                    aria-level={2}
+                  >
+                    {batch ? "清空已完成与历史记录" : "删除下载任务"}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="close-btn"
+                  aria-label="关闭"
+                  onClick={() => {
+                    if (!deleteRef.current) setDeleteTarget(null);
+                  }}
+                >
+                  &times;
+                </button>
+              </div>
+            );
+            return (
+              <Dialog
+                header={header}
+                labelledBy="deleteTransferModalTitle"
+                backdropId="deleteTransferModal"
+                raw
+                hideCancel
+                modalStyle={{
+                  width: "460px",
+                  maxWidth: "95vw",
+                  borderRadius: "14px",
+                  padding: "22px",
+                }}
+                busy={deleteBusy}
+                onClose={() => {
+                  if (!deleteRef.current) setDeleteTarget(null);
+                }}
+                footerStyle={{
+                  display: "flex",
+                  justifyContent: "flex-end",
+                  gap: "10px",
+                  marginTop: "16px",
+                  borderTop: "1px solid var(--border-subtle)",
+                  paddingTop: "12px",
+                }}
+                footer={
+                  <>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      disabled={deleteBusy}
+                      onClick={() => setDeleteTarget(null)}
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-danger"
+                      id="confirmDeleteTransferBtn"
+                      disabled={deleteBusy}
+                      onClick={() => void confirmDelete()}
+                      style={{
+                        padding: "7px 18px",
+                        borderRadius: "8px",
+                        background: "#ef4444",
+                        color: "white",
+                        border: "none",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                      }}
+                    >
+                      {deleteBusy ? "正在删除..." : "确定删除"}
+                    </button>
+                  </>
+                }
+              >
+                <div>
+                  <div
+                    style={{
+                      fontSize: 14,
+                      color: "var(--text)",
+                      marginBottom: 8,
+                      wordBreak: "break-all",
+                    }}
+                  >
+                    <span id="deleteTransferPromptLabel">
+                      {batch
+                        ? "确定要清空全部已完成、已取消及失败的下载任务吗？"
+                        : "确定要删除以下下载任务吗？"}
+                    </span>
+                    <br />
+                    <strong
+                      id="deleteTransferTaskName"
+                      style={{
+                        color: "var(--text)",
+                        display: "inline-block",
+                        marginTop: 6,
+                      }}
+                    >
+                      {batch
+                        ? `共 ${deleteTarget.count} 条下载任务记录`
+                        : deleteTarget.task.fileName}
+                    </strong>
+                  </div>
+                  {!batch && deleteTarget.task.path ? (
+                    <div
+                      id="deleteTransferPathWrap"
+                      style={{
+                        fontSize: 12,
+                        color: "var(--text-muted)",
+                        wordBreak: "break-all",
+                        marginBottom: 12,
+                        padding: "6px 10px",
+                        background: "var(--bg-input)",
+                        borderRadius: 6,
+                        fontFamily: "monospace",
+                      }}
+                    >
+                      NAS 路径:{" "}
+                      <span id="deleteTransferFilePath">
+                        {deleteTarget.task.path}
+                      </span>
+                    </div>
+                  ) : null}
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 8,
+                      margin: "14px 0",
+                      padding: "10px 12px",
+                      background: "var(--bg-subtle)",
+                      borderRadius: 8,
+                      border: "1px solid var(--border)",
+                    }}
+                  >
+                    <input
+                      id="deleteTransferFileCheckbox"
+                      disabled={deleteBusy}
+                      type="checkbox"
+                      checked={deleteChecked}
+                      onChange={(event) =>
+                        setDeleteChecked(event.target.checked)
+                      }
+                      style={{
+                        cursor: "pointer",
+                        width: 16,
+                        height: 16,
+                        accentColor: "#ef4444",
+                      }}
+                    />
+                    <label
+                      htmlFor="deleteTransferFileCheckbox"
+                      style={{
+                        fontSize: 13,
+                        color: "var(--text)",
+                        cursor: "pointer",
+                        userSelect: "none",
+                        fontWeight: 500,
+                      }}
+                    >
+                      同时删除 NAS 硬盘上的对应文件（含未完成临时分片）
+                    </label>
+                  </div>
+                  {deleteError ? (
+                    <p role="alert" className="legacy-error">
+                      {deleteError}
+                    </p>
+                  ) : null}
+                </div>
+              </Dialog>
+            );
+          })()
+        : null}
     </div>
   );
 }

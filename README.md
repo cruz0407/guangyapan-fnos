@@ -1,4 +1,4 @@
-# 光鸭网盘 fnOS 飞牛私有云原生适配版（Rust 1.4.4）
+# 光鸭网盘 fnOS 飞牛私有云原生适配版（Rust 1.4.5）
 
 <p align="center">
   <img src="ui/images/icon_256.png" width="128" height="128" alt="光鸭网盘 fnOS" style="border-radius: 24px;">
@@ -13,17 +13,17 @@
 
 | 项目 | 值 |
 | --- | --- |
-| 当前版本 | **1.4.4** |
+| 当前版本 | **1.4.5** |
 | 应用标识 (appid) | `guangyapan-rust` |
 | 默认端口 | `8999`（监听 `0.0.0.0`） |
 | 运行形态 | Rust 单二进制 `guangyapan-rs` + FPK 原生套件 |
 | 支持架构 | `x86_64`（Intel / AMD）、`arm`（ARM64 / aarch64，如 RK3588 / RK3568 / 斐讯 N1） |
-| 安装包 | `guangyapan-1.4.4-x86_64.fpk`、`guangyapan-1.4.4-arm.fpk` |
+| 安装包 | `guangyapan-1.4.5-x86_64.fpk`、`guangyapan-1.4.5-arm.fpk` |
 | 校验文件 | `SHA256SUMS.txt` |
 | GitHub Releases | [https://github.com/cruz0407/guangyapan-fnos/releases](https://github.com/cruz0407/guangyapan-fnos/releases) |
 | 发布说明 | [RELEASE_NOTES.md](RELEASE_NOTES.md) |
 
-> 📦 **发布规则**：每次对外发布必须先在 `packaging/rust/manifest` 递增版本号（如 `1.4.3` → `1.4.4`），同步更新 `packaging/rust/ui/config`、`RELEASE_NOTES.md` 与产物名（`guangyapan-<version>-x86_64.fpk` / `guangyapan-<version>-arm.fpk`），并创建新的 tag/Release；禁止复用或移动已发布 tag，禁止覆盖已有 Release 的资产或正文。`.github/workflows/release.yml` 在 push 到 `main` 时自动判定：manifest 版本严格高于现有最新发布且对应 tag/Release 不存在时自动构建并创建新 tag/Release；若该版本 Release 已存在或 manifest 版本未递增则自动跳过并成功结束（普通未递增推送不会失败）；若 tag 已存在但缺少对应 Release 则明确失败并提示人工处理；手动 `workflow_dispatch` 仍严格校验新版本（已有 tag/Release 或未递增直接失败）。应用内「检查更新」基于 GitHub `/releases/latest` 的版本号比较，因此递增版本号并发布新 Release 是更新提示生效的前提。
+> 📦 **发布规则**：每次对外发布必须先在 `packaging/rust/manifest` 递增版本号（如 `1.4.4` → `1.4.5`），同步更新 `packaging/rust/ui/config`、`RELEASE_NOTES.md` 与产物名（`guangyapan-<version>-x86_64.fpk` / `guangyapan-<version>-arm.fpk`），并创建新的 tag/Release；禁止复用或移动已发布 tag，禁止覆盖已有 Release 的资产或正文。`.github/workflows/release.yml` 在 push 到 `main` 时自动判定：manifest 版本严格高于现有最新发布且对应 tag/Release 不存在时自动构建并创建新 tag/Release；若该版本 Release 已存在或 manifest 版本未递增则自动跳过并成功结束（普通未递增推送不会失败）；若 tag 已存在但缺少对应 Release 则明确失败并提示人工处理；手动 `workflow_dispatch` 仍严格校验新版本（已有 tag/Release 或未递增直接失败）。应用内「检查更新」基于 GitHub `/releases/latest` 的版本号比较，因此递增版本号并发布新 Release 是更新提示生效的前提。
 
 > 🌐 **访问地址**
 > - 飞牛桌面：安装套件后在 fnOS 桌面点击「光鸭网盘」图标打开微应用窗口。
@@ -33,6 +33,14 @@
 ---
 
 ## 🧾 更新日志
+
+### v1.4.5 · 云添加解析弹窗、转存分享弹窗与全部弹窗内部布局旧版还原
+
+- 云添加任务解析弹窗两步界面按旧版完整还原：第 1 步的磁力/HTTP 链接与 BT 种子标签、180px 输入区与拖拽区、底部取消/下一步按钮；第 2 步的 BT/URL 徽标、任务名称编辑、文件计数、全选/已选/视频/其他筛选、文件名/格式/大小三列表头与限高 250px 文件列表、添加到目录与剩余空间 pill、同名文件夹选项、返回修改与立即添加操作条。桌面、手机、明暗主题与多宽度下均与旧版几何一致。
+- 转存分享弹窗恢复旧版 `shareModal`/`shareTemplate` 布局：光鸭分享链接与提取码输入、分享内搜索与查看/搜索按钮、分享内容勾选列表、转存目录、转存所选 (0/100)、提示区与底部关闭按钮层级。
+- 网盘上传页的「上传文件」「上传文件夹」从独立一行移入进行中/历史记录同一行筛选栏右侧，保留主/次按钮样式、图标、可访问名称与 44px 触控，存在全部取消/清空上传历史时保持合理分组与右对齐，320–1440 宽度不挤压、不溢出。
+- 逐个复核并还原旧版弹窗内部结构：上传文件、上传文件夹、NAS 目录/文件选择、网盘目录树、新建网盘文件夹、删除离线任务、删除下载任务、重复文件、下载确认、传输限速、一键 STRM、登录三标签、更新指纹确认、整理与详情、文本预览等弹窗的宽度、圆角、间距、滚动区、footer 与按钮主次。新增旧版/新版同数据截图与内部控件几何、边界、命中与溢出断言。
+- 保留 v1.4.4 全部功能与行为：桌面窗口身份验证门、面板居中与后台账号加载、身份世代与跨标签同步、列表兼容容错、旧版入口隐藏回退、机械盘自动单流、有界四读窗口、5 秒显示速度与 ETA、断点续传、限速、删除任务清理 NAS 文件、STRM 默认关闭与应用内更新。
 
 ### v1.4.4 · 桌面窗口启动与列表加载修复
 
@@ -58,12 +66,6 @@
 - Web 管理端完整对齐旧版官方界面与交互：品牌 Logo、顶栏、侧栏、文件页完整工具栏（上传文件/上传文件夹、新建文件夹、云添加、生成 STRM、批量下载、整理与详情、转存分享、创建分享、批量移动与批量删除）、搜索与类型筛选、列表/缩略图双视图、分类栏与分页、完整行操作与移动端 `•••` 折叠菜单、传输与上传、云添加、STRM、日志中心、回收站、设置以及 12 个弹窗均沿用旧版官方 CSS、SVG 图标、响应式断点与深浅主题；顶栏不再展示旧版入口，`/legacy/` 仅作隐藏回退（界面不展示入口）。
 - 修复移动端文件行 `•••` 展开后的操作按钮溢出容器与点击命中失效、登录弹窗扫码/短信/Token 三标签面板互斥显示与焦点隔离、网格卡片与文件名排版（包含长文件名与后缀保持），以及搜索登录失效时改用新版登录弹窗；同步收紧旧版/新版双向控件数量、可见性、禁用状态、内层裁剪、弹窗对比与动画完成后截图回归。
 - 保留 v1.4.0 的 React + 严格 TypeScript + Vite 工程与单 Rust 二进制/FPK 嵌入、根 `/` 新版入口、`/next/` 别名、`/legacy/` 隐藏回退、本地身份世代与跨标签账号同步；机械盘自动单流、有界四读窗口、5 秒显示速度与 ETA、断点续传、GCRA 限速、删除任务清理 NAS 文件、STRM 默认关闭与应用内更新等既有行为保持不变。
-
-### v1.4.0 · React + TypeScript Web 管理端、根入口切换与身份世代同步
-
-- Web 管理端迁移到 React + 严格 TypeScript + Vite 工程并嵌入单个 Rust 二进制与 FPK，不新增外部运行时、CDN 或字体；完整保留文件管理、整理/分享/回收站、下载与上传传输、云添加、STRM 302 网关、日志中心、账号与设置、联动接口、应用内更新、响应式布局、昼夜主题与键盘/焦点可访问性等既有功能及 API/权限/登录语义。
-- 根 `/` 与 `/index.html` 统一为新版入口，`/next/` 与 `/next/index.html` 保留别名；`/legacy/` 与 `/legacy/index.html` 固定提供旧版原始页面字节和旧缓存行为作为可逆回退，新版资源缺失或懒加载失败时仅提供手动返回 `/legacy/` 的入口，不自动刷新或重放写入。新版入口保持同源 CSP、`no-store` 与 `no-referrer`，哈希资源使用不可变缓存。
-- 新增本地只读 `GET /api/account/identity-generation` 身份世代：稳态仅检查本地世代，不再周期性拉取完整云端账号资料与权益；身份复核前后配对世代，慢响应期间的连续账号切换也不会遗漏，跨标签页通过无秘密广播标记同步账号变化，旧版 `/legacy/` 的登录、退出与切号同样触发新版清理与复核。共享轮询组、缓存/草稿隔离与页面交互优化减少重复请求并保持状态一致。机械盘自动单流、有界四读窗口、5 秒滑动窗显示速度与 ETA、断点续传、GCRA 限速、删除任务清理 NAS 文件、STRM 默认关闭与应用内更新逻辑保持不变。
 
 [查看当前版本发布说明](RELEASE_NOTES.md)
 
@@ -148,8 +150,8 @@
 
 ### fnOS 手动安装
 1. 从 [GitHub Releases](https://github.com/cruz0407/guangyapan-fnos/releases) 下载对应架构安装包：
-   - `guangyapan-1.4.4-x86_64.fpk`（Intel / AMD）
-   - `guangyapan-1.4.4-arm.fpk`（ARM / ARM64）
+   - `guangyapan-1.4.5-x86_64.fpk`（Intel / AMD）
+   - `guangyapan-1.4.5-arm.fpk`（ARM / ARM64）
    - `SHA256SUMS.txt`（可选校验）
 2. 打开飞牛 NAS 桌面 → **应用中心** → **手动安装**，选择对应 `.fpk` 文件并确认。
 3. 安装完成后桌面出现「光鸭网盘 (Rust 版)」图标；点击打开微应用窗口，或浏览器访问 `http://<NAS_IP>:8999`。

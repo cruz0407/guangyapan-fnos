@@ -91,9 +91,33 @@ export function LimitDialog({ onClose }: { onClose: () => void }) {
     }
   }
 
+  const header = (
+    <div className="modal-header">
+      <div className="modal-title">
+        <span style={{ fontSize: "18px" }}>🚦</span>
+        <span id="transferLimitModalTitle" role="heading" aria-level={2}>
+          传输限速
+        </span>
+      </div>
+      <button
+        type="button"
+        className="close-btn"
+        aria-label="关闭"
+        onClick={() => {
+          if (!busyRef.current) onClose();
+        }}
+      >
+        &times;
+      </button>
+    </div>
+  );
+
   return (
     <Dialog
-      title="传输限速"
+      header={header}
+      labelledBy="transferLimitModalTitle"
+      modalStyle={{ width: "480px", maxWidth: "95vw" }}
+      bodyStyle={{ padding: "20px 24px", gap: "14px" }}
       busy={busy}
       action={
         <button
@@ -109,66 +133,138 @@ export function LimitDialog({ onClose }: { onClose: () => void }) {
         if (!busyRef.current) onClose();
       }}
     >
-      <div className="legacy-stack">
-        <p className="legacy-hint">
-          下载、上传分别按长期平均速率限制，允许短时突发。上传重传计入，秒传不计。填{" "}
-          <b>0</b> 表示不限速。保存后立即生效（运行中下载在 250ms
-          内按新速率生效），在途上传按下一数据块调整。
-        </p>
-        <p className="legacy-hint">
-          当前：下载 {formatTransferLimit(storeDownload)} · 上传{" "}
-          {formatTransferLimit(storeUpload)}
-        </p>
-        <div className="legacy-field">
-          <label htmlFor="transfer-limit-download">⬇️ 下载限速</label>
-          <div className="legacy-row">
-            <input
-              id="transfer-limit-download"
-              type="number"
-              min={0}
-              max={LIMIT_MAX_KBPS}
-              aria-label="下载限速 KB/s"
-              value={downloadDraft}
-              onChange={(event) => setDownloadDraft(event.target.value)}
-            />
-            <span className="legacy-hint">KB/s</span>
-          </div>
-        </div>
-        <div className="legacy-field">
-          <label htmlFor="transfer-limit-upload">⬆️ 上传限速</label>
-          <div className="legacy-row">
-            <input
-              id="transfer-limit-upload"
-              type="number"
-              min={0}
-              max={LIMIT_MAX_KBPS}
-              aria-label="上传限速 KB/s"
-              value={uploadDraft}
-              onChange={(event) => setUploadDraft(event.target.value)}
-            />
-            <span className="legacy-hint">KB/s</span>
-          </div>
-        </div>
-        <div className="legacy-field">
-          <label className="legacy-row">
-            <input
-              type="checkbox"
-              aria-label="开启下载详情诊断日志"
-              checked={diagnosticsEnabled}
-              disabled={diagBusy}
-              onChange={(event) => void toggleDiagnostics(event.target.checked)}
-            />
-            <span>
-              开启下载详情诊断日志（默认关闭；仅保存此开关，不影响其它设置）
-            </span>
-          </label>
-        </div>
-        {error ? (
-          <p role="alert" className="legacy-error">
-            {error}
-          </p>
-        ) : null}
+      <div
+        style={{
+          fontSize: "12.5px",
+          color: "var(--text-muted)",
+          lineHeight: 1.6,
+        }}
+      >
+        下载、上传分别按长期平均速率限制，允许短时突发。上传重传计入，秒传不计。填{" "}
+        <b>0</b> 表示不限速。保存后立即生效（运行中下载在 250ms
+        内按新速率生效），在途上传按下一数据块调整。
       </div>
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: "10px",
+          padding: "10px 12px",
+          background: "var(--bg-input)",
+          borderRadius: "8px",
+          border: "1px solid var(--border-subtle)",
+        }}
+      >
+        <div
+          style={{
+            fontSize: "13px",
+            fontWeight: 600,
+            color: "var(--text-main)",
+          }}
+        >
+          ⬇️ 下载限速
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+          <input
+            id="transfer-limit-download"
+            type="number"
+            className="form-input"
+            min={0}
+            max={LIMIT_MAX_KBPS}
+            aria-label="下载限速 KB/s"
+            value={downloadDraft}
+            onChange={(event) => setDownloadDraft(event.target.value)}
+            style={{
+              width: "96px",
+              height: "34px",
+              textAlign: "center",
+              fontWeight: 700,
+              color: "var(--brand)",
+              padding: "0 6px",
+            }}
+          />
+          <span style={{ fontSize: "12px", color: "var(--text-secondary)" }}>
+            KB/s
+          </span>
+        </div>
+      </div>
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: "10px",
+          padding: "10px 12px",
+          background: "var(--bg-input)",
+          borderRadius: "8px",
+          border: "1px solid var(--border-subtle)",
+        }}
+      >
+        <div
+          style={{
+            fontSize: "13px",
+            fontWeight: 600,
+            color: "var(--text-main)",
+          }}
+        >
+          ⬆️ 上传限速
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+          <input
+            id="transfer-limit-upload"
+            type="number"
+            className="form-input"
+            min={0}
+            max={LIMIT_MAX_KBPS}
+            aria-label="上传限速 KB/s"
+            value={uploadDraft}
+            onChange={(event) => setUploadDraft(event.target.value)}
+            style={{
+              width: "96px",
+              height: "34px",
+              textAlign: "center",
+              fontWeight: 700,
+              color: "var(--brand)",
+              padding: "0 6px",
+            }}
+          />
+          <span style={{ fontSize: "12px", color: "var(--text-secondary)" }}>
+            KB/s
+          </span>
+        </div>
+      </div>
+      <label
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: "8px",
+          padding: "10px 12px",
+          background: "var(--bg-input)",
+          borderRadius: "8px",
+          border: "1px solid var(--border-subtle)",
+          fontSize: "12.5px",
+          color: "var(--text-main)",
+          cursor: "pointer",
+        }}
+      >
+        <input
+          type="checkbox"
+          aria-label="开启下载详情诊断日志"
+          checked={diagnosticsEnabled}
+          disabled={diagBusy}
+          onChange={(event) => void toggleDiagnostics(event.target.checked)}
+          style={{ width: "16px", height: "16px", accentColor: "var(--brand)" }}
+        />
+        <span>
+          开启下载详情诊断日志（默认关闭；仅保存此开关，不影响其它设置）
+        </span>
+      </label>
+      {error ? (
+        <p role="alert" className="legacy-error">
+          {error}
+        </p>
+      ) : null}
     </Dialog>
   );
 }

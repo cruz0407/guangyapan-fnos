@@ -8,7 +8,7 @@ import {
 import { Dialog, useNotify } from "../../shared/ui";
 import { formatBytes } from "../transfers/format";
 import type { FsFileSelection } from "../transfers/fs";
-import { Icon } from "../transfers/icons";
+import { FolderIcon, fileEmoji } from "../files/icons";
 import { LocalFileDialog } from "../transfers/LocalFileDialog";
 import {
   isTerminalJobStatus,
@@ -118,268 +118,58 @@ export function UploadDialog({
     0,
   );
 
+  const header = (
+    <div className="modal-header">
+      <div className="modal-title">
+        <span>⬆️</span>
+        <span id="uploadModalTitle" role="heading" aria-level={2}>
+          上传文件到光鸭网盘
+        </span>
+      </div>
+      <button
+        type="button"
+        className="close-btn"
+        aria-label="关闭"
+        onClick={onClose}
+      >
+        &times;
+      </button>
+    </div>
+  );
+
+  const removeBtnStyle = {
+    background: "none",
+    border: "none",
+    color: "var(--text-muted)",
+    cursor: "pointer",
+    fontSize: "16px",
+    padding: "0 4px",
+    lineHeight: 1,
+    height: "auto",
+    display: "inline-block",
+    fontWeight: 400,
+    borderRadius: 0,
+    boxShadow: "none",
+  } as const;
+
+  const smallBtnStyle = {
+    padding: "3px 8px",
+    fontSize: "11.5px",
+  } as const;
+
   return (
     <>
       <Dialog
-        title="上传文件到光鸭网盘"
+        header={header}
+        labelledBy="uploadModalTitle"
+        backdropId="uploadModal"
+        onClose={onClose}
+        modalStyle={{ width: "580px", maxWidth: "95vw" }}
+        bodyStyle={{ padding: "18px 24px", gap: "14px" }}
+        footerStyle={{ padding: "14px 24px" }}
         hideCancel
-        onClose={() => {
-          onClose();
-        }}
-      >
-        <div className="legacy-stack">
-          <div className="legacy-item-header">
-            <div>
-              <span className="legacy-hint">保存到网盘目录：</span>
-              <strong>{targetLabel}</strong>
-            </div>
-            {onChooseTarget ? (
-              <button
-                type="button"
-                className="btn-secondary btn-sm"
-                onClick={onChooseTarget}
-              >
-                <Icon name="folder" /> 更改目录
-              </button>
-            ) : null}
-          </div>
-
-          <div role="group" aria-label="上传来源" className="subtabs">
-            <button
-              type="button"
-              aria-pressed={tab === "nas"}
-              onClick={() => setTab("nas")}
-            >
-              🖥️ NAS 磁盘文件（推荐）
-            </button>
-            <button
-              type="button"
-              aria-pressed={tab === "browser"}
-              onClick={() => setTab("browser")}
-            >
-              💻 本机电脑文件
-            </button>
-          </div>
-
-          {tab === "nas" ? (
-            <div className="legacy-info-block">
-              {nasFiles.length > 0 ? (
-                <div className="legacy-item">
-                  <div className="legacy-item-header">
-                    <strong>
-                      已选择 {nasFiles.length} 个 NAS 文件
-                      {nasTotalBytes > 0
-                        ? ` (共 ${formatBytes(nasTotalBytes)})`
-                        : ""}
-                    </strong>
-                    <div className="legacy-row">
-                      <button
-                        type="button"
-                        className="btn-secondary btn-sm"
-                        onClick={() => setPickerOpen(true)}
-                      >
-                        重新选择 / 增选
-                      </button>
-                      <button
-                        type="button"
-                        className="btn-secondary btn-sm"
-                        onClick={() => {
-                          setNasFiles([]);
-                          setManualPath("");
-                        }}
-                      >
-                        清空
-                      </button>
-                    </div>
-                  </div>
-                  <ul className="legacy-list">
-                    {nasFiles.map((file) => (
-                      <li key={file.path}>
-                        <Icon name="file" />
-                        <div className="legacy-hint">
-                          <span title={file.name}>{file.name}</span>
-                          <code title={file.path}>{file.path}</code>
-                        </div>
-                        <span className="legacy-meta">
-                          {file.size ? formatBytes(file.size) : "--"}
-                        </span>
-                        <button
-                          type="button"
-                          className="btn-sm btn-icon transfer-action-btn"
-                          title="移除此文件"
-                          aria-label={`移除 ${file.name}`}
-                          onClick={() =>
-                            setNasFiles((previous) =>
-                              previous.filter(
-                                (item) => item.path !== file.path,
-                              ),
-                            )
-                          }
-                        >
-                          ×
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  className="dropzone"
-                  onClick={() => setPickerOpen(true)}
-                >
-                  <span aria-hidden="true">🖥️</span>
-                  <strong>点击从 NAS 存储中浏览选择文件</strong>
-                  <span className="legacy-hint">
-                    支持批量多选文件，直接利用 NAS
-                    高速本地磁盘读取与网络直传，无需经过个人电脑中转
-                  </span>
-                </button>
-              )}
-              <div className="legacy-row">
-                <input
-                  type="text"
-                  aria-label="NAS 文件路径"
-                  placeholder="或输入 NAS 绝对路径 (支持逗号分隔多个，如 /path/a.mkv, /path/b.mkv)"
-                  value={manualPath}
-                  onChange={(event) => {
-                    const value = event.target.value;
-                    setManualPath(value);
-                    setNasFiles(parseManualNasPaths(value));
-                  }}
-                />
-                <button
-                  type="button"
-                  className="btn-secondary btn-sm"
-                  onClick={() => setPickerOpen(true)}
-                >
-                  <Icon name="folder" /> 浏览 NAS
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="legacy-info-block">
-              <div
-                className="dropzone"
-                onDragOver={(event) => event.preventDefault()}
-                onDrop={handleDrop}
-              >
-                <span aria-hidden="true">📤</span>
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  onClick={() => fileInputRef.current?.click()}
-                >
-                  {browserFiles.length === 0
-                    ? "点击选择或拖拽多个本机电脑文件到此处"
-                    : `已选 ${browserFiles.length} 个文件，可继续点击或拖拽追加`}
-                </button>
-                <span className="legacy-hint">
-                  支持按住 Ctrl/Shift 键多选文件批量上传
-                </span>
-                <input
-                  ref={fileInputRef}
-                  className="sr-only"
-                  type="file"
-                  multiple
-                  aria-label="选择本机文件"
-                  onChange={handleFileChange}
-                />
-              </div>
-              {browserFiles.length > 0 ? (
-                <div className="legacy-item">
-                  <div className="legacy-item-header">
-                    <strong>
-                      已选择 {browserFiles.length} 个本机文件 (共{" "}
-                      {formatBytes(browserTotalBytes)})
-                    </strong>
-                    <div className="legacy-row">
-                      <button
-                        type="button"
-                        className="btn-secondary btn-sm"
-                        onClick={() => fileInputRef.current?.click()}
-                      >
-                        重新选择 / 增选
-                      </button>
-                      <button
-                        type="button"
-                        className="btn-secondary btn-sm"
-                        onClick={() => setBrowserFiles([])}
-                      >
-                        清空
-                      </button>
-                    </div>
-                  </div>
-                  <ul className="legacy-list">
-                    {browserFiles.map((file, index) => (
-                      <li key={`${file.name}-${file.size}-${index}`}>
-                        <Icon name="file" />
-                        <div className="legacy-hint">
-                          <span title={file.name}>{file.name}</span>
-                        </div>
-                        <span className="legacy-meta">
-                          {formatBytes(file.size)}
-                        </span>
-                        <button
-                          type="button"
-                          className="btn-sm btn-icon transfer-action-btn"
-                          title="移除此文件"
-                          aria-label={`移除 ${file.name}`}
-                          onClick={() =>
-                            setBrowserFiles((previous) =>
-                              previous.filter((_, i) => i !== index),
-                            )
-                          }
-                        >
-                          ×
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              ) : null}
-              <div className="legacy-info-block">
-                <strong>NAS 中转暂存目录：{stagingDir}</strong>
-                <span>
-                  本机文件将高速传输至 NAS
-                  暂存并推入后台上传任务，云端入库完成后 NAS
-                  暂存文件将自动彻底清理。
-                </span>
-              </div>
-            </div>
-          )}
-
-          {job ? (
-            <div className="legacy-progress-panel">
-              <div className="legacy-progress-header">
-                <span
-                  role={job.status === "failed" ? "alert" : "status"}
-                  className={job.status === "failed" ? "legacy-error" : ""}
-                >
-                  {localizeJobStage(job)}
-                </span>
-                <strong>{job.percent}%</strong>
-              </div>
-              <div
-                className="progress-bar-bg"
-                role="progressbar"
-                aria-label="上传进度"
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={job.percent}
-              >
-                <div style={{ width: `${job.percent}%` }} />
-              </div>
-            </div>
-          ) : null}
-
-          {localError ? (
-            <p role="alert" className="legacy-error">
-              {localError}
-            </p>
-          ) : null}
-
-          <footer className="modal-footer">
+        footer={
+          <>
             <button type="button" className="btn-secondary" onClick={onClose}>
               关闭
             </button>
@@ -398,13 +188,673 @@ export function UploadDialog({
             <button
               type="button"
               className="btn-primary"
+              id="startUploadBtn"
               disabled={Boolean(activeJob)}
               onClick={submit}
             >
               开始上传
             </button>
-          </footer>
+          </>
+        }
+      >
+        <div
+          style={{
+            background: "var(--bg-subtle)",
+            border: "1px solid var(--border)",
+            borderRadius: "10px",
+            padding: "10px 14px",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "10px",
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: "8px",
+              minWidth: 0,
+              flex: 1,
+            }}
+          >
+            <span style={{ fontSize: "20px", flexShrink: 0 }}>
+              <FolderIcon />
+            </span>
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div
+                style={{
+                  fontSize: "11px",
+                  color: "var(--text-muted)",
+                  lineHeight: 1.2,
+                }}
+              >
+                保存到网盘目录：
+              </div>
+              <div
+                id="uploadTargetFolderText"
+                style={{
+                  fontSize: "13px",
+                  fontWeight: 600,
+                  color: "var(--primary)",
+                  whiteSpace: "nowrap",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  marginTop: "2px",
+                }}
+              >
+                {targetLabel}
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn-secondary btn-sm"
+            onClick={onChooseTarget}
+            style={{
+              flexShrink: 0,
+              padding: "5px 12px",
+              fontSize: "12px",
+              display: "flex",
+              alignItems: "center",
+              gap: "4px",
+              borderRadius: "6px",
+            }}
+          >
+            <span>
+              <FolderIcon />
+            </span>
+            <span>更改目录</span>
+          </button>
         </div>
+
+        <div className="subtabs" style={{ margin: 0, padding: 0 }}>
+          <div className="subtabs-left" style={{ width: "100%" }}>
+            <button
+              type="button"
+              className={tab === "nas" ? "subtab-btn active" : "subtab-btn"}
+              id="tabUploadNasBtn"
+              aria-pressed={tab === "nas"}
+              onClick={() => setTab("nas")}
+              style={{ flex: 1, textAlign: "center" }}
+            >
+              🖥️ NAS 磁盘文件（推荐）
+            </button>
+            <button
+              type="button"
+              className={tab === "browser" ? "subtab-btn active" : "subtab-btn"}
+              id="tabUploadBrowserBtn"
+              aria-pressed={tab === "browser"}
+              onClick={() => setTab("browser")}
+              style={{ flex: 1, textAlign: "center" }}
+            >
+              💻 本机电脑文件
+            </button>
+          </div>
+        </div>
+
+        <div
+          id="uploadSectionNas"
+          style={{
+            display: tab === "nas" ? "flex" : "none",
+            flexDirection: "column",
+            gap: "8px",
+          }}
+        >
+          <div
+            id="uploadNasSelectedCard"
+            style={{
+              display: nasFiles.length > 0 ? "block" : "none",
+              padding: "12px 14px",
+              background: "var(--bg-card)",
+              border: "1px solid var(--primary)",
+              borderRadius: "10px",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                marginBottom: "8px",
+                gap: "10px",
+              }}
+            >
+              <div
+                style={{
+                  fontSize: "12.5px",
+                  fontWeight: 600,
+                  color: "var(--primary)",
+                }}
+                id="uploadNasSelectedSummary"
+              >
+                已选择 {nasFiles.length} 个 NAS 文件
+                {nasTotalBytes > 0 ? ` (共 ${formatBytes(nasTotalBytes)})` : ""}
+              </div>
+              <div style={{ display: "flex", gap: "6px", flexShrink: 0 }}>
+                <button
+                  type="button"
+                  className="btn-secondary btn-sm"
+                  onClick={() => setPickerOpen(true)}
+                  style={smallBtnStyle}
+                >
+                  重新选择 / 增选
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary btn-sm"
+                  onClick={() => {
+                    setNasFiles([]);
+                    setManualPath("");
+                  }}
+                  style={smallBtnStyle}
+                >
+                  清空
+                </button>
+              </div>
+            </div>
+            <div
+              id="uploadNasFileList"
+              style={{
+                maxHeight: "140px",
+                overflowY: "auto",
+                display: "flex",
+                flexDirection: "column",
+                gap: "6px",
+                paddingRight: "4px",
+              }}
+            >
+              {nasFiles.map((file) => (
+                <div
+                  key={file.path}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    padding: "6px 10px",
+                    background: "var(--bg-subtle)",
+                    border: "1px solid var(--border-subtle)",
+                    borderRadius: "6px",
+                    fontSize: "12px",
+                    gap: "8px",
+                  }}
+                >
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "8px",
+                      minWidth: 0,
+                      flex: 1,
+                    }}
+                  >
+                    <span style={{ fontSize: "15px", flexShrink: 0 }}>
+                      {fileEmoji(file.name)}
+                    </span>
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div
+                        style={{
+                          whiteSpace: "nowrap",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          color: "var(--text-main)",
+                          fontWeight: 500,
+                        }}
+                        title={file.name}
+                      >
+                        {file.name}
+                      </div>
+                      <div
+                        style={{
+                          whiteSpace: "nowrap",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          color: "var(--text-muted)",
+                          fontSize: "10.5px",
+                          fontFamily: "monospace",
+                        }}
+                        title={file.path}
+                      >
+                        {file.path}
+                      </div>
+                    </div>
+                  </div>
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "8px",
+                      flexShrink: 0,
+                    }}
+                  >
+                    <span
+                      style={{
+                        fontSize: "11px",
+                        fontFamily: "monospace",
+                        color: "var(--text-muted)",
+                      }}
+                    >
+                      {file.size ? formatBytes(file.size) : "--"}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label={`移除 ${file.name}`}
+                      title="移除此文件"
+                      onClick={() =>
+                        setNasFiles((previous) =>
+                          previous.filter((item) => item.path !== file.path),
+                        )
+                      }
+                      style={removeBtnStyle}
+                    >
+                      &times;
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div
+            id="uploadNasEmptyCard"
+            role="button"
+            tabIndex={0}
+            onClick={() => setPickerOpen(true)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                setPickerOpen(true);
+              }
+            }}
+            style={{
+              display: nasFiles.length === 0 ? "block" : "none",
+              padding: "16px 14px",
+              border: "2px dashed var(--border)",
+              borderRadius: "10px",
+              background: "var(--bg-input)",
+              cursor: "pointer",
+              textAlign: "center",
+              transition: "all 0.2s",
+            }}
+          >
+            <div style={{ fontSize: "26px", marginBottom: "4px" }}>🖥️</div>
+            <p
+              style={{
+                fontSize: "13px",
+                fontWeight: 600,
+                color: "var(--text-main)",
+                margin: "0 0 2px 0",
+              }}
+            >
+              点击从 NAS 存储中浏览选择文件
+            </p>
+            <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>
+              支持批量多选文件，直接利用 NAS
+              高速本地磁盘读取与网络直传，无需经过个人电脑中转
+            </span>
+          </div>
+
+          <div
+            style={{
+              display: "flex",
+              gap: "6px",
+              alignItems: "center",
+              marginTop: "2px",
+            }}
+          >
+            <input
+              type="text"
+              id="uploadNasManualPath"
+              aria-label="NAS 文件路径"
+              placeholder="或输入 NAS 绝对路径 (支持逗号分隔多个，如 /path/to/data/movie1.mkv, /path/to/data/movie2.mkv)"
+              value={manualPath}
+              onChange={(event) => {
+                const value = event.target.value;
+                setManualPath(value);
+                setNasFiles(parseManualNasPaths(value));
+              }}
+              style={{
+                flex: 1,
+                height: "32px",
+                fontSize: "12px",
+                fontFamily: "monospace",
+                padding: "0 10px",
+                background: "var(--bg-input)",
+                border: "1px solid var(--border)",
+                borderRadius: "6px",
+                color: "var(--text-main)",
+              }}
+            />
+            <button
+              type="button"
+              className="btn-secondary btn-sm"
+              onClick={() => setPickerOpen(true)}
+              style={{
+                height: "32px",
+                padding: "0 10px",
+                fontSize: "12px",
+                flexShrink: 0,
+              }}
+            >
+              <FolderIcon /> 浏览 NAS
+            </button>
+          </div>
+        </div>
+
+        <div
+          id="uploadSectionBrowser"
+          style={{
+            display: tab === "browser" ? "flex" : "none",
+            flexDirection: "column",
+            gap: "8px",
+          }}
+        >
+          <div
+            className="dropzone"
+            id="uploadBrowserDropzone"
+            onClick={() => fileInputRef.current?.click()}
+            onDragOver={(event) => event.preventDefault()}
+            onDrop={handleDrop}
+            style={{
+              padding: "18px 14px",
+              border: "2px dashed var(--border)",
+              borderRadius: "10px",
+              background: "var(--bg-input)",
+              cursor: "pointer",
+              textAlign: "center",
+              transition: "all 0.2s",
+            }}
+          >
+            <div style={{ fontSize: "26px", marginBottom: "4px" }}>📤</div>
+            <p
+              id="uploadFileNameText"
+              style={{
+                fontSize: "13px",
+                fontWeight: 500,
+                color: "var(--text-main)",
+                margin: 0,
+              }}
+            >
+              {browserFiles.length === 0
+                ? "点击选择或拖拽多个本机电脑文件到此处"
+                : `已选 ${browserFiles.length} 个文件，可继续点击或拖拽追加`}
+            </p>
+            <span
+              style={{
+                fontSize: "11px",
+                color: "var(--text-muted)",
+                display: "block",
+                marginTop: "2px",
+              }}
+            >
+              支持按住 Ctrl/Shift 键多选文件批量上传
+            </span>
+            <input
+              ref={fileInputRef}
+              id="uploadFileInput"
+              type="file"
+              multiple
+              aria-label="选择本机文件"
+              onChange={handleFileChange}
+              style={{ display: "none" }}
+            />
+          </div>
+
+          <div
+            id="uploadBrowserSelectedCard"
+            style={{
+              display: browserFiles.length > 0 ? "block" : "none",
+              padding: "12px 14px",
+              background: "var(--bg-card)",
+              border: "1px solid var(--primary)",
+              borderRadius: "10px",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                marginBottom: "8px",
+                gap: "10px",
+              }}
+            >
+              <div
+                style={{
+                  fontSize: "12.5px",
+                  fontWeight: 600,
+                  color: "var(--primary)",
+                }}
+                id="uploadBrowserSelectedSummary"
+              >
+                已选择 {browserFiles.length} 个本机文件 (共{" "}
+                {formatBytes(browserTotalBytes)})
+              </div>
+              <div style={{ display: "flex", gap: "6px", flexShrink: 0 }}>
+                <button
+                  type="button"
+                  className="btn-secondary btn-sm"
+                  onClick={() => fileInputRef.current?.click()}
+                  style={smallBtnStyle}
+                >
+                  重新选择 / 增选
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary btn-sm"
+                  onClick={() => setBrowserFiles([])}
+                  style={smallBtnStyle}
+                >
+                  清空
+                </button>
+              </div>
+            </div>
+            <div
+              id="uploadBrowserFileList"
+              style={{
+                maxHeight: "140px",
+                overflowY: "auto",
+                display: "flex",
+                flexDirection: "column",
+                gap: "6px",
+                paddingRight: "4px",
+              }}
+            >
+              {browserFiles.map((file, index) => (
+                <div
+                  key={`${file.name}-${file.size}-${index}`}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    padding: "6px 10px",
+                    background: "var(--bg-subtle)",
+                    border: "1px solid var(--border-subtle)",
+                    borderRadius: "6px",
+                    fontSize: "12px",
+                    gap: "8px",
+                  }}
+                >
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "8px",
+                      minWidth: 0,
+                      flex: 1,
+                    }}
+                  >
+                    <span style={{ fontSize: "15px", flexShrink: 0 }}>
+                      {fileEmoji(file.name)}
+                    </span>
+                    <span
+                      style={{
+                        whiteSpace: "nowrap",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        color: "var(--text-main)",
+                        fontWeight: 500,
+                      }}
+                      title={file.name}
+                    >
+                      {file.name}
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "8px",
+                      flexShrink: 0,
+                    }}
+                  >
+                    <span
+                      style={{
+                        fontSize: "11px",
+                        fontFamily: "monospace",
+                        color: "var(--text-muted)",
+                      }}
+                    >
+                      {formatBytes(file.size)}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label={`移除 ${file.name}`}
+                      title="移除此文件"
+                      onClick={() =>
+                        setBrowserFiles((previous) =>
+                          previous.filter((_, i) => i !== index),
+                        )
+                      }
+                      style={removeBtnStyle}
+                    >
+                      &times;
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div
+            style={{
+              background: "var(--bg-subtle)",
+              border: "1px solid var(--border-subtle)",
+              borderRadius: "8px",
+              padding: "8px 12px",
+              display: "flex",
+              alignItems: "flex-start",
+              gap: "8px",
+            }}
+          >
+            <span
+              style={{
+                fontSize: "14px",
+                flexShrink: 0,
+                marginTop: "1px",
+              }}
+            >
+              💾
+            </span>
+            <div style={{ flex: 1, minWidth: 0, lineHeight: 1.45 }}>
+              <div
+                style={{
+                  fontSize: "11.5px",
+                  color: "var(--text-secondary)",
+                  fontWeight: 600,
+                }}
+              >
+                NAS 中转暂存目录：
+              </div>
+              <div
+                id="uploadNasStagingPathDisplay"
+                style={{
+                  fontSize: "11.5px",
+                  fontFamily: "monospace",
+                  color: "var(--primary)",
+                  wordBreak: "break-all",
+                  margin: "2px 0",
+                }}
+              >
+                {stagingDir}
+              </div>
+              <div style={{ fontSize: "11px", color: "var(--text-muted)" }}>
+                说明：本机文件将高速传输至 NAS 暂存并推入后台上传任务，
+                <b>云端入库完成后 NAS 暂存文件将自动彻底清理</b>。
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {job ? (
+          <div
+            id="uploadProgressSection"
+            style={{ display: "block", paddingTop: "4px" }}
+          >
+            <div
+              className="task-details"
+              style={{
+                marginBottom: "6px",
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+              }}
+            >
+              <span
+                id="uploadStatusLabel"
+                role={job.status === "failed" ? "alert" : "status"}
+                style={{
+                  fontSize: "12.5px",
+                  color: "var(--text)",
+                  fontWeight: 500,
+                }}
+              >
+                {localizeJobStage(job)}
+              </span>
+              <span
+                id="uploadPctLabel"
+                style={{
+                  fontSize: "12.5px",
+                  fontWeight: 700,
+                  color: "var(--primary)",
+                }}
+              >
+                {job.percent}%
+              </span>
+            </div>
+            <div
+              className="progress-bar-bg"
+              role="progressbar"
+              aria-label="上传进度"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={job.percent}
+              style={{
+                height: "8px",
+                background: "var(--bg-subtle)",
+                borderRadius: "4px",
+                overflow: "hidden",
+              }}
+            >
+              <div
+                className="progress-bar-fill"
+                id="uploadProgressBar"
+                style={{
+                  width: `${job.percent}%`,
+                  height: "100%",
+                  background: "var(--primary)",
+                  transition: "width 0.3s ease",
+                }}
+              />
+            </div>
+          </div>
+        ) : null}
+
+        {localError ? (
+          <p role="alert" className="legacy-error">
+            {localError}
+          </p>
+        ) : null}
       </Dialog>
       {pickerOpen ? (
         <LocalFileDialog

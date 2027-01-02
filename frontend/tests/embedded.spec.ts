@@ -186,7 +186,7 @@ test.describe("single binary", () => {
             use_aria2: false,
             web_password_enabled: true,
             config_path: "/vol1/@appdata/guangyapan/config.json",
-            version: "1.4.4",
+            version: "1.4.5",
             github_url: "https://github.com/cruz0407/guangyapan-fnos",
           },
         });
@@ -198,8 +198,8 @@ test.describe("single binary", () => {
       if (path === "/api/version/check")
         return route.fulfill({
           json: {
-            current_version: "1.4.4",
-            latest_version: "1.4.4",
+            current_version: "1.4.5",
+            latest_version: "1.4.5",
             has_update: false,
             release_url: "https://github.com/cruz0407/guangyapan-fnos/releases",
             release_title: "",
@@ -222,7 +222,7 @@ test.describe("single binary", () => {
             needs_confirmation: false,
             fingerprint: "",
             target_version: "",
-            current_version: "1.4.4",
+            current_version: "1.4.5",
             package_sha256: "",
             error: "",
             active: false,

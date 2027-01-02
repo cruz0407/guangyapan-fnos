@@ -939,7 +939,7 @@ describe("strm page", () => {
       name: "影视",
     });
     fireEvent.click(movies);
-    fireEvent.click(within(dialog).getByRole("button", { name: "确定选择" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "确定" }));
     const pathInput = screen.getByLabelText(
       "云端同步目录路径",
     ) as HTMLInputElement;

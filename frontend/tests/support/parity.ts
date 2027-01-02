@@ -90,8 +90,6 @@ export async function snapshot(root: Locator) {
         name = el.placeholder || el.getAttribute("aria-label") || "";
         if (el.closest("[aria-labelledby=loginModalTitle], [role=tabpanel]"))
           name = el.getAttribute("aria-label") || name;
-        if (el.matches("#dl-confirm-target,#dl-confirm-concurrent"))
-          name = el.labels![0]!.innerText.replace(/^选择 |：$/g, "");
         if (
           el instanceof HTMLInputElement &&
           ["checkbox", "radio"].includes(el.type)
@@ -150,27 +148,21 @@ type Snapshot = Awaited<ReturnType<typeof snapshot>>;
 const additions: Record<string, string[]> = {
   files: ["/link:全选本页 (4项)"],
   settings: ["/button:切换/重新登录", "/link:GitHub 官方发布源:"],
-  organize: ["/button:×"],
   "transfer-limit": ["/checkbox=false:开启下载详情诊断日志"],
 };
 const equivalents: Record<string, Record<string, string>> = {
   transfers: { "/number:": "/number:同时下载任务上限" },
   settings: { "/checkbox=false:": "/checkbox=false:启用联动接口" },
-  upload: {
-    "/text:或输入 NAS 绝对路径 (支持逗号分隔多个，如 /path/to/data/movie1.mkv, /path/to/data/movie2.mkv)":
-      "/text:或输入 NAS 绝对路径 (支持逗号分隔多个，如 /path/a.mkv, /path/b.mkv)",
-  },
   organize: { "/text:": "/text:新名称：a.mp4" },
   share: { "/text:": "/text:提取码（可选）" },
   "quick-strm": {
-    "/text:quickStrmOutputDirInput": "/text:/vol1/1000/光鸭网盘/STRM影视库",
+    "/text:quickStrmOutputDirInput": "/text:STRM 输出目录",
   },
   "folder-picker": { "/button:上一级": "/disabled button:上一级" },
   "nas-file-picker": {
     "/button:全选本目录": "/disabled button:全选本目录",
     "/button:清空": "/disabled button:清空",
   },
-  "upload-target-tree": { "/button:确定": "/button:确定选择该目录" },
 };
 export function compare(name: string, old: Snapshot, next: Snapshot) {
   const failures = next.clipped.map((s) => `clipped ${s}`);

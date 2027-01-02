@@ -1,51 +1,51 @@
 [
   {
-    "path": "/ui-v2/assets/ConfirmDialog-tG79xKw5.min.js",
+    "path": "/ui-v2/assets/ConfirmDialog-D0mvEsrq.min.js",
     "mime": "application/javascript; charset=utf-8",
     "length": 458,
-    "sha256": "d497d6211ccc58694c248521fbc9d892af470bddd688659d9534867bd84f74f4"
+    "sha256": "9aec0d2eb7af3b2985c2b16332a28534786c1c4a8e495bedb11937e379edbcff"
   },
   {
-    "path": "/ui-v2/assets/Page-B07BdhbL.min.js",
-    "mime": "application/javascript; charset=utf-8",
-    "length": 26024,
-    "sha256": "5a2ecb4d642d6b0e9f391e0da6de72355c59ca6b32475ad45ed92e20ea9aeb74"
-  },
-  {
-    "path": "/ui-v2/assets/Page-DWNd-Sds.min.js",
-    "mime": "application/javascript; charset=utf-8",
-    "length": 52138,
-    "sha256": "a3f87d87d535bcf862568dccf5ca7f3fbd0efd708468f3d504107250243523b9"
-  },
-  {
-    "path": "/ui-v2/assets/Page-D_RLHurP.min.js",
+    "path": "/ui-v2/assets/Page-BZclMn6s.min.js",
     "mime": "application/javascript; charset=utf-8",
     "length": 11201,
-    "sha256": "7e8ee321dfd8b4abda7dba69d72c482aa12329a2f84646eb813a0f12659072a1"
+    "sha256": "38cc66f1d84bdec2b24ba5dfd7f9608847bb227b808c7bb096a1c5043f35b2f4"
   },
   {
-    "path": "/ui-v2/assets/Page-DaYMz8Rk.min.js",
+    "path": "/ui-v2/assets/Page-BdemaLHr.min.js",
     "mime": "application/javascript; charset=utf-8",
     "length": 13489,
-    "sha256": "62f2ad3caa2f1331a0cc752811cd8e7191deec5758d3037f99d30e31eaa0cf6b"
+    "sha256": "755d4782c69546ab94f70faf63cf1139955aa898ca912a52bd3abd3abf4571f9"
   },
   {
-    "path": "/ui-v2/assets/Page-DbX4sYNE.min.js",
+    "path": "/ui-v2/assets/Page-CJZk4YlL.min.js",
     "mime": "application/javascript; charset=utf-8",
-    "length": 11380,
-    "sha256": "5be54b3c5571eefd6ef066d50090998c354b5d83b66bff825584c512d2032102"
+    "length": 12346,
+    "sha256": "e04d22789f70671cd32742448f9d452adf465c026e8aae4ae3e0cb55442253a8"
   },
   {
-    "path": "/ui-v2/assets/Page-OIHoL3dj.min.js",
+    "path": "/ui-v2/assets/Page-CRY4DQuz.min.js",
+    "mime": "application/javascript; charset=utf-8",
+    "length": 53339,
+    "sha256": "db4d0456c93be91d9a1d7f45b4af56c508f18cdaf0c50446cae8284541693388"
+  },
+  {
+    "path": "/ui-v2/assets/Page-CgK3cNyb.min.js",
     "mime": "application/javascript; charset=utf-8",
     "length": 23144,
-    "sha256": "28129f9b4c5e08085c3db9d4fc72c33891a06bf18fcf374b6b616f97e910c6c0"
+    "sha256": "79e7590c03d0720b881003062a64cc770640bc536bded6f96ce7a0748628ccc6"
   },
   {
-    "path": "/ui-v2/assets/Page-Worn9gRA.min.js",
+    "path": "/ui-v2/assets/Page-DpBSw5C1.min.js",
     "mime": "application/javascript; charset=utf-8",
-    "length": 69212,
-    "sha256": "4e8c07f371204f17954f7cdb58af753c3eb885a8b3b0aeff86f63e4585e421ae"
+    "length": 29264,
+    "sha256": "6ec886d007eb526dc0dfdc6294379d066d5a28811665c44f871706a04449ff76"
+  },
+  {
+    "path": "/ui-v2/assets/Page-KdelXzRo.min.js",
+    "mime": "application/javascript; charset=utf-8",
+    "length": 69537,
+    "sha256": "bf11cf0a7a4897fb5480bc83c7f255a521907597927d9e6c89f3e2a281cac758"
   },
   {
     "path": "/ui-v2/assets/Page-uIckLsJy.css",
@@ -54,27 +54,27 @@
     "sha256": "710d98873fc756483b6f19de199900821420f6f5339a394bdbf449b22c5cc462"
   },
   {
-    "path": "/ui-v2/assets/index-BauMuzqa.css",
+    "path": "/ui-v2/assets/index-B2P--jeU.css",
     "mime": "text/css; charset=utf-8",
-    "length": 82894,
-    "sha256": "61667850cadbf98be7c6039a71a0c242b90d4fcebd4eac5975150d105a27687c"
+    "length": 83677,
+    "sha256": "84997bb0c4a571c438447e666dec5eba073850d90247401e68d472f59e332518"
   },
   {
-    "path": "/ui-v2/assets/index-pz-Z_Nz6.min.js",
+    "path": "/ui-v2/assets/index-BL5QwWJG.min.js",
     "mime": "application/javascript; charset=utf-8",
-    "length": 499247,
-    "sha256": "69e7fa44b1174819da94cdcf752b5733c3713241c17f19a6efb7cde2f14d4025"
+    "length": 541633,
+    "sha256": "6135c4a9d2a6936d715c357e4ab1da79cdcca580d53fe0b830cb5acfa3b09fc4"
   },
   {
-    "path": "/ui-v2/assets/usePolledQuery-DmJwigmg.min.js",
+    "path": "/ui-v2/assets/usePolledQuery-BkbSzetV.min.js",
     "mime": "application/javascript; charset=utf-8",
     "length": 993,
-    "sha256": "4533bf261bea5166b6cd2d4178f3982673ac1aad3672ea92528a39871755c2b1"
+    "sha256": "dc43590b160f6564f3ae7841fff2ecadeb9a11513c59f6202deb693fe87cbd84"
   },
   {
     "path": "/next/",
     "mime": "text/html; charset=utf-8",
     "length": 913,
-    "sha256": "c5bcebb007572da6e5e47eaf20d3e35cf5f28a9d058868d2c7635a9a90e3890a"
+    "sha256": "60d8ae7ea8010bbb33ac18489bd480b559360919e91db6706c7aad953cdf8484"
   }
 ]

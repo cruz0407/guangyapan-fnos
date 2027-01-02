@@ -19,7 +19,7 @@ export function FolderPicker({
   return (
     <FolderTreePicker
       title="选择网盘目录"
-      confirmLabel="确定选择"
+      confirmLabel="确定"
       initialId={initialId}
       initialPath={initialPath}
       defaultDestination={pickDefaultDestination}

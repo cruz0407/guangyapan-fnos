@@ -393,56 +393,87 @@ export function OrganizeDialog({
 
   return (
     <Dialog
-      title={`整理与详情 · ${files.length} 项`}
+      modalId="fileOrganizer"
+      labelledBy="organizeTitle"
       onClose={handleClose}
-      footer={
-        <button type="button" className="btn-secondary" onClick={handleClose}>
-          关闭
-        </button>
+      raw
+      hideCancel
+      modalStyle={{ gap: "12px" }}
+      header={
+        <header>
+          <strong id="organizeTitle" role="heading" aria-level={2}>
+            整理与详情 · {files.length} 项
+          </strong>
+          <button
+            type="button"
+            className="btn-secondary"
+            id="organizeClose"
+            onClick={handleClose}
+          >
+            {mode === "tracking"
+              ? "停止查询"
+              : mode === "sending"
+                ? "停止等待"
+                : "关闭"}
+          </button>
+        </header>
       }
     >
-      <div className="legacy-stack">
-        <p role="status" aria-live="polite">
-          {status}
-        </p>
-        {mode === "sending" && (
-          <button type="button" onClick={handleClose}>
-            停止等待
-          </button>
-        )}
-        {mode === "tracking" && (
-          <button type="button" onClick={handleClose}>
-            停止查询
-          </button>
-        )}
-        {(mode === "edit" || mode === "sending") && (
-          <div className="legacy-list">
-            {files.map((file, index) => (
-              <section key={file.fileId} className="legacy-item">
-                <label>
-                  {file.fileName} · 新名称
-                  <input
-                    aria-label={`新名称：${file.fileName}`}
-                    type="text"
-                    maxLength={255}
-                    value={names[index] ?? ""}
-                    disabled={mode === "sending"}
-                    onChange={(event) => {
-                      const value = event.target.value;
-                      setNames((prev) =>
-                        prev.map((name, i) => (i === index ? value : name)),
-                      );
-                    }}
-                  />
-                </label>
+      <div id="organizeStatus" role="status" aria-live="polite">
+        {status}
+      </div>
+      <div id="organizeItems">
+        {(mode === "edit" || mode === "sending") &&
+          files.map((file, index) => (
+            <section key={file.fileId}>
+              <label>
+                {file.fileName} · 新名称
+                <input
+                  id={`organizeName${index}`}
+                  className="form-input"
+                  aria-label={`新名称：${file.fileName}`}
+                  type="text"
+                  maxLength={255}
+                  value={names[index] ?? ""}
+                  disabled={mode === "sending"}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    setNames((prev) =>
+                      prev.map((name, i) => (i === index ? value : name)),
+                    );
+                  }}
+                />
+              </label>
+            </section>
+          ))}
+        {rows.length > 0 &&
+          rows.map((row) => {
+            const file = files.find((f) => f.fileId === row.fileId);
+            const title = `${file?.fileName ?? row.fileId}${
+              row.name ? ` → ${row.name}` : ""
+            }`;
+            return (
+              <section key={`${row.fileId}-${row.taskId ?? ""}`}>
+                <strong>{title}</strong> ·{" "}
+                {ORGANIZE_STATE_LABELS[row.state] || "未确认"}
+                {row.taskId && <div>任务 ID：{row.taskId}</div>}
+                {row.error && <div>{row.error}</div>}
+                {formatOrganizeDetail(row).map((field, index) => (
+                  <div key={`${field.label}-${index}`}>
+                    {field.label}：{field.value}
+                  </div>
+                ))}
               </section>
-            ))}
-          </div>
-        )}
+            );
+          })}
+      </div>
+      <footer>
         {mode === "edit" && (
-          <div className="legacy-row">
+          <>
             <button
               type="button"
+              className="btn-secondary"
+              id="organizeDetail"
               onClick={() =>
                 void sendOrganized("detail", {
                   fileIds: files.map((file) => file.fileId),
@@ -451,12 +482,18 @@ export function OrganizeDialog({
             >
               查看详情
             </button>
-            <button type="button" onClick={() => setPickerOpen(true)}>
+            <button
+              type="button"
+              className="btn-secondary"
+              id="organizeCopy"
+              onClick={() => setPickerOpen(true)}
+            >
               复制到…
             </button>
             <button
               type="button"
-              className="primary"
+              className="btn-primary"
+              id="organizeRename"
               onClick={() => {
                 const prepared = prepareRenameItems(files, names);
                 if (prepared.error || !prepared.items) {
@@ -472,41 +509,18 @@ export function OrganizeDialog({
             >
               确认重命名
             </button>
-          </div>
+          </>
         )}
-        {rows.length > 0 && (
-          <div className="legacy-list">
-            {rows.map((row) => {
-              const file = files.find((f) => f.fileId === row.fileId);
-              const title = `${file?.fileName ?? row.fileId}${
-                row.name ? ` → ${row.name}` : ""
-              }`;
-              return (
-                <section key={`${row.fileId}-${row.taskId ?? ""}`}>
-                  <strong>{title}</strong> ·{" "}
-                  {ORGANIZE_STATE_LABELS[row.state] || "未确认"}
-                  {row.taskId && <div>任务 ID：{row.taskId}</div>}
-                  {row.error && <div>{row.error}</div>}
-                  {formatOrganizeDetail(row).map((field, index) => (
-                    <div key={`${field.label}-${index}`}>
-                      {field.label}：{field.value}
-                    </div>
-                  ))}
-                </section>
-              );
-            })}
-          </div>
-        )}
-        {mode === "paused" && hasPendingCopy && (
-          <button
-            type="button"
-            className="primary"
-            onClick={() => void startTracking()}
-          >
-            继续查询
-          </button>
-        )}
-      </div>
+        <button
+          type="button"
+          className="btn-primary"
+          id="organizeResume"
+          hidden={!(mode === "paused" && hasPendingCopy)}
+          onClick={() => void startTracking()}
+        >
+          继续查询
+        </button>
+      </footer>
     </Dialog>
   );
 }
